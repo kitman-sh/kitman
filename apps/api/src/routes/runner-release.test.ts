@@ -1,12 +1,15 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { digestSha256 } from '@kitman/core/crypto'
+import { Elysia } from 'elysia'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
+import { createRunnerReleaseRoutes } from './runner-release'
 
 const testConfig = (runnerBinariesDir?: string): AppConfigValue => ({
   // SAFETY: test double; only the members this test exercises are provided.
@@ -122,5 +125,54 @@ describe('Runner release routes', () => {
         expect(body).toContain('This control plane serves no Runner binaries')
       }
     })
+  )
+
+  it.live('sends ETag and Cache-Control, responds 304 for matching If-None-Match, and rate limits bursts', () =>
+    Effect.gen(function* () {
+      const directory = yield* binariesDirectory
+
+      const app = new Elysia()
+        .onError(({ error, set }) => {
+          if (error instanceof Error && 'status' in error && RuntimeType.isNumber(error.status))
+            set.status = error.status
+
+          return { error: error instanceof Error ? error.message : 'error' }
+        })
+        .use(createRunnerReleaseRoutes('https://api.kitman.test', directory, { binaryLimit: 2 }))
+
+      const first = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/runner-release/linux/amd64', {
+            headers: { 'cf-connecting-ip': '203.0.113.10' }
+          })
+        )
+      )
+
+      const etag = first.headers.get('etag')
+      expect(first.status).toBe(200)
+      expect(first.headers.get('cache-control')).toBe('public, max-age=300')
+      expect(etag).toMatch(/^"[0-9a-f]{64}"$/)
+
+      const notModified = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/runner-release/linux/amd64', {
+            headers: { 'cf-connecting-ip': '203.0.113.10', 'if-none-match': etag ?? '' }
+          })
+        )
+      )
+
+      expect(notModified.status).toBe(304)
+      expect(notModified.headers.get('etag')).toBe(etag)
+
+      const rateLimited = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/runner-release/linux/amd64', {
+            headers: { 'cf-connecting-ip': '203.0.113.10' }
+          })
+        )
+      )
+
+      expect(rateLimited.status).toBe(429)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

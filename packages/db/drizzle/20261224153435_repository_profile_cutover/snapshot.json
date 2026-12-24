@@ -1,0 +1,499 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3dd4a93f-ecdf-4736-8d42-737ae5ea8c58",
+  "prevIds": [
+    "a19c4486-aa05-4281-8870-918e7628133d"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "network_hosts"
+      ],
+      "writes": [
+        "s|fk|public.network_hosts.network_hosts_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.network_hosts.network_hosts_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.network_hosts.network_hosts_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.network_hosts.network_hosts_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "e|col|public.network_hosts.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approved_verifications"
+      ],
+      "writes": [
+        "s|tbl|public.approved_verifications",
+        "n|tbl|public.approved_verifications",
+        "e|tbl|public.approved_verifications",
+        "n|rel|public.approved_verifications",
+        "n|type|public.approved_verifications"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "standing_constraints"
+      ],
+      "writes": [
+        "s|tbl|public.standing_constraints",
+        "n|tbl|public.standing_constraints",
+        "e|tbl|public.standing_constraints",
+        "n|rel|public.standing_constraints",
+        "n|type|public.standing_constraints"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "network_hosts"
+      ],
+      "writes": [
+        "s|ck|public.network_hosts.network_hosts_one_scope_check",
+        "n|ck|public.network_hosts.network_hosts_one_scope_check",
+        "e|ck|public.network_hosts.network_hosts_one_scope_check",
+        "n|con|public.network_hosts.network_hosts_one_scope_check"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "e|col|public.network_hosts.team_id",
+        "e|col|public.network_hosts.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "network_hosts",
+        "network_hosts_repo_binding_host_uidx"
+      ],
+      "writes": [
+        "s|idx|public.network_hosts_repo_binding_host_uidx",
+        "n|idx|public.network_hosts_repo_binding_host_uidx",
+        "e|idx|public.network_hosts_repo_binding_host_uidx",
+        "n|rel|public.network_hosts_repo_binding_host_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.network_hosts",
+        "n|sch|public",
+        "e|col|public.network_hosts.repo_binding_id",
+        "e|col|public.network_hosts.host"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "profile_checks_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.profile_checks_json",
+        "n|col|public.run_verifications.profile_checks_json",
+        "e|col|public.run_verifications.profile_checks_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "profile_branch"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.profile_branch",
+        "n|col|public.run_verifications.profile_branch",
+        "e|col|public.run_verifications.profile_branch"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "profile_revision"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.profile_revision",
+        "n|col|public.run_verifications.profile_revision",
+        "e|col|public.run_verifications.profile_revision"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "suggested_verification_json"
+      ],
+      "writes": [
+        "s|col|public.questions.suggested_verification_json",
+        "n|col|public.questions.suggested_verification_json",
+        "e|col|public.questions.suggested_verification_json"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "network_hosts",
+        "repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.network_hosts.repo_binding_id",
+        "n|col|public.network_hosts.repo_binding_id",
+        "e|col|public.network_hosts.repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "network_hosts",
+        "team_id"
+      ],
+      "writes": [
+        "s|colprop|public.network_hosts.team_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.team_id"
+      ],
+      "sqlHash": "cd8b11e8d2019174"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "network_hosts",
+        "network_hosts_team_host_uidx"
+      ],
+      "writes": [
+        "s|idx|public.network_hosts_team_host_uidx",
+        "n|idx|public.network_hosts_team_host_uidx",
+        "e|idx|public.network_hosts_team_host_uidx",
+        "n|rel|public.network_hosts_team_host_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.team_id",
+        "n|col|public.network_hosts.host"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "963e352a4b1425bd"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_verifications",
+        "run_verifications_repo_profile_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_verifications_repo_profile_idx",
+        "n|idx|public.run_verifications_repo_profile_idx",
+        "e|idx|public.run_verifications_repo_profile_idx",
+        "n|rel|public.run_verifications_repo_profile_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public",
+        "n|col|public.run_verifications.repo_binding_id",
+        "n|col|public.run_verifications.created_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "profile_checks_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "profile_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "profile_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "run_verifications_repo_profile_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"profile_checks_json\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"approved_verifications\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"standing_constraints\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"questions\",\"suggested_verification_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"repo_binding_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"command\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"working_directory\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"approved_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"repo_binding_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"text\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"added_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"standing_constraints\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"network_hosts\",\"repo_binding_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"pipeline\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"reads_target\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"approved_verifications\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"approved_verifications_repo_name_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"standing_constraints_repo_text_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"approved_verifications_team_name_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"network_hosts_repo_binding_host_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"approved_verifications\",\"approved_verifications_repo_binding_id_repo_bindings_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"standing_constraints\",\"standing_constraints_repo_binding_id_repo_bindings_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"approved_verifications\",\"approved_verifications_team_id_teams_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"standing_constraints\",\"standing_constraints_team_id_teams_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"network_hosts\",\"network_hosts_repo_binding_id_repo_bindings_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"approved_verifications\",\"approved_verifications_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"standing_constraints\",\"standing_constraints_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"standing_constraints\",\"standing_constraints_text_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"network_hosts\",\"network_hosts_one_scope_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"network_hosts\",\"team_id\"]",
+      "set": {
+        "notNull": true
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"network_hosts_team_host_uidx\"]",
+      "set": {
+        "where": null
+      }
+    }
+  ]
+}

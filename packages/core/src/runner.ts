@@ -10,9 +10,11 @@ import {
 } from './agent-environment'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
+import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
 import {
+  HarnessHoldReasons,
   LoopStep,
   StepAttempt,
   LoopStepImplementationKind,
@@ -59,7 +61,8 @@ export const RunnerProblemCodes = [
   'disk_low',
   'service_outside_slice',
   'host_overloaded',
-  'memory_pressure'
+  'memory_pressure',
+  'claims_stalled'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -68,7 +71,11 @@ const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMa
 export const RunnerProblemReport = Schema.Struct({
   code: Schema.Literals(RunnerProblemCodes),
   message: RunnerProblemText,
-  fix: RunnerProblemText
+  fix: RunnerProblemText,
+  /** What the Runner measured, for a Problem that holds work back under host pressure, such as `9% RAM free`. */
+  reading: Schema.optionalKey(RunnerProblemText),
+  /** The RunnerReplica it is a Problem of, for one only that replica can see, such as its claims stalling. */
+  runnerReplicaId: Schema.optionalKey(Id)
 })
 
 export const RunnerProblem = Schema.Struct({ ...RunnerProblemReport.fields, startedAt: Timestamp })
@@ -304,7 +311,10 @@ const RunnerBunCapability = Schema.Struct({
 })
 
 const RunnerResourceLimits = Schema.Struct({
-  maxConcurrentRuns: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** How many `io` Work Units it runs at once. */
+  ioConcurrency: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** How many `compute` Work Units it runs at once, or one `exclusive` one. */
+  computeConcurrency: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
   maxCpuCores: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
   maxMemoryMb: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
   maxRunSeconds: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)))
@@ -419,13 +429,15 @@ export const RunnerCapabilities = Schema.Struct({
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
   resolve: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
+  /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
+  resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
-  /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
+  /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
    * It reads checks and commands from the Repository Profile at a Run's base branch head; a Runner without it is offered
@@ -433,39 +445,24 @@ export const RunnerCapabilities = Schema.Struct({
    */
   profile: Schema.optionalKey(Schema.Boolean),
   /**
-   * It runs an `isolated` verify with no other Verification or agent Step beside it on its process; a Runner without it
-   * is offered none, since it would run one beside other work.
+   * It runs `exclusive` work with no other compute beside it on its process; a Runner without it is offered none, since
+   * it would run one beside other work.
    */
   isolate: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
-  applyChange: Schema.optionalKey(Schema.Boolean),
-  /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it runs `legacyRunnerSettings`. */
-  readsAutoSettings: Schema.optionalKey(Schema.Boolean)
+  applyChange: Schema.optionalKey(Schema.Boolean)
 })
 
 const gibBytes = 1024 ** 3
 
-/**
- * Sensible default Runner concurrency derived from host CPU cores and RAM when not explicitly overridden.
- * Leaves headroom for the OS and concurrent verifications; capped at 16 by default.
- */
-export const autoRunnerConcurrency = (cores: number, totalMemoryBytes?: number) => {
-  const safeCores = Math.max(1, cores)
-  const byCores = Math.max(1, Math.floor(safeCores / 2))
-
-  if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0)
-    return Math.min(16, byCores)
-
-  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (2 * gibBytes)))
-
-  return Math.max(1, Math.min(16, byCores, byMemory))
-}
+/** How many `io` Work Units a Runner runs at once with `auto`: they mostly wait, so its machine's size does not matter. */
+export const autoIoConcurrency = 12
 
 /**
- * About 3 cores per Verification kept 24 cores busy without flooding them, faster than no cap (KIT-597).
- * When host RAM is known, also caps by ~4 GiB per concurrent Verification (using 80% of host RAM).
+ * How many `compute` Work Units a Runner runs at once with `auto`. About 3 cores for each kept 24 cores busy without
+ * flooding them, faster than no cap (KIT-597). When host RAM is known, also caps by ~4 GiB for each, of 80% of it.
  */
-export const autoVerificationConcurrency = (cores: number, totalMemoryBytes?: number) => {
+export const autoComputeConcurrency = (cores: number, totalMemoryBytes?: number) => {
   const byCores = Math.max(1, Math.ceil(cores / 3))
 
   if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return byCores
@@ -475,38 +472,17 @@ export const autoVerificationConcurrency = (cores: number, totalMemoryBytes?: nu
   return Math.max(1, Math.min(byCores, byMemory))
 }
 
-/**
- * How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency.
- * `auto` is sized by the machine's effective cores and RAM, or its concurrency when the cores are unknown.
- */
-export const verificationCap = (
-  settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>,
-  cores?: number,
+/** How many Work Units of each pool a Runner process runs at once, `auto` sized by its machine's effective cores and RAM. */
+export const poolConcurrency = (
+  settings: Pick<RunnerSettings, 'ioConcurrency' | 'computeConcurrency'>,
+  cores: number,
   totalMemoryBytes?: number
-) =>
-  Math.min(
-    settings.concurrency,
-    settings.verificationConcurrency !== 'auto'
-      ? settings.verificationConcurrency
-      : cores === undefined
-        ? settings.concurrency
-        : autoVerificationConcurrency(cores, totalMemoryBytes)
-  )
-
-/** The most of either concurrency a Runner from 0.43.x or before accepts. */
-export const LegacyRunnerMaxConcurrency = 32
-
-/**
- * The settings sent to a Runner that does not read `auto`: `auto` as 32, which 0.43.x sizes by its cores and earlier
- * Runners run literally, and concurrency no higher than 32.
- */
-export const legacyRunnerSettings = (settings: RunnerSettings): RunnerSettings => ({
-  ...settings,
-  concurrency: Math.min(settings.concurrency, LegacyRunnerMaxConcurrency),
-  verificationConcurrency:
-    settings.verificationConcurrency === 'auto'
-      ? LegacyRunnerMaxConcurrency
-      : Math.min(settings.verificationConcurrency, LegacyRunnerMaxConcurrency)
+): Record<ResourcePool, number> => ({
+  io: settings.ioConcurrency === 'auto' ? autoIoConcurrency : settings.ioConcurrency,
+  compute:
+    settings.computeConcurrency === 'auto'
+      ? autoComputeConcurrency(cores, totalMemoryBytes)
+      : settings.computeConcurrency
 })
 
 /** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
@@ -522,12 +498,18 @@ export const RunnerPriority = Schema.Literals(RunnerPriorities)
 
 export type RunnerPriority = (typeof RunnerPriority)['Type']
 
+/** How many Work Units of one pool run at once: a number, or `auto`, which the Runner sizes on its machine. */
+const PoolConcurrencySetting = Schema.Union([
+  Schema.Literal('auto'),
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+])
+
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
-  /** How many Work Units it runs at once. */
-  concurrency: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  /** How many of its slots may run Verifications at once, per Runner process; it runs at most its concurrency of them. */
-  verificationConcurrency: Schema.Union([Schema.Literal('auto'), Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))]),
+  /** How many `io` Work Units, such as agent Steps, each of its processes runs at once. */
+  ioConcurrency: PoolConcurrencySetting,
+  /** How many `compute` Work Units, such as Verifications, each of its processes runs at once. */
+  computeConcurrency: PoolConcurrencySetting,
   priority: RunnerPriority,
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
@@ -542,6 +524,12 @@ export const RunnerSettings = Schema.Struct({
   /** Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately. */
   failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(0))
+  ),
+  /** Harnesses opted out on this Runner; excluded from claim capabilities. */
+  disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
+  /** Models (`model` or `harness/model`) opted out on this Runner; skipped during claiming. */
+  disabledModels: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
   )
 })
 
@@ -561,8 +549,8 @@ export const copyRunnerSetting = <Name extends RunnerSettingName>(
 }
 
 export const RunnerSettingNames = [
-  'concurrency',
-  'verificationConcurrency',
+  'ioConcurrency',
+  'computeConcurrency',
   'priority',
   'sandbox',
   'dockerImage',
@@ -574,15 +562,19 @@ export const RunnerSettingNames = [
 
 /** Changes some of a Runner's settings; null clears an image. */
 export const RunnerSettingsUpdate = Schema.Struct({
-  concurrency: Schema.optionalKey(RunnerSettings.fields.concurrency),
-  verificationConcurrency: Schema.optionalKey(RunnerSettings.fields.verificationConcurrency),
+  ioConcurrency: Schema.optionalKey(RunnerSettings.fields.ioConcurrency),
+  computeConcurrency: Schema.optionalKey(RunnerSettings.fields.computeConcurrency),
   priority: Schema.optionalKey(RunnerSettings.fields.priority),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
   checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage),
-  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
+  disabledModels: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
+  )
 })
 
 export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']
@@ -642,8 +634,10 @@ export const mergeContainersOutsideSlice = (
 /** The settings a Runner applies now, which can differ from its settings until it restarts, and what its machine allows. */
 export const RunnerAppliedSettings = Schema.Struct({
   ...RunnerSettings.fields,
-  /** The number of Verifications it runs at once; a Runner from before verification concurrency reports none. */
-  verificationConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The number of `io` Work Units it runs at once; a Runner from before resource classes reports none. */
+  ioConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The number of `compute` Work Units it runs at once; a Runner from before resource classes reports none. */
+  computeConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The Priority in effect; a Runner from before Priority reports none. */
   priority: Schema.optionalKey(RunnerPriority),
   /** Hours to keep a failed Run's workspace; a Runner from before this setting reports none. */
@@ -669,12 +663,9 @@ export const RunnerAppliedSettingsReport = Schema.Struct({
 })
 
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
-export const defaultRunnerSettings = (
-  personal: boolean,
-  host?: { readonly cores?: number; readonly totalMemoryBytes?: number }
-): RunnerSettings => ({
-  concurrency: host?.cores === undefined ? 1 : autoRunnerConcurrency(host.cores, host.totalMemoryBytes),
-  verificationConcurrency: 'auto',
+export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
+  ioConcurrency: 'auto',
+  computeConcurrency: 'auto',
   priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
   dockerImage: null,
@@ -683,30 +674,6 @@ export const defaultRunnerSettings = (
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0
 })
-
-/**
- * Merges Runner settings with host-derived defaults for any setting not explicitly overridden.
- * When `explicitSettings` is provided (from the control plane), only settings listed there override the host-derived
- * default; when omitted, every setting present in `settings` is treated as explicit.
- */
-export const resolveRunnerSettings = (input: {
-  readonly personal: boolean
-  readonly settings?: Partial<RunnerSettings> | undefined
-  readonly explicitSettings?: readonly RunnerSettingName[] | undefined
-  readonly host?: { readonly cores?: number; readonly totalMemoryBytes?: number } | undefined
-}): RunnerSettings => {
-  const defaults = defaultRunnerSettings(input.personal, input.host)
-  const merged: RunnerSettings = { ...defaults, ...input.settings }
-
-  if (
-    input.explicitSettings !== undefined &&
-    !input.explicitSettings.includes('concurrency') &&
-    input.host?.cores !== undefined
-  )
-    return { ...merged, concurrency: defaults.concurrency }
-
-  return merged
-}
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
 
@@ -821,7 +788,7 @@ export const RunnerUpdate = Schema.Struct({
 /** The version a Runner's replicas were told to update to. */
 export const RunnerUpdateRequested = Schema.Struct({
   version: RunnerVersion,
-  /** It was already draining for the update, and was told to switch without waiting for its work. */
+  /** It updates automatically or was already draining, so it was told to switch without waiting for its work. */
   switchingNow: Schema.optionalKey(Schema.Boolean)
 })
 
@@ -840,6 +807,26 @@ export const RunnerTeamGrantList = Schema.Struct({
 
 export const RunnerTeamGrantDeleteResult = Schema.Struct({
   removed: Schema.Boolean
+})
+
+/** A Harness and model the Runner launches no Step on until `until`, because its provider refused it there. */
+export const RunnerHarnessHoldEntry = Schema.Struct({
+  harness: Schema.String,
+  /** Empty for the Harness's own default model. */
+  model: Schema.String,
+  reason: Schema.Literals(HarnessHoldReasons),
+  until: Timestamp,
+  /** The reset the provider named; absent when `until` is Kitman's backoff. */
+  quotaResetsAt: Schema.optionalKey(Timestamp),
+  since: Timestamp
+})
+
+export const RunnerHarnessHoldList = Schema.Struct({
+  items: Schema.Array(RunnerHarnessHoldEntry)
+})
+
+export const RunnerHarnessHoldClearResult = Schema.Struct({
+  cleared: Schema.Int
 })
 
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
@@ -999,10 +986,13 @@ export const RunnerRegistrationResult = Schema.Struct({
 export const RunnerHeartbeatInput = Schema.Struct({
   version: Schema.optionalKey(RunnerVersion),
   container: Schema.optionalKey(Schema.Boolean),
-  /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it gets `legacyRunnerSettings`. */
-  readsAutoSettings: Schema.optionalKey(Schema.Literal(true)),
-  /** The Runner's open Problems, replacing those it reported before; empty clears them. */
+  /**
+   * The Runner's open Problems, replacing those it reported before; empty clears them. Those of another live
+   * RunnerReplica stay until that replica reports again.
+   */
   problems: Schema.optionalKey(Schema.Array(RunnerProblemReport).check(Schema.isMaxLength(RunnerProblemCodes.length))),
+  /** The RunnerReplica that sends it, whose own Problems its `problems` replace. */
+  runnerReplicaId: Schema.optionalKey(Id),
   capabilities: Schema.optionalKey(RunnerCapabilities),
   labels: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(50))),
   /** The settings its environment variables still give, adopted for each one nobody has set. */
@@ -1804,6 +1794,10 @@ export const RunnerActivity = Schema.Struct({
 
 export const RunnerActivityList = Schema.Struct({ items: Schema.Array(RunnerActivity) })
 
+/** The slots of both pools a replica with this capacity offers; 0 when it reports none. */
+export const replicaSlots = (capacity: (typeof RunnerResourceLimits)['Type'] | null | undefined) =>
+  (capacity?.ioConcurrency ?? 0) + (capacity?.computeConcurrency ?? 0)
+
 /** The slots a Runner's live replicas offer together, at most the largest whole number the activity carries; none for 0. */
 export const runnerCapacitySlots = (replicaCapacities: readonly number[]) => {
   const total = Math.floor(replicaCapacities.reduce((sum, capacity) => sum + capacity, 0))
@@ -1870,6 +1864,12 @@ export type RunnerDefaultHarnessInput = (typeof RunnerDefaultHarnessInput)['Type
 export type RunnerTeamGrantList = (typeof RunnerTeamGrantList)['Type']
 
 export type RunnerTeamGrantDeleteResult = (typeof RunnerTeamGrantDeleteResult)['Type']
+
+export type RunnerHarnessHoldEntry = (typeof RunnerHarnessHoldEntry)['Type']
+
+export type RunnerHarnessHoldList = (typeof RunnerHarnessHoldList)['Type']
+
+export type RunnerHarnessHoldClearResult = (typeof RunnerHarnessHoldClearResult)['Type']
 
 export type RunnerWorkspaceAttachment = (typeof RunnerWorkspaceAttachment)['Type']
 
@@ -2189,7 +2189,9 @@ export function matchRunnerReplicaForWork(input: {
 
   if (input.replica.status !== 'active') reasons.push('replica_not_active')
 
-  if (input.replica.healthStatus !== 'healthy') reasons.push('replica_unhealthy')
+  // A degraded replica is under host pressure: it still takes the work its drain state lets it.
+  if (input.replica.healthStatus !== 'healthy' && input.replica.healthStatus !== 'degraded')
+    reasons.push('replica_unhealthy')
 
   if (input.replica.drainState !== 'accepting') reasons.push('replica_not_accepting')
 
@@ -2606,9 +2608,7 @@ export function buildRunnerFlightDeck(input: {
         drainState: replica.drainState,
         ...(heartbeatAge === undefined ? undefined : { heartbeatAgeSeconds: heartbeatAge }),
         activeWorkUnits,
-        ...(replica.capacity.maxConcurrentRuns === undefined
-          ? undefined
-          : { capacitySlots: replica.capacity.maxConcurrentRuns }),
+        ...(replicaSlots(replica.capacity) === 0 ? undefined : { capacitySlots: replicaSlots(replica.capacity) }),
         cacheHints: replica.cacheHints.length,
         ...(replica.telemetry.cacheHitRate === undefined
           ? undefined

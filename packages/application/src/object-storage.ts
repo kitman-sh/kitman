@@ -134,8 +134,42 @@ const digestOf = <E>(bytes: Stream.Stream<Uint8Array, E>) =>
     ).pipe(Effect.map(() => ({ sha256: hash.digest('hex'), byteSize, head: head.slice(0, headSize) })))
   })
 
-const attachment = (filename: string | undefined) =>
-  filename === undefined ? 'attachment' : `attachment; filename="${filename.replaceAll('"', '')}"`
+const isUnsafeFilenameChar = (code: number) =>
+  code <= 0x1f || code === 0x7f || code === 0x22 || code === 0x5c || code === 0x3b
+
+const sanitizeFilename = (filename: string) => {
+  let out = ''
+
+  for (const ch of filename) {
+    if (ch.length === 1 && isUnsafeFilenameChar(ch.charCodeAt(0))) continue
+    out += ch
+  }
+
+  return out
+}
+
+const asciiFallback = (cleaned: string) => {
+  let out = ''
+
+  for (const ch of cleaned) {
+    const code = ch.charCodeAt(0)
+
+    out += ch.length === 1 && code >= 0x20 && code <= 0x7e ? ch : '_'
+  }
+
+  return out || 'download'
+}
+
+const encodeRfc5987 = (value: string) =>
+  encodeURIComponent(value).replace(/[!'()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+
+export const attachment = (filename: string | undefined) => {
+  if (filename === undefined) return 'attachment'
+  const cleaned = sanitizeFilename(filename)
+  const fallback = asciiFallback(cleaned)
+
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeRfc5987(cleaned || 'download')}`
+}
 
 const expiresAt = (expiresIn: number) => toDate(wallClockMillis() + expiresIn * 1000)
 

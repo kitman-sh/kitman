@@ -239,6 +239,7 @@ const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 /** Their launch is an Activity too, and all of it when it fails. */
 const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
 
+/** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
 
 const launchedKinds = new Set<RunGraphNode['kind']>(['agent', 'question', 'child'])
@@ -1578,7 +1579,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     agent_work: ['agentWorkAs', ...launchedAgent],
     ask: ['ask', 'suggestVerification'],
     action: ['action'],
-    call: ['call'],
+    call: ['call', 'childRetried'],
     converse: ['converse'],
     open_conversation: ['converse'],
     callable_loops: ['callableLoops'],
@@ -1595,28 +1596,43 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     integration_branch: ['deliveryBase'],
     branch: ['branch', 'integrationBranch'],
     merge_change_request: ['mergeChangeRequest'],
+    branch_pipeline: ['branchPipeline'],
+    merge_queue: ['mergeQueue'],
+    enqueue_change_request: ['enqueueChangeRequest'],
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
     rerun_pipeline: ['rerunPipeline'],
     report_pipeline: ['reportPipeline'],
     release: ['release'],
+    record_release: ['recordRelease'],
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
+    claim_offers: ['claimOffers'],
     task_criteria: ['taskCriteria'],
+    task_split: ['taskSplit'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
+    recover_run: ['recoverRun'],
     claim_mission_pm: ['claimMissionPm'],
     release_mission_pm: ['releaseMissionPm'],
     retry_run: ['retryRun'],
     pm_run_of: ['pmRunOf'],
+    pm_answer: ['pmAnswer'],
+    hand_on: ['handOn'],
+    pass_turn: ['passTurn'],
+    pm_question_grounds: ['pmQuestionGrounds'],
     mission_catch_up: ['missionCatchUp'],
+    failure_standing: ['failureStanding'],
     proposal_grounds: ['proposalGrounds'],
+    pm_conversation_grounds: ['pmConversationGrounds'],
     propose_mission: ['proposeMission'],
     revise_mission_proposal: ['reviseMissionProposal'],
     withdraw_mission_proposal: ['withdrawMissionProposal'],
     record_proposal_round: ['recordProposalRound'],
     start_gate: ['startGate'],
+    park_task: ['parkTask'],
+    release_backlog: ['releaseBacklog'],
     open_question: ['openQuestion'],
     proposal: ['proposal'],
     next_events: ['nextEvents'],
@@ -1646,11 +1662,12 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     deploy: ['runDeploy'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
+    train: ['buildTrain'],
     versions: ['versions'],
     sync: ['syncBase'],
     apply: ['applyChange'],
     step: [],
-    stop: []
+    stop: ['childRetryDropped']
   })
 )
 

@@ -4,10 +4,10 @@ type AuthPageRoutesOptions = {
   readonly signInProviders: readonly ('github' | 'gitlab')[]
 }
 
-const page = (body: string) =>
+const page = (body: string, extraHeaders?: Record<string, string>) =>
   new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kitman Auth</title></head><body>${body}</body></html>`,
-    { headers: { 'content-type': 'text/html; charset=utf-8' } }
+    { headers: { 'content-type': 'text/html; charset=utf-8', ...extraHeaders } }
   )
 
 const escapeHtml = (value: string) =>
@@ -72,6 +72,7 @@ export const createAuthPageRoutes = (options: AuthPageRoutesOptions) =>
       ].join('')
 
       return page(
-        `<main><h1>Authorize Kitman CLI</h1><p>Allow the Kitman CLI to access your Kitman account from this terminal.</p><form id="oauth-consent" method="post" action="/v1/auth/oauth2/consent">${hiddenFields}<button type="submit">Authorize</button></form></main>${consentScript}`
+        `<main><h1>Authorize Kitman CLI</h1><p>Allow the Kitman CLI to access your Kitman account from this terminal.</p><form id="oauth-consent" method="post" action="/v1/auth/oauth2/consent">${hiddenFields}<button type="submit">Authorize</button></form></main>${consentScript}`,
+        { 'content-security-policy': "frame-ancestors 'none'" }
       )
     })

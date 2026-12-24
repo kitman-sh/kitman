@@ -16,9 +16,11 @@ import {
   type WorkUnitHeartbeatResult,
   type HarnessHold,
   type StepRestart,
+  type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { checkpointSessionFile } from '@kitman/core/run-file'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
 import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/domain'
@@ -46,14 +48,19 @@ import * as Semaphore from 'effect/Semaphore'
 import { homedir } from 'node:os'
 import { catchUpReport } from './catch-up'
 import { runCommand } from './command'
+import { preparing } from './checks-under-way'
+import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
 import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
 import {
+  conversationSessionName,
   findSession,
+  packConversation,
   packStampedSession,
+  pruneClaudeWorktreeProjectDir,
   restoreSession,
   sameSessionStamp,
   sessionStamp,
@@ -63,7 +70,7 @@ import {
   worktreeSessionDirectory,
   type TranscriptSource
 } from './harness-sessions'
-import { sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -94,19 +101,65 @@ const newSessionId = SecureRandom.SecureRandom.pipe(
  */
 const transfer = { timeout: '30 minutes' } as const
 
+/** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
+const gitTransfer = (args: readonly string[], env: TransferEnv) =>
+  preparing(runCommand('git', args, { ...transfer, env }))
+
 /**
  * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
  * Checked against a server that answers and stops: the clone fails at lowSpeedTime.
  */
 const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'] as const
 
+/** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
+export const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
+
 /** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
 const pushRetry = Schedule.exponential('2 seconds')
+
+/** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
+const forgeHiccup =
+  /HTTP 5\d\d|returned error: 5\d\d|Operation too slow|Connection reset|Connection timed out|Failed to connect|Could not resolve host|remote end hung up unexpectedly|early EOF|unexpected disconnect|was not closed cleanly|SSL_read|TLS connection was non-properly terminated/i
+
+const isForgeHiccup = (error: Error) => forgeHiccup.test(error.message)
+
+/** The Runner could not clone or fetch the repository through a forge outage; Kitman starts the Step again. */
+export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ readonly message: string }> {}
+
+/** Retries a clone or fetch through a forge outage, and fails with ForgeUnreachable once retrying is spent. */
+const throughForgeHiccups = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
+      times: 4,
+      while: isForgeHiccup
+    }),
+    Effect.mapError(error => (isForgeHiccup(error) ? new ForgeUnreachable({ message: error.message }) : error))
+  )
+
+const forgeUnreachableOutcome = (unreachable: ForgeUnreachable): WorkUnitOutcome => ({
+  status: 'failed',
+  failureSummary: redactCredentials(
+    `The Runner could not fetch the repository from its forge: ${unreachable.message}`
+  ).slice(0, 4_000),
+  restart: { reason: 'forge_unreachable' },
+  harnessStarted: false
+})
 
 /** A checkpoint push runs uninterruptibly, so a Runner stopping waits for it: it gets less than a transfer. */
 const checkpointTransfer = { timeout: '5 minutes' } as const
 
 type RepoBinding = NonNullable<AgentStepWorkUnit['repoBinding']>
+
+/** What a checkout reads of the Step it is for. */
+type CheckoutWork = {
+  readonly runId: string
+  readonly id: string
+  readonly baseRevision?: string | undefined
+  readonly checkout?: AgentStepWorkUnit['checkout'] | undefined
+  readonly branch?: string | undefined
+  readonly runBaseRevision?: string | undefined
+}
 
 /** A forge credential Kitman issues for a RepoBinding's git transfers. */
 export type GitCredential = { readonly username: string; readonly password: string }
@@ -158,6 +211,22 @@ const inClone =
     return permit.withPermits(1)(effect)
   }
 
+/** Attempts whose worktrees are in use, by Run directory, shared by every `runCheckouts` of the process. */
+const liveAttempts = new Map<string, Set<string>>()
+
+const runPermits = new Map<string, Semaphore.Semaphore>()
+
+/** One at a time in a Run's directory: an attempt's start and the Run's drop must not interleave. */
+const inRunDirectory =
+  (directory: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+    const permit = runPermits.get(directory) ?? Semaphore.makeUnsafe(1)
+
+    runPermits.set(directory, permit)
+
+    return permit.withPermits(1)(effect)
+  }
+
 /** The replica's clone of a repository, which its Runs' checkouts are worktrees of. */
 export const repositoryClone = (rootDir: string, repoBindingId: string) => `${rootDir}/repos/${repoBindingId}`
 
@@ -168,10 +237,11 @@ export const repositoryClone = (rootDir: string, repoBindingId: string) => `${ro
 export const runCheckouts = (
   rootDir: string,
   credentials?: GitCredentials,
-  options?: { readonly warmBases?: WarmBases }
+  options?: { readonly warmBases?: WarmBases; readonly home?: string }
 ) => {
   const runsDir = `${rootDir}/runs`
   const reposDir = `${rootDir}/repos`
+  const home = options?.home ?? homedir()
   const bases = options?.warmBases ?? warmBases({ basesDir: `${rootDir}/bases`, runsDir })
   const seededByWorktree = new Map<string, SeedWorktreeResult>()
 
@@ -214,18 +284,23 @@ export const runCheckouts = (
 
         if (origin !== url) yield* runCommand('git', ['-C', directory, 'remote', 'set-url', 'origin', url])
       } else
-        yield* runCommand('git', [...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], {
-          ...transfer,
-          env
-        })
+        yield* throughForgeHiccups(
+          gitTransfer([...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], env).pipe(
+            Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true })))
+          )
+        )
 
       return { directory, env }
     })
 
   const fetch = (directory: string, env: TransferEnv) =>
-    runCommand('git', ['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], { ...transfer, env })
+    throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], env))
 
-  const inCloneOf = (repoBinding: RepoBinding) => inClone(repositoryClone(rootDir, repoBinding.id))
+  /** Waiting for the clone counts as preparing too: another attempt may hold it through a long fetch. */
+  const inCloneOf =
+    (repoBinding: RepoBinding) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      preparing(inClone(repositoryClone(rootDir, repoBinding.id))(effect))
 
   /** The replica's clone of the repository, for commands that ask its origin, so not fetched. */
   const clone = (repoBinding: RepoBinding) =>
@@ -244,17 +319,121 @@ export const runCheckouts = (
           Exit.isSuccess
         )
 
-  /** Checks out the attempt's base revision, or the workspace a checkpoint holds. */
-  const checkout = (
-    work: { readonly runId: string; readonly id: string; readonly baseRevision?: string | undefined },
-    repoBinding: RepoBinding,
-    checkpoint?: { readonly ref: string; readonly revision: string }
+  /**
+   * Where a write Step on a branch the Run took over starts: the branch's head when it holds the Step's base, so commits
+   * pushed to it since the Run's last Step are not merged into the Step's work afterwards.
+   */
+  const startRevision = (repository: string, work: CheckoutWork, base: string) =>
+    Effect.gen(function* () {
+      if (work.checkout !== 'write' || work.branch === undefined || work.runBaseRevision !== `origin/${work.branch}`)
+        return base
+
+      const head = work.runBaseRevision
+
+      if (base === head) return base
+
+      const holdsBase = yield* Effect.exit(
+        runCommand('git', ['-C', repository, 'merge-base', '--is-ancestor', base, head])
+      )
+
+      return Exit.isSuccess(holdsBase) ? head : base
+    })
+
+  /**
+   * Fails when a checkpoint on a branch the Run took over started before the branch's head, so the Step starts from the
+   * head instead and its result applies cleanly; an unreachable forge keeps the checkpoint.
+   */
+  const refuseBehindBranch = (
+    repository: string,
+    work: CheckoutWork,
+    checkpoint: { readonly ref: string; readonly revision: string },
+    env: TransferEnv
   ) =>
     Effect.gen(function* () {
+      const { branch } = work
+
+      if (work.checkout !== 'write' || branch === undefined || work.runBaseRevision !== `origin/${branch}`) return
+
+      if (Exit.isFailure(yield* Effect.exit(fetch(repository, env)))) return
+
+      const holdsHead = yield* Effect.exit(
+        runCommand('git', [
+          '-C',
+          repository,
+          'merge-base',
+          '--is-ancestor',
+          `origin/${branch}`,
+          `${checkpoint.revision}^`
+        ])
+      )
+
+      if (Exit.isFailure(holdsHead))
+        return yield* new CheckpointBehindBranch({
+          ref: checkpoint.ref,
+          branch,
+          head: (yield* runCommand('git', ['-C', repository, 'rev-parse', `origin/${branch}`])).trim()
+        })
+    })
+
+  /** Marks the attempt's worktree in use until the scope closes, so its Run's drop leaves it. */
+  const inUse = (work: CheckoutWork) =>
+    Effect.acquireRelease(
+      inRunDirectory(`${runsDir}/${work.runId}`)(
+        Effect.sync(() => {
+          const runDir = `${runsDir}/${work.runId}`
+          const live = liveAttempts.get(runDir) ?? new Set<string>()
+
+          live.add(work.id)
+          liveAttempts.set(runDir, live)
+        })
+      ),
+      () =>
+        Effect.sync(() => {
+          const runDir = `${runsDir}/${work.runId}`
+          const live = liveAttempts.get(runDir)
+
+          live?.delete(work.id)
+
+          if (live?.size === 0) liveAttempts.delete(runDir)
+        })
+    )
+
+  /** Removes one worktree directory, its Claude session dir, and prunes git worktree metadata. */
+  const removeWorktree = (work: Pick<CheckoutWork, 'runId' | 'id'>, repoBinding: RepoBinding) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const worktree = path.join(runsDir, work.runId, work.id)
+      const realWorktree = yield* fs.realPath(worktree).pipe(Effect.orElseSucceed(() => undefined))
+
+      seededByWorktree.delete(worktree)
+      yield* Effect.ignore(fs.remove(worktree, { recursive: true, force: true }))
+      yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+
+      const repository = repositoryClone(rootDir, repoBinding.id)
+
+      if (yield* fs.exists(repository))
+        yield* Effect.ignore(runCommand('git', ['-C', repository, 'worktree', 'prune'])).pipe(inCloneOf(repoBinding))
+    })
+
+  /** Checks out the attempt's base revision, or the workspace a checkpoint holds, in use until the scope closes. */
+  const checkout = (
+    work: CheckoutWork,
+    repoBinding: RepoBinding,
+    checkpoint?: { readonly ref: string; readonly revision: string },
+    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean }
+  ) =>
+    Effect.gen(function* () {
+      yield* inUse(work)
+
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const { directory: repository, env } = yield* cloned(repoBinding)
       const worktree = path.join(runsDir, work.runId, work.id)
+      const shouldSeed = checkoutOptions?.seed !== false
+
+      if (checkoutOptions?.removeOnClose === true)
+        yield* Effect.addFinalizer(() => Effect.ignore(removeWorktree(work, repoBinding)))
 
       // A checkpoint fetches its own ref below. Otherwise origin is fetched every time: the agent cannot reach the
       // forge itself, so the target branch a Step merges or compares against is as fresh as this fetch. A base commit
@@ -273,54 +452,85 @@ export const runCheckouts = (
       }
 
       // An attempt run again on this replica starts from a fresh worktree.
-      if (yield* fs.exists(worktree)) yield* fs.remove(worktree, { recursive: true })
+      if (yield* fs.exists(worktree)) {
+        const realWorktree = yield* fs.realPath(worktree).pipe(Effect.orElseSucceed(() => undefined))
+        yield* fs.remove(worktree, { recursive: true })
+        yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+      }
+
       seededByWorktree.delete(worktree)
       yield* runCommand('git', ['-C', repository, 'worktree', 'prune'])
 
       if (checkpoint === undefined) {
-        const targetRevision = work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
-
-        const seeded = yield* bases.seedWorktree({
+        const targetRevision = yield* startRevision(
           repository,
-          repoBindingId: repoBinding.id,
-          targetRevision,
-          worktree
-        })
+          work,
+          work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
+        )
 
-        if (seeded.seeded) {
-          seededByWorktree.set(worktree, seeded)
+        if (shouldSeed) {
+          const seeded = yield* bases.seedWorktree({
+            repository,
+            repoBindingId: repoBinding.id,
+            targetRevision,
+            worktree
+          })
 
-          return worktree
+          if (seeded.seeded) {
+            seededByWorktree.set(worktree, seeded)
+
+            return worktree
+          }
         }
 
-        yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, targetRevision])
+        yield* runCommand('git', [
+          '-C',
+          repository,
+          ...noHooks,
+          'worktree',
+          'add',
+          '--detach',
+          worktree,
+          targetRevision
+        ])
 
         return worktree
       }
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
-      yield* runCommand('git', ['-C', repository, ...stallLimit, 'fetch', 'origin', checkpoint.ref], {
-        ...transfer,
-        env
-      })
+      yield* throughForgeHiccups(
+        gitTransfer(['-C', repository, ...noHooks, ...stallLimit, 'fetch', 'origin', checkpoint.ref], env)
+      )
+      yield* refuseBehindBranch(repository, work, checkpoint, env)
 
-      const seededCheckpoint = yield* bases.seedWorktree({
-        repository,
-        repoBindingId: repoBinding.id,
-        targetRevision: `${checkpoint.revision}^`,
-        worktree,
-        checkpoint: { revision: checkpoint.revision }
-      })
+      if (shouldSeed) {
+        const seededCheckpoint = yield* bases.seedWorktree({
+          repository,
+          repoBindingId: repoBinding.id,
+          targetRevision: `${checkpoint.revision}^`,
+          worktree,
+          checkpoint: { revision: checkpoint.revision }
+        })
 
-      if (seededCheckpoint.seeded) {
-        seededByWorktree.set(worktree, seededCheckpoint)
+        if (seededCheckpoint.seeded) {
+          seededByWorktree.set(worktree, seededCheckpoint)
 
-        return worktree
+          return worktree
+        }
       }
 
-      yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, `${checkpoint.revision}^`])
-      yield* runCommand('git', ['-C', worktree, 'read-tree', '-u', '--reset', checkpoint.revision])
-      yield* runCommand('git', ['-C', worktree, 'reset', '--quiet'])
+      yield* runCommand('git', [
+        '-C',
+        repository,
+        ...noHooks,
+        'worktree',
+        'add',
+        '--detach',
+        worktree,
+        `${checkpoint.revision}^`
+      ])
+      yield* runCommand('git', ['-C', worktree, ...noHooks, 'read-tree', '-u', '--reset', checkpoint.revision])
+      yield* runCommand('git', ['-C', worktree, ...noHooks, 'reset', '--quiet'])
 
       return worktree
     }).pipe(inCloneOf(repoBinding))
@@ -332,7 +542,11 @@ export const runCheckouts = (
       const directory = `${rootDir}/scratch/${work.id}`
 
       return yield* Effect.acquireRelease(Effect.as(fs.makeDirectory(directory, { recursive: true }), directory), () =>
-        Effect.ignore(fs.remove(directory, { recursive: true, force: true }))
+        Effect.gen(function* () {
+          const realDir = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+          yield* Effect.ignore(fs.remove(directory, { recursive: true, force: true }))
+          yield* pruneClaudeWorktreeProjectDir(directory, home, realDir)
+        })
       )
     })
 
@@ -350,6 +564,7 @@ export const runCheckouts = (
     transferEnv,
     reaches,
     checkout,
+    removeWorktree,
     scratch,
     warmBases: bases,
     seededInfo: (worktree: string) => seededByWorktree.get(worktree),
@@ -368,16 +583,48 @@ export const runCheckouts = (
 
       if (!(yield* fs.exists(scratchDir))) return
 
-      for (const entry of yield* fs.readDirectory(scratchDir))
-        yield* Effect.ignore(fs.remove(`${scratchDir}/${entry}`, { recursive: true, force: true }))
+      for (const entry of yield* fs.readDirectory(scratchDir)) {
+        const dir = `${scratchDir}/${entry}`
+        const realDir = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => undefined))
+        yield* Effect.ignore(fs.remove(dir, { recursive: true, force: true }))
+        yield* pruneClaudeWorktreeProjectDir(dir, home, realDir)
+      }
     }),
+    /** Removes a Run's checkouts, except the worktrees of its attempts still running here, such as a retry's. */
     drop: (runId: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const prefix = `${runsDir}/${runId}/`
+        const runDir = `${runsDir}/${runId}`
 
-        for (const key of seededByWorktree.keys()) if (key.startsWith(prefix)) seededByWorktree.delete(key)
-        yield* fs.remove(`${runsDir}/${runId}`, { recursive: true, force: true })
+        yield* inRunDirectory(runDir)(
+          Effect.gen(function* () {
+            const live = liveAttempts.get(runDir)
+            const entries = (yield* fs.exists(runDir)) ? yield* fs.readDirectory(runDir) : []
+            const attempts = live === undefined ? undefined : entries.filter(attempt => !live.has(attempt))
+
+            for (const key of seededByWorktree.keys())
+              if (key.startsWith(`${runDir}/`) && live?.has(key.slice(runDir.length + 1)) !== true)
+                seededByWorktree.delete(key)
+
+            const removed = yield* Effect.forEach(attempts ?? entries, attempt => {
+              const worktree = `${runDir}/${attempt}`
+
+              return fs.realPath(worktree).pipe(
+                Effect.orElseSucceed(() => undefined),
+                Effect.map(realWorktree => ({ worktree, realWorktree }))
+              )
+            })
+
+            if (attempts === undefined) {
+              yield* fs.remove(runDir, { recursive: true, force: true })
+              runPermits.delete(runDir)
+            } else
+              for (const attempt of attempts) yield* fs.remove(`${runDir}/${attempt}`, { recursive: true, force: true })
+
+            for (const { worktree, realWorktree } of removed)
+              yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+          })
+        )
 
         for (const repo of (yield* fs.exists(reposDir)) ? yield* fs.readDirectory(reposDir) : [])
           yield* Effect.ignore(runCommand('git', ['-C', `${reposDir}/${repo}`, 'worktree', 'prune'])).pipe(
@@ -427,10 +674,10 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
     )
 
     if (yield* onOrigin)
-      yield* runCommand('git', ['-C', repository, ...stallLimit, 'push', 'origin', '--delete', ref], {
-        ...transfer,
+      yield* gitTransfer(
+        ['-C', repository, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref],
         env
-      }).pipe(
+      ).pipe(
         // Another sweep, here or on another replica, may delete the ref between the check and the push.
         Effect.catch(failed =>
           Effect.flatMap(
@@ -461,9 +708,22 @@ export const listenForSignals = (input: {
   /** How often to sweep held workspaces for orphaned terminal Runs or expired retained workspaces. */
   readonly sweepEvery?: Duration.Input
   /** Called on UpdateAvailable; it must not wait for the update, which waits for the replica's work. */
-  readonly update?: (version: string, options: { readonly now: boolean }) => Effect.Effect<void>
-}) =>
-  Effect.gen(function* () {
+  readonly update?: (
+    version: string,
+    options: { readonly now: boolean; readonly requested: boolean }
+  ) => Effect.Effect<void>
+}) => {
+  // A stream that opens again after one dropped has reconnected once the API sends it a signal; it sends one at once.
+  let dropped = false
+
+  const reconnected = Effect.suspend(() => {
+    if (!dropped) return Effect.void
+    dropped = false
+
+    return input.signals.reconnected
+  })
+
+  return Effect.gen(function* () {
     const services = yield* Effect.context<
       FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
     >()
@@ -539,14 +799,19 @@ export const listenForSignals = (input: {
     )
 
     yield* input.rpc.listen(input.runnerReplicaId, signal =>
-      isUpdateAvailable(signal)
-        ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
-        : isRunSettled(signal)
-          ? reconcileSettled([signal.runId])
-          : input.signals.push(signal)
+      Effect.andThen(
+        reconnected,
+        isUpdateAvailable(signal)
+          ? (input.update?.(signal.version, { now: signal.now === true, requested: signal.requested === true }) ??
+              Effect.void)
+          : isRunSettled(signal)
+            ? reconcileSettled([signal.runId])
+            : input.signals.push(signal)
+      )
     )
   }).pipe(
     Effect.scoped,
+    Effect.ensuring(Effect.sync(() => (dropped = true))),
     Effect.catch(error => Effect.logWarning('runner_signals_disconnected', error.message)),
     // A defect reconnects too: this loop is forked, and pushed signals replace polling, so its end would leave the
     // replica deaf to new work, revocations and cancels. A server's Defect frame ends every call on the socket so.
@@ -554,41 +819,160 @@ export const listenForSignals = (input: {
     Effect.andThen(Effect.sleep(input.reconnectAfter)),
     Effect.forever
   )
+}
+
+/** Unmerged porcelain statuses, by what conflicted. */
+const conflictKinds = new Map([
+  ['AA', 'both added'],
+  ['UU', 'both modified'],
+  ['DU', 'deleted by the Step'],
+  ['UD', 'deleted on the branch'],
+  ['AU', 'added by the Step'],
+  ['UA', 'added on the branch'],
+  ['DD', 'both deleted']
+])
+
+/** The most conflicted paths a summary names. */
+const conflictsNamed = 20
+
+/** The Step's commit conflicts with commits pushed to the branch it took over, so it cannot be pushed. */
+export class BranchConflict extends Data.TaggedError('BranchConflict')<{
+  readonly branch: string
+  readonly step: string
+  /** The Step's commit, which the replica's clone keeps. */
+  readonly ours: string
+  /** The branch's head on the forge. */
+  readonly theirs: string
+  readonly conflicts: readonly { readonly path: string; readonly kind: string }[]
+}> {
+  override get message() {
+    const named = this.conflicts.slice(0, conflictsNamed).map(({ path, kind }) => `${path} (${kind})`)
+    const more = this.conflicts.length - named.length
+
+    return [
+      `Step ${this.step}'s commit ${this.ours.slice(0, 12)} conflicts with ${this.theirs.slice(0, 12)}, the head of ${this.branch}, which moved since the Step started:`,
+      `${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+      'Kitman left the branch as it was; a person settles the conflict, or the branch is rebased.'
+    ].join(' ')
+  }
+}
+
+/** Says that a conflicting commit cannot be fetched: Kitman pushes nothing of it. */
+export const unfetchable = (conflict: BranchConflict) =>
+  `Commit ${conflict.ours.slice(0, 12)} is only in the Runner's clone, so it cannot be fetched.`
+
+/** A checkpoint on a branch the Run took over started before commits since pushed to the branch. */
+export class CheckpointBehindBranch extends Data.TaggedError('CheckpointBehindBranch')<{
+  readonly ref: string
+  readonly branch: string
+  readonly head: string
+}> {
+  override get message() {
+    return `Checkpoint ${this.ref} started before ${this.head.slice(0, 12)}, the head of ${this.branch}; the Step starts again from the head`
+  }
+}
+
+/** Ends a merge of the branch's head that conflicted, and fails with what conflicted; any other failure as it was. */
+const conflictOf = (
+  git: Git,
+  failed: Effect.Error<ReturnType<Git>>,
+  context: { readonly branch: string; readonly step: string; readonly ours: string }
+) =>
+  Effect.gen(function* () {
+    const status = (yield* git('status', '--porcelain=v1', '-z', '--untracked-files=no')).split('\0')
+
+    const conflicts = status.flatMap(entry => {
+      const kind = conflictKinds.get(entry.slice(0, 2))
+
+      return kind === undefined ? [] : [{ path: entry.slice(3), kind }]
+    })
+
+    if (conflicts.length === 0) return yield* failed
+
+    const theirs = (yield* git('rev-parse', 'MERGE_HEAD')).trim()
+
+    yield* git('merge', '--abort')
+
+    return yield* new BranchConflict({ ...context, theirs, conflicts })
+  })
 
 /**
  * Commits what the Step left and pushes it to the Run's branch; the revision is what the next Step starts from. A
  * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
- * meanwhile are merged in instead.
+ * meanwhile are merged in instead, and a conflict fails with `BranchConflict`.
  */
 export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
 
     yield* stageAll(worktree, git)
 
     if (Exit.isFailure(yield* Effect.exit(git('diff', '--cached', '--quiet'))))
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid', 'commit', '-m', `Step ${step}`)
+      yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=runner@kitman.invalid',
+        'commit',
+        '--no-verify',
+        '-m',
+        `Step ${step}`
+      )
 
-    const push = runCommand(
-      'git',
-      ['-C', worktree, ...stallLimit, 'push', ...(shared ? [] : ['--force']), 'origin', `HEAD:refs/heads/${branch}`],
-      { ...transfer, env }
+    const push = gitTransfer(
+      [
+        '-C',
+        worktree,
+        ...noHooks,
+        ...stallLimit,
+        'push',
+        '--no-verify',
+        ...(shared ? [] : ['--force']),
+        'origin',
+        `HEAD:refs/heads/${branch}`
+      ],
+      env
     ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
 
     // The Run's own branch belongs to the Run, and a retried Step starts again from the Step's base.
     if (!shared) yield* push
     else if (Exit.isFailure(yield* Effect.exit(push))) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
-      yield* runCommand('git', ['-C', worktree, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], {
-        ...transfer,
-        env
-      })
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid', 'merge', '--no-edit', 'FETCH_HEAD')
+      yield* gitTransfer(['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], env)
+      const ours = (yield* git('rev-parse', 'HEAD')).trim()
+
+      yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=runner@kitman.invalid',
+        'merge',
+        '--no-verify',
+        '--no-edit',
+        'FETCH_HEAD'
+      ).pipe(Effect.catch(failed => conflictOf(git, failed, { branch, step, ours })))
       yield* push
     }
 
     return (yield* git('rev-parse', 'HEAD')).trim()
   })
+
+/** Puts the worktree's head on `branch`, replacing what it held; only for a branch that is Kitman's alone. */
+export const replaceBranch = (worktree: string, branch: string, env: TransferEnv) =>
+  gitTransfer(
+    [
+      '-C',
+      worktree,
+      ...noHooks,
+      ...stallLimit,
+      'push',
+      '--no-verify',
+      '--force',
+      'origin',
+      `HEAD:refs/heads/${branch}`
+    ],
+    env
+  ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
 
 /** A Run that continues a branch started its first Step from the branch's head on the forge. */
 const sharedBranch = (work: AgentStepWorkUnit) =>
@@ -653,15 +1037,15 @@ type CheckpointRpc = Pick<
   'createCheckpointFile' | 'checkpointFileParts' | 'completeCheckpointFile' | 'saveCheckpoint' | 'resumeCheckpoint'
 >
 
-/** Uploads the gzipped session as the attempt's checkpoint file, straight to storage. */
+/** Uploads the packed session as the attempt's checkpoint file, straight to storage. */
 const keepSession = (rpc: CheckpointRpc, lease: ReturnType<typeof programLease>, content: Uint8Array) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const path = yield* fs.makeTempFileScoped({ prefix: 'kitman-session-', suffix: '.gz' })
+    const path = yield* fs.makeTempFileScoped({ prefix: 'kitman-session-', suffix: '.zst' })
     yield* fs.writeFile(path, content)
 
     const files: RunFileClient = {
-      createRunFile: ({ byteSize, sha256 }) => rpc.createCheckpointFile({ lease, byteSize, sha256 }),
+      createRunFile: ({ byteSize, sha256 }) => rpc.createCheckpointFile({ lease, byteSize, sha256, format: 'zstd' }),
       runFileParts: request =>
         Effect.map(
           rpc.checkpointFileParts({ lease, ...request, partNumbers: [...request.partNumbers] }),
@@ -671,7 +1055,7 @@ const keepSession = (rpc: CheckpointRpc, lease: ReturnType<typeof programLease>,
         rpc.completeCheckpointFile({ lease, ...request, ...(parts === undefined ? undefined : { parts: [...parts] }) })
     }
 
-    const kept = yield* uploadRunFile(files, { step: '', name: 'session.gz', path })
+    const kept = yield* uploadRunFile(files, { step: '', name: checkpointSessionFile('zstd').name, path })
 
     if (kept.status !== 'available') return yield* new SessionNotKept({ status: kept.status })
 
@@ -757,7 +1141,7 @@ export type StepSession = {
   readonly notes?: readonly string[]
 }
 
-const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
+export const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
 
 /** srt masks these names in the working directory, and leaves an empty file as the mount point where one was absent. */
 const srtMaskNames = [...DANGEROUS_FILES, ...DANGEROUS_DIRECTORIES.filter(name => name !== '.git')]
@@ -826,21 +1210,43 @@ const markedPaths = (worktree: string, git: Git, paths: readonly string[], ...fr
   Effect.gen(function* () {
     const bySize = yield* pathsByMarkerSize(worktree, paths)
 
-    const found = yield* Effect.forEach([...bySize], ([size, sized]) => {
-      // Two renames to one path nest markers one longer than its own.
-      const marker = `^(${'<'.repeat(size)}<?|${'>'.repeat(size)}>?)( |$)`
-
-      return git('grep', ...from, '-l', '-z', '-E', marker, '--', ...sized.map(path => `:(literal,top)${path}`)).pipe(
+    const found = yield* Effect.forEach([...bySize], ([size, sized]) =>
+      git(
+        'grep',
+        ...from,
+        '-l',
+        '-z',
+        '-E',
+        conflictMarker(size),
+        '--',
+        ...sized.map(path => `:(literal,top)${path}`)
+      ).pipe(
         // grep exits 1 when nothing matches.
         Effect.catchIf(
           error => error.reason === 'exit code 1',
           () => Effect.succeed('')
         )
       )
-    })
+    )
 
     return found.flatMap(out => out.split('\0').filter(Boolean))
   })
+
+/** The entries of git's NUL-delimited output, each its fields and the path after the first tab, which may hold more. */
+const entriesOf = (out: string) =>
+  out
+    .split('\0')
+    .filter(Boolean)
+    .map(entry => {
+      const tab = entry.indexOf('\t')
+
+      return { fields: entry.slice(0, tab).split(' '), path: entry.slice(tab + 1) }
+    })
+
+const unmergedEntries = (git: Git) =>
+  Effect.map(git('ls-files', '-u', '-z'), out =>
+    entriesOf(out).map(({ fields: [mode = '', blob = '', stage = ''], path }) => ({ path, mode, blob, stage }))
+  )
 
 const nothingStaged = (git: Git) => Effect.map(Effect.exit(git('diff', '--cached', '--quiet', 'HEAD')), Exit.isSuccess)
 
@@ -850,16 +1256,12 @@ const backToHead = (git: Git) =>
 const list = (paths: readonly string[]) => paths.join(', ')
 
 /** What each conflicted path holds, for the paths git could not mark: a deleted side or a file it cannot diff. */
-const unmarkedConflicts = (worktree: string, conflicted: readonly string[], marked: readonly string[]) =>
+const unmarkedConflicts = (git: Git, conflicted: readonly string[], marked: readonly string[]) =>
   Effect.gen(function* () {
     const stages = new Map<string, Set<string>>()
 
-    for (const entry of (yield* runCommand('git', ['-C', worktree, 'ls-files', '-u', '-z'])).split('\0')) {
-      const [info, path] = entry.split('\t')
-      const stage = info?.split(' ')[2]
-
-      if (path !== undefined && stage !== undefined) stages.set(path, (stages.get(path) ?? new Set()).add(stage))
-    }
+    for (const { path, stage } of yield* unmergedEntries(git))
+      stages.set(path, (stages.get(path) ?? new Set()).add(stage))
 
     const unmarked = conflicted.filter(path => !marked.includes(path))
     const targetDeleted = unmarked.filter(path => stages.get(path)?.has('3') === false)
@@ -879,6 +1281,109 @@ const unmarkedConflicts = (worktree: string, conflicted: readonly string[], mark
           ]),
       ...(other.length === 0 ? [] : [`${list(other)}: git could not mark it, and this branch's version is in place`])
     ]
+  })
+
+/** A file as the merge left it for the agent; `otherSide` is the blob git left out of one it could not mark. */
+type MergedFile = {
+  readonly path: string
+  readonly blob: string
+  readonly markerSize?: number
+  readonly otherSide?: string
+}
+
+/** The mode and blob of each path in `git ls-files -s -z` or `git ls-tree -r -z` output. */
+const blobsByPath = (out: string, blobField: number) =>
+  new Map(
+    entriesOf(out).map(({ fields, path }) => [path, { mode: fields[0] ?? '', blob: fields[blobField] ?? '' }] as const)
+  )
+
+const isRegularFile = (mode: string) => mode === '100644' || mode === '100755'
+
+/**
+ * The `conflicted` paths as the merge left them, before the agent edits anything: the `marked` ones as git wrote them,
+ * kept in the object store, the others as the side git put in place.
+ */
+const conflictedAsMerged = (worktree: string, git: Git, conflicted: readonly string[], marked: readonly string[]) =>
+  Effect.gen(function* () {
+    const bySize = marked.length === 0 ? new Map<number, string[]>() : yield* pathsByMarkerSize(worktree, marked)
+
+    const markedFiles = yield* Effect.forEach([...bySize], ([markerSize, paths]) =>
+      Effect.map(git('hash-object', '-w', '--', ...paths), out =>
+        out
+          .trim()
+          .split('\n')
+          .map((blob, index): MergedFile => ({ path: paths[index] ?? '', blob, markerSize }))
+      )
+    ).pipe(Effect.map(files => files.flat()))
+
+    const unmerged = yield* unmergedEntries(git)
+
+    const stage = (path: string, number: string) =>
+      unmerged.find(entry => entry.path === path && entry.stage === number && isRegularFile(entry.mode))
+
+    // The side in place is this branch's, or the target's where this branch deleted the file.
+    const unmarkedFiles = conflicted
+      .filter(path => !marked.includes(path))
+      .flatMap((path): MergedFile[] => {
+        const [branch, target] = [stage(path, '2'), stage(path, '3')]
+
+        if (branch === undefined) return target === undefined ? [] : [{ path, blob: target.blob }]
+
+        return [{ path, blob: branch.blob, ...(target === undefined ? undefined : { otherSide: target.blob }) }]
+      })
+
+    return [...markedFiles, ...unmarkedFiles]
+  })
+
+/**
+ * The staged files in which the agent laid out again a line git merged: outside the conflicts of a conflicted file, or
+ * anywhere in one git merged cleanly into `automerged`. A file the agent added or deleted reformatted nothing.
+ */
+const reformattedOutsideConflicts = (
+  git: Git,
+  opened: { readonly asMerged?: readonly MergedFile[]; readonly automerged?: string }
+) =>
+  Effect.gen(function* () {
+    const staged = blobsByPath(yield* git('ls-files', '-s', '-z'), 1)
+
+    const automerged =
+      opened.automerged === undefined
+        ? new Map<string, { readonly mode: string; readonly blob: string }>()
+        : blobsByPath(yield* git('ls-tree', '-r', '-z', opened.automerged), 2)
+
+    const asMerged = new Map((opened.asMerged ?? []).map(file => [file.path, file]))
+    const reformatted: string[] = []
+
+    for (const [path, { mode, blob }] of staged) {
+      const clean = automerged.get(path)
+
+      const before: MergedFile | undefined =
+        asMerged.get(path) ??
+        (clean !== undefined && isRegularFile(clean.mode) ? { path, blob: clean.blob } : undefined)
+
+      if (!isRegularFile(mode) || before === undefined || before.blob === blob) continue
+
+      const diff = yield* git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', before.blob, blob)
+
+      if (!diff.includes('\n@@ ')) continue
+
+      const merged = yield* git('cat-file', 'blob', before.blob)
+
+      const reformats = reformatsMergedLines({
+        path,
+        merged,
+        conflicts: before.markerSize === undefined ? [] : conflictRegions(merged, before.markerSize),
+        resolved: yield* git('cat-file', 'blob', blob),
+        diff,
+        ...(before.otherSide === undefined
+          ? undefined
+          : { otherSide: yield* git('cat-file', 'blob', before.otherSide) })
+      })
+
+      if (reformats) reformatted.push(path)
+    }
+
+    return reformatted
   })
 
 /** The tree git merged without the conflicted paths, before the agent edits anything. */
@@ -913,34 +1418,42 @@ const automergedTree = (worktree: string, conflicted: readonly string[]) =>
 
 /**
  * The `after-merge` and `setup` commands of the Repository Profile at the head of the branch a base sync merges: its
- * `kitman.config.ts`'s, or without one the `after-merge` Kitman approved, else its conventional tasks. A file that
- * does not evaluate fails the Step with its error.
+ * `kitman.config.ts`'s, or without one its conventional tasks. A file that does not evaluate fails the Step with its
+ * error.
  */
 const afterMergeAtTarget = (
   checkouts: RunCheckouts,
   work: AgentStepWorkUnit,
   repoBinding: RepoBinding,
   worktree: string,
-  target: string,
-  approved: AfterMergeCommand | undefined
+  target: string
 ) =>
   Effect.gen(function* () {
     if (!(yield* describesItself(worktree, `origin/${target}`, repoBinding.pathPrefix)))
-      return { command: approved, setup: undefined }
+      return { command: undefined, setup: undefined }
 
-    const base = yield* checkouts.checkout(
-      { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
-      repoBinding
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const base = yield* checkouts.checkout(
+          { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
+          repoBinding,
+          undefined,
+          { seed: false, removeOnClose: true }
+        )
+
+        const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
+
+        return {
+          command: yield* repositoryCommand(read, afterMergeCommandName),
+          setup: yield* setupCommand(read)
+        }
+      })
     )
-
-    const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
-
-    return {
-      command: yield* repositoryCommand(read, afterMergeCommandName, approved),
-      setup: yield* setupCommand(read)
-    }
   }).pipe(
-    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ForgeUnreachable: unreachable => Effect.succeed({ unreachable })
+    }),
     Effect.catch(error =>
       Effect.succeed({
         failed: redactCredentials(`The Repository Profile of origin/${target} could not be read: ${error.message}`)
@@ -977,7 +1490,10 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       constraints: { file: config.file, constraints: profileConstraints(config.profile) }
     }
   }).pipe(
-    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ForgeUnreachable: unreachable => Effect.succeed({ unreachable })
+    }),
     Effect.catch(error =>
       Effect.succeed({
         failed: redactCredentials(
@@ -1072,13 +1588,13 @@ const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
  */
 const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCommand | undefined) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const before = yield* git('rev-parse', 'HEAD')
     const targetCommit = (yield* git('rev-parse', '--verify', `origin/${target}^{commit}`)).trim()
 
     // The captured commit, not the ref: another Step's fetch may move the ref, and the reported target must be what merged.
     const merged = yield* Effect.exit(
-      git('merge', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${target}'`, targetCommit)
+      git('merge', '--no-verify', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${target}'`, targetCommit)
     )
 
     const subject = `Kitman's merge of \`origin/${target}\``
@@ -1100,7 +1616,7 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
     if (conflicted.length === 0) return yield* Effect.failCause(merged.cause)
 
     const marked = yield* markedPaths(worktree, git, conflicted)
-    const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
+    const unmarked = yield* unmarkedConflicts(git, conflicted, marked)
 
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
 
@@ -1108,11 +1624,13 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
       from: before.trim(),
       target: targetCommit,
       conflicted,
+      asMerged: yield* conflictedAsMerged(worktree, git, conflicted, marked),
       automerged: yield* automergedTree(worktree, conflicted),
       note: [
         `${subject}: it conflicts, and the merge stays open until you answer.`,
         ...conflicts.map(conflict => `- ${conflict}.`),
         'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+        "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter.",
         ...(afterMerge === undefined
           ? []
           : [
@@ -1133,7 +1651,7 @@ const applyChange = <R>(
   fetchCommit: (commit: string) => Effect.Effect<void, never, R>
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const revert = change.revert === true
     const span = yield* changeSpan(git, change, fetchCommit)
 
@@ -1173,7 +1691,7 @@ const applyChange = <R>(
     }
 
     const marked = yield* markedPaths(worktree, git, conflicted)
-    const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
+    const unmarked = yield* unmarkedConflicts(git, conflicted, marked)
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
 
     return {
@@ -1199,7 +1717,7 @@ const concludeApply = (
   answeredApplied: boolean
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const drop = backToHead(git)
 
     if (!answeredApplied) {
@@ -1233,12 +1751,21 @@ const concludeApply = (
 
 /**
  * Ends the merge `mergeTarget` left open as the agent answered: committed on `merged`, aborted on anything else, so
- * the branch is as it was. A `merged` that left a conflict marker is aborted too, and is what the attempt fails with.
+ * the branch is as it was. A `merged` that left a conflict marker, or reformatted a line git merged, is aborted too, and
+ * is what the attempt fails with.
  * It reads the staged blobs, so a symlink the agent left is never followed.
  */
-const concludeMerge = (worktree: string, conflicted: readonly string[], answeredMerged: boolean) =>
+const concludeMerge = (
+  worktree: string,
+  opened: {
+    readonly conflicted: readonly string[]
+    readonly asMerged?: readonly MergedFile[]
+    readonly automerged?: string
+  },
+  answeredMerged: boolean
+) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
 
     if (Exit.isFailure(yield* Effect.exit(git('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')))) return undefined
 
@@ -1254,17 +1781,25 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
 
     yield* stageAll(worktree, git)
 
-    const marked = yield* markedPaths(worktree, git, conflicted, '--cached')
+    const marked = yield* markedPaths(worktree, git, opened.conflicted, '--cached')
 
-    if (marked.length === 0) {
-      yield* git('commit', '--no-edit')
+    if (marked.length > 0) {
+      yield* abort
 
-      return undefined
+      return `The agent answered merged but left conflict markers in ${list(marked)}, so Kitman aborted the merge`
     }
 
-    yield* abort
+    const reformatted = yield* reformattedOutsideConflicts(git, opened)
 
-    return `The agent answered merged but left conflict markers in ${list(marked)}, so Kitman aborted the merge`
+    if (reformatted.length > 0) {
+      yield* abort
+
+      return `The agent answered merged but reformatted lines git merged in ${list(reformatted)}, so Kitman aborted the merge`
+    }
+
+    yield* git('commit', '--no-verify', '--no-edit')
+
+    return undefined
   })
 
 /** What a base sync's `after-merge` command came to: its exit code, undefined when it did not exit in time, and output. */
@@ -1346,20 +1881,39 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
     const scratchIndex = `${index}.kitman-checkpoint`
 
     const git = (...args: readonly string[]) =>
-      runCommand('git', ['-C', worktree, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
+      runCommand('git', ['-C', worktree, ...noHooks, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
 
-    yield* fs.copyFile(index, scratchIndex)
-    yield* stageAll(worktree, git)
-    const tree = (yield* git('write-tree')).trim()
+    return yield* Effect.ensuring(
+      Effect.gen(function* () {
+        yield* fs.copyFile(index, scratchIndex)
+        yield* stageAll(worktree, git)
+        const tree = (yield* git('write-tree')).trim()
 
-    if (tree === previousTree) return undefined
-    const revision = (yield* git(...gitIdentity, 'commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
-    yield* runCommand('git', ['-C', worktree, ...stallLimit, 'push', '--force', 'origin', `${revision}:${ref}`], {
-      ...checkpointTransfer,
-      env
-    })
+        if (tree === previousTree) return undefined
 
-    return { tree, ref, revision }
+        const revision = (yield* git(
+          ...gitIdentity,
+          'commit-tree',
+          tree,
+          '-p',
+          'HEAD',
+          '-m',
+          'Kitman checkpoint'
+        )).trim()
+
+        yield* runCommand(
+          'git',
+          ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', '--force', 'origin', `${revision}:${ref}`],
+          {
+            ...checkpointTransfer,
+            env
+          }
+        )
+
+        return { tree, ref, revision }
+      }),
+      Effect.ignore(fs.remove(scratchIndex, { force: true }))
+    )
   })
 
 /** Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. */
@@ -1367,8 +1921,18 @@ const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpoin
   runCommand(
     'git',
     recorded.revision === undefined
-      ? ['-C', worktree, ...stallLimit, 'push', 'origin', '--delete', ref]
-      : ['-C', worktree, ...stallLimit, 'push', '--force', 'origin', `${recorded.revision}:${ref}`],
+      ? ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref]
+      : [
+          '-C',
+          worktree,
+          ...noHooks,
+          ...stallLimit,
+          'push',
+          '--no-verify',
+          '--force',
+          'origin',
+          `${recorded.revision}:${ref}`
+        ],
     { ...checkpointTransfer, env }
   )
 
@@ -1405,6 +1969,7 @@ export type AgentStepRun = (
       readonly harnessHold?: HarnessHold
       readonly harnessStarted?: false
       readonly restart?: StepRestart
+      readonly failureClass?: WorkUnitFailureClass
     },
   Error
 >
@@ -1449,22 +2014,35 @@ type AgentStepExecutorInput = {
     profile: ProfileConstraints
   ) => Effect.Effect<HeldConstraints, Error>
   readonly sessionFiles?: SessionFiles
+  /**
+   * Whether a process the attempt started still runs, after its Harness was stopped. Without it the Runner cannot tell
+   * that the Harness exited, so it keeps no conversation the Harness was still writing.
+   */
+  readonly harnessRunning?: (work: AgentStepWorkUnit) => Effect.Effect<boolean>
 }
 
-export type SessionFiles = { readonly find: typeof findSession; readonly pack: typeof packStampedSession }
+export type SessionFiles = {
+  readonly find: typeof findSession
+  readonly pack: typeof packStampedSession
+  readonly conversation: typeof packConversation
+}
 
-const harnessSessionFiles: SessionFiles = { find: findSession, pack: packStampedSession }
+const harnessSessionFiles: SessionFiles = {
+  find: findSession,
+  pack: packStampedSession,
+  conversation: packConversation
+}
 
 const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
     Effect.gen(function* () {
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const home = input.home ?? homedir()
+      const checkouts = runCheckouts(input.rootDir, input.gitCredentials, { home })
       const repoBinding = work.checkout === 'none' ? undefined : work.repoBinding
       const writable = work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
       const applying = writable ? work.applyChange : undefined
       const adapter = harnessAdapter(work.brief.harness)
-      const home = input.home ?? homedir()
 
       const point =
         input.checkpoints === undefined
@@ -1494,12 +2072,20 @@ const stepAttempt =
                 )
               )
 
-      const worktree =
+      const checkedOut =
         restored ??
-        (repoBinding === undefined ? yield* checkouts.scratch(work) : yield* checkouts.checkout(work, repoBinding))
+        (repoBinding === undefined
+          ? yield* checkouts.scratch(work)
+          : yield* checkouts.checkout(work, repoBinding).pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed)))
+
+      if (checkedOut instanceof ForgeUnreachable) return forgeUnreachableOutcome(checkedOut)
+
+      const worktree = checkedOut
 
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
       const hosted = repoBinding === undefined ? { work } : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+
+      if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
@@ -1509,8 +2095,10 @@ const stepAttempt =
 
       const afterMerge =
         merging === undefined || repoBinding === undefined
-          ? { command: work.afterMerge, setup: undefined }
-          : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging, work.afterMerge)
+          ? { command: undefined, setup: undefined }
+          : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging)
+
+      if ('unreachable' in afterMerge) return forgeUnreachableOutcome(afterMerge.unreachable)
 
       if ('failed' in afterMerge)
         return { status: 'failed', failureSummary: afterMerge.failed } satisfies WorkUnitOutcome
@@ -1519,7 +2107,7 @@ const stepAttempt =
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-          runCommand('git', ['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], { ...transfer, env })
+          gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
         ).pipe(Effect.ignore)
 
       const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)
@@ -1536,13 +2124,27 @@ const stepAttempt =
           const mergeCommit =
             merge === undefined ? undefined : (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
 
-          const revision = yield* pushWork(
+          const pushed = yield* pushWork(
             worktree,
             branch,
             work.stepKey,
             sharedBranch(work),
             yield* checkouts.transferEnv(repoBinding)
-          )
+          ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
+
+          if (pushed instanceof BranchConflict)
+            return {
+              status: 'failed',
+              failureSummary:
+                `${pushed.message} ${unfetchable(pushed)}${workCheckpoint === undefined ? '' : ` The Step's work up to its last checkpoint is at ${workCheckpoint}.`} A Step started again begins from the branch's head.`.slice(
+                  0,
+                  4_000
+                ),
+              failureClass: pushed._tag,
+              ...spent
+            } satisfies WorkUnitOutcome
+
+          const revision = pushed
 
           // Without it Kitman records the boundary's rules as unchecked, never as passing.
           const boundary = yield* runChange(
@@ -1552,7 +2154,7 @@ const stepAttempt =
             Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
           )
 
-          // Without it Shepherd cannot carry an approval across the merge, and waits for one of the new head.
+          // Without it Conductor cannot carry an approval across the merge, and waits for one of the new head.
           const catchUp =
             merge === undefined || merging === undefined || mergeCommit === undefined || mergeCommit === merge.from
               ? undefined
@@ -1636,7 +2238,8 @@ const stepAttempt =
               ? { home, confinedTo: writableSessions }
               : { home }
 
-      const storedSession = point?.session
+      // A conversation without the workspace it left would tell the agent its work is there when it is not.
+      const storedSession = saved !== undefined && restored === undefined ? undefined : point?.session
 
       const transcript =
         storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
@@ -1660,91 +2263,147 @@ const stepAttempt =
       // What Kitman last recorded; a checkpoint it refuses leaves this as it was. Coming back to this attempt's own ref,
       // that is the revision Kitman holds for it.
       let last: Checkpointed = saved?.ref === checkpointRef(work) ? saved : {}
+      // The checkpoint that holds this attempt's workspace; a refused one does not.
+      let workCheckpoint = restored === undefined ? undefined : saved?.ref
       const rolloutDirectories: RolloutDirectories = new Map()
       const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
+      let checkpointsDone = false
 
-      const takeCheckpoint = Effect.gen(function* () {
-        if (input.checkpoints === undefined) return
+      // A conversation's databases are copied only once nothing of the attempt runs that could still write them.
+      const harnessExited = Effect.gen(function* () {
+        const running = input.harnessRunning === undefined ? true : yield* input.harnessRunning(work)
 
-        const workspace = writable
-          ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
-          : undefined
+        if (running) yield* Effect.logWarning('runner_conversation_kept_back', { attempt: work.id })
 
-        const file =
-          adapter === undefined
-            ? undefined
-            : yield* sessionFiles.find(
-                adapter,
-                { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
-                rolloutDirectories
-              )
+        return !running
+      })
 
-        const unchanged =
-          file !== undefined &&
-          last.session?.harness === adapter?.id &&
-          last.session?.id === file.id &&
-          sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
+      // `ended`: the attempt's Harness was stopped, so what it resumes from beside its session file may be read.
+      const takeCheckpoint = (ended: boolean) =>
+        Effect.gen(function* () {
+          if (input.checkpoints === undefined || checkpointsDone) return
 
-        // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
-        const packed =
-          file === undefined || unchanged
-            ? undefined
-            : yield* sessionFiles
-                .pack(file)
-                .pipe(
-                  Effect.catch(error => Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined))
-                )
-
-        const content = packed?.content
-        const sessionChanged = content !== undefined && !sameBytes(last.session?.content, content)
-
-        if (packed !== undefined && !sessionChanged) last = { ...last, sessionStamp: packed.stamp }
-
-        if (workspace === undefined && !sessionChanged) return
-
-        // A save without a session disposes the stored one, so one unread this time is sent again.
-        const session =
-          file === undefined || content === undefined || adapter === undefined
-            ? (last.session ?? (transcript === undefined ? undefined : storedSession))
-            : { harness: adapter.id, id: file.id, name: file.name, content }
-
-        const next: Checkpointed = {
-          ...last,
-          ...workspace,
-          ...(session === undefined ? undefined : { session }),
-          ...(packed === undefined ? undefined : { sessionStamp: packed.stamp })
-        }
-
-        yield* input.checkpoints
-          .save(work, {
-            ...(next.ref === undefined || next.revision === undefined
-              ? undefined
-              : { ref: next.ref, revision: next.revision }),
-            ...(session === undefined ? undefined : { session })
-          })
-          .pipe(
-            // Unrecorded, the pushed ref would outlive every sweep, or name a workspace Kitman never saw.
-            Effect.tapError(() =>
-              workspace === undefined
-                ? Effect.void
-                : Effect.ignore(
-                    Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-                      restoreCheckpointRef(worktree, workspace.ref, last, env)
-                    )
-                  )
+          // Skip pushing a checkpoint ref or uploading a session once the Step has settled or submitted its Output.
+          const state = yield* input.heartbeat(work).pipe(
+            Effect.catchIf(
+              error => controlFailureKind(error) !== 'stale_lease',
+              () => Effect.undefined
             )
           )
-        last = next
-      }).pipe(saving => checkpointTurn.withPermit(saving))
 
-      const checkpoint = takeCheckpoint.pipe(
-        // A lost lease never comes back: the loop ends rather than push a checkpoint Kitman will refuse again.
-        Effect.catchIf(
-          error => controlFailureKind(error) !== 'stale_lease',
-          error => Effect.logWarning('runner_checkpoint_failed', error.message)
+          if (state !== undefined && (state.settled || state.outputSubmitted === true)) {
+            checkpointsDone = true
+
+            return
+          }
+
+          const workspace = writable
+            ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
+            : undefined
+
+          const file =
+            adapter === undefined
+              ? undefined
+              : yield* sessionFiles.find(
+                  adapter,
+                  { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
+                  rolloutDirectories
+                )
+
+          // Its session file alone is not what such a Harness resumes from, so it never replaces a stored conversation.
+          const keepsConversation = adapter?.session?.conversation !== undefined
+
+          const conversation =
+            !ended || file === undefined || !keepsConversation || !(yield* harnessExited)
+              ? undefined
+              : yield* sessionFiles
+                  .conversation(adapter, { ...sessions, id: file.id })
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('runner_conversation_unread', error.message), undefined)
+                    )
+                  )
+
+          const unchanged =
+            !keepsConversation &&
+            file !== undefined &&
+            last.session?.harness === adapter?.id &&
+            last.session?.id === file.id &&
+            sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
+
+          // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
+          const packed: { readonly content: Uint8Array; readonly stamp?: SessionStamp } | undefined = keepsConversation
+            ? conversation === undefined
+              ? undefined
+              : { content: conversation }
+            : file === undefined || unchanged
+              ? undefined
+              : yield* sessionFiles
+                  .pack(file)
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined)
+                    )
+                  )
+
+          const content = packed?.content
+          const sessionChanged = content !== undefined && !sameBytes(last.session?.content, content)
+
+          if (packed?.stamp !== undefined && !sessionChanged) last = { ...last, sessionStamp: packed.stamp }
+
+          if (workspace === undefined && !sessionChanged) return
+
+          // A save without a session disposes the stored one, so one unread this time is sent again.
+          const session =
+            file === undefined || content === undefined || adapter === undefined
+              ? (last.session ?? (transcript === undefined ? undefined : storedSession))
+              : {
+                  harness: adapter.id,
+                  id: file.id,
+                  name: conversation === undefined ? file.name : conversationSessionName,
+                  content
+                }
+
+          const next: Checkpointed = {
+            ...last,
+            ...workspace,
+            ...(session === undefined ? undefined : { session }),
+            ...(packed?.stamp === undefined ? undefined : { sessionStamp: packed.stamp })
+          }
+
+          yield* input.checkpoints
+            .save(work, {
+              ...(next.ref === undefined || next.revision === undefined
+                ? undefined
+                : { ref: next.ref, revision: next.revision }),
+              ...(session === undefined ? undefined : { session })
+            })
+            .pipe(
+              // Unrecorded, the pushed ref would outlive every sweep, or name a workspace Kitman never saw.
+              Effect.tapError(() =>
+                workspace === undefined
+                  ? Effect.void
+                  : Effect.ignore(
+                      Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
+                        restoreCheckpointRef(worktree, workspace.ref, last, env)
+                      )
+                    )
+              )
+            )
+          last = next
+
+          if (workspace !== undefined) workCheckpoint = workspace.ref
+        }).pipe(saving => checkpointTurn.withPermit(saving))
+
+      const checkpoint = (ended: boolean) =>
+        takeCheckpoint(ended).pipe(
+          // A lost lease never comes back: the loop ends rather than push a checkpoint Kitman will refuse again.
+          Effect.catchIf(
+            error => controlFailureKind(error) !== 'stale_lease',
+            error => Effect.logWarning('runner_checkpoint_failed', error.message)
+          )
         )
-      )
 
       const checkpoints = input.checkpoints
 
@@ -1761,9 +2420,15 @@ const stepAttempt =
                     ),
                   // Ending the attempt waits for a checkpoint under way: one stopped between its push and its save
                   // leaves a ref no sweep knows of.
-                  Effect.uninterruptible(checkpoint)
+                  Effect.uninterruptible(checkpoint(false))
                 )
-              ).pipe(Effect.catch(error => Effect.logWarning('runner_checkpoints_stopped', error.message)))
+              ).pipe(
+                Effect.catch(error =>
+                  controlFailureKind(error) === 'stale_lease'
+                    ? Effect.logDebug('runner_checkpoints_stopped', error.message)
+                    : Effect.logWarning('runner_checkpoints_stopped', error.message)
+                )
+              )
             )
 
       const transcripts = input.transcripts
@@ -1790,6 +2455,7 @@ const stepAttempt =
       let launched = false
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
+      let loggedRefusal: ProviderRefusal | undefined
       const attemptScope = yield* Effect.scope
 
       const relayed =
@@ -1817,7 +2483,7 @@ const stepAttempt =
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work.
       const parks = Effect.gen(function* () {
-        const kept = yield* Effect.uninterruptible(takeCheckpoint).pipe(
+        const kept = yield* Effect.uninterruptible(takeCheckpoint(false)).pipe(
           Effect.as(true),
           Effect.catch(error => Effect.as(Effect.logWarning('runner_park_checkpoint_failed', error.message), false))
         )
@@ -1994,6 +2660,8 @@ const stepAttempt =
                 const sessionError = yield* relay.harnessError
                 const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
 
+                loggedRefusal = loggedProviderRefusal(logged, yield* Clock.currentTimeMillis)
+
                 harnessErrorSaid = harnessErrorDiagnosis({
                   ...(sessionError === undefined ? undefined : { sessionError }),
                   loggedErrors: logged
@@ -2047,14 +2715,20 @@ const stepAttempt =
 
       // A failed attempt whose session last said its provider refused it, such as a quota line, ends on that provider.
       const refused =
-        ran.status === 'failed' && !('harnessHold' in ran) && relay !== undefined ? yield* relay.refusal : undefined
+        ran.status === 'failed' && !('harnessHold' in ran)
+          ? ((relay === undefined ? undefined : yield* relay.refusal) ?? loggedRefusal)
+          : undefined
 
       const deliversOutput = refused !== undefined && (yield* outputSubmitted)
 
       if (ran.status !== 'finished' && !deliversOutput) {
         // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
-        yield* Effect.uninterruptible(checkpoint).pipe(
-          Effect.catch(error => Effect.logWarning('runner_last_checkpoint_failed', error.message))
+        yield* Effect.uninterruptible(checkpoint(true)).pipe(
+          Effect.catch(error =>
+            controlFailureKind(error) === 'stale_lease'
+              ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
+              : Effect.logWarning('runner_last_checkpoint_failed', error.message)
+          )
         )
 
         if (refused !== undefined)
@@ -2084,6 +2758,7 @@ const stepAttempt =
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
+          ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
       }
@@ -2103,7 +2778,7 @@ const stepAttempt =
         return { status: 'completed', ...spent } satisfies WorkUnitOutcome
 
       const unmerged =
-        merge === undefined ? undefined : yield* concludeMerge(worktree, merge.conflicted, state.outputMerged === true)
+        merge === undefined ? undefined : yield* concludeMerge(worktree, merge, state.outputMerged === true)
 
       if (unmerged !== undefined)
         return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome

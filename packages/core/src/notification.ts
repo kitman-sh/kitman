@@ -52,7 +52,8 @@ const notificationTextKeys = [
   'problem',
   'fix',
   'branch',
-  'base'
+  'base',
+  'reason'
 ] as const
 
 /** The most files a delivery conflict's Notification names; `moreFiles` counts the rest. */
@@ -97,6 +98,8 @@ export const NotificationPayload = Schema.Struct({
   /** The files a delivery conflict is on, each whole, and how many more it is on than these. */
   files: Schema.optionalKey(Schema.Array(NotificationFile).check(Schema.isMaxLength(NotificationFilesLength))),
   moreFiles: Schema.optionalKey(Schema.Int),
+  /** Why a Mission's PM passed a Question on to its person. */
+  reason: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Id)
 })
@@ -263,7 +266,9 @@ export const renderNotification = (notification: {
     case 'question_waiting':
       return {
         title: `${loop} is waiting on your answer`,
-        body: about(`The Question "${payload.cause ?? 'a question'}" is open.`),
+        body: about(
+          `The Question "${payload.cause ?? 'a question'}" is open.${payload.reason === undefined ? '' : ` The PM passed it to you: ${payload.reason}`}`
+        ),
         link: runLink
       }
     case 'run_failed':

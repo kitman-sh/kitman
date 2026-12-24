@@ -21,6 +21,7 @@ describe('Settings sections', () => {
           'Claims',
           'Storage',
           'Kits and deploys',
+          'Model routing',
           'Delivery and releases',
           'Agent boundaries',
           'Transcripts and data',

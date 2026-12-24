@@ -70,7 +70,7 @@ kitman validate
 kitman validate packages/api --json
 ```
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--json` prints each check's result:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
 
 ```sh
 kitman verify list
@@ -78,30 +78,22 @@ kitman verify run
 kitman verify run test --json
 ```
 
-Approve the verifications Runs use in the current repository, and list them with `kitman verify list --approved`:
+A repository's checks and the commands a Loop's `command` Step runs by name are declared in its `kitman.config.ts`, reviewed and merged with its code; Kitman keeps none of them. Mark a check as the repository's pipeline with `pipeline: true`, for a forge that runs none, or as reading the target branch with `readsTarget: true`, such as a migration history test, so its result is never reused:
 
-```sh
-kitman verify list --approved
-kitman verify add test "bun run test"
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: {
+    test: 'bun run test',
+    quality: { command: 'scripts/check.sh', pipeline: true },
+    'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
+  },
+  commands: { changelog: '.kitman/changelog' }
+})
 ```
 
-For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Shepherd runs it on a Runner for each ChangeRequest head and reports the result:
-
-```sh
-kitman verify add quality scripts/check.sh --pipeline
-```
-
-Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Shepherd also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
-
-```sh
-kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
-```
-
-Approve a command that a Loop's `command` Step runs by name, with its own arguments, with `--command`. `verify` never runs it as a check, so `--pipeline` and `--reads-target` are refused with it. Approving the name again without `--command` keeps it a command:
-
-```sh
-kitman verify add changelog .kitman/changelog --command
-```
+`kitman validate` checks the file and lists what it gives.
 
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 

@@ -21,7 +21,7 @@ import {
   users,
   visions
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { and, eq, sql } from 'drizzle-orm'
@@ -29,7 +29,6 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { EventService, EventServiceLive } from './event.service'
@@ -83,13 +82,13 @@ const deliveryTeamId = `${id}-delivery`
 
 const deliveryTaskId = `${id}-delivery-task`
 
-const shepherdSlug = `${id}-shepherd`
+const conductorSlug = `${id}-conductor`
 
 const releaseSlug = `${id}-release`
 
-/** Shepherd's and Release's automatic starts, as the software-engineering Kit declares them. */
-const shepherdManifest = {
-  id: shepherdSlug,
+/** Conductor's and Release's automatic starts, as the software-engineering Kit declares them. */
+const conductorManifest = {
+  id: conductorSlug,
   capabilities: [],
   checkout: 'none',
   input: {
@@ -293,7 +292,7 @@ const seed = Effect.gen(function* () {
     deployedForUserId: ownerId
   })
 
-  for (const manifest of [shepherdManifest, releaseManifest])
+  for (const manifest of [conductorManifest, releaseManifest])
     yield* deployedLoop({
       workspaceId,
       digest: digestSha256(`${id}:${manifest.id}`, 'hex'),
@@ -369,7 +368,7 @@ const pipeline = (
 }
 
 contract('Program Loops start on Events and Schedules, and waitFor resumes on Events', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('program-events')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
   const store = ProgramRunStoreLive.pipe(Layer.provide(database))
 
@@ -519,7 +518,7 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
   )
 
   it.live(
-    "starts one Shepherd for a linked ChangeRequest's failed pipeline and one Release once it is ready, while the Team has them on",
+    "starts one Conductor for a linked ChangeRequest's failed pipeline and one Release once it is ready, while the Team has them on",
     () =>
       Effect.gen(function* () {
         const changeRequestId = createId()
@@ -565,19 +564,19 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
 
         expect((yield* ingestInTeam(failed('h0'))).starts).toEqual([])
 
-        yield* turn(shepherdSlug, 'change_request.pipeline', true)
+        yield* turn(conductorSlug, 'change_request.pipeline', true)
 
-        const shepherded = yield* ingestInTeam(failed('h1'))
-        expect(shepherded.starts).toEqual([{ loop: shepherdSlug, runId: expect.any(String) }])
-        expect((yield* ingestInTeam(failed('h1'))).starts).toEqual(shepherded.starts)
+        const conducted = yield* ingestInTeam(failed('h1'))
+        expect(conducted.starts).toEqual([{ loop: conductorSlug, runId: expect.any(String) }])
+        expect((yield* ingestInTeam(failed('h1'))).starts).toEqual(conducted.starts)
         expect((yield* ingestInTeam(failed('h1-unlinked', false))).starts).toEqual([])
-        expect(yield* runsOf(shepherdSlug)).toEqual([
+        expect(yield* runsOf(conductorSlug)).toEqual([
           expect.objectContaining({ taskId: deliveryTaskId, inputJson: { changeRequestId, taskId: deliveryTaskId } })
         ])
 
-        yield* turn(shepherdSlug, 'change_request.pipeline', false)
+        yield* turn(conductorSlug, 'change_request.pipeline', false)
         expect((yield* ingestInTeam(failed('h3'))).starts).toEqual([])
-        expect(yield* runsOf(shepherdSlug)).toHaveLength(1)
+        expect(yield* runsOf(conductorSlug)).toHaveLength(1)
       })
   )
 
@@ -1337,6 +1336,160 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
             payload: { changeRequestId: pipelineChangeRequestId, head: 'ccc333', status: 'success', passed: true }
           })
         )
+      })
+  )
+
+  it.live('settles a wait on a branch pipeline that ended between the read it follows and the wait', () =>
+    Effect.gen(function* () {
+      const data = { repository: createId(), branch: 'kitman/train/main', head: 'train-1', status: 'success' }
+      const ingress = labelled(`branch-${data.repository}`, data, toDate(wallClockMillis() - 5_000))
+
+      yield* ingest({ event: { ...ingress.event, eventType: 'branch.pipeline' } })
+
+      const admitted = yield* run(
+        Effect.flatMap(ProgramRunStore, programs =>
+          programs.admit({
+            workspaceId,
+            teamId,
+            loop: watcherSlug,
+            input: {},
+            actor: { actorType: 'human', actorId: ownerId },
+            requestedByUserId: ownerId
+          })
+        )
+      )
+
+      const claimed = yield* claimOn(sharedRunnerId, admitted.id)
+
+      if (claimed === undefined) return yield* Effect.die('the watcher Run was not offered')
+
+      const wait = (name: string, head: string) =>
+        Effect.gen(function* () {
+          const startedAt = toDate(wallClockMillis())
+
+          yield* run(
+            Effect.flatMap(ProgramRunStore, programs =>
+              programs.awaitEvent(leaseOf(claimed), {
+                step: name,
+                deferredName: `wait_for/${name}`,
+                event: 'branch.pipeline',
+                filter: { repository: data.repository, head },
+                since: toDate(startedAt.getTime() - 60_000),
+                startedAt,
+                timeoutAt: toDate(startedAt.getTime() + 60_000)
+              })
+            )
+          )
+
+          return (yield* run(Effect.flatMap(ProgramRunStore, programs => programs.journal(admitted.id)))).deferreds
+        })
+
+      expect(yield* wait('other', 'train-2')).not.toHaveProperty('wait_for/other')
+      expect(yield* wait('ended', 'train-1')).toHaveProperty('wait_for/ended')
+    })
+  )
+
+  const kitmanApprovalWaitAfter = (...forgeStates: readonly ('approved' | 'unapproved' | 'changes_requested')[]) =>
+    Effect.gen(function* () {
+      const changeRequestId = createId()
+      const earlier = (seconds: number) => toDate(wallClockMillis() - seconds * 1_000)
+
+      const approval = (key: string, data: Record<string, JsonValue>, receivedAt: Date) => {
+        const ingress = labelled(key, { changeRequestId, head: 'eee555', ...data }, receivedAt)
+
+        return {
+          event: { ...ingress.event, eventType: 'change_request.approval' }
+        } satisfies TriggerIngress
+      }
+
+      const sequence = forgeStates.join('-')
+
+      yield* ingest(
+        approval(
+          `kitman-${sequence}`,
+          {
+            approved: true,
+            state: 'approved',
+            source: 'kitman',
+            reviewId: 'r-1'
+          },
+          earlier(20)
+        )
+      )
+
+      for (const [index, state] of forgeStates.entries())
+        yield* ingest(
+          approval(`forge-${sequence}-${index}`, { approved: state === 'approved', state }, earlier(10 - index))
+        )
+
+      const admitted = yield* run(
+        Effect.flatMap(ProgramRunStore, programs =>
+          programs.admit({
+            workspaceId,
+            teamId,
+            loop: watcherSlug,
+            input: {},
+            actor: { actorType: 'human', actorId: ownerId },
+            requestedByUserId: ownerId
+          })
+        )
+      )
+
+      const claimed = yield* claimOn(sharedRunnerId, admitted.id)
+
+      if (claimed === undefined) return yield* Effect.die('the watcher Run was not offered')
+      const lease = leaseOf(claimed)
+      const startedAt = toDate(wallClockMillis())
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, programs =>
+          programs.awaitEvent(lease, {
+            step: 'approved',
+            deferredName: 'wait_for/approved',
+            event: 'change_request.approval',
+            filter: {
+              changeRequestId,
+              head: 'eee555',
+              approved: true,
+              source: 'kitman'
+            },
+            startedAt,
+            timeoutAt: toDate(startedAt.getTime() + 60_000)
+          })
+        )
+      )
+
+      const journal = yield* run(Effect.flatMap(ProgramRunStore, programs => programs.journal(admitted.id)))
+
+      return journal.deferreds['wait_for/approved']
+    })
+
+  it.live("settles a wait for Kitman's approval of a head that a newer forge unapproval followed", () =>
+    Effect.gen(function* () {
+      // A forge unapproves on a push, after Kitman approved the head the push made.
+      const deferred = yield* kitmanApprovalWaitAfter('unapproved')
+
+      const settled = yield* Effect.orDie(decodeJournalExit(deferred))
+
+      expect(Exit.isSuccess(settled) ? settled.value : settled).toMatchObject({
+        type: 'change_request.approval',
+        payload: { source: 'kitman', reviewId: 'r-1' }
+      })
+    })
+  )
+
+  it.live("waits on for Kitman's approval of a head that a forge reviewer requested changes on since", () =>
+    Effect.gen(function* () {
+      expect(yield* kitmanApprovalWaitAfter('changes_requested')).toBeUndefined()
+    })
+  )
+
+  it.live(
+    "waits on for Kitman's approval of a head a forge reviewer requested changes on, though a newer forge Event followed",
+    () =>
+      Effect.gen(function* () {
+        expect(yield* kitmanApprovalWaitAfter('changes_requested', 'unapproved')).toBeUndefined()
+        expect(yield* kitmanApprovalWaitAfter('changes_requested', 'approved')).toBeUndefined()
       })
   )
 

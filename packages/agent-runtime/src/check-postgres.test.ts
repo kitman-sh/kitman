@@ -13,9 +13,12 @@ import {
   orphanedCheckPostgres,
   postgresSocketForwarder,
   publishedPort,
+  removeAbandonedCheckPostgres,
+  removeCheckPostgres,
   srtPostgresTunnel
 } from './check-postgres'
 import { runCommand, runProcess } from './command'
+import { processIdentity } from './process-identity'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 const succeeds = (command: string) =>
@@ -279,7 +282,75 @@ describe("A check's Postgres container", () => {
         'check-1'
       ).pipe(Effect.scoped, Effect.flip, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
-      expect(ran[0]?.slice(0, 5)).toEqual(['run', '--detach', '--rm', '--cgroup-parent', 'kitman-runner.slice'])
+      expect(ran.find(([verb]) => verb === 'run')?.slice(0, 5)).toEqual([
+        'run',
+        '--detach',
+        '--rm',
+        '--cgroup-parent',
+        'kitman-runner.slice'
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+describe('the check Postgres containers left behind', () => {
+  /** The ids `remove` removes from a docker with `containers`, whose `process` label may be missing. */
+  const removedBy = (
+    remove: Effect.Effect<void, never, ChildProcessSpawner.ChildProcessSpawner>,
+    containers: readonly { readonly id: string; readonly replica: string; readonly process?: string | undefined }[]
+  ) =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const removed: string[] = []
+
+      const docker = (args: readonly string[]) => {
+        if (args[0] === 'rm') removed.push(...args.slice(1).filter(arg => !arg.startsWith('--')))
+
+        if (args[0] !== 'ps') return ''
+
+        return args.includes('label=kitman.check-postgres-process')
+          ? containers.flatMap(({ id, process }) => (process === undefined ? [] : [`${id} ${process}\n`])).join('')
+          : containers.map(({ id, replica }) => `${id} ${replica}\n`).join('')
+      }
+
+      const spawner = ChildProcessSpawner.make(command =>
+        real.spawn(
+          Predicate.isTagged(command, 'StandardCommand') && command.command === 'docker'
+            ? ChildProcess.make('printf', ['%s', docker(command.args.map(String))])
+            : command
+        )
+      )
+
+      yield* remove.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+      return removed
+    })
+
+  const containers = Effect.gen(function* () {
+    const running = yield* processIdentity(process.pid)
+
+    return [
+      { id: 'running', replica: 'stopped', process: running },
+      { id: 'killed', replica: 'stopped', process: running?.replace(/[^/]+$/, '1') },
+      { id: 'elsewhere', replica: 'stopped', process: running?.replace(/^[^/]+/, 'elsewhere') },
+      { id: 'unlabelled', replica: 'stopped' },
+      { id: 'live', replica: 'live', process: running?.replace(/^[^/]+/, 'elsewhere') }
+    ]
+  })
+
+  it.live('go once their process is gone, and stay while it runs or cannot be told', () =>
+    Effect.gen(function* () {
+      expect(yield* removedBy(removeAbandonedCheckPostgres, yield* containers)).toEqual(['killed'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('go with their stopped Replica, unless their process still runs', () =>
+    Effect.gen(function* () {
+      expect(yield* removedBy(removeCheckPostgres('runner-1', new Set(['live'])), yield* containers)).toEqual([
+        'killed',
+        'elsewhere',
+        'unlabelled'
+      ])
     }).pipe(Effect.provide(BunServices.layer))
   )
 })

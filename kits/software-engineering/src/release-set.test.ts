@@ -152,6 +152,46 @@ describe('release-set', () => {
       })
     ))
 
+  it('counts an already_released repository as released and continues to the remaining repositories', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const ran = yield* run({
+          input: { repositories },
+          answers: { 'setApproved/ask': 'Approve' },
+          children: {
+            ...bothDrafted,
+            'setReleased[repo-api]/release': ended('already_released', 'v2.0.0', 'v2.0.0 already holds api-1'),
+            'setReleased[repo-web]/release': ended('deployed', 'v3.1.0')
+          }
+        })
+
+        expect(value(ran.result)).toEqual({
+          status: 'released',
+          reason: 'tagged and deployed: acme/web v3.1.0; tagged, not deployed: acme/api v2.0.0',
+          repositories: [
+            {
+              repoBindingId: 'repo-api',
+              repository: 'acme/api',
+              status: 'already_released',
+              reason: 'v2.0.0 already holds api-1',
+              tag: 'v2.0.0',
+              tagged: true,
+              deployed: false
+            },
+            {
+              repoBindingId: 'repo-web',
+              repository: 'acme/web',
+              status: 'deployed',
+              reason: 'v3.1.0 deployed',
+              tag: 'v3.1.0',
+              tagged: true,
+              deployed: true
+            }
+          ]
+        })
+      })
+    ))
+
   it("leaves the first repository released when the second one's deploy fails, and says which is which", () =>
     Effect.runPromise(
       Effect.gen(function* () {

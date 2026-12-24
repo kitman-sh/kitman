@@ -3,6 +3,8 @@ import type {
   Runner,
   RunnerCreate,
   RunnerActivityList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerList,
   RunnerTeamGrant,
   RunnerTeamGrantDeleteResult,
@@ -18,69 +20,75 @@ import { kitmanRequest } from '../utils/browser-request'
 
 export function useRunnerOperationsQuery(workspaceId: Ref<string>, enabled?: Ref<boolean>) {
   const config = useRuntimeConfig()
+  const live = useKitmanLive()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
 
   return useQuery<RunnerList>({
     queryKey: computed(() => runnerOperationsQueryKey(workspaceId.value)),
     enabled: useHydratedQueryEnabled(() => workspaceId.value.length > 0 && (enabled?.value ?? true)),
-    queryFn: ({ signal }) =>
-      kitmanRequest(
-        'listRunners',
-        createKitmanClient(config.public.kitmanApiBaseUrl).listRunners(workspaceId.value),
-        signal
-      ),
+    queryFn: ({ signal }) => kitmanRequest('listRunners', client.listRunners(workspaceId.value), signal),
     retry: false,
-    refetchInterval: 15_000,
+    refetchInterval: () => (live.isTransportReady.value ? 60_000 : 15_000),
     refetchIntervalInBackground: false
   })
 }
 
 export function useRunnerActivityQuery(workspaceId: Ref<string>) {
   const config = useRuntimeConfig()
+  const live = useKitmanLive()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
 
   return useQuery<RunnerActivityList>({
     queryKey: computed(() => ['kitman', 'runners', 'activity', workspaceId.value]),
     enabled: useHydratedQueryEnabled(() => workspaceId.value.length > 0),
-    queryFn: ({ signal }) =>
-      kitmanRequest(
-        'listRunnerActivity',
-        createKitmanClient(config.public.kitmanApiBaseUrl).listRunnerActivity(workspaceId.value),
-        signal
-      ),
+    queryFn: ({ signal }) => kitmanRequest('listRunnerActivity', client.listRunnerActivity(workspaceId.value), signal),
     retry: false,
-    refetchInterval: 15_000,
+    refetchInterval: () => (live.isTransportReady.value ? 60_000 : 15_000),
     refetchIntervalInBackground: false
   })
 }
 
 export function useForegroundRunnersQuery(teamId: Ref<string>) {
   const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
 
   return useQuery<RunnerList>({
     queryKey: computed(() => foregroundRunnersQueryKey(teamId.value)),
     enabled: useHydratedQueryEnabled(() => teamId.value.length > 0),
-    queryFn: ({ signal }) =>
-      kitmanRequest(
-        'listForegroundRunners',
-        createKitmanClient(config.public.kitmanApiBaseUrl).listForegroundRunners(teamId.value),
-        signal
-      )
+    queryFn: ({ signal }) => kitmanRequest('listForegroundRunners', client.listForegroundRunners(teamId.value), signal)
   })
 }
 
 export function useRunnerSettingsHistoryQuery(runnerId: Ref<string>) {
   const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
 
   return useQuery<RunnerSettingsHistory>({
     queryKey: computed(() => runnerSettingsHistoryQueryKey(runnerId.value)),
     enabled: useHydratedQueryEnabled(() => runnerId.value.length > 0),
     queryFn: ({ signal }) =>
-      kitmanRequest(
-        'listRunnerSettingsHistory',
-        createKitmanClient(config.public.kitmanApiBaseUrl).listRunnerSettingsHistory(runnerId.value),
-        signal
-      ),
+      kitmanRequest('listRunnerSettingsHistory', client.listRunnerSettingsHistory(runnerId.value), signal),
     retry: false
   })
+}
+
+export function useRunnerHarnessHoldsQuery(runnerId: Ref<string>) {
+  const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
+
+  return useQuery<RunnerHarnessHoldList>({
+    queryKey: computed(() => runnerHarnessHoldsQueryKey(runnerId.value)),
+    enabled: useHydratedQueryEnabled(() => runnerId.value.length > 0),
+    queryFn: ({ signal }) =>
+      kitmanRequest('listRunnerHarnessHolds', client.listRunnerHarnessHolds(runnerId.value), signal),
+    retry: false,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false
+  })
+}
+
+export function runnerHarnessHoldsQueryKey(runnerId: string) {
+  return ['kitman', 'runners', 'harness-holds', runnerId] as const
 }
 
 export function runnerSettingsHistoryQueryKey(runnerId: string) {
@@ -97,6 +105,7 @@ export function foregroundRunnersQueryKey(teamId?: string) {
 
 export function useRunnerOperationsMutations(input: { readonly workspaceId: Ref<string> }) {
   const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
   const queryClient = useQueryClient()
 
   async function invalidate() {
@@ -107,62 +116,37 @@ export function useRunnerOperationsMutations(input: { readonly workspaceId: Ref<
   return {
     register: useMutation<RunnerRegistrationResult, Error, RunnerCreate>({
       mutationFn: registration =>
-        kitmanRequest(
-          'registerRunner',
-          createKitmanClient(config.public.kitmanApiBaseUrl).registerRunner(input.workspaceId.value, registration)
-        ),
+        kitmanRequest('registerRunner', client.registerRunner(input.workspaceId.value, registration)),
       onSuccess: invalidate
     }),
     rescope: useMutation<Runner, Error, { readonly runnerId: string; readonly input: RunnerRescope }>({
-      mutationFn: ({ runnerId, input: scope }) =>
-        kitmanRequest(
-          'rescopeRunner',
-          createKitmanClient(config.public.kitmanApiBaseUrl).rescopeRunner(runnerId, scope)
-        ),
+      mutationFn: ({ runnerId, input: scope }) => kitmanRequest('rescopeRunner', client.rescopeRunner(runnerId, scope)),
       onSuccess: invalidate
     }),
     rename: useMutation<Runner, Error, { readonly runnerId: string; readonly name: string }>({
-      mutationFn: ({ runnerId, name }) =>
-        kitmanRequest(
-          'updateRunner',
-          createKitmanClient(config.public.kitmanApiBaseUrl).updateRunner(runnerId, { name })
-        ),
+      mutationFn: ({ runnerId, name }) => kitmanRequest('updateRunner', client.updateRunner(runnerId, { name })),
       onSuccess: invalidate
     }),
     setAutomaticUpdates: useMutation<Runner, Error, { readonly runnerId: string; readonly automaticUpdates: boolean }>({
       mutationFn: ({ runnerId, automaticUpdates }) =>
-        kitmanRequest(
-          'updateRunner',
-          createKitmanClient(config.public.kitmanApiBaseUrl).updateRunner(runnerId, { automaticUpdates })
-        ),
+        kitmanRequest('updateRunner', client.updateRunner(runnerId, { automaticUpdates })),
       onSuccess: invalidate
     }),
     requestUpdate: useMutation<RunnerUpdateRequested, Error, { readonly runnerId: string }>({
-      mutationFn: ({ runnerId }) =>
-        kitmanRequest(
-          'requestRunnerUpdate',
-          createKitmanClient(config.public.kitmanApiBaseUrl).requestRunnerUpdate(runnerId)
-        )
+      mutationFn: ({ runnerId }) => kitmanRequest('requestRunnerUpdate', client.requestRunnerUpdate(runnerId))
     }),
     remove: useMutation<RunnerRemoveResult, Error, { readonly runnerId: string }>({
-      mutationFn: ({ runnerId }) =>
-        kitmanRequest('removeRunner', createKitmanClient(config.public.kitmanApiBaseUrl).removeRunner(runnerId)),
+      mutationFn: ({ runnerId }) => kitmanRequest('removeRunner', client.removeRunner(runnerId)),
       onSuccess: invalidate
     }),
     setDefaultHarness: useMutation<Runner, Error, { readonly runnerId: string; readonly harness: DetectedHarnessId }>({
       mutationFn: ({ runnerId, harness }) =>
-        kitmanRequest(
-          'setRunnerDefaultHarness',
-          createKitmanClient(config.public.kitmanApiBaseUrl).setRunnerDefaultHarness(runnerId, { harness })
-        ),
+        kitmanRequest('setRunnerDefaultHarness', client.setRunnerDefaultHarness(runnerId, { harness })),
       onSuccess: invalidate
     }),
     updateSettings: useMutation<Runner, Error, { readonly runnerId: string; readonly settings: RunnerSettingsUpdate }>({
       mutationFn: ({ runnerId, settings }) =>
-        kitmanRequest(
-          'updateRunnerSettings',
-          createKitmanClient(config.public.kitmanApiBaseUrl).updateRunnerSettings(runnerId, settings)
-        ),
+        kitmanRequest('updateRunnerSettings', client.updateRunnerSettings(runnerId, settings)),
       onSuccess: async (_runner, { runnerId }) => {
         await invalidate()
         await queryClient.invalidateQueries({ queryKey: runnerSettingsHistoryQueryKey(runnerId) })
@@ -170,11 +154,18 @@ export function useRunnerOperationsMutations(input: { readonly workspaceId: Ref<
     }),
     addTeamGrant: useMutation<RunnerTeamGrant, Error, { readonly runnerId: string; readonly teamId: string }>({
       mutationFn: ({ runnerId, teamId }) =>
-        kitmanRequest(
-          'addRunnerTeamGrant',
-          createKitmanClient(config.public.kitmanApiBaseUrl).addRunnerTeamGrant(runnerId, { teamId })
-        ),
+        kitmanRequest('addRunnerTeamGrant', client.addRunnerTeamGrant(runnerId, { teamId })),
       onSuccess: invalidate
+    }),
+    clearHarnessHold: useMutation<
+      RunnerHarnessHoldClearResult,
+      Error,
+      { readonly runnerId: string; readonly harness: string }
+    >({
+      mutationFn: ({ runnerId, harness }) =>
+        kitmanRequest('clearRunnerHarnessHold', client.clearRunnerHarnessHold(runnerId, harness)),
+      onSuccess: (_cleared, { runnerId }) =>
+        queryClient.invalidateQueries({ queryKey: runnerHarnessHoldsQueryKey(runnerId) })
     }),
     removeTeamGrant: useMutation<
       RunnerTeamGrantDeleteResult,
@@ -182,10 +173,7 @@ export function useRunnerOperationsMutations(input: { readonly workspaceId: Ref<
       { readonly runnerId: string; readonly teamId: string }
     >({
       mutationFn: ({ runnerId, teamId }) =>
-        kitmanRequest(
-          'removeRunnerTeamGrant',
-          createKitmanClient(config.public.kitmanApiBaseUrl).removeRunnerTeamGrant(runnerId, teamId)
-        ),
+        kitmanRequest('removeRunnerTeamGrant', client.removeRunnerTeamGrant(runnerId, teamId)),
       onSuccess: invalidate
     })
   }

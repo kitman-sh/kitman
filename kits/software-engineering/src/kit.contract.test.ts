@@ -8,7 +8,7 @@ import {
   programLoops,
   resolveProgramAgent
 } from '@kitman/application'
-import { agentChoices, createId, defaultKitName, offeredChoice } from '@kitman/core'
+import { createId, defaultKitName } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { organizations, teams } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -43,8 +43,8 @@ const efforts = new Map([
   ['reviewer', 'high'],
   ['writer', 'medium'],
   ['pm', 'high'],
-  // These extend another of the Kit's Agents and take its effort, but for the planned-implementer's own.
-  ['planned-implementer', 'low'],
+  // These extend another of the Kit's Agents and take its effort.
+  ['planned-implementer', 'medium'],
   ['code-reviewer', 'high'],
   ['quality-reviewer', 'high'],
   ['plan-reviewer', 'high'],
@@ -137,72 +137,67 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       agentIds.map(agent => run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))
     )
 
-    expect(agents.map(resolved => resolved?.agent.harness)).toEqual(
-      agentIds.map(agentId => {
-        if (agentId.endsWith('reviewer')) return 'pi'
-
-        return agentId === 'planner' || agentId.endsWith('implementer') ? 'claude' : undefined
-      })
-    )
+    expect(agents.map(resolved => resolved?.agent.harness)).toEqual(agentIds.map(() => undefined))
     expect(agents).toEqual(
       agentIds.map(agentId => ({
         layer: 'workspace',
-        agent: expect.objectContaining({ id: agentId, effort: efforts.get(agentId) }),
+        agent: expect.objectContaining({ id: agentId, effort: efforts.get(agentId), role: expect.any(String) }),
         fieldLayers: expect.objectContaining({ effort: 'workspace' })
       }))
     )
   })
 
-  it('resolves the implementer to Claude and then Neon, the planner to Opus, and the reviewers to Sol, Neon at medium effort, Opus on Antigravity and then Opus on Claude Code, at high effort for plans and medium otherwise', async () => {
-    const choices = async (agent: string) =>
-      agentChoices((await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent)
+  it('resolves shipped Agents with semantic roles and inherent domains and routes them dynamically', async () => {
+    const resolvedAgent = async (agent: string) =>
+      (await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent
 
-    expect(await choices('implementer')).toEqual([
-      { harness: 'claude', effort: 'medium' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
-    ])
-    expect(await choices('planner')).toEqual([
-      { harness: 'claude', model: 'opus', effort: 'high' },
-      { harness: 'pi', effort: 'high' }
-    ])
+    const implementer = await resolvedAgent('implementer')
+    const planner = await resolvedAgent('planner')
+    const releaser = await resolvedAgent('releaser')
+    const climber = await resolvedAgent('climber')
 
-    for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer'])
-      expect(await choices(reviewer)).toEqual([
-        { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-        { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
-        { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'medium' },
-        { harness: 'claude', model: 'opus', effort: 'medium' }
-      ])
+    expect(implementer).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(implementer?.harness).toBeUndefined()
+    expect(planner).toMatchObject({ role: 'planner', effort: 'high' })
+    expect(planner?.harness).toBeUndefined()
+    expect(releaser).toMatchObject({ role: 'releaser', domain: 'devops', effort: 'medium' })
+    expect(climber).toMatchObject({ role: 'implementer', domain: 'performance', effort: 'high' })
 
-    expect(await choices('plan-reviewer')).toEqual([
-      { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
-      { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'high' },
-      { harness: 'claude', model: 'opus', effort: 'high' }
-    ])
+    expect(await resolvedAgent('pm')).toMatchObject({ role: 'pm', effort: 'high' })
+
+    for (const [reviewer, role] of [
+      ['reviewer', 'reviewer'],
+      ['code-reviewer', 'reviewer'],
+      ['quality-reviewer', 'reviewer'],
+      ['plan-reviewer', 'plan-reviewer']
+    ] as const) {
+      const resolved = await resolvedAgent(reviewer)
+
+      expect(resolved).toMatchObject({ role, effort: 'high' })
+      expect(resolved?.harness).toBeUndefined()
+      expect(resolved?.fallbacks).toBeUndefined()
+    }
   })
 
-  it('resolves the implement Step of a plan-reviewed Task to Claude at low effort and its other Steps to medium, until a Team replaces the Agent', async () => {
+  it('resolves the implement Step of a plan-reviewed Task and its other Steps at medium effort, until a Team replaces the Agent', async () => {
     const build = await run(KitmanDb.use(db => programLoopDetail(db, { workspaceId, loop: 'build' })))
     const agents: Readonly<Record<string, string>> = build?.agents ?? {}
 
-    const launched = async (role: 'implementer' | 'planned-implementer', teamId?: string) => {
-      const resolved = await run(
-        KitmanDb.use(db =>
-          resolveProgramAgent(db, {
-            workspaceId,
-            agent: agents[role] ?? '',
-            ...(teamId === undefined ? undefined : { teamId })
-          })
+    const resolved = async (role: 'implementer' | 'planned-implementer', teamId?: string) =>
+      (
+        await run(
+          KitmanDb.use(db =>
+            resolveProgramAgent(db, {
+              workspaceId,
+              agent: agents[role] ?? '',
+              ...(teamId === undefined ? undefined : { teamId })
+            })
+          )
         )
-      )
+      )?.agent
 
-      return offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(resolved?.agent), [])
-        ?.choice
-    }
-
-    expect(await launched('planned-implementer')).toEqual({ harness: 'claude', effort: 'low' })
-    expect(await launched('implementer')).toEqual({ harness: 'claude', effort: 'medium' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(await resolved('implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
 
     await run(
       Effect.flatMap(KitStore, store =>
@@ -213,7 +208,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
           digest: built.digest,
           declarations: {
             loops: [],
-            agents: { 'planned-implementer': { extends: 'planned-implementer', effort: 'medium' } }
+            agents: { 'planned-implementer': { extends: 'planned-implementer', effort: 'high' } }
           },
           protocolVersion: built.protocolVersion,
           provenance: { clean: true },
@@ -223,8 +218,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       )
     )
 
-    expect(await launched('planned-implementer', teamId)).toEqual({ harness: 'claude', effort: 'medium' })
-    expect(await launched('planned-implementer')).toEqual({ harness: 'claude', effort: 'low' })
+    expect(await resolved('planned-implementer', teamId)).toMatchObject({ role: 'implementer', effort: 'high' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
   })
 
   it('serves a Loop with its Agents by role and what starts it', async () => {
@@ -333,6 +328,10 @@ const declaredIntents = {
     goal: 'Drive each active Mission of its Vision, or its standalone Mission, as exactly one Child Run.',
     doneWhen: ["The Output's `status` is one of `completed` and `canceled`, and its `reason` says why the PM ended."]
   },
+  'talk-to-pm': {
+    goal: "Talk with a person about a Vision or Mission as its PM, writing only what that subject's grants allow.",
+    doneWhen: ["The Output's `status` is `talked` with a `summary` of what was decided, or `ended`."]
+  },
   'pm-mission': {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -340,8 +339,8 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
-      "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
+      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },
   'release-set': {
@@ -370,7 +369,7 @@ const declaredIntents = {
       "The Output's `summary` and `findings` give the review, and `blocking` says whether anything blocks the change."
     ]
   },
-  shepherd: {
+  conductor: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
       "The Output's `status` is one of `merged`, `ready`, `needs_you` and `handed_back`, and its `reason` says why it stopped there."
@@ -452,7 +451,7 @@ const endedWith = (field: 'reason' | 'summary'): Condition => [
 
 const changeRequest = { id: 'cr-1', number: '12', url: 'https://forge.example/mr/12' }
 
-const shepherded = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
+const conducted = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
 
 const fileTasksHolds: Condition = [
   '`concerns` is empty or `tasks` is empty',
@@ -480,7 +479,7 @@ const endings = {
       reverted: { status: 'reverted', reason: 'The change was reverted' },
       nothing_to_do: { status: 'nothing_to_do', reason: 'The branch already has it' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
-      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: shepherded }
+      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: conducted }
     }
   }),
   deploy: endingsOf({
@@ -586,7 +585,7 @@ const endings = {
     outputs: {
       not_epic: { status: 'not_epic', reason: 'The Task has no epic' },
       synced: { status: 'synced', reason: 'Merged main into the epic branch' },
-      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: shepherded },
+      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: conducted },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
       opened: { status: 'opened', reason: 'Opened the epic’s ChangeRequest', changeRequest }
     }
@@ -681,6 +680,10 @@ const endings = {
       canceled: { status: 'canceled', reason: 'Its Vision was canceled and its Child Runs settled' }
     }
   }),
+  'talk-to-pm': endingsOf({
+    conditions: [['`status` `talked` has `summary`', output => output.status !== 'talked' || filled(output.summary)]],
+    outputs: { talked: { status: 'talked', summary: 'Wrote a standing order' }, ended: { status: 'ended' } }
+  }),
   'pm-mission': endingsOf({
     conditions: [endedWith('reason')],
     outputs: { completed: { missionId: 'mission-1', status: 'completed', reason: 'Its Mission completed' } }
@@ -691,7 +694,8 @@ const endings = {
       [
         '`status` `deployed` or `published` has `tag`, and `drafted` has `drafted`',
         output =>
-          ((output.status !== 'deployed' && output.status !== 'published') || filled(output.tag)) &&
+          ((output.status !== 'deployed' && output.status !== 'published' && output.status !== 'already_released') ||
+            filled(output.tag)) &&
           (output.status !== 'drafted' || output.drafted !== undefined)
       ]
     ],
@@ -703,6 +707,7 @@ const endings = {
           'rejected',
           'deployed',
           'published',
+          'already_released',
           'rolled_back',
           'deploy_failed',
           'rollback_failed',
@@ -799,7 +804,7 @@ const endings = {
       }
     }
   }),
-  shepherd: endingsOf({
+  conductor: endingsOf({
     conditions: [endedWith('reason')],
     outputs: Object.fromEntries(
       ['merged', 'ready', 'needs_you', 'handed_back'].map(status => [
@@ -961,10 +966,10 @@ describe("each Loop's own Intent", () => {
     expect(JSON.stringify(intent)).not.toMatch(/ENG-9|sign in|SSO/)
   })
 
-  it('seeds a top-level Shepherd started with launch words with the words as its goal and no done-when', () => {
+  it('seeds a top-level Conductor started with launch words with the words as its goal and no done-when', () => {
     const intent = seedIntent({
-      loop: 'shepherd',
-      declared: declaredOf('shepherd'),
+      loop: 'conductor',
+      declared: declaredOf('conductor'),
       launchWords: 'Get !12 merged today',
       launchConstraints: []
     })

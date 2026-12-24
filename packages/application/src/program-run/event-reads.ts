@@ -2,6 +2,7 @@ import {
   journalEntryBytes,
   journalEntryMaxBytes,
   nextEventsWait,
+  runQuestionAskedEvent,
   unsupportedEventType,
   type EventCorrelation
 } from '@kitman/core'
@@ -16,6 +17,8 @@ import { ApplicationError } from '../errors'
 import { correlates, lockLeasedEventWaits } from '../event-waits'
 import { visibleEvents } from '../event-visibility'
 import { deliveryOwnerOf } from '../notifications'
+import { steerQueuedSince } from '../steering'
+import { startReadPmTurnsIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 /** A recorded Event as a Loop reads it. */
@@ -37,6 +40,8 @@ export type EventBatch = {
   readonly more?: true
   /** With `more`, the last Event the batch takes in, which each read on with it passes on. */
   readonly through?: number
+  /** Asked for with `steered`: a steer waits for the Run's next agent Step. */
+  readonly steered?: true
 }
 
 export type EventRead = {
@@ -49,6 +54,11 @@ export type EventRead = {
   readonly through?: number
   /** With it, a read that finds nothing registers `deferredName` as a wait that the next matching Event settles. */
   readonly wait?: { readonly deferredName: string; readonly until?: Date }
+  /**
+   * The batch says `steered` while a steer waits for the Run's next agent Step; a read with `wait` then waits for
+   * nothing, and a steer settles its wait too.
+   */
+  readonly steered?: boolean
 }
 
 export interface EventReadsStore {
@@ -74,129 +84,166 @@ const asObject = (value: JsonValue | null | undefined): JsonObject => (RuntimeTy
 
 export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
   readEvents: (lease, read) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const unsupported = unsupportedEventType(read.types)
+    Effect.gen(function* () {
+      const readResult = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const unsupported = unsupportedEventType(read.types)
 
-        if (unsupported !== undefined)
-          return yield* new ApplicationError('unsupported_event_type', `A Loop cannot read "${unsupported}" Events`)
+          if (unsupported !== undefined)
+            return yield* new ApplicationError('unsupported_event_type', `A Loop cannot read "${unsupported}" Events`)
 
-        // So an Event recorded after the read wakes the wait.
-        if (read.wait !== undefined) yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          // So an Event recorded after the read wakes the wait.
+          if (read.wait !== undefined) yield* lockLeasedEventWaits(tx, lease.workUnitId)
 
-        const { run } = yield* requireRunLease(tx, lease)
+          const { run } = yield* requireRunLease(tx, lease)
 
-        // Events recorded while a batch is read join the next batch, so a batch read on in parts ends where it began.
-        const through =
-          read.through ??
-          (yield* tx
-            .select({ last: eventSequences.last })
-            .from(eventSequences)
-            .where(eq(eventSequences.workspaceId, run.workspaceId))
-            .limit(1))[0]?.last ??
-          0
+          // Events recorded while a batch is read join the next batch, so a batch read on in parts ends where it began.
+          const through =
+            read.through ??
+            (yield* tx
+              .select({ last: eventSequences.last })
+              .from(eventSequences)
+              .where(eq(eventSequences.workspaceId, run.workspaceId))
+              .limit(1))[0]?.last ??
+            0
 
-        // Typed, as a wake compares them: a recorded 42 is not the asked-for "42". A recorded list holds each of its ids.
-        const correlated = Object.entries(read.correlate ?? {}).flatMap(([key, value]) =>
-          value === undefined ? [] : [sql`${events.correlationJson} -> ${key} @> ${encodeJsonStringSync(value)}::jsonb`]
-        )
-
-        const page = (after: number, limit: number) =>
-          tx
-            .select({
-              sequence: events.sequence,
-              id: events.id,
-              eventType: events.eventType,
-              occurredAt: events.occurredAt,
-              correlation: events.correlationJson,
-              data: events.payloadJson
-            })
-            .from(events)
-            .where(
-              and(
-                eq(events.workspaceId, run.workspaceId),
-                inArray(events.eventType, [...read.types]),
-                gt(events.sequence, after),
-                lte(events.sequence, through),
-                ...correlated
-              )
-            )
-            .orderBy(asc(events.sequence))
-            .limit(limit)
-
-        const reader = { person: deliveryOwnerOf(run) }
-        const found: ReadEvent[] = []
-        let bytes = 0
-        let cursor = read.after
-
-        // Scans on past Events its reader may not see, so only a visible Event or the end stops the read.
-        for (;;) {
-          const limit = read.max === undefined ? scanPage : Math.min(scanPage, read.max - found.length)
-          const rows = yield* page(cursor, limit)
-
-          if (rows.length === 0) break
-
-          const shown = new Map(
-            (yield* visibleEvents(
-              tx,
-              rows.map(row => ({ ...row, correlation: asObject(row.correlation), data: asObject(row.data) })),
-              run.workspaceId,
-              reader
-            )).map(event => [event.sequence, event])
+          // Typed, as a wake compares them: a recorded 42 is not the asked-for "42". A recorded list holds each of its ids.
+          const correlated = Object.entries(read.correlate ?? {}).flatMap(([key, value]) =>
+            value === undefined
+              ? []
+              : [sql`${events.correlationJson} -> ${key} @> ${encodeJsonStringSync(value)}::jsonb`]
           )
 
-          for (const row of rows) {
-            const event = shown.get(row.sequence)
+          const page = (after: number, limit: number) =>
+            tx
+              .select({
+                sequence: events.sequence,
+                id: events.id,
+                eventType: events.eventType,
+                occurredAt: events.occurredAt,
+                correlation: events.correlationJson,
+                data: events.payloadJson
+              })
+              .from(events)
+              .where(
+                and(
+                  eq(events.workspaceId, run.workspaceId),
+                  inArray(events.eventType, [...read.types]),
+                  gt(events.sequence, after),
+                  lte(events.sequence, through),
+                  ...correlated
+                )
+              )
+              .orderBy(asc(events.sequence))
+              .limit(limit)
 
-            // A correlation key the reader may not see is left out, so the Event does not answer a read narrowed by it.
-            if (event !== undefined && correlates({ ...read.correlate }, event.correlation)) {
-              const readEvent = {
-                sequence: event.sequence,
-                id: event.id,
-                type: event.eventType,
-                occurredAt: event.occurredAt.toISOString(),
-                correlation: event.correlation,
-                data: event.data
+          const steered =
+            read.steered === true && (yield* steerQueuedSince(tx, run.id, toDate(0))) !== undefined
+              ? { steered: true as const }
+              : undefined
+
+          const reader = { person: deliveryOwnerOf(run) }
+          const found: ReadEvent[] = []
+          let bytes = 0
+          let cursor = read.after
+
+          // Scans on past Events its reader may not see, so only a visible Event or the end stops the read.
+          for (;;) {
+            const limit = read.max === undefined ? scanPage : Math.min(scanPage, read.max - found.length)
+            const rows = yield* page(cursor, limit)
+
+            if (rows.length === 0) break
+
+            const shown = new Map(
+              (yield* visibleEvents(
+                tx,
+                rows.map(row => ({ ...row, correlation: asObject(row.correlation), data: asObject(row.data) })),
+                run.workspaceId,
+                reader
+              )).map(event => [event.sequence, event])
+            )
+
+            for (const row of rows) {
+              const event = shown.get(row.sequence)
+
+              // A correlation key the reader may not see is left out, so the Event does not answer a read narrowed by it.
+              if (event !== undefined && correlates({ ...read.correlate }, event.correlation)) {
+                const readEvent = {
+                  sequence: event.sequence,
+                  id: event.id,
+                  type: event.eventType,
+                  occurredAt: event.occurredAt.toISOString(),
+                  correlation: event.correlation,
+                  data: event.data
+                }
+
+                const size = journalEntryBytes(readEvent)
+
+                if (found.length > 0 && bytes + size > eventBatchMaxBytes)
+                  return {
+                    runId: run.id,
+                    batch: { events: found, cursor, more: true as const, through, ...steered } satisfies EventBatch
+                  }
+
+                found.push(readEvent)
+                bytes += size
               }
 
-              const size = journalEntryBytes(readEvent)
-
-              if (found.length > 0 && bytes + size > eventBatchMaxBytes)
-                return { events: found, cursor, more: true as const, through }
-
-              found.push(readEvent)
-              bytes += size
+              cursor = row.sequence
             }
 
-            cursor = row.sequence
+            if (rows.length < limit || (read.max !== undefined && found.length >= read.max)) break
           }
 
-          if (rows.length < limit || (read.max !== undefined && found.length >= read.max)) break
-        }
+          if (found.length > 0)
+            return { runId: run.id, batch: { events: found, cursor, ...steered } satisfies EventBatch }
 
-        if (found.length > 0) return { events: found, cursor }
+          const now = yield* currentDate
 
+          if (
+            read.wait === undefined ||
+            steered !== undefined ||
+            (read.wait.until !== undefined && read.wait.until <= now)
+          )
+            return { runId: run.id, batch: { events: [], cursor, ...steered } satisfies EventBatch }
+
+          yield* tx
+            .insert(runEventWaits)
+            .values({
+              runId: run.id,
+              deferredName: read.wait.deferredName,
+              step: read.step,
+              kind: 'next_events',
+              eventType: nextEventsWait,
+              // The cursor past what this read scanned, so only an Event a fresh read would return wakes it.
+              filterJson: {
+                types: [...read.types],
+                correlate: { ...read.correlate },
+                after: cursor,
+                ...(read.steered === true ? { steered: true } : undefined)
+              },
+              startedAt: now,
+              timeoutAt: read.wait.until ?? toDate(now.getTime() + foreverMillis)
+            })
+            .onConflictDoNothing()
+
+          return { runId: run.id, batch: { events: [], cursor, waiting: true as const } satisfies EventBatch }
+        })
+      )
+
+      const questionIds = readResult.batch.events.flatMap(event =>
+        event.type === runQuestionAskedEvent && RuntimeType.isString(event.data.questionId)
+          ? [event.data.questionId]
+          : []
+      )
+
+      // Its own transaction, after releasing Event waits and the Run, locking Questions by id so it never inverts locks.
+      if (questionIds.length > 0) {
         const now = yield* currentDate
 
-        if (read.wait === undefined || (read.wait.until !== undefined && read.wait.until <= now))
-          return { events: [], cursor }
+        yield* db.transaction(tx => startReadPmTurnsIn(tx, readResult.runId, questionIds, now))
+      }
 
-        yield* tx
-          .insert(runEventWaits)
-          .values({
-            runId: run.id,
-            deferredName: read.wait.deferredName,
-            step: read.step,
-            kind: 'next_events',
-            eventType: nextEventsWait,
-            // The cursor past what this read scanned, so only an Event a fresh read would return wakes it.
-            filterJson: { types: [...read.types], correlate: { ...read.correlate }, after: cursor },
-            startedAt: now,
-            timeoutAt: read.wait.until ?? toDate(now.getTime() + foreverMillis)
-          })
-          .onConflictDoNothing()
-
-        return { events: [], cursor, waiting: true as const }
-      })
-    )
+      return readResult.batch
+    })
 })

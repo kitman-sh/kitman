@@ -67,10 +67,11 @@ import {
   type IntentRecord,
   type JudgementRecord
 } from '@kitman/oversight'
+import { TeamReader } from '@kitman/db/team-reader'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import {
   ApplicationError,
@@ -94,7 +95,7 @@ import {
   WorkspaceAccessService,
   teamContent
 } from '../services/workspace-access.service'
-import { BadRequestError, ConflictError, ForbiddenError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, HttpError } from '../http-error'
 import { ChangeRequestService } from '../services/change-request.service'
 import { actorRef } from './lifecycle-support'
 import { TaskCreateForLoop, TaskQueries, TaskView } from '@kitman/tasks/application'
@@ -134,13 +135,22 @@ class LoopRouteConfigurationError extends Data.TaggedError('LoopRouteConfigurati
   readonly message: string
 }> {}
 
-/** Starting or acting on a Run needs Workspace membership, and a private Team's membership for its Runs. */
-export function requireRunAccess(actor: ActorContext, run: { readonly workspaceId: string; readonly teamId?: string }) {
+/**
+ * Starting or acting on a Run needs Workspace membership, and a private Team's membership for its Runs. A Run with no
+ * Task also needs its private Mission's and Vision's, which only the Run's row tells.
+ */
+export function requireRunAccess(
+  actor: ActorContext,
+  run: { readonly id: string; readonly workspaceId: string; readonly teamId?: string; readonly taskId?: string }
+) {
   return Effect.gen(function* () {
     yield* requireTeamContentAccessForActor(yield* WorkspaceAccessService, actor, {
       workspaceId: run.workspaceId,
       teamId: run.teamId
     })
+
+    if (run.taskId === undefined)
+      yield* RunService.use(runs => runs.get(run.id)).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
 
     return {
       actor: actorRef(actor),
@@ -185,6 +195,12 @@ export function teamAuthorizer(actor: ActorContext, workspaceId: string) {
       })
   })
 }
+
+/** A second Run of a Loop on its Task conflicts with the one that has not settled; programs keep its 423 or 500. */
+const unsettledConflict = <Failure>(failure: Failure) =>
+  failure instanceof ApplicationError && failure.code === 'task_run_unsettled'
+    ? new HttpError(409, failure.code, failure.message)
+    : failure
 
 const settledRunStatuses: readonly RunModel['status'][] = ['completed', 'failed', 'canceled', 'expired']
 
@@ -412,19 +428,21 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const workspaceAccess = yield* WorkspaceAccessService
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return (yield* (yield* RunOperations).start({
-            ...body,
-            actor: actorRef(actor),
-            requestedByUserId,
-            authorize: teamId =>
-              Effect.gen(function* () {
-                const team = yield* teams.get(teamId)
+          return (yield* (yield* RunOperations)
+            .start({
+              ...body,
+              actor: actorRef(actor),
+              requestedByUserId,
+              authorize: teamId =>
+                Effect.gen(function* () {
+                  const team = yield* teams.get(teamId)
 
-                if (team.workspaceId !== body.workspaceId)
-                  return yield* new ForbiddenError('The Team is not in this Workspace')
-                yield* requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
-              })
-          })) as never
+                  if (team.workspaceId !== body.workspaceId)
+                    return yield* new ForbiddenError('The Team is not in this Workspace')
+                  yield* requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
+                })
+            })
+            .pipe(Effect.mapError(unsettledConflict))) as never
         })
       )
     },
@@ -1098,13 +1116,16 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           return yield* authorizedRun(actor, params.runId, () =>
             Effect.gen(function* () {
               // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-              return (yield* (yield* RunOperations).action({
-                runId: params.runId,
-                actionId: params.actionId,
-                overrideBlockers: body?.overrideBlockers,
-                actor: actorRef(actor),
-                requestedByUserId
-              })) as never
+              return (yield* (yield* RunOperations)
+                .action({
+                  runId: params.runId,
+                  actionId: params.actionId,
+                  overrideBlockers: body?.overrideBlockers,
+                  fresh: body?.fresh,
+                  actor: actorRef(actor),
+                  requestedByUserId
+                })
+                .pipe(Effect.mapError(unsettledConflict))) as never
             })
           )
         })
@@ -1227,11 +1248,9 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           if (steer !== undefined) yield* requesterOf(actor, 'Autonomous agents cannot steer Runs')
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return (yield* (yield* RunOperations).resume(
-            run.id,
-            steer === undefined ? undefined : { ...steer, sender: actorRef(actor) },
-            actorRef(actor)
-          )) as never
+          return (yield* (yield* RunOperations)
+            .resume(run.id, steer === undefined ? undefined : { ...steer, sender: actorRef(actor) }, actorRef(actor))
+            .pipe(Effect.mapError(unsettledConflict))) as never
         })
       )
     },
@@ -1422,10 +1441,9 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const runService = yield* RunService
           const run = yield* runService.get(params.runId)
 
-          const access = Effect.provideService(
-            Effect.asVoid(requireRunAccess(actor, run)),
-            WorkspaceAccessService,
-            yield* WorkspaceAccessService
+          const access = Effect.asVoid(requireRunAccess(actor, run)).pipe(
+            Effect.provideService(WorkspaceAccessService, yield* WorkspaceAccessService),
+            Effect.provideService(RunService, runService)
           )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.

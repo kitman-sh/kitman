@@ -10,6 +10,7 @@ import {
 } from '@kitman/application'
 import {
   conversationDeferred,
+  ClaimOffersStep,
   DeployTargetStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
@@ -19,7 +20,12 @@ import {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RecoverRunStep,
   RetryRunStep,
+  PmAnswerStep,
+  HandOnStep,
+  PassTurnStep,
+  PmQuestionGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
@@ -33,7 +39,19 @@ import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { isDateTime } from '@kitman/core/schema'
+import { HttpError } from '../http-error'
 import type { ProgramCaller, RunnerService } from '../services/runner.service'
+
+/**
+ * Refusals of a Child Run, or of a retried Run, while another Run holds its branch or its Task: they end the Step, where
+ * a 500 replays the call.
+ */
+const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
+
+export const branchHeld = <Failure>(failure: Failure) =>
+  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
+    ? new HttpError(423, failure.code, failure.message)
+    : failure
 
 /**
  * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
@@ -185,10 +203,11 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store =>
           store.createPlanTasks(
             lease,
-            tickets.map(({ outcome, repoBindingId, ...ticket }) => ({
+            tickets.map(({ outcome, repoBindingId, domain, ...ticket }) => ({
               ...ticket,
               ...(outcome === undefined ? undefined : { outcome }),
-              ...(repoBindingId === undefined ? undefined : { repoBindingId })
+              ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+              ...(domain === undefined ? undefined : { domain })
             })),
             missionId,
             pickup
@@ -214,6 +233,12 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       withHostEffects(options, lease, effects => effects.integrationBranch(lease, undefined, true)),
     mergeChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.merge(lease, { step, ...request })),
+    branchPipeline: ({ branch }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.branchPipeline(lease, { branch })),
+    mergeQueue: ({ changeRequestId }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.mergeQueue(lease, { changeRequestId })),
+    enqueueChangeRequest: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.enqueue(lease, request)),
     approveChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.approveChangeRequest(lease, { step, ...request })),
     closeChangeRequest: (request, { lease, step, options }) =>
@@ -229,6 +254,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       withHostEffects(options, lease, effects =>
         effects.release(lease, { step, ...request, ...(revision === undefined ? undefined : { revision }) })
       ),
+    recordRelease: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.recordRelease(lease, { step, ...request })),
     pipelineStatus: ({ changeRequestId, behind }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
         effects.pipelineStatus(lease, { changeRequestId, ...(behind === true ? { behind } : undefined) })
@@ -346,6 +373,13 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       Effect.flatMap(checked(LiveBranchesStep.request, request), ({ changeRequestId }) =>
         journal(options.clientId, lease, store => store.liveBranches(lease, changeRequestId))
       ),
+    claimOffers: (request, { lease, options }) =>
+      Effect.flatMap(checked(ClaimOffersStep.request, request), ({ resource }) =>
+        Effect.map(
+          journal(options.clientId, lease, store => store.claimOffers(lease, resource)),
+          waiting => ({ waiting })
+        )
+      ),
     recordRevert: (request, { lease, step, options }) =>
       Effect.flatMap(checked(RecordRevertStep.request, request), ({ reason, ...revert }) =>
         journal(options.clientId, lease, store =>
@@ -354,21 +388,52 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
+    taskSplit: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskSplit(lease)),
     listMissions: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.listMissions(lease, request)),
     getMission: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.getMission(lease, request.missionId)),
     claimMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
+    recoverRun: (request, { lease, options }) =>
+      Effect.flatMap(checked(RecoverRunStep.request, request), recovery =>
+        journal(options.clientId, lease, store => store.recoverRun(lease, recovery))
+      ),
     releaseMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
     retryRun: (request, { lease, options }) =>
       Effect.flatMap(checked(RetryRunStep.request, request), retry =>
-        journal(options.clientId, lease, store => store.retryRun(lease, retry))
+        journal(options.clientId, lease, store => store.retryRun(lease, retry).pipe(Effect.mapError(branchHeld)))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
+    pmConversationGrounds: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.pmConversationGrounds(lease, request)),
+    pmAnswer: (request, { lease, options }) =>
+      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason }) =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason }), () => ({ questionId }))
+        )
+      ),
+    handOn: (request, { lease, options }) =>
+      Effect.flatMap(checked(HandOnStep.request, request), handOff =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.handOn(lease, handOff), () => ({ questionId: handOff.questionId }))
+        )
+      ),
+    passTurn: (request, { lease, options }) =>
+      Effect.flatMap(checked(PassTurnStep.request, request), pass =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.passTurn(lease, pass), () => ({ questionId: pass.questionId }))
+        )
+      ),
+    pmQuestionGrounds: (request, { lease, options }) =>
+      Effect.flatMap(checked(PmQuestionGroundsStep.request, request), of =>
+        journal(options.clientId, lease, store => store.pmQuestionGrounds(lease, of))
+      ),
     missionCatchUp: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),
+    failureStanding: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.failureStanding(lease, request)),
     proposalGrounds: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.proposalGrounds(lease, request)),
     proposeMission: (request, { lease, options }) =>
@@ -389,6 +454,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     startGate: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.startGate(lease, request)),
+    parkTask: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.parkTask(lease, request)),
+    releaseBacklog: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.releaseBacklog(lease, request)),
     openQuestion: (request, { lease, step, options }) =>
       Effect.flatMap(checked(OpenQuestionStep.request, request), question =>
         journal(options.clientId, lease, store => store.openQuestion(lease, step, question))

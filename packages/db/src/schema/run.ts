@@ -14,18 +14,22 @@ import {
   bigint,
   unique
 } from 'drizzle-orm/pg-core'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
   CheckTests,
   RepositoryCheck,
+  SelectedCheck,
+  GateProof,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
   VersionsSpec,
   CompareSpec,
+  TrainSpec,
   CommandLaunched,
   ControlCommand,
   RunClosureKind,
@@ -153,6 +157,8 @@ export const workUnits = pgTable(
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     kind: text('kind').$type<WorkUnitKind>().notNull(),
+    /** The pool of a Runner's slots it takes, and whether other compute may run beside it. */
+    resourceClass: text('resource_class').$type<ResourceClass>().default('io').notNull(),
     status: text('status').$type<WorkUnitStatus>().default('active').notNull(),
     payloadJson: jsonb('payload_json').$type<JsonValue>().default({}).notNull(),
     leaseOwnerId: text('lease_owner_id'),
@@ -175,6 +181,8 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
+    overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
     rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -200,6 +208,18 @@ export const workUnits = pgTable(
     index('work_units_leased_idx')
       .on(table.createdAt)
       .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
+    // A claim reads each Workspace's throughput from the Work Units settled in the hours before.
+    index('work_units_served_idx')
+      .on(table.workspaceId, table.settledAt)
+      .where(sql`${table.status} IN ('completed', 'failed')`),
+    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    index('work_units_overdue_idx')
+      .on(table.workspaceId, table.overdueSince)
+      .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
+    index('work_units_run_idx').on(table.runId),
+    index('work_units_active_lease_replica_idx')
+      .on(table.leaseRunnerReplicaId)
+      .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
     index('work_units_wake_idx')
       .on(table.wakeAt)
       .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
@@ -210,6 +230,7 @@ export const workUnits = pgTable(
       foreignColumns: [runnerReplicas.id]
     }),
     check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification')`),
+    check('work_units_resource_class_check', sql`${table.resourceClass} IN ('io', 'compute', 'exclusive')`),
     check('work_units_status_check', sql`${table.status} IN ('active', 'suspended', 'completed', 'failed', 'canceled')`)
   ]
 )
@@ -402,6 +423,8 @@ export const runClaimWaits = pgTable(
     resource: text('resource').notNull(),
     changeRequestId: text('change_request_id'),
     takeOver: boolean('take_over').notNull().default(false),
+    /** What the claim shows the Run holding the resource, such as the head it would merge. */
+    offerJson: jsonb('offer_json').$type<JsonValue>(),
     startedAt: timestamp('started_at').notNull(),
     settledAt: timestamp('settled_at'),
     ...immutableTimestamps
@@ -582,6 +605,8 @@ export type RunFilePurpose = 'evidence' | 'checkpoint'
 
 export type RunFileKind = 'image' | 'video' | 'html' | 'text' | 'other'
 
+export type RunFileEncoding = 'zstd'
+
 export type RunFileStatus = 'uploading' | 'available' | 'rejected' | 'refused' | 'removing' | 'removed' | 'expired'
 
 /** An immutable file a Run keeps in object storage under `workspaces/<workspace>/runs/<run>/files/<id>`. */
@@ -604,8 +629,11 @@ export const runFiles = pgTable(
     caption: text('caption'),
     contentType: text('content_type').notNull(),
     kind: text('kind').$type<RunFileKind>().notNull(),
+    /** The stored object's bytes and digest, which the quota counts; `content_bytes` is what an encoded one holds. */
     byteSize: bigint('byte_size', { mode: 'number' }).notNull(),
     sha256: text('sha256').notNull(),
+    encoding: text('encoding').$type<RunFileEncoding>(),
+    contentBytes: bigint('content_bytes', { mode: 'number' }),
     status: text('status').$type<RunFileStatus>().notNull(),
     reason: text('reason'),
     refusedLimit: bigint('refused_limit', { mode: 'number' }),
@@ -625,6 +653,10 @@ export const runFiles = pgTable(
     index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
     index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
     index('run_files_workspace_task_idx').on(table.workspaceId, table.taskId),
+    index('run_files_workspace_object_key_removing_idx')
+      .on(table.workspaceId, table.objectKey)
+      .where(sql`${table.status} = 'removing'`),
+    index('run_files_workspace_slot_expires_idx').on(table.workspaceId, table.slotExpiresAt),
     check('run_files_made_by_check', sql`${table.madeBy} IN ('program', 'agent', 'check')`),
     check('run_files_purpose_check', sql`${table.purpose} IN ('evidence', 'checkpoint')`),
     check('run_files_kind_check', sql`${table.kind} IN ('image', 'video', 'html', 'text', 'other')`),
@@ -632,7 +664,11 @@ export const runFiles = pgTable(
       'run_files_status_check',
       sql`${table.status} IN ('uploading', 'available', 'rejected', 'refused', 'removing', 'removed', 'expired')`
     ),
-    check('run_files_byte_size_check', sql`${table.byteSize} >= 0`)
+    check('run_files_byte_size_check', sql`${table.byteSize} >= 0`),
+    check(
+      'run_files_encoding_check',
+      sql`(${table.encoding} IS NULL AND ${table.contentBytes} IS NULL) OR (${table.encoding} = 'zstd' AND ${table.contentBytes} >= 0)`
+    )
   ]
 )
 
@@ -776,53 +812,7 @@ export const runJudgements = pgTable(
   ]
 )
 
-/** A check a human approved for a repository. Kitman holds the set; nothing in a branch changes it. */
-export const approvedVerifications = pgTable(
-  'approved_verifications',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    name: text('name').notNull(),
-    command: text('command').notNull(),
-    workingDirectory: text('working_directory'),
-    pipeline: boolean('pipeline').notNull().default(false),
-    readsTarget: boolean('reads_target').notNull().default(false),
-    /** A check runs in `verify`; a command runs only in a `command` Step that names it, or `after-merge` in a base sync. */
-    kind: text('kind').$type<'check' | 'command'>().notNull().default('check'),
-    approvedByUserId: text('approved_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('approved_verifications_repo_name_uidx').on(table.repoBindingId, table.name),
-    index('approved_verifications_team_name_idx').on(table.teamId, table.name)
-  ]
-)
-
-/** A constraint every Run on a repository starts with, spelled as a person gave it. Only people change them. */
-export const standingConstraints = pgTable(
-  'standing_constraints',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    text: text('text').notNull(),
-    addedByUserId: text('added_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('standing_constraints_repo_text_uidx').on(table.repoBindingId, table.text),
-    check('standing_constraints_text_check', sql`char_length(${table.text}) BETWEEN 1 AND 1000`)
-  ]
-)
-
-/** A program's `verify` Step: the approved checks to run at a revision, leased as the Work Unit of the same id. */
+/** A program's `verify` Step: the checks to run at a revision, leased as the Work Unit of the same id. */
 export const runVerifications = pgTable(
   'run_verifications',
   {
@@ -838,15 +828,20 @@ export const runVerifications = pgTable(
     step: text('step').notNull(),
     deferredName: text('deferred_name').notNull(),
     revision: text('revision').notNull(),
-    /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
-    checksJson: jsonb('checks_json').$type<readonly RepositoryCheck[]>().notNull(),
+    /** The checks to run, selected from the base's Repository Profile once its Runner has read it. */
+    checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
+    /** Every check of the Repository Profile its Runner read at the base, which pipeline and target reads go by. */
+    profileChecksJson: jsonb('profile_checks_json').$type<readonly RepositoryCheck[]>(),
+    /** The branch and commit its Runner read that Repository Profile at; null before Runners reported them. */
+    profileBranch: text('profile_branch'),
+    profileRevision: text('profile_revision'),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
     measureJson: jsonb('measure_json').$type<MeasureSpec>(),
     /** A `resolveRevisions` Step's revisions, which it resolves to commits in place of checks. */
     resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
-    /** A `deploy` Step's tag, which it deploys with the repository's `.kitman/deploy` in place of checks. */
+    /** A `deploy` Step's tag, which it deploys with the repository's `deploy` command in place of checks. */
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
     /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
@@ -854,7 +849,9 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
-    /** A `command` Step's request, which runs one approved command in place of checks. */
+    /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
+    trainJson: jsonb('train_json').$type<TrainSpec>(),
+    /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
@@ -862,6 +859,10 @@ export const runVerifications = pgTable(
     attempt: integer('attempt').default(1).notNull(),
     treeFingerprint: text('tree_fingerprint'),
     baselineTreeFingerprint: text('baseline_tree_fingerprint'),
+    /** The target branch's head when its Runner checked it out, which its checks that read the target ran against. */
+    targetHead: text('target_head'),
+    /** The pipeline that proved its tree, and the checks that then did not run again. */
+    proofJson: jsonb('proof_json').$type<GateProof>(),
     /** The Step's result as the program received it. */
     resultJson: jsonb('result_json').$type<JsonValue>(),
     failureSummary: text('failure_summary'),
@@ -874,6 +875,9 @@ export const runVerifications = pgTable(
     index('run_verifications_workspace_claim_idx')
       .on(table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.status} = 'waiting'`),
+    index('run_verifications_repo_profile_idx')
+      .on(table.repoBindingId, table.createdAt)
+      .where(sql`${table.profileChecksJson} IS NOT NULL`),
     check('run_verifications_status_check', sql`${table.status} IN ('waiting', 'completed', 'failed', 'canceled')`)
   ]
 )
@@ -937,14 +941,22 @@ export const verificationEvidence = pgTable(
       .notNull(),
     /** What the check's JUnit reports said of its tests; absent from older Runners. */
     testsJson: jsonb('tests_json').$type<CheckTests>(),
-    /** What the check found holds only for the target it read, so the row belongs to its verification alone. */
+    /** A digest of how the checkout was set up for the check; absent from older Runners. */
+    setupDigest: text('setup_digest'),
+    /** What the check found holds only for the target it read, so each verification that ran it has a row of its own. */
     readsTarget: boolean('reads_target').notNull().default(false),
+    /** The head of the target branch such a check read; absent from older Runners. */
+    targetHead: text('target_head'),
     ...immutableTimestamps
   },
   table => [
     uniqueIndex('verification_evidence_tree_check_uidx')
       .on(table.repoBindingId, table.treeFingerprint, table.name, table.command, table.workingDirectory)
       .where(sql`${table.readsTarget} = false`),
+    index('verification_evidence_repo_tree_idx').on(table.repoBindingId, table.treeFingerprint),
+    index('verification_evidence_verification_idx')
+      .on(table.verificationId)
+      .where(sql`${table.verificationId} IS NOT NULL`),
     check('verification_evidence_status_check', sql`${table.status} IN ('passed', 'failed')`)
   ]
 )

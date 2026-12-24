@@ -26,6 +26,10 @@ export * from './runner-slice'
 
 export * from './step-processes'
 
+export * from './checks-under-way'
+
+export * from './check-stall'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
@@ -60,6 +64,8 @@ export * from './check-docker'
 
 export * from './check-postgres'
 
+export * from './process-identity'
+
 export * from './herdr-capabilities'
 
 export * from './harness-detection'
@@ -73,6 +79,8 @@ export { withSourceResolutionCache } from './source-resolver'
 export * from './runner-replica'
 
 export * from './runner-host-cause'
+
+export * from './claim-watch'
 
 export * from './runner-environment'
 

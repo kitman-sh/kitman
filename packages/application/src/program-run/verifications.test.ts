@@ -1,11 +1,12 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { RepositoryCheck, SelectedCheck } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
-import { verificationChecks } from './verifications'
+import { selectChecks, verificationChecks } from './verifications'
 
 const check = { name: 'unit-tests', command: 'bun test' }
 
-const verification = { id: 'verification-1', repoBindingId: 'repo-1', checksJson: [check] }
+const verification = { id: 'verification-1', repoBindingId: 'repo-1', checksJson: [check], targetHead: null }
 
 const row = (tree: string, status: 'passed' | 'failed') => ({
   ...check,
@@ -16,11 +17,14 @@ const row = (tree: string, status: 'passed' | 'failed') => ({
   verificationId: 'verification-0',
   status,
   exitCode: status === 'passed' ? 0 : 1,
+  outputTail: status === 'passed' ? 'ok' : '(fail) store > saves',
   testsJson: null
 })
 
 /** A database that holds these evidence rows, as the query for the head and baseline trees returns them. */
-const holding = (rows: readonly ReturnType<typeof row>[]): KitmanDbValue =>
+const holding = (
+  rows: readonly (Omit<ReturnType<typeof row>, 'command'> & { readonly command: string })[]
+): KitmanDbValue =>
   // Only `select().from().where()` is read, so the rest of the database is left out.
   Object.assign(Object.create(null), {
     select: () => ({ from: () => ({ where: () => Effect.succeed(rows) }) })
@@ -46,10 +50,133 @@ describe("a verify Step's check at the baseline tree", () => {
         preExisting: true
       })
       expect(yield* checkedAt([failedOnHead])).toEqual({ baseline: undefined, preExisting: false })
+      // An approved check broken alike on both trees stays pre-existing, though its runner ran no test.
+      expect(
+        yield* checkedAt([failedOnHead, { ...row('base', 'failed'), outputTail: 'Ran 0 tests across 1 file.' }])
+      ).toEqual({ baseline: 'failed', preExisting: true })
+      expect(yield* checkedAt([failedOnHead, { ...row('base', 'failed'), exitCode: 127 }])).toEqual({
+        baseline: 'failed',
+        preExisting: false
+      })
       expect(yield* checkedAt([failedOnHead, row('base', 'passed')], null)).toEqual({
         baseline: undefined,
         preExisting: false
       })
+    })
+  )
+})
+
+describe('the checks a verify that names none runs (KIT-942)', () => {
+  // A repository whose backend tests are a check and whose pre-push set, the frontends' unit tests among them, is its
+  // pipeline: the pipeline a Conductor runs on the ChangeRequest and, when it fails, at the target.
+  const integration = { name: 'integration', command: 'bun run test:integration' }
+  const prePush = { name: 'pre-push', command: 'bun scripts/checks.ts pre-push', pipeline: true }
+  const targetRead = { name: 'migrations', command: 'bun run test:migrations', pipeline: true, readsTarget: true }
+  const repository: readonly RepositoryCheck[] = [integration, prePush, targetRead]
+
+  const verified = (request: Parameters<typeof selectChecks>[1]) => {
+    const selected = selectChecks(repository, request, 'kitman.config.ts')
+
+    return 'checks' in selected ? selected.checks.map(check => check.name) : selected.refused
+  }
+
+  it("runs the pipeline's checks too, so a frontend-only Build runs that frontend's unit tests", () => {
+    expect(verified({ suggested: [{ name: 'frontoffice', command: 'bun --cwd frontends/frontoffice test' }] })).toEqual(
+      ['integration', 'pre-push', 'migrations']
+    )
+  })
+
+  it("runs the agent's suggested checks only where the repository has none", () => {
+    const suggested = [{ name: 'frontoffice', command: 'bun --cwd frontends/frontoffice test' }]
+    const selected = selectChecks([], { suggested }, undefined)
+
+    expect(selected).toEqual({ checks: [{ ...suggested[0], suggested: true }] })
+  })
+})
+
+describe('the tier a verify runs', () => {
+  const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
+  const lint = { name: 'lint', command: 'bun run lint' }
+  const slow = { name: 'e2e', command: 'bun run e2e', tier: 'gate' as const }
+  const pipeline = { name: 'quality', command: 'scripts/ci.sh', pipeline: true }
+  const history = { name: 'history', command: 'bun run history', readsTarget: true }
+  const cheapHistory = { name: 'cheap-history', command: 'bun run cheap', readsTarget: true, tier: 'inner' as const }
+  const repository: readonly RepositoryCheck[] = [test, lint, slow, pipeline, history, cheapHistory]
+
+  const selected = (request: Parameters<typeof selectChecks>[1], checks = repository) =>
+    selectChecks(checks, request, 'kitman.config.ts')
+
+  const names = (request: Parameters<typeof selectChecks>[1], checks = repository) => {
+    const found = selected(request, checks)
+
+    return 'checks' in found ? found.checks.map(check => check.name) : found.refused
+  }
+
+  it('is gate for a check that is the pipeline or reads the target, unless its config says otherwise', () => {
+    expect(names({ tier: 'inner' })).toEqual(['test', 'lint', 'cheap-history'])
+    expect(names({ tier: 'gate' })).toEqual(['e2e', 'quality', 'history'])
+    expect(names({})).toEqual(names({ tier: 'all' }))
+    expect(names({})).toHaveLength(repository.length)
+  })
+
+  it('runs what the change affects in an inner verify alone, keeping the whole command for the baseline', () => {
+    const whole = { name: 'test', command: 'bun run test' }
+    const affected = { ...whole, command: 'bun run test:affected', fullCommand: 'bun run test' }
+
+    expect(selected({ tier: 'inner' }, [test])).toEqual({ checks: [affected] })
+    expect(selected({ tier: 'all' }, [test])).toEqual({ checks: [whole] })
+    expect(selected({ checks: ['test'] }, [test])).toEqual({ checks: [whole] })
+    // An agent names the check by the repository's command, and still gets it as the tier runs it.
+    expect(selected({ tier: 'inner', checks: [], extra: [whole] }, [test])).toEqual({ checks: [affected] })
+  })
+
+  it('never runs a pipeline check an agent gave an inner verify, by its name or by its command', () => {
+    const given = [
+      { name: 'quality', command: 'scripts/ci.sh' },
+      { name: 'my-quality', command: 'scripts/ci.sh' }
+    ]
+
+    expect(names({ tier: 'inner', extra: given }, [lint, pipeline])).toEqual(['lint'])
+    expect(names({ tier: 'inner', suggested: given }, [pipeline])).toEqual([])
+    expect(names({ tier: 'inner', checks: [], extra: [{ name: 'history', command: 'bun run history' }] })).toEqual([
+      'history'
+    ])
+  })
+
+  it("runs the agent's suggested checks where the repository has no inner one, and nothing without any", () => {
+    const unit = { name: 'unit', command: 'bun test' }
+
+    expect(selected({ tier: 'inner', suggested: [unit] }, [pipeline])).toEqual({
+      checks: [{ ...unit, suggested: true }]
+    })
+    expect(selected({ tier: 'inner' }, [pipeline])).toEqual({ checks: [] })
+    expect(selected({ tier: 'gate', suggested: [unit] }, [lint])).toEqual({ checks: [] })
+    expect(selected({ tier: 'inner' }, [])).toHaveProperty('refused')
+  })
+
+  const evidenceOf = (checksJson: readonly SelectedCheck[], rows: Parameters<typeof holding>[0]) =>
+    verificationChecks(holding(rows), { ...verification, checksJson }, 'head', 'base')
+
+  const ranAffected = [{ ...check, command: 'bun test --affected', fullCommand: check.command }]
+  const affectedRow = { ...row('head', 'failed'), command: 'bun test --affected' }
+
+  it.effect('compares what the change affects with the whole check at the baseline', () =>
+    Effect.gen(function* () {
+      const [shared] = yield* evidenceOf(ranAffected, [affectedRow, row('base', 'failed')])
+      const [broken] = yield* evidenceOf(ranAffected, [affectedRow, row('base', 'passed')])
+
+      expect(shared).toMatchObject({ head: { command: 'bun test --affected' }, preExisting: true })
+      expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
+    })
+  )
+
+  it.effect('takes what the whole check showed of the head, but never a part for the whole', () =>
+    Effect.gen(function* () {
+      const [covered] = yield* evidenceOf(ranAffected, [row('head', 'passed')])
+      const [uncovered] = yield* evidenceOf([check], [{ ...affectedRow, status: 'passed' }])
+
+      expect(covered?.head).toMatchObject({ command: check.command, status: 'passed' })
+      expect(uncovered?.head).toBeUndefined()
     })
   )
 })

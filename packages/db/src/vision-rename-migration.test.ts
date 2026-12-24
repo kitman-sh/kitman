@@ -16,7 +16,7 @@ const settingsChanged = LiveEventTypes.TaskSettingsChanged
 const constraintsOf = (sql: PgClient.PgClient, ...tables: string[]) =>
   sql<{
     readonly conname: string
-  }>`SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(tables)} ORDER BY conname`.pipe(
+  }>`SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(tables)} AND contype <> 'n' ORDER BY conname`.pipe(
     Effect.map(rows => rows.map(row => row.conname))
   )
 
@@ -40,7 +40,7 @@ const restoreProcedure = (rollbackSql: string) => {
 }
 
 contract('Initiative to Vision migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'moves Initiatives, their members and links into Visions, keeping each Project the earliest-linked one, and rolls back',
       () =>

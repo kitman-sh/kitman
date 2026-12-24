@@ -227,6 +227,7 @@ const workspace = (name: string) =>
             task: task.id,
             loop: 'build',
             ...(input.overrideBlockers === undefined ? undefined : { overrideBlockers: input.overrideBlockers }),
+            ...(input.fresh === undefined ? undefined : { fresh: input.fresh }),
             actor: { actorType: input.actorType ?? 'human', actorId: ada },
             requestedByUserId: ada,
             authorize: () => Effect.void
@@ -258,7 +259,7 @@ const workspace = (name: string) =>
     })
   )
 
-type Over = { readonly overrideBlockers?: boolean }
+type Over = { readonly overrideBlockers?: boolean; readonly fresh?: boolean }
 
 /** A Run of a Loop that may create Tasks, leased to ada's personal Runner as its program would hold it. */
 const programLease = (workspaceId: string, teamId: string, ada: UserId) =>
@@ -436,46 +437,55 @@ contract('holding blocked Tasks on Postgres', () => {
           const firstMoved = yield* Deferred.make<void>()
           const secondMoved = yield* Deferred.make<void>()
 
-          const moveThen = (task: Task, untilCommit: Effect.Effect<void>) =>
+          const moveThen = (task: Task, untilCommit: (pid: number) => Effect.Effect<void>) =>
             Effect.promise(() =>
               eventless.runPromise(
                 Effect.flatMap(PgClient.PgClient, sql =>
-                  sql.withTransaction(Effect.andThen(move(task, 'Done'), untilCommit))
+                  sql.withTransaction(
+                    Effect.gen(function* () {
+                      const [{ pid } = { pid: 0 }] = yield* sql<{
+                        readonly pid: number
+                      }>`SELECT pg_backend_pid() AS pid`
+
+                      yield* move(task, 'Done')
+                      yield* untilCommit(pid)
+                    })
+                  )
                 ).pipe(Effect.orDie)
               )
             )
 
           // With the lock the second waits on it inside its move; without it, the second moves and reads the first as open.
-          const secondWaitsOnLock = run(
-            Effect.flatMap(
-              PgClient.PgClient,
-              sql =>
-                sql<{ readonly waiting: number }>`
-              SELECT count(*)::int AS waiting FROM pg_stat_activity
-              WHERE wait_event_type = 'Lock' AND query ILIKE '%no key update%'`
-            ).pipe(
-              Effect.orDie,
-              Effect.repeat({
-                until: rows => (rows[0]?.waiting ?? 0) > 0,
-                schedule: Schedule.spaced('10 millis'),
-                times: 500
-              }),
-              Effect.asVoid
+          const secondWaitsOnLock = (holderPid: number) =>
+            run(
+              Effect.flatMap(
+                PgClient.PgClient,
+                sql =>
+                  sql<{ readonly waiting: number }>`
+                SELECT count(*)::int AS waiting FROM pg_stat_activity
+                WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`
+              ).pipe(
+                Effect.orDie,
+                Effect.repeat({
+                  until: rows => (rows[0]?.waiting ?? 0) > 0,
+                  schedule: Schedule.spaced('10 millis'),
+                  times: 500
+                }),
+                Effect.asVoid
+              )
             )
-          )
 
           yield* Effect.all(
             [
-              moveThen(
-                first,
+              moveThen(first, pid =>
                 Effect.andThen(
                   Deferred.succeed(firstMoved, undefined),
-                  Effect.race(secondWaitsOnLock, Deferred.await(secondMoved))
+                  Effect.race(secondWaitsOnLock(pid), Deferred.await(secondMoved))
                 )
               ),
               Effect.andThen(
                 Deferred.await(firstMoved),
-                moveThen(second, Effect.asVoid(Deferred.succeed(secondMoved, undefined)))
+                moveThen(second, () => Effect.asVoid(Deferred.succeed(secondMoved, undefined)))
               )
             ],
             { concurrency: 'unbounded' }
@@ -500,29 +510,32 @@ contract('holding blocked Tasks on Postgres', () => {
 
         const rowHeld = yield* Deferred.make<void>()
 
-        const blockerWaits = Effect.flatMap(
-          PgClient.PgClient,
-          sql =>
-            sql<{ readonly waiting: number }>`
-          SELECT count(*)::int AS waiting FROM pg_stat_activity
-          WHERE wait_event_type = 'Lock' AND query ILIKE '%no key update%'`
-        ).pipe(
-          Effect.orDie,
-          Effect.repeat({
-            until: rows => (rows[0]?.waiting ?? 0) > 0,
-            schedule: Schedule.spaced('10 millis'),
-            times: 500
-          })
-        )
+        const blockerWaits = (holderPid: number) =>
+          Effect.flatMap(
+            PgClient.PgClient,
+            sql =>
+              sql<{ readonly waiting: number }>`
+            SELECT count(*)::int AS waiting FROM pg_stat_activity
+            WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`
+          ).pipe(
+            Effect.orDie,
+            Effect.repeat({
+              until: rows => (rows[0]?.waiting ?? 0) > 0,
+              schedule: Schedule.spaced('10 millis'),
+              times: 500
+            })
+          )
 
         // A lock timeout under Postgres' deadlock timeout, so the wrong order fails here and is not rerun as a victim.
         const moveDependant = Effect.flatMap(PgClient.PgClient, sql =>
           sql.withTransaction(
             Effect.gen(function* () {
+              const [{ pid } = { pid: 0 }] = yield* sql<{ readonly pid: number }>`SELECT pg_backend_pid() AS pid`
+
               yield* sql`SET LOCAL lock_timeout = '500ms'`
               yield* sql`SELECT id FROM tasks WHERE id = ${held.id} FOR NO KEY UPDATE`
               yield* Deferred.succeed(rowHeld, undefined)
-              yield* Effect.promise(() => runtime.runPromise(blockerWaits))
+              yield* Effect.promise(() => runtime.runPromise(blockerWaits(pid)))
               yield* move(held, 'In Progress')
             })
           )
@@ -723,9 +736,9 @@ contract('holding blocked Tasks on Postgres', () => {
         { actorType: 'human', actorId: ada, metadata: { taskId: held.id, blockers: [{ key: blocker.key }] } }
       ])
 
-      // The edge stays: nothing is waived.
+      // The edge stays: nothing is waived. A plain start would return the Build the override started.
       expect(yield* run(waitingOn(workspaceId, held))).toBeUndefined()
-      expect(yield* refusal(start(held))).toMatchObject({ code: 'task_blocked' })
+      expect(yield* refusal(start(held, { fresh: true }))).toMatchObject({ code: 'task_blocked' })
     })
   )
 

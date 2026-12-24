@@ -20,12 +20,19 @@ const proxiedWebSocket = (proxy: string) =>
     return Reflect.construct(globalThis.WebSocket, [target, options])
   })
 
+/** Keepalive cadence below Cloudflare Tunnel's 100 s idle timeout while avoiding noisy 5 s ping storms. */
+export const RunnerWebSocketPingInterval = '25 seconds'
+
 /** The Runner RPC over a WebSocket; `proxy` is the HTTP proxy it connects through, as a sandbox's egress proxy. */
 export const runnerWebSocketProtocol = (
   url: string,
   options: { readonly proxy?: string } = {}
 ): Layer.Layer<RpcClient.Protocol> =>
-  RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(
+  RpcClient.layerProtocolSocket({
+    retryTransientErrors: true,
+    pingInterval: RunnerWebSocketPingInterval,
+    pingTimeout: RunnerWebSocketPingInterval
+  }).pipe(
     Layer.provide(Socket.layerWebSocket(url)),
     Layer.provide(
       options.proxy === undefined ? Socket.layerWebSocketConstructorGlobal : proxiedWebSocket(options.proxy)

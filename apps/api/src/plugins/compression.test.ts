@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import * as Effect from 'effect/Effect'
 import Elysia from 'elysia'
-import { gunzipSync } from 'node:zlib'
 import { compressionPlugin } from './compression'
 
 const large = { items: Array.from({ length: 100 }, (_, index) => ({ index, title: `Task ${index}` })) }
@@ -38,6 +38,13 @@ const get = (path: string, acceptEncoding?: string) =>
     )
   )
 
+const unzippedJson = (body: Uint8Array) =>
+  Effect.gen(function* () {
+    const unzipped = yield* (yield* Compression).gzip.decompress(body)
+
+    return yield* Effect.promise(() => new Response(unzipped).json())
+  }).pipe(Effect.provide(Compression.layer))
+
 const bytes = (response: Response) =>
   Effect.promise(() => response.arrayBuffer()).pipe(Effect.map(body => new Uint8Array(body)))
 
@@ -52,7 +59,7 @@ describe('compressionPlugin', () => {
       expect(response.headers.get('content-type')).toBe('application/json;charset=utf-8')
       expect(response.headers.get('vary')).toBe('origin, accept-encoding')
       expect(response.headers.get('set-cookie')).toContain('seen=yes')
-      expect(yield* Effect.promise(() => new Response(gunzipSync(body)).json())).toEqual(large)
+      expect(yield* unzippedJson(body)).toEqual(large)
     })
   )
 
@@ -63,7 +70,7 @@ describe('compressionPlugin', () => {
 
       expect(response.status).toBe(404)
       expect(response.headers.get('content-encoding')).toBe('gzip')
-      expect(yield* Effect.promise(() => new Response(gunzipSync(body)).json())).toEqual(large)
+      expect(yield* unzippedJson(body)).toEqual(large)
     })
   )
 
@@ -84,7 +91,7 @@ describe('compressionPlugin', () => {
 
       expect(failed.status).toBe(500)
       expect(failed.headers.get('content-encoding')).toBe('gzip')
-      expect(yield* Effect.promise(() => new Response(gunzipSync(body)).json())).toEqual({
+      expect(yield* unzippedJson(body)).toEqual({
         error: { code: 'UNKNOWN', detail: 'x'.repeat(2_000) }
       })
     })

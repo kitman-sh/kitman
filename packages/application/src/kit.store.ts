@@ -169,7 +169,7 @@ type KitChainPerson = { readonly workspaceId: string; readonly userId: string }
 export class KitStore extends Context.Service<KitStore, KitStoreValue>()('KitStore') {}
 
 /** The Runner RPC protocol versions a bundle may be built for; protocols 2, 3 and 5 renamed no program procedure. */
-export const servedProtocolVersions: readonly number[] = [1, 2, 4, RunnerRpcProtocolVersion]
+export const servedProtocolVersions: readonly number[] = [1, 2, 4, 5, RunnerRpcProtocolVersion]
 
 const bundleRetentionMs = 7 * 24 * 60 * 60 * 1000
 
@@ -310,7 +310,7 @@ const requireDistinctKitNames = (
     const others = (yield* db
       .select({ carried: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'carried'` })
       .from(kits)
-      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
       .where(and(ownedBy(input), ne(kits.name, input.name), eq(kits.source, installed ? 'npm' : 'deploy')))).map(row =>
       Option.getOrElse(decodeCarried(row.carried), () => [])
     )
@@ -372,7 +372,7 @@ const currentVersion = (db: Reader, kitId: string) =>
     db
       .select()
       .from(kitVersions)
-      .where(and(eq(kitVersions.kitId, kitId), eq(kitVersions.status, 'current'))),
+      .where(and(eq(kitVersions.kitId, kitId), sql`${kitVersions.status} = 'current'`)),
     ([row]) => row
   )
 
@@ -406,7 +406,7 @@ const agentReferences = (db: Reader, workspaceId: string, kitId: string | undefi
     const rows = yield* db
       .select({ name: kits.name, declarations: kitVersions.declarationsJson })
       .from(kits)
-      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
       .where(and(eq(kits.workspaceId, workspaceId), kitId === undefined ? undefined : ne(kits.id, kitId)))
 
     return rows.flatMap(row => {
@@ -875,10 +875,16 @@ const scopeOf = (row: typeof kits.$inferSelect): KitScopeRef => ({
   ...(row.userId === null ? undefined : { userId: row.userId })
 })
 
-const installSummary = (
-  row: typeof kits.$inferSelect,
-  version: typeof kitVersions.$inferSelect | undefined
-): KitInstall => {
+type KitInstallVersion = Pick<typeof kitVersions.$inferSelect, 'id' | 'npmVersion' | 'npmChannel' | 'deployedForUserId'>
+
+const kitInstallVersionColumns = {
+  id: kitVersions.id,
+  npmVersion: kitVersions.npmVersion,
+  npmChannel: kitVersions.npmChannel,
+  deployedForUserId: kitVersions.deployedForUserId
+} as const
+
+const installSummary = (row: typeof kits.$inferSelect, version: KitInstallVersion | undefined): KitInstall => {
   const actsFor = version === undefined ? row.carriedForUserId : version.deployedForUserId
 
   return {
@@ -930,10 +936,8 @@ const releaseChannelIn = (db: Reader, workspaceId: string) =>
 
 type Followed = { readonly version: string; readonly channel: ReleaseChannel }
 
-type KitVersionRow = typeof kitVersions.$inferSelect
-
 /** An install as the worker read it before asking npm. */
-type ReadInstall = { readonly row: typeof kits.$inferSelect; readonly current: KitVersionRow | undefined }
+type ReadInstall = { readonly row: typeof kits.$inferSelect; readonly current: KitInstallVersion | undefined }
 
 /** The unpinned installs of one Kit on one release channel. */
 type ReleaseGroup = {
@@ -943,7 +947,7 @@ type ReleaseGroup = {
 }
 
 /** Whether an unpinned install on `current` moves to the version its channel's tag names. */
-const movesTo = (current: KitVersionRow | undefined, followed: Followed) =>
+const movesTo = (current: KitInstallVersion | undefined, followed: Followed) =>
   followed.version !== current?.npmVersion &&
   // Back on `stable`, only a version `next` brought waits for a newer one; else `latest` is followed even down.
   !(
@@ -962,7 +966,7 @@ const unchangedSince = (db: Reader, { row, current }: ReadInstall) => {
       .where(
         and(
           eq(kitVersions.kitId, kits.id),
-          eq(kitVersions.status, 'current'),
+          sql`${kitVersions.status} = 'current'`,
           id === undefined ? undefined : eq(kitVersions.id, id)
         )
       )
@@ -1106,7 +1110,7 @@ export const resolveCarriedInstalls = (
             tx
               .select({ id: kitVersions.id })
               .from(kitVersions)
-              .where(and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+              .where(and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
           )
         )
       )
@@ -1202,7 +1206,7 @@ export const KitStoreLive = Layer.effect(
                   db
                     .select()
                     .from(kitVersions)
-                    .where(and(inArray(kitVersions.kitId, ids), eq(kitVersions.status, 'current'))),
+                    .where(and(inArray(kitVersions.kitId, ids), sql`${kitVersions.status} = 'current'`)),
                   db.select().from(kitResources).where(inArray(kitResources.kitId, ids))
                 ],
                 { concurrency: 'unbounded' }
@@ -1328,7 +1332,7 @@ export const KitStoreLive = Layer.effect(
      */
     const check = (
       row: typeof kits.$inferSelect,
-      given?: { readonly followed: Followed; readonly current: KitVersionRow | undefined }
+      given?: { readonly followed: Followed; readonly current: KitInstallVersion | undefined }
     ) =>
       Effect.gen(function* () {
         const current = given === undefined ? yield* currentVersion(db, row.id) : given.current
@@ -1711,9 +1715,9 @@ export const KitStoreLive = Layer.effect(
       installs: scope =>
         Effect.gen(function* () {
           const rows = yield* db
-            .select({ row: kits, version: kitVersions })
+            .select({ row: kits, version: kitInstallVersionColumns })
             .from(kits)
-            .leftJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+            .leftJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
             .where(and(ownedBy(scope), eq(kits.source, 'npm')))
             .orderBy(kits.name)
 
@@ -1736,7 +1740,7 @@ export const KitStoreLive = Layer.effect(
                     tx
                       .select({ id: kitVersions.id })
                       .from(kitVersions)
-                      .where(and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+                      .where(and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
                   )
                 )
               )
@@ -1772,10 +1776,10 @@ export const KitStoreLive = Layer.effect(
           const inWorkspaces = workspaceIds === undefined ? undefined : inArray(kits.workspaceId, workspaceIds)
 
           const unpinned = yield* db
-            .select({ row: kits, current: kitVersions, metadata: organizations.metadata })
+            .select({ row: kits, current: kitInstallVersionColumns, metadata: organizations.metadata })
             .from(kits)
             .innerJoin(organizations, eq(organizations.id, kits.workspaceId))
-            .leftJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+            .leftJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
             .where(and(eq(kits.source, 'npm'), isNull(kits.pinnedVersion), inWorkspaces))
 
           // A pinned install carried from the old Kit model gets its version here, as no Run's start fetches it.
@@ -1791,7 +1795,7 @@ export const KitStoreLive = Layer.effect(
                   db
                     .select({ id: kitVersions.id })
                     .from(kitVersions)
-                    .where(and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+                    .where(and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
                 )
               )
             )
@@ -1902,33 +1906,33 @@ export const KitStoreLive = Layer.effect(
                 db
                   .select({ id: kitVersions.id })
                   .from(kitVersions)
-                  .where(
-                    or(
-                      eq(kitVersions.bundleDigest, kitBundles.digest),
-                      sql`${kitBundles.digest} = ANY(${kitVersions.setupDigests})`
-                    )
-                  )
+                  .where(eq(kitVersions.bundleDigest, kitBundles.digest))
+              ),
+              notExists(
+                db
+                  .select({ id: kitVersions.id })
+                  .from(kitVersions)
+                  .where(sql`${kitBundles.digest} = ANY(${kitVersions.setupDigests})`)
               ),
               notExists(
                 db
                   .select({ name: npmKitVersions.name })
                   .from(npmKitVersions)
-                  .where(
-                    or(
-                      eq(npmKitVersions.bundleDigest, kitBundles.digest),
-                      sql`${kitBundles.digest} = ANY(${npmKitVersions.setupDigests})`
-                    )
-                  )
+                  .where(eq(npmKitVersions.bundleDigest, kitBundles.digest))
               ),
+              notExists(
+                db
+                  .select({ name: npmKitVersions.name })
+                  .from(npmKitVersions)
+                  .where(sql`${kitBundles.digest} = ANY(${npmKitVersions.setupDigests})`)
+              ),
+              notExists(db.select({ id: runs.id }).from(runs).where(eq(runs.kitBundleDigest, kitBundles.digest))),
               notExists(
                 db
                   .select({ id: runs.id })
                   .from(runs)
                   .where(
-                    or(
-                      eq(runs.kitBundleDigest, kitBundles.digest),
-                      sql`${runs.kitPinsJson} @> jsonb_build_array(jsonb_build_object('setupDigest', ${kitBundles.digest}))`
-                    )
+                    sql`${runs.kitPinsJson} @> jsonb_build_array(jsonb_build_object('setupDigest', ${kitBundles.digest}))`
                   )
               )
             )

@@ -25,7 +25,10 @@ import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { retriesStore, type RetriesStore } from './program-run/retries'
 import { catchUpStore, type CatchUpStore } from './program-run/catch-up'
 import { pmProposalsStore, type PmProposalsStore } from './program-run/pm-proposals'
+import { pmConversationStore, type PmConversationStore } from './program-run/pm-conversation'
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
+import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
+import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
@@ -39,7 +42,7 @@ export { recordMergeIn } from './program-run/forge-effects'
 
 export type { ClaimedOrchestration } from './program-run/lifecycle'
 
-export type { WorkWaitingOnRunner } from './program-run/claim-order'
+export { claimInOrder, type ClaimKind, type WorkWaitingOnRunner } from './program-run/claim-order'
 
 export type { ProgramOutcome } from './program-run/journal'
 
@@ -64,6 +67,10 @@ export { NotYourProposal, type ProposedMission, type ProposalGrounds } from './p
 
 export type { GateStart } from './program-run/gate-start'
 
+export type { TaskParked } from './program-run/park-task'
+
+export type { BacklogReleased } from './program-run/release-backlog'
+
 export type { RunResult, StartedRun, StartRunRequest } from './program-run/started-runs'
 
 export { startedChildPrefix } from './program-journal'
@@ -75,6 +82,8 @@ export {
   notRunFields,
   requireVerificationLease,
   verificationChecks,
+  verificationChecksBatch,
+  type VerificationChecksOptions,
   type VerificationClaim
 } from './program-run/verifications'
 
@@ -83,6 +92,7 @@ export type { RunArtifact } from './program-run/artifacts'
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
+  IntegrationTarget,
   RunChangeRequestTarget,
   RunReleaseTarget,
   RunTarget
@@ -112,7 +122,10 @@ export type ProgramRunStoreValue = AdmissionStore &
   RetriesStore &
   CatchUpStore &
   PmProposalsStore &
+  PmConversationStore &
   GateStartStore &
+  ParkTaskStore &
+  ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
   ConversationsStore
@@ -147,7 +160,10 @@ export const ProgramRunStoreLive = Layer.effect(
       ...retriesStore(context),
       ...catchUpStore(context),
       ...pmProposalsStore(context),
+      ...pmConversationStore(context),
       ...gateStartStore(context),
+      ...parkTaskStore(context),
+      ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context)

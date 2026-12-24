@@ -7,6 +7,8 @@ import {
   teams,
   liveEvents,
   members,
+  missionMembers,
+  missions,
   organizations,
   questions,
   runMessages,
@@ -16,6 +18,7 @@ import {
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
@@ -426,6 +429,44 @@ contract('Transcripts against Postgres', () => {
       expect(asked).toHaveLength(2)
       expect(asked).toEqual(expect.arrayContaining([teamId, unreadableTeamId]))
       expect(yield* search(() => false)).toEqual({ total: 0, items: [] })
+    })
+  )
+
+  it.live('searches a teamless Run with no Task of a private Mission only for who may see that Mission', () =>
+    Effect.gen(function* () {
+      const word = `mission-only-${createId()}`
+      const missionId = `${id}-private-mission`
+      const admitted = yield* admit(ownerId)
+      const attempt = yield* stepAttempt(admitted.id)
+
+      yield* db(db =>
+        Effect.gen(function* () {
+          yield* db
+            .insert(missions)
+            .values({ id: missionId, workspaceId, name: 'Private', status: 'active', visibility: 'private' })
+
+          // SAFETY: readers look only at the Run Context's Mission id.
+          const context = { mission: { id: missionId } } as never
+
+          yield* db.update(runs).set({ teamId: null, contextJson: context }).where(eq(runs.id, admitted.id))
+        })
+      )
+      yield* transcripts(store =>
+        store.append({ stepAttemptId: attempt, entries: [{ sequence: 1, event: message(`Planning ${word}`) }] })
+      )
+
+      const searchAs = (person: string) =>
+        transcripts(store =>
+          store
+            .search({ workspaceId, query: word, readable: () => Effect.succeed(true) })
+            .pipe(Effect.provideService(TeamReader, { person }))
+        )
+
+      expect(yield* searchAs(otherId)).toEqual({ total: 0, items: [] })
+
+      yield* db(db => db.insert(missionMembers).values({ missionId, userId: otherId }))
+
+      expect((yield* searchAs(otherId)).items.map(item => item.runId)).toEqual([admitted.id])
     })
   )
 

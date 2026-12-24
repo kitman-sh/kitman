@@ -1,10 +1,11 @@
 import { homedir } from 'node:os'
 import type { AgentCapability, AgentEffort } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
+import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
 
-/** How a login file holds its tokens: pi's and OpenCode's per provider, Claude Code's under `claudeAiOauth`. */
-export type LoginFormat = 'pi' | 'claude' | 'opencode'
+/** How a login file holds each provider's tokens. */
+export type LoginFormat = 'pi' | 'opencode'
 
 const anthropicHosts = ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
 
@@ -12,16 +13,15 @@ const githubCopilotHosts = ['api.githubcopilot.com', '*.githubcopilot.com']
 
 /** The operator's login as a launch carries it: a copy without refresh tokens, which the Runner renews from `source`. */
 export type RenewedLogin = {
-  /** Where the harness reads the copy: the file, or with `linksDirectory` the directory that holds it. */
+  /** Where the harness reads the copy. */
   readonly path: string
   readonly source: string
   readonly format: LoginFormat
   /** The Harness's own executable, which reads and renews the login on the host; never the launch's wrapper. */
   readonly binary: string
-  readonly linksDirectory?: true
   /** Where each provider's token may go, by its key in the file; a Step held by reference gets no other provider's. */
   readonly hosts: Readonly<Record<string, readonly string[]>>
-  /** Names the references a Step holds the tokens under: itself for a single token, `<name>-<provider>` otherwise. */
+  /** Names the references a Step holds the tokens under, as `<name>-<provider>`. */
   readonly referenceName: string
   /** Providers whose refresh token is the credential the Harness sends, held by reference for these hosts, not blanked. */
   readonly refreshTokenHosts?: Readonly<Record<string, readonly string[]>>
@@ -51,20 +51,12 @@ export type HarnessAdapter = {
   /** The Secrets it can sign in with where the Step's Secrets are its only login, as in docker. */
   readonly loginSecrets?: readonly string[]
   /**
-   * The operator's OAuth login a Step gets as a copy without refresh tokens, in a directory `variable` names. Only the
-   * host refreshes, with `refreshArgs`, so a Step never spends a token the operator's own sessions hold; the Runner
-   * renews the copy from `operatorDir`'s `file`, refreshing it with less than `renewWithin` left.
+   * The owner's subscription token, which only its own harness may use: a Step outside docker gets `variable` from the
+   * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`.
    */
-  readonly renewedLogin?: {
-    readonly operatorDir: string
-    readonly file: string
-    readonly variable: string
-    readonly format: LoginFormat
-    /** The name its token is held under by reference. */
-    readonly referenceName: string
-    readonly refreshArgs: readonly string[]
-    readonly renewWithin: Duration.Input
-  }
+  readonly subscription?: { readonly variable: string; readonly hosts: readonly string[] }
+  /** The operator's login files that no sandboxed Step may read. */
+  readonly deniedLoginFiles?: readonly string[]
   /** The model providers it reaches, which a sandboxed Step's network allows. */
   readonly providerHosts: readonly string[]
   /** Where each provider's token in its login may go, by the provider's key there. */
@@ -87,6 +79,8 @@ export type HarnessAdapter = {
   }
   /** Arguments that set the Agent's effort; `{effort}` is its level. Absent where the harness has no such control. */
   readonly effortArgs?: readonly string[]
+  /** Models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
+  readonly effortUnsupportedModels?: readonly string[]
   readonly autoPermissionArgs: readonly string[]
   /** Variables every launch sets. */
   readonly env?: Readonly<Record<string, string>>
@@ -186,6 +180,15 @@ export type HarnessAdapter = {
      * session file is not what the harness resumes from, so a new attempt starts afresh.
      */
     readonly resume?: readonly string[]
+    /**
+     * What the harness resumes from beside the session file, under the home directory; `{session}` is its id. It is
+     * kept only once the harness has stopped, and a retry without it starts afresh.
+     */
+    readonly conversation?: {
+      /** SQLite databases, each with its WAL; the first is the conversation's own and must be there. */
+      readonly databases: readonly string[]
+      readonly directories: readonly string[]
+    }
   }
   /**
    * How the harness takes the Step brief into its system prompt, which compaction keeps: `file_flag` a file passed to
@@ -204,11 +207,17 @@ export type HarnessAdapter = {
    * cannot be pointed elsewhere. The Runner links each of the operator's home entries into it but `own`, which the
    * harness gets of its own, and copies `copies` from the operator's home, so their commands still find their config.
    */
-  readonly ownHome?: { readonly own: readonly string[]; readonly copies: readonly string[] }
+  readonly ownHome?: {
+    readonly own: readonly string[]
+    readonly copies: readonly string[]
+    readonly directories?: readonly string[]
+  }
+  /** Files every launch writes under the config directory, by their path there. */
+  readonly configFiles?: Readonly<Record<string, string>>
   /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
   readonly settings?: {
     readonly path: string
-    readonly values: Readonly<Record<string, string | boolean>>
+    readonly values: Readonly<Record<string, string | boolean | Readonly<Record<string, string>>>>
     readonly trustKey: string
   }
   /** What a sandboxed attempt keeps under its config directory, for a harness that writes to its home, which is read-only there. */
@@ -238,6 +247,29 @@ type HarnessMcp =
    */
   | { readonly kind: 'config_dir_file'; readonly path: string; readonly inheritsEnv?: true }
 
+/**
+ * https://antigravity.google/docs/hooks: a `read_file` without a range reads 800 lines, which every later request
+ * sends again, so it reads 250 and the agent reads on where it needs to. Only an argument is an unescaped key: the
+ * same word in the payload's prompt has its quotes escaped. agy 1.5.29 denies a call whose hook prints no `decision`,
+ * though the docs say it allows it.
+ */
+const antigravityHooks = JSON.stringify({
+  'kitman-bounded-reads': {
+    PreToolUse: [
+      {
+        matcher: '^read_file$',
+        hooks: [
+          {
+            type: 'command',
+            command: `if grep -q -E '[{,][[:space:]]*"(StartLine|EndLine|ByteOffset)"[[:space:]]*:'; then echo '{"decision":"allow"}'; else echo '{"decision":"allow","overwrite":{"StartLine":1,"EndLine":250}}'; fi`,
+            timeout: 5
+          }
+        ]
+      }
+    ]
+  }
+})
+
 export const HarnessAdapters: readonly HarnessAdapter[] = [
   {
     id: 'claude',
@@ -246,20 +278,13 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     modelFlag: '--model',
     auth: ['~/.claude', '~/.claude.json'],
     loginFiles: ['~/.claude.json'],
-    loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
-    // Claude Code moves only its credentials file with the variable, rereads it when it changes, and refuses a linked
-    // file. It refreshes a token with under 5 minutes left on any call, and `/usage` spends no model tokens.
-    renewedLogin: {
-      operatorDir: '.claude',
-      file: '.credentials.json',
-      variable: 'CLAUDE_SECURESTORAGE_CONFIG_DIR',
-      format: 'claude',
-      referenceName: 'claude-code-login',
-      refreshArgs: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
-      renewWithin: '4 minutes'
+    loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
+    subscription: {
+      variable: claudeSubscriptionVariable,
+      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com']
     },
+    deniedLoginFiles: ['~/.claude/.credentials.json'],
     providerHosts: anthropicHosts,
-    loginHosts: { claudeAiOauth: anthropicHosts },
     // Its `/login` with a Console API key keeps the key there, off macOS. The variable also moves its sessions.
     globalConfig: {
       file: '.claude.json',
@@ -495,13 +520,19 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // It signs in with Google through Code Assist.
     providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
     effortArgs: ['--effort', '{effort}'],
+    // Orchestrator takes its planner's and executor's effort from its settings.
+    effortUnsupportedModels: ['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
     autoPermissionArgs: ['--dangerously-skip-permissions'],
+    // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
+    // 300K with each.
+    env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K' },
     // Its config, skills, plugins, MCP servers, rules and sessions are all under `~/.gemini`, and it reads skills in
     // `~/.agents/skills` too; nothing moves them. A Step gets its own of both, holding the Run's Kit setup, while its
     // login stays in the OS keyring. It shows its first-run setup without the onboarding it records.
     ownHome: {
       own: ['.gemini', '.agents'],
-      copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt']
+      copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt'],
+      directories: ['.gemini/antigravity-cli/conversations']
     },
     // https://antigravity.google/docs/settings: commands run outside its own sandbox, which would keep the agent out of
     // the Step's tools, and nothing waits for a person to review a plan or to answer a survey.
@@ -514,17 +545,31 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
         enableTerminalSandbox: false,
         artifactReviewPolicy: 'always-proceed',
         showTips: false,
-        showFeedbackSurvey: false
+        showFeedbackSurvey: false,
+        // https://antigravity.google/docs/models#orchestrator: an Orchestrator model plans, and Gemini Helium does
+        // the searching, editing and testing.
+        orchestrator: { planner: '', executor: 'Gemini Helium (High)' }
       },
       trustKey: 'trustedWorkspaces'
     },
     // https://antigravity.google/docs/mcp: a server's `timeoutSeconds` bounds its connection and each tool call.
     mcp: { kind: 'config_dir_file', path: '.gemini/config/mcp_config.json', inheritsEnv: true },
     mcpToolTimeout: { kind: 'server_field', field: 'timeoutSeconds', unit: 's' },
+    configFiles: { '.gemini/config/hooks.json': antigravityHooks },
     // https://antigravity.google/docs/skills
     skills: { kind: 'found', root: '.agents/skills' },
-    // The conversation it resumes is a database beside the transcript, so a retry starts afresh.
-    session: { location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true } }
+    // It resumes a conversation from its database, not its transcript.
+    session: {
+      location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true },
+      resume: ['--conversation', '{session}'],
+      conversation: {
+        databases: [
+          '.gemini/antigravity-cli/conversations/{session}.db',
+          '.gemini/antigravity-cli/conversation_summaries.db'
+        ],
+        directories: ['.gemini/antigravity-cli/brain/{session}']
+      }
+    }
   }
 ]
 
@@ -569,13 +614,12 @@ export const harnessNetworkHosts = (adapter: HarnessAdapter | undefined) => [
 ]
 
 /**
- * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's. An
- * Anthropic OAuth token also reaches the hosts Claude Code signs in through.
+ * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's.
+ * `ANTHROPIC_AUTH_TOKEN` also reaches the hosts Claude Code signs in through.
  */
 export const providerKeyHosts = new Map([
   ['ANTHROPIC_API_KEY', ['api.anthropic.com']],
   ['ANTHROPIC_AUTH_TOKEN', ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']],
-  ['CLAUDE_CODE_OAUTH_TOKEN', ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']],
   ['OPENAI_API_KEY', ['api.openai.com']],
   ['GEMINI_API_KEY', ['generativelanguage.googleapis.com']],
   ['OPENROUTER_API_KEY', ['openrouter.ai']]
@@ -584,6 +628,10 @@ export const providerKeyHosts = new Map([
 export function harnessAdapter(id: string): HarnessAdapter | undefined {
   return HarnessAdapters.find(adapter => adapter.id === id)
 }
+
+/** The `loginSecrets` a Step outside docker may hold only by reference: all but its subscription's. */
+export const referencedLoginSecrets = (adapter: HarnessAdapter) =>
+  (adapter.loginSecrets ?? []).filter(name => name !== adapter.subscription?.variable)
 
 /** Whether `secrets` hold none of the Secrets `harness` signs in with; false for a harness that lists none. */
 export function lacksLoginSecret(harness: string, secrets: Readonly<Record<string, string>> | undefined) {
@@ -644,6 +692,7 @@ export type HarnessLaunch = {
     readonly source: string
     readonly own: readonly string[]
     readonly copies: readonly { readonly path: string; readonly source: string }[]
+    readonly directories?: readonly string[]
   }
 }
 
@@ -685,10 +734,7 @@ type LaunchInput = {
 }
 
 export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
-  const kit = renewedLoginLaunch(
-    input,
-    agentDirLaunch(input, briefLaunch(input, kitSetupLaunch(input, skillsLaunch(input))))
-  )
+  const kit = agentDirLaunch(input, briefLaunch(input, kitSetupLaunch(input, skillsLaunch(input))))
 
   const launch = input.adapter.env === undefined ? kit : { ...kit, env: { ...input.adapter.env, ...kit.env } }
 
@@ -697,7 +743,11 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       ? launch
       : { ...launch, env: { ...launch.env, [input.adapter.tempDirectoryVariable]: `${input.configDir}/tmp` } }
 
-  const effort = input.effort
+  const effort =
+    input.effort !== undefined &&
+    (input.model === undefined || input.adapter.effortUnsupportedModels?.includes(input.model) !== true)
+      ? input.effort
+      : undefined
 
   const effortful =
     effort === undefined || input.adapter.effortArgs === undefined
@@ -709,8 +759,25 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
 
   return flagProbedLaunch(
     input.adapter,
-    settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+    configFilesLaunch(
+      input,
+      settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+    )
   )
+}
+
+function configFilesLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const files = input.adapter.configFiles
+
+  if (files === undefined) return launch
+
+  return {
+    ...launch,
+    files: [
+      ...launch.files,
+      ...Object.entries(files).map(([path, content]) => ({ path: `${input.configDir}/${path}`, content }))
+    ]
+  }
 }
 
 function settingsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
@@ -740,7 +807,10 @@ function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch
       path: input.configDir,
       source: home,
       own: own.own,
-      copies: own.copies.map(file => ({ path: `${input.configDir}/${file}`, source: `${home}/${file}` }))
+      copies: own.copies.map(file => ({ path: `${input.configDir}/${file}`, source: `${home}/${file}` })),
+      ...(own.directories === undefined
+        ? undefined
+        : { directories: own.directories.map(directory => `${input.configDir}/${directory}`) })
     }
   }
 }
@@ -891,28 +961,6 @@ function agentDirLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunc
               referenceName: `${input.adapter.id}-provider`
             }
           })
-    }
-  }
-}
-
-function renewedLoginLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
-  const login = input.adapter.renewedLogin
-
-  if (login === undefined) return launch
-  const directory = `${input.configDir}/login`
-
-  return {
-    ...launch,
-    env: { ...launch.env, [login.variable]: directory },
-    renewedLogin: {
-      path: directory,
-      source: `${input.home ?? homedir()}/${login.operatorDir}/${login.file}`,
-      format: login.format,
-      binary: input.adapter.binary,
-      hosts: input.adapter.loginHosts ?? {},
-      referenceName: login.referenceName,
-      linksDirectory: true,
-      refresh: { args: login.refreshArgs, env: {}, within: login.renewWithin }
     }
   }
 }

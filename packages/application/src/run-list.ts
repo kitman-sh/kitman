@@ -1,9 +1,31 @@
-import { runMiniGraph, runStepStates, type RunDisplayState, type RunList } from '@kitman/core'
+import {
+  releaseLoop,
+  releaseSetLoop,
+  releaseSucceededStatuses,
+  releaseUnreleasedStatuses,
+  runMiniGraph,
+  runStepStates,
+  type RunDisplayState,
+  type RunList
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableRun, readableRunAs, readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { kitVersions, teams, questions, runs, tasks, workUnits } from '@kitman/db'
+import {
+  kitVersions,
+  teams,
+  questions,
+  runs,
+  tasks,
+  workUnits,
+  runClaimWaits,
+  runConversations,
+  runEventWaits,
+  runJournalClocks,
+  stepAttempts
+} from '@kitman/db'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import {
   and,
   desc,
@@ -31,6 +53,7 @@ import { onlineRunnersOf, type OnlineRunner } from './runner-fit'
 import { runGraphsOf } from './run-graph'
 import { missingParts } from './runs-below'
 import { runFromRow } from './run.service'
+import { unpausedRun } from './runner-eligibility'
 
 export type RunListInput = {
   readonly workspaceId: string
@@ -69,8 +92,124 @@ const servedBy = (runner: OnlineRunner) => {
   return or(inTeams, teamless[reach.teamless])
 }
 
+/** A Runner holds a live lease on some of the Run's work. */
+const leasedNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL, now: Date) => {
+  const unit = alias(workUnits, 'leased_unit')
+
+  return exists(
+    db
+      .select({ id: unit.id })
+      .from(unit)
+      .where(and(eq(unit.runId, runId), eq(unit.status, 'active'), gt(unit.leaseExpiresAt, now)))
+  )
+}
+
+/** The Run waits on a resource's turn, an event, a clock or a conversation: more than a Runner slot. */
+const waitsBeyondSlot = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL) =>
+  or(
+    exists(
+      db
+        .select({ runId: runClaimWaits.runId })
+        .from(runClaimWaits)
+        .where(and(eq(runClaimWaits.runId, runId), isNull(runClaimWaits.settledAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runEventWaits.runId })
+        .from(runEventWaits)
+        .where(and(eq(runEventWaits.runId, runId), isNull(runEventWaits.settledAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runJournalClocks.runId })
+        .from(runJournalClocks)
+        .where(and(eq(runJournalClocks.runId, runId), isNull(runJournalClocks.firedAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runConversations.runId })
+        .from(runConversations)
+        .where(and(eq(runConversations.runId, runId), isNull(runConversations.settledAt)))
+    )
+  )
+
+/** The Run has work that waits for a Runner slot, as `queuedWork` finds it. */
+const queuedNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL, now: Date) => {
+  const unit = alias(workUnits, 'queued_unit')
+  const attempt = alias(stepAttempts, 'queued_attempt')
+
+  return and(
+    unpausedRun(runId),
+    exists(
+      db
+        .select({ id: unit.id })
+        .from(unit)
+        .where(
+          and(
+            eq(unit.runId, runId),
+            eq(unit.status, 'active'),
+            or(isNull(unit.leaseExpiresAt), sql`${unit.leaseExpiresAt} <= ${now}`),
+            or(
+              sql`${unit.kind} <> 'agent_step'`,
+              exists(
+                db
+                  .select({ id: attempt.id })
+                  .from(attempt)
+                  .where(and(eq(attempt.id, unit.id), eq(attempt.status, 'waiting'), isNotNull(attempt.deferredName)))
+              )
+            )
+          )
+        )
+    )
+  )
+}
+
+/** An agent Step of the Run runs. */
+const steppingNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL) => {
+  const attempt = alias(stepAttempts, 'running_attempt')
+
+  return exists(
+    db
+      .select({ id: attempt.id })
+      .from(attempt)
+      .where(and(eq(attempt.runId, runId), eq(attempt.status, 'running'), isNotNull(attempt.deferredName)))
+  )
+}
+
+/**
+ * The Run waits on Child Runs, and neither it nor any running Run below it that the reader may read waits for more than
+ * a Runner slot, as `slotWaitsOf` in run-displays.ts and `runDisplay` read it.
+ */
+const waitsOnQueuedChildren = (db: KitmanDb['Service'], reader: TeamReaderValue | undefined, now: Date) => {
+  const runningChild = (name: string, parent: SQL) =>
+    sql`${sql.raw(name)}.parent_run_id = ${parent} and ${sql.raw(name)}.status = 'running' and ${readableRunAs(name, reader) ?? sql`true`}`
+
+  const hasRunningChild = (parent: SQL) =>
+    sql`exists (select 1 from ${runs} as waited_child where ${runningChild('waited_child', parent)})`
+
+  const inTree = sql`slot_tree.id`
+
+  const moves = or(
+    leasedNow(db, inTree, now),
+    steppingNow(db, inTree),
+    waitsBeyondSlot(db, inTree),
+    and(not(hasRunningChild(inTree)), not(queuedNow(db, inTree, now) ?? sql`false`))
+  )
+
+  return and(
+    eq(runs.status, 'running'),
+    hasRunningChild(sql`${runs.id}`),
+    sql`not exists (with recursive slot_tree(id) as (select ${runs.id} union all select tree_child.id from ${runs} as tree_child join slot_tree on ${runningChild('tree_child', inTree)}) select 1 from slot_tree where ${moves})`
+  )
+}
+
 /** The facts `runDisplay` reads, as conditions on a `runs` row. */
-const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue | undefined) => {
+const displayFacts = (
+  db: KitmanDb['Service'],
+  online: readonly OnlineRunner[],
+  reader: TeamReaderValue | undefined,
+  now: Date
+) => {
   const unsettled = inArray(runs.status, ['pending', 'running', 'blocked'])
 
   const asked = sql`exists (select 1 from ${questions} where ${questions.runId} = ${runs.id} and ${questions.status} = 'open')`
@@ -88,22 +227,47 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const missing = missingParts(reader)
 
+  // `releaseShortfall` in release-outcome.ts reads the same.
+  const releaseStatus = sql`case when jsonb_typeof(${runs.outputJson} -> 'status') = 'string' then ${runs.outputJson} ->> 'status' end`
+
+  const tagged = sql`(coalesce(jsonb_typeof(${runs.outputJson} -> 'tag') = 'string', false) or exists (select 1 from jsonb_array_elements(case when jsonb_typeof(${runs.outputJson} -> 'repositories') = 'array' then ${runs.outputJson} -> 'repositories' else '[]'::jsonb end) as repository where jsonb_typeof(repository -> 'tag') = 'string'))`
+
+  const releaseRun = and(
+    eq(runs.status, 'completed'),
+    or(sql`coalesce(${eq(runs.role, 'release')}, false)`, inArray(runs.loopId, [releaseLoop, releaseSetLoop]))
+  )
+
+  const unreleased = sql`coalesce(${inArray(releaseStatus, [...releaseUnreleasedStatuses])}, false)`
+
+  const published = sql`(coalesce(${inArray(releaseStatus, [...releaseSucceededStatuses])}, false) and ${tagged})`
+
+  const releaseFailed = and(releaseRun, not(unreleased), not(published))
+
+  const releaseUnreleased = and(releaseRun, unreleased)
+
   const paused = and(unsettled, isNotNull(runs.pausedAt))
 
   const unpaused = and(unsettled, isNull(runs.pausedAt))
 
   const going = and(unpaused, not(waitsOnPerson ?? sql`false`), runnerOnline)
 
+  const inQueueBelow = waitsOnQueuedChildren(db, reader, now) ?? sql`false`
+
   return {
     paused,
     needs_you: and(unpaused, waitsOnPerson),
     blocked: and(unpaused, not(waitsOnPerson ?? sql`false`), not(runnerOnline)),
-    queued: and(going, or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), not(claimed)))),
-    running: and(going, or(and(eq(runs.status, 'running'), claimed), eq(runs.status, 'blocked'))),
-    failed: inArray(runs.status, ['failed', 'expired']),
+    queued: and(going, or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), or(not(claimed), inQueueBelow)))),
+    running: and(going, or(and(eq(runs.status, 'running'), claimed, not(inQueueBelow)), eq(runs.status, 'blocked'))),
+    failed: or(inArray(runs.status, ['failed', 'expired']), releaseFailed),
     stopped: eq(runs.status, 'canceled'),
-    succeeded: and(eq(runs.status, 'completed'), not(missing)),
-    partial: and(eq(runs.status, 'completed'), missing)
+    succeeded: and(
+      eq(runs.status, 'completed'),
+      not(releaseFailed ?? sql`false`),
+      not(releaseUnreleased ?? sql`false`),
+      not(missing)
+    ),
+    partial: and(eq(runs.status, 'completed'), not(releaseFailed ?? sql`false`), or(releaseUnreleased, missing))
   } satisfies Record<RunDisplayState, SQL | undefined>
 }
 
@@ -122,7 +286,7 @@ const stateFilter = (db: KitmanDb['Service'], input: RunListInput, now: Date) =>
       now
     })
 
-    const facts = displayFacts(online, yield* TeamReader)
+    const facts = displayFacts(db, online, yield* TeamReader, now)
 
     return or(...input.states.map(state => facts[state]))
   })

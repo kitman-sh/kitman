@@ -110,6 +110,68 @@ describe('runTimeline', () => {
     ])
   })
 
+  test('says the PM answered a Question with its reason, or handed it on with its recommendation and reason', () => {
+    const answered = {
+      ...question,
+      pmAnswer: { answeredByRunId: 'pm-child-1', reason: 'Saved carts add two weeks.' }
+    }
+
+    const handedOn = {
+      ...question,
+      id: 'question-2',
+      status: 'open' as const,
+      answer: undefined,
+      pm: {
+        kind: 'irreversible' as const,
+        recommendation: 'Keep',
+        reason: 'It deletes data.',
+        handedOnByRunId: 'pm-child-1'
+      }
+    }
+
+    const entries = runTimeline({ ...shown, questions: [answered, handedOn] })
+
+    expect(entries.find(entry => entry.key === 'question-1')).toMatchObject({
+      pm: 'Answered by the PM: Saved carts add two weeks.'
+    })
+    expect(entries.find(entry => entry.key === 'question-2')).toMatchObject({
+      pm: 'Handed on by the PM, recommending Keep: It deletes data.'
+    })
+    expect(runTimeline(shown).find(entry => entry.key === 'question-1')).not.toHaveProperty('pm')
+  })
+
+  test('says a Question was handed to a person with why when the PM passed, lapsed or stopped', () => {
+    const passed = {
+      ...question,
+      id: 'question-passed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: { reason: 'Passed: its answer Step failed: timeout' }
+    }
+
+    const lapsed = {
+      ...question,
+      id: 'question-lapsed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: {
+        reason: 'The PM did not decide it within 15 minutes of reading it',
+        lapsedAt: at(15)
+      }
+    }
+
+    const entries = runTimeline({ ...shown, questions: [passed, lapsed] })
+
+    expect(entries.find(entry => entry.key === 'question-passed')).toMatchObject({
+      pm: 'Handed to a person: Passed: its answer Step failed: timeout'
+    })
+    expect(entries.find(entry => entry.key === 'question-lapsed')).toMatchObject({
+      pm: 'Handed to a person: The PM did not decide it within 15 minutes of reading it'
+    })
+  })
+
   test('shows a Child Run’s open Question under the Child Run’s name', () => {
     const below = { ...question, id: 'question-2', runId: 'run-2', status: 'open' as const, answer: undefined }
     const asking = { ...shown, questionsBelow: [{ name: 'review', question: below }] }
@@ -229,14 +291,14 @@ describe('runWaitingReasons', () => {
       position: 5,
       reason: 'behind 4 Runs already in progress',
       updating:
-        'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+        'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     } as const
 
     expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
-      'A Runner to update for program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      'A Runner to update for program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     ])
     expect(runWaitingLine(waiting)).toBe(
-      'waiting: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      'waiting: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     )
   })
 

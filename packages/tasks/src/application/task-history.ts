@@ -7,6 +7,7 @@ import {
   Priority,
   RelationKind,
   TaskChangeCause,
+  TaskDomain,
   TaskId,
   TaskRelationId,
   TaskTypeId,
@@ -33,7 +34,9 @@ export const TaskChange = Schema.Union([
     acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
     /** Empty when the Promise was removed. */
     promise: Schema.optionalKey(Schema.String),
-    outOfScope: Schema.optionalKey(Schema.Array(Schema.String))
+    outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** Null when the domain was removed. */
+    domain: Schema.optionalKey(Schema.NullOr(TaskDomain))
   }),
   Schema.Struct({
     event: Schema.Literal('TaskStateChanged'),
@@ -150,7 +153,8 @@ export const taskChange = (event: TaskEvent): TaskChange => {
         ...(event.description === undefined ? undefined : { description: event.description }),
         ...(event.acceptanceCriteria === undefined ? undefined : { acceptanceCriteria: event.acceptanceCriteria }),
         ...(event.promise === undefined ? undefined : { promise: event.promise }),
-        ...(event.outOfScope === undefined ? undefined : { outOfScope: event.outOfScope })
+        ...(event.outOfScope === undefined ? undefined : { outOfScope: event.outOfScope }),
+        ...(event.domain === undefined ? undefined : { domain: event.domain })
       }
     case 'TaskStateChanged':
       return {

@@ -5,7 +5,7 @@ import type { AgentRouting } from '../domain/correction'
 import type { DriftReport, Evidence } from '../domain/drift'
 import type { Intent, LoopIntent } from '../domain/intent'
 import type { JsonSchema, JudgementReading } from '../domain/judgement'
-import type { IntentChanged, RunNotFound } from './errors'
+import type { IntentChanged, JudgeUnlaunchable, RunNotFound } from './errors'
 
 /** What Oversight knows about a Run, read through Orchestration. */
 export type RunFact = {
@@ -85,28 +85,6 @@ export class IntentStore extends Context.Service<
   }
 >()('oversight/IntentStore') {}
 
-/** A constraint every Run on a repository starts with, as a person spelled it. */
-export type StandingConstraint = {
-  readonly id: string
-  readonly workspaceId: string
-  readonly teamId: string | null
-  readonly repoBindingId: string
-  readonly text: string
-  readonly addedByUserId: string
-  readonly createdAt: Date
-}
-
-export class StandingConstraintStore extends Context.Service<
-  StandingConstraintStore,
-  {
-    readonly list: (repoBindingId: string) => Effect.Effect<readonly StandingConstraint[], Error>
-    /** Adding the same text again keeps the one already there. */
-    readonly add: (constraint: Omit<StandingConstraint, 'id' | 'createdAt'>) => Effect.Effect<StandingConstraint, Error>
-    /** False when the repository has no such constraint. */
-    readonly remove: (repoBindingId: string, id: string) => Effect.Effect<boolean, Error>
-  }
->()('oversight/StandingConstraintStore') {}
-
 /** An agent Step's accepted Output or a command's push, with its evidence, or why its rules went unchecked. */
 export type Boundary = {
   readonly runId: string
@@ -163,19 +141,24 @@ export class JudgementStore extends Context.Service<
   }
 >()('oversight/JudgementStore') {}
 
+/** A Run's `judge` Agent routed once, so one start checks and launches the same choices. */
+export interface JudgeRoute {
+  /** Whether a Runner online now could take the judge on one of its choices. */
+  readonly eligibleRunnerOnline: Effect.Effect<boolean, Error>
+  readonly launch: (input: {
+    readonly judgementId: string
+    readonly instruction: string
+    readonly untrustedEvidence: string
+    readonly outputSchema: JsonSchema
+  }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
+}
+
 /** Runs Judgements as StepAttempts of the shipped `judge` Agent on the Workspace's Runners. */
 export class JudgeLauncher extends Context.Service<
   JudgeLauncher,
   {
-    readonly launch: (input: {
-      readonly runId: string
-      readonly judgementId: string
-      readonly instruction: string
-      readonly untrustedEvidence: string
-      readonly outputSchema: JsonSchema
-    }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
-    /** Whether a Runner that can take the Run's Judgements is online. */
-    readonly eligibleRunnerOnline: (runId: string) => Effect.Effect<boolean, Error>
+    /** Fails with JudgeUnlaunchable when no Harness the judge Agent's routing chose can run a Judgement. */
+    readonly route: (runId: string) => Effect.Effect<JudgeRoute, JudgeUnlaunchable | Error>
     /** Withdraws a Judgement's StepAttempt unless a Runner holds it; false when one does. */
     readonly withdraw: (stepAttemptId: string, reason: string) => Effect.Effect<boolean, Error>
   }

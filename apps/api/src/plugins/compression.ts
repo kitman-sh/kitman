@@ -1,13 +1,21 @@
 import { acceptsGzip } from '@kitman/core/accept-encoding'
+import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Effect from 'effect/Effect'
 import Elysia, { ElysiaCustomStatusResponse } from 'elysia'
-import { gzipSync } from 'node:zlib'
 
 /** Below this, gzip's framing costs about what it saves. */
 const MinCompressedLength = 1_024
 
-/** gzip runs on the event loop; level 4 is much faster than the default for nearly the same size. */
+/** Level 4 balances compression ratio and CPU cost while running asynchronously off the event loop. */
 const CompressionLevel = 4
+
+const gzipped = (text: string) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* Compression).gzip.compress(new TextEncoder().encode(text), { level: CompressionLevel })
+    }).pipe(Effect.provide(Compression.layer))
+  )
 
 /** A body Elysia would send as JSON: a plain object or an array, not a Response, stream, file or class instance. */
 const isJsonBody = <Value>(value: Value): value is Value & object => {
@@ -45,6 +53,6 @@ export const compressionPlugin = new Elysia({ name: 'kitman/compression' }).mapR
     set.headers['content-encoding'] = 'gzip'
     set.headers.vary = set.headers.vary === undefined ? 'accept-encoding' : `${set.headers.vary}, accept-encoding`
 
-    return new Response(gzipSync(text, { level: CompressionLevel }), { status: custom?.code ?? set.status })
+    return gzipped(text).then(compressed => new Response(compressed, { status: custom?.code ?? set.status }))
   }
 )

@@ -1,20 +1,31 @@
 import { createHttpProxyServer } from '@anthropic-ai/sandbox-runtime/dist/sandbox/http-proxy.js'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as HttpClientRequest from 'effect/http/HttpClientRequest'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { resourcePool, type ResourceClass } from '@kitman/core'
 import { describe, expect, it } from '@effect/vitest'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { dockerCheckPostgres } from './check-postgres'
+import { runCommand } from './command'
 import { listening, portOf } from './half-close.test-support'
 import {
+  defaultLocalVerificationExecutor,
   localVerificationQueueClient,
   makeLocalVerificationQueue,
   startLocalVerificationQueueServer,
   type LocalVerificationSubmitInput
 } from './local-verification-queue'
-import { verificationPermits } from './runner-replica'
+import { computePermits, runInClass } from './runner-replica'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 const passing = {
@@ -24,11 +35,73 @@ const passing = {
 
 const passingServer = Effect.gen(function* () {
   return yield* startLocalVerificationQueueServer({
-    permits: verificationPermits(Effect.succeed(1)),
+    permits: computePermits(Effect.succeed(1)),
     scope: yield* Effect.scope,
     execute: () => Effect.succeed(passing)
   })
 })
+
+/**
+ * An agent Step of `agentClass` that waits for a check of its own, queued while a claimed exclusive check waits or
+ * runs, beside that exclusive check: what started and ended, in order. It waits forever when each waits for the other.
+ */
+const besideExclusive = (agentClass: ResourceClass) =>
+  Effect.gen(function* () {
+    const permits = computePermits(Effect.succeed(2))
+    const order: string[] = []
+    const agentStarted = yield* Deferred.make<void>()
+    const exclusiveClaimed = yield* Deferred.make<void>()
+    const checkQueued = yield* Deferred.make<void>()
+    const note = (event: string) => Effect.sync(() => void order.push(event))
+
+    const queue = makeLocalVerificationQueue({
+      permits,
+      scope: yield* Effect.scope,
+      holdsComputeSlot: attemptId => attemptId === 'agent' && resourcePool(agentClass) === 'compute',
+      execute: () => Effect.as(note('own check'), passing)
+    })
+
+    // A slot of the compute pool holds a permit from before it claims until its work ends, as the replica's do.
+    const claimed = <A, E>(resourceClass: ResourceClass, work: Effect.Effect<A, E>) =>
+      resourcePool(resourceClass) === 'io'
+        ? runInClass(permits, resourceClass)(work)
+        : Effect.acquireUseRelease(
+            permits.take,
+            permit =>
+              permit === undefined ? Effect.die('no permit was free') : runInClass(permits, resourceClass)(work),
+            permit => permit?.give ?? Effect.void
+          )
+
+    const agent = yield* Effect.forkScoped(
+      claimed(
+        agentClass,
+        Effect.gen(function* () {
+          yield* Deferred.succeed(agentStarted, undefined)
+          yield* Deferred.await(exclusiveClaimed)
+          const job = yield* queue.submit({ checkout: '/repo', attemptId: 'agent' }, 'agent')
+          yield* Deferred.succeed(checkQueued, undefined)
+          const finished = yield* queue.wait(job.jobId)
+          yield* note('agent ended')
+
+          return finished?.status
+        })
+      )
+    )
+
+    yield* Deferred.await(agentStarted)
+
+    const exclusive = yield* Effect.forkScoped(
+      claimed('exclusive', Effect.andThen(Deferred.await(checkQueued), note('exclusive check')))
+    )
+
+    yield* Effect.repeat(Effect.andThen(Effect.yieldNow, permits.isolating), { until: isolating => isolating })
+    yield* Deferred.succeed(exclusiveClaimed, undefined)
+
+    const status = yield* Fiber.join(agent)
+    yield* Fiber.join(exclusive)
+
+    return { status, order, idle: !(yield* permits.full) }
+  }).pipe(Effect.scoped, Effect.timeoutOption('2 seconds'), Effect.map(Option.getOrUndefined))
 
 /** Sets NO_PROXY, which Bun's fetch reads, to `value`, and returns what it was. */
 const setNoProxy = (value: string | undefined) => {
@@ -47,13 +120,15 @@ const statusOf = <A>(request: Effect.Effect<A, { readonly status?: number }>) =>
   Effect.match(request, { onFailure: error => error.status, onSuccess: () => 200 })
 
 describe('localVerificationQueue', () => {
-  it.live('respects shared VerificationPermits alongside Loop verify Steps', () =>
+  it.live('waits for the compute permits it shares with Loop verify Steps', () =>
     Effect.gen(function* () {
       const scope = yield* Effect.scope
-      const permits = verificationPermits(Effect.succeed(1))
+      const permits = computePermits(Effect.succeed(1))
 
-      // Simulate a Loop verify Step holding the sole verification permit.
-      expect(yield* permits.take).toBe(true)
+      // Simulate a Loop verify Step holding the sole compute permit.
+      const loopStep = yield* permits.take
+
+      if (loopStep === undefined) return yield* Effect.die('the sole permit was not free')
 
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -93,7 +168,7 @@ describe('localVerificationQueue', () => {
       expect(stillQueued?.status).toBe('queued')
 
       // Loop verify Step releases its permit -> queued job starts and holds the permit.
-      yield* permits.give
+      yield* loopStep.give
       yield* Deferred.await(started)
       expect(yield* permits.full).toBe(true)
 
@@ -115,10 +190,71 @@ describe('localVerificationQueue', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.live("runs a compute Step's own checks in the slot it holds, one at a time, rather than waiting for it", () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(1))
+      let running = 0
+      let peak = 0
+
+      const queue = makeLocalVerificationQueue({
+        permits,
+        scope: yield* Effect.scope,
+        holdsComputeSlot: attemptId => attemptId === 'compute-step',
+        execute: () =>
+          Effect.gen(function* () {
+            running += 1
+            peak = Math.max(peak, running)
+            yield* Effect.sleep(20)
+            running -= 1
+
+            return passing
+          })
+      })
+
+      // The Step holds the only permit while it waits for its own checks.
+      expect(yield* permits.take).toBeDefined()
+
+      const other = yield* queue.submit({ checkout: '/repo', attemptId: 'io-step' }, 'io-step')
+      const first = yield* queue.submit({ checkout: '/repo', attemptId: 'compute-step' }, 'compute-step')
+      const second = yield* queue.submit({ checkout: '/repo', attemptId: 'compute-step' }, 'compute-step')
+
+      expect((yield* queue.wait(first.jobId, { timeoutMs: 2_000 }))?.status).toBe('passed')
+      expect((yield* queue.wait(second.jobId, { timeoutMs: 2_000 }))?.status).toBe('passed')
+      expect(peak).toBe(1)
+      expect((yield* queue.status(other.jobId))?.status).toBe('queued')
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('ends an io agent Step that waits for its own check while an exclusive check is claimed', () =>
+    Effect.gen(function* () {
+      const ended = yield* besideExclusive('io')
+
+      // Nothing the exclusive check waits for is running, so it goes first and the Step's own check follows it.
+      expect(ended).toEqual({
+        status: 'passed',
+        order: ['exclusive check', 'own check', 'agent ended'],
+        idle: true
+      })
+    })
+  )
+
+  it.live('ends a compute agent Step that waits for its own check while an exclusive check is claimed', () =>
+    Effect.gen(function* () {
+      const ended = yield* besideExclusive('compute')
+
+      // The exclusive check waits for the Step, whose own check runs in the slot it holds.
+      expect(ended).toEqual({
+        status: 'passed',
+        order: ['own check', 'agent ended', 'exclusive check'],
+        idle: true
+      })
+    })
+  )
+
   it.live('supports HTTP submit, status, wait, incremental output, auth rejection, and cancel', () =>
     Effect.gen(function* () {
       const scope = yield* Effect.scope
-      const permits = verificationPermits(Effect.succeed(2))
+      const permits = computePermits(Effect.succeed(2))
       const release = yield* Deferred.make<void>()
       const started = yield* Deferred.make<void>()
       let runs = 0
@@ -179,7 +315,7 @@ describe('localVerificationQueue', () => {
     Effect.gen(function* () {
       const scope = yield* Effect.scope
       let paused = false
-      const permits = verificationPermits(Effect.succeed(2), { paused: Effect.sync(() => paused) })
+      const permits = computePermits(Effect.succeed(2), { paused: Effect.sync(() => paused) })
       const firstStarted = yield* Deferred.make<void>()
       const releaseFirst = yield* Deferred.make<void>()
       const secondStarted = yield* Deferred.make<void>()
@@ -248,7 +384,7 @@ describe('a StepAttempt’s access to the local verification queue', () => {
       const submitted: LocalVerificationSubmitInput[] = []
 
       const server = yield* startLocalVerificationQueueServer({
-        permits: verificationPermits(Effect.succeed(1)),
+        permits: computePermits(Effect.succeed(1)),
         scope: yield* Effect.scope,
         execute: ({ input }) =>
           Effect.andThen(
@@ -345,6 +481,8 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
 
       yield* server.serveSocket(`${socketDir}/queue.sock`)
 
+      expect((yield* fs.stat(`${socketDir}/queue.sock`)).mode & 0o777).toBe(0o600)
+
       const client = localVerificationQueueClient(
         'http://localhost',
         yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true }),
@@ -354,6 +492,66 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
       const job = yield* client.submit({ checkout: workspace })
 
       expect((yield* client.wait(job.jobId, { timeoutMs: 5_000 })).status).toBe('passed')
+
+      const httpClient = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
+
+      const oversized = yield* httpClient.execute(
+        HttpClientRequest.post(`${server.url}/jobs`).pipe(
+          HttpClientRequest.setHeader('authorization', `Bearer ${server.token}`),
+          HttpClientRequest.bodyText(encodeJsonStringSync({ checkout: 'x'.repeat(300 * 1024) }), 'application/json')
+        )
+      )
+
+      expect(oversized.status).toBe(413)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('kitman verify run on a check that needs a Postgres', () => {
+  it.live("starts the Postgres in the Runner's slice", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-postgres-' })
+      const dockerRuns: (readonly string[])[] = []
+
+      yield* fs.writeFileString(
+        `${checkout}/package.json`,
+        '{ "name": "verify-fixture", "workspaces": ["fixture"], "scripts": { "test": "true" } }'
+      )
+      yield* fs.makeDirectory(`${checkout}/fixture`)
+      yield* fs.writeFileString(`${checkout}/fixture/package.json`, '{ "name": "fixture" }')
+      yield* fs.writeFileString(
+        `${checkout}/bun.lock`,
+        '{ "lockfileVersion": 2, "configVersion": 1, "workspaces": { "": { "name": "verify-fixture" }, "fixture": { "name": "fixture" } }, "packages": { "fixture": ["fixture@workspace:fixture"] } }'
+      )
+      yield* fs.writeFileString(
+        `${checkout}/kitman.config.ts`,
+        "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ checks: { test: 'bun run test' }, sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } })\n"
+      )
+      yield* runCommand('git', ['-C', checkout, 'init', '--initial-branch', 'main'])
+
+      // Every docker command fails, so the Postgres stops at its `docker run`.
+      const withoutDocker = ChildProcessSpawner.make(command => {
+        if (!ChildProcess.isStandardCommand(command) || command.command !== 'docker') return spawner.spawn(command)
+
+        if (command.args[0] === 'run') dockerRuns.push(command.args.map(String))
+
+        return spawner.spawn(ChildProcess.make('false', []))
+      })
+
+      yield* defaultLocalVerificationExecutor({
+        platform: effect =>
+          effect.pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, withoutDocker),
+            Effect.provide(BunServices.layer)
+          ),
+        postgres: dockerCheckPostgres('runner-test', 'replica-test', {
+          cgroupParent: Effect.succeed('kitman-runner.slice')
+        })
+      })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void }).pipe(Effect.exit)
+
+      expect(dockerRuns).toEqual([expect.arrayContaining(['--cgroup-parent', 'kitman-runner.slice'])])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

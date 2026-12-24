@@ -10,12 +10,15 @@ import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Schedule from 'effect/Schedule'
+import * as Scope from 'effect/Scope'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
+import * as Schema from 'effect/Schema'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the exit handler below can run only synchronous code
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -134,16 +137,87 @@ const sweepStaleSidecarTemp = Effect.runSync(
 /** The temp directories of sidecars not yet disposed, removed if this process exits first, as a warm guest's is. */
 const liveSidecarTemp = new Set<string>()
 
-process.once('exit', () => {
-  for (const directory of liveSidecarTemp) rmSync(directory, { recursive: true, force: true })
+type LiveSidecar = { readonly sidecar: Sidecar; readonly temporary: string }
+
+/** Active sidecar processes spawned by this process, force-killed on process exit or termination signals. */
+const liveSidecars = new Set<LiveSidecar>()
+
+const SidecarDisposeTimeoutMs = 2_000
+
+const SidecarChildHandle = Schema.Struct({
+  protocolClient: Schema.Struct({
+    child: Schema.Struct({
+      pid: Schema.optionalKey(Schema.Finite),
+      kill: Schema.Unknown
+    })
+  })
 })
 
+const decodeSidecarChild = Schema.decodeUnknownOption(SidecarChildHandle)
+
+const forceKillSidecar = (sidecar: Sidecar) => {
+  const parsed = decodeSidecarChild(sidecar)
+
+  if (Option.isNone(parsed)) return
+  const { child } = parsed.value.protocolClient
+
+  if (Predicate.isFunction(child.kill)) {
+    try {
+      child.kill.call(child, 'SIGKILL')
+    } catch {
+      // Already exited.
+    }
+  }
+
+  if (child.pid !== undefined) {
+    try {
+      process.kill(child.pid, 'SIGKILL')
+    } catch {
+      // Already exited.
+    }
+  }
+}
+
+const cleanupLiveSidecarsSync = () => {
+  for (const entry of liveSidecars) {
+    forceKillSidecar(entry.sidecar)
+
+    try {
+      rmSync(entry.temporary, { recursive: true, force: true })
+    } catch {
+      // Best effort on exit.
+    }
+  }
+
+  for (const directory of liveSidecarTemp) {
+    try {
+      rmSync(directory, { recursive: true, force: true })
+    } catch {
+      // Best effort on exit.
+    }
+  }
+
+  liveSidecars.clear()
+  liveSidecarTemp.clear()
+}
+
+process.once('exit', cleanupLiveSidecarsSync)
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    cleanupLiveSidecarsSync()
+
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal)
+  })
+}
+
 /**
- * Spawns the sidecar with a temp directory of its own, as secure-exec gives it no environment: it keeps its VM's
- * shadow root and a module cache per process there and leaves the cache behind when it exits.
+ * Spawns the sidecar with a temp directory of its own, as secure-exec gives it no environment and distroless images
+ * ship no `env` binary: `Sidecar.spawn` forks synchronously, so scoping `process.env.TMPDIR` around the call cannot
+ * interleave with other fibers and keeps the sidecar's shadow root and module cache isolated.
  */
 const spawnSidecar = (command: string, temporary: string) => {
-  // oxlint-disable-next-line effecttsgo/process-env -- the sidecar's spawn reads this process's environment
+  // oxlint-disable-next-line effecttsgo/process-env -- Sidecar.spawn has no env option and distroless has no `env` binary
   const inherited = process.env.TMPDIR
 
   // oxlint-disable-next-line effecttsgo/process-env -- as above
@@ -158,6 +232,22 @@ const spawnSidecar = (command: string, temporary: string) => {
     else process.env.TMPDIR = inherited
   }
 }
+
+const stopSidecar = (entry: LiveSidecar, fs: FileSystem.FileSystem) =>
+  Effect.tryPromise(() => entry.sidecar.dispose()).pipe(
+    Effect.timeoutOption(Duration.millis(SidecarDisposeTimeoutMs)),
+    Effect.tap(finished =>
+      Option.isNone(finished) ? Effect.sync(() => forceKillSidecar(entry.sidecar)) : Effect.void
+    ),
+    Effect.ignore,
+    Effect.andThen(Effect.ignore(fs.remove(entry.temporary, { recursive: true, force: true }))),
+    Effect.andThen(
+      Effect.sync(() => {
+        liveSidecars.delete(entry)
+        liveSidecarTemp.delete(entry.temporary)
+      })
+    )
+  )
 
 export function createCodeModeExecutor(options: CreateCodeModeExecutorOptions = {}): CodeModeExecutor {
   return { execute: input => executeCodeMode(input, options) }
@@ -230,83 +320,103 @@ const bootGuest = Effect.gen(function* () {
   yield* sweepStaleSidecarTemp
 
   const fs = yield* FileSystem.FileSystem
+  const guestScope = yield* Scope.make()
 
-  const temporary = yield* fs
-    .makeTempDirectory({ prefix: `${sidecarTempPrefix}${process.pid}-` })
-    .pipe(
-      Effect.mapError(
-        error => new CodeModeExecutionError({ message: `Code Mode secure-exec could not start: ${error.message}` })
-      )
+  return yield* Effect.gen(function* () {
+    const temporary = yield* Effect.acquireRelease(
+      fs.makeTempDirectory({ prefix: `${sidecarTempPrefix}${process.pid}-` }).pipe(
+        Effect.tap(dir => Effect.sync(() => void liveSidecarTemp.add(dir))),
+        Effect.mapError(
+          error => new CodeModeExecutionError({ message: `Code Mode secure-exec could not start: ${error.message}` })
+        )
+      ),
+      dir =>
+        Effect.ignore(fs.remove(dir, { recursive: true, force: true })).pipe(
+          Effect.andThen(Effect.sync(() => void liveSidecarTemp.delete(dir)))
+        )
     )
 
-  liveSidecarTemp.add(temporary)
+    const sidecarEntry = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const spawned = spawnSidecar(assets.sidecar, temporary)
+        const entry: LiveSidecar = { sidecar: spawned, temporary }
 
-  const sidecar = spawnSidecar(assets.sidecar, temporary)
+        liveSidecars.add(entry)
 
-  // A sidecar that already exited rejects its dispose; that must not replace the error that ended the guest.
-  const disposeSidecar = Effect.ignore(Effect.tryPromise(() => sidecar.dispose())).pipe(
-    Effect.andThen(Effect.ignore(fs.remove(temporary, { recursive: true, force: true }))),
-    Effect.andThen(Effect.sync(() => liveSidecarTemp.delete(temporary)))
-  )
+        return entry
+      }),
+      entry => stopSidecar(entry, fs)
+    )
 
-  const runtime = yield* Effect.tryPromise({
-    try: () =>
-      NodeRuntime.create({
-        commandsDir: assets.commandsDir,
-        sidecar,
-        cwd: '/root',
-        env: {},
-        permissions: {
-          env: 'deny',
-          network: 'deny',
-          childProcess: {
-            default: 'deny',
-            rules: [{ mode: 'allow', operations: ['spawn'], patterns: ['node', 'kitman-call'] }]
+    const disposeSidecar = Scope.close(guestScope, Exit.void)
+
+    const runtime = yield* Effect.tryPromise({
+      try: () =>
+        NodeRuntime.create({
+          commandsDir: assets.commandsDir,
+          sidecar: sidecarEntry.sidecar,
+          cwd: '/root',
+          env: {},
+          permissions: {
+            env: 'deny',
+            network: 'deny',
+            childProcess: {
+              default: 'deny',
+              rules: [{ mode: 'allow', operations: ['spawn'], patterns: ['node', 'kitman-call'] }]
+            }
+          },
+          bindings: { 'kitman-call': { ...kitmanCallBinding, handler: input => call(input) } }
+        }),
+      catch: error =>
+        new CodeModeExecutionError({
+          message: `Code Mode secure-exec could not start: ${error instanceof Error ? error.message : 'unknown error'}`
+        })
+    })
+
+    const decoder = new TextDecoder()
+    let stdout = ''
+
+    const guest = yield* Effect.tryPromise({
+      try: () =>
+        runtime.spawn(guestPrelude, {
+          onStdout: chunk => {
+            stdout += decoder.decode(chunk, { stream: true })
+            const start = stdout.indexOf(`\n${nonce}`)
+            const end = start < 0 ? -1 : stdout.indexOf('\n', start + 1)
+
+            if (end >= 0) Deferred.doneUnsafe(result, Effect.succeed(stdout.slice(start + 1 + nonce.length, end)))
           }
-        },
-        bindings: { 'kitman-call': { ...kitmanCallBinding, handler: input => call(input) } }
-      }),
-    catch: error =>
-      new CodeModeExecutionError({
-        message: `Code Mode secure-exec could not start: ${error instanceof Error ? error.message : 'unknown error'}`
-      })
-  }).pipe(Effect.tapError(() => disposeSidecar))
+        }),
+      catch: error =>
+        new CodeModeExecutionError({
+          message: `Code Mode secure-exec could not start: ${error instanceof Error ? error.message : 'unknown error'}`
+        })
+    }).pipe(Effect.onError(() => Effect.ignore(Effect.promise(() => runtime.dispose()))))
 
-  const decoder = new TextDecoder()
-  let stdout = ''
-
-  const guest = yield* Effect.tryPromise({
-    try: () =>
-      runtime.spawn(guestPrelude, {
-        onStdout: chunk => {
-          stdout += decoder.decode(chunk, { stream: true })
-          const start = stdout.indexOf(`\n${nonce}`)
-          const end = start < 0 ? -1 : stdout.indexOf('\n', start + 1)
-
-          if (end >= 0) Deferred.doneUnsafe(result, Effect.succeed(stdout.slice(start + 1 + nonce.length, end)))
-        }
-      }),
-    catch: error =>
-      new CodeModeExecutionError({
-        message: `Code Mode secure-exec could not start: ${error instanceof Error ? error.message : 'unknown error'}`
-      })
-  }).pipe(Effect.tapError(() => Effect.promise(() => runtime.dispose()).pipe(Effect.andThen(disposeSidecar))))
-
-  return {
-    runtime,
-    disposeSidecar,
-    guest,
-    nonce,
-    result,
-    bind: handler => {
-      call = handler
-    }
-  } satisfies WarmGuest
+    return {
+      runtime,
+      disposeSidecar,
+      guest,
+      nonce,
+      result,
+      bind: handler => {
+        call = handler
+      }
+    } satisfies WarmGuest
+  }).pipe(
+    Scope.provide(guestScope),
+    Effect.onExit(exit => (Exit.isFailure(exit) ? Scope.close(guestScope, exit) : Effect.void))
+  )
 }).pipe(Effect.provide(McpPlatformLive))
 
 const disposeGuest = (warm: WarmGuest) =>
   Effect.sync(() => warm.guest.kill('SIGKILL')).pipe(
-    Effect.andThen(Effect.promise(() => warm.runtime.dispose())),
+    Effect.andThen(
+      Effect.promise(() => warm.runtime.dispose()).pipe(
+        Effect.timeoutOption(Duration.millis(SidecarDisposeTimeoutMs)),
+        Effect.ignore
+      )
+    ),
     Effect.andThen(warm.disposeSidecar),
     Effect.ignore
   )

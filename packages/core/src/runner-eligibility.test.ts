@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import type { Runner } from './runner'
 import {
+  bestFleetChoiceIndex,
+  harnessesThatCanRun,
+  choicesThatCanRun,
   claimCapabilities,
   evaluateRunnerEligibility,
   firstHoldToEnd,
   offeredChoice,
+  runnerCanClaimAtFleetBest,
   runnerDefaultHarness,
   type RunnerSchedulingAuthority
 } from './runner-eligibility'
@@ -238,6 +242,27 @@ describe('offeredChoice', () => {
       )
     ).toBeUndefined()
   })
+
+  test('skips choices disabled by runner disabledModels (bare model or harness/model)', () => {
+    expect(
+      offeredChoice(
+        capabilities(['claude', 'codex'], 'claude'),
+        [
+          { harness: 'claude', model: 'opus' },
+          { harness: 'claude', model: 'sonnet' },
+          { harness: 'codex', model: 'gpt-6.3-astra' }
+        ],
+        [],
+        ['claude/opus', 'sonnet']
+      )
+    ).toEqual({
+      choice: { harness: 'codex', model: 'gpt-6.3-astra' },
+      skipped: [
+        { harness: 'claude', model: 'opus', reason: 'not_on_runner' },
+        { harness: 'claude', model: 'sonnet', reason: 'not_on_runner' }
+      ]
+    })
+  })
 })
 
 describe('claimCapabilities', () => {
@@ -255,6 +280,61 @@ describe('claimCapabilities', () => {
     expect(claimCapabilities(reported, 'claude').defaultHarness).toBe('claude')
     expect(claimCapabilities(reported, 'codex').defaultHarness).toBe('pi')
     expect(claimCapabilities({ ...reported, harnesses: [] }, 'claude')).not.toHaveProperty('defaultHarness')
+  })
+
+  test('filters disabledHarnesses before computing defaultHarness', () => {
+    const filtered = claimCapabilities(reported, 'pi', ['pi'])
+
+    expect(filtered.harnesses).toEqual(['claude'])
+    expect(filtered.defaultHarness).toBe('claude')
+
+    const allDisabled = claimCapabilities(reported, 'claude', ['pi', 'claude'])
+
+    expect(allDisabled.harnesses).toEqual([])
+    expect(allDisabled).not.toHaveProperty('defaultHarness')
+  })
+})
+
+describe('bestFleetChoiceIndex & runnerCanClaimAtFleetBest', () => {
+  const choices = [
+    { harness: 'antigravity', model: 'gemini-4-neon' },
+    { harness: 'claude', model: 'opus' }
+  ]
+
+  const hostRunner = { capabilities: { harnesses: ['antigravity', 'claude'], defaultHarness: 'claude' } }
+  const dockerRunner = { capabilities: { harnesses: ['claude'], defaultHarness: 'claude' } }
+
+  test('prevents a less-capable runner from downgrading while a #1-capable runner is online and unheld', () => {
+    const fleet = [hostRunner, dockerRunner]
+
+    expect(bestFleetChoiceIndex(fleet, choices)).toBe(0)
+    expect(runnerCanClaimAtFleetBest(hostRunner.capabilities, [], fleet, choices)).toBe(true)
+    expect(runnerCanClaimAtFleetBest(dockerRunner.capabilities, [], fleet, choices)).toBe(false)
+  })
+
+  test('allows immediate fallback to #2 when all #1-capable runners are held or have disabled the #1 model', () => {
+    const heldHost = {
+      ...hostRunner,
+      holds: [{ harness: 'antigravity', model: 'gemini-4-neon', reason: 'out_of_quota' as const }]
+    }
+
+    expect(bestFleetChoiceIndex([heldHost, dockerRunner], choices)).toBe(1)
+    expect(runnerCanClaimAtFleetBest(dockerRunner.capabilities, [], [heldHost, dockerRunner], choices)).toBe(true)
+
+    const modelDisabledHost = {
+      ...hostRunner,
+      disabledModels: ['antigravity/gemini-4-neon']
+    }
+
+    expect(bestFleetChoiceIndex([modelDisabledHost, dockerRunner], choices)).toBe(1)
+    expect(runnerCanClaimAtFleetBest(dockerRunner.capabilities, [], [modelDisabledHost, dockerRunner], choices)).toBe(
+      true
+    )
+  })
+
+  test('returns undefined fleet best when no runner can serve any choice', () => {
+    expect(bestFleetChoiceIndex([{ capabilities: { harnesses: ['opencode'] } }], choices)).toBeUndefined()
+    expect(runnerCanClaimAtFleetBest({ harnesses: ['opencode'] }, [], [], choices)).toBe(false)
   })
 })
 
@@ -295,5 +375,61 @@ describe('firstHoldToEnd', () => {
     expect(firstHoldToEnd(runner, choices, [claude(noon)])).toBeUndefined()
     expect(firstHoldToEnd(runner, choices, [claude(), pi()])).toBeUndefined()
     expect(firstHoldToEnd({ harnesses: [] }, choices, [])).toBeUndefined()
+  })
+})
+
+describe('a tool-less Step', () => {
+  const toolless = { toolless: true }
+
+  test('keeps only the choices whose Harness can run it, and leaves one that names none to the Runner', () => {
+    expect(
+      choicesThatCanRun(
+        [
+          { harness: 'antigravity', model: 'gemini-4-neon' },
+          { harness: 'codex' },
+          { effort: 'high' },
+          { harness: 'claude' }
+        ],
+        toolless
+      )
+    ).toEqual([{ effort: 'high' }, { harness: 'claude' }])
+    expect(choicesThatCanRun([{ harness: 'antigravity' }], {})).toEqual([{ harness: 'antigravity' }])
+  })
+
+  test('sees only the Runner’s Harnesses that can run it, with the next default when its own cannot', () => {
+    expect(
+      harnessesThatCanRun({ harnesses: ['antigravity', 'claude', 'pi'], defaultHarness: 'antigravity' }, toolless)
+    ).toEqual({
+      harnesses: ['claude', 'pi'],
+      defaultHarness: 'pi'
+    })
+    expect(harnessesThatCanRun({ harnesses: ['codex', 'claude'], defaultHarness: 'claude' }, toolless)).toEqual({
+      harnesses: ['claude'],
+      defaultHarness: 'claude'
+    })
+    expect(harnessesThatCanRun({ harnesses: ['antigravity'], defaultHarness: 'antigravity' }, toolless)).toEqual({
+      harnesses: []
+    })
+  })
+
+  test('falls back past a Harness that cannot run it and one the Runner holds out of quota', () => {
+    const runnable = harnessesThatCanRun(
+      { harnesses: ['antigravity', 'claude', 'pi'], defaultHarness: 'antigravity' },
+      toolless
+    )
+
+    expect(
+      offeredChoice(
+        runnable,
+        [{ harness: 'antigravity' }, { harness: 'claude' }, { harness: 'pi' }],
+        [{ harness: 'claude', model: '', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }]
+      )
+    ).toEqual({
+      choice: { harness: 'pi' },
+      skipped: [
+        { harness: 'antigravity', reason: 'not_on_runner' },
+        { harness: 'claude', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }
+      ]
+    })
   })
 })

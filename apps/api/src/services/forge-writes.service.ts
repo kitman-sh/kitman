@@ -14,6 +14,7 @@ import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Layer from 'effect/Layer'
+import * as Schedule from 'effect/Schedule'
 import { ForbiddenError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { ForgeClient, type ChangeRequestRecord } from '../forge-gateway/client'
@@ -37,6 +38,14 @@ const mergeRefusals: ReadonlyMap<string, MergeRefusal> = new Map([
 ])
 
 const mergeRefusal = (error: Error) => (error instanceof ForgeProviderError ? mergeRefusals.get(error.code) : undefined)
+
+/** A forge answer missing what Kitman reads, or lost after a write: the forge is asked again, not believed. */
+const isUnreadableAnswer = (error: Error) =>
+  error instanceof ForgeProviderError &&
+  (error.code === 'MALFORMED_PROVIDER_RESPONSE' || error.code === 'EXTERNAL_EFFECT_UNKNOWN')
+
+/** How many more times a merge reads its ChangeRequest after an answer it could not read. */
+const unreadableAnswerRetries = 4
 
 /** What a configuration merge request needs of a forge. */
 const configurationVerbs = ['contents.getFile', 'contents.commitFiles', 'threads.create', 'threads.get'] as const
@@ -131,25 +140,49 @@ export const findMergeOn = (forge: DeliveryForge, number: string) =>
     return request?.state === 'merged' ? { revision: yield* mergedRevision(request) } : null
   })
 
+/** A merged ChangeRequest as `mergeOn` gives it: merged, or `moved` where a head other than `head` merged unrebased. */
+const mergedAs = (
+  request: ChangeRequestSnapshot,
+  head: string | undefined,
+  rebase: boolean
+): Effect.Effect<
+  { readonly status: 'merged'; readonly revision: string } | { readonly status: 'moved'; readonly head: string },
+  ApplicationError
+> =>
+  head !== undefined && !rebase && request.sourceSha.toLowerCase() !== head.toLowerCase()
+    ? Effect.succeed({ status: 'moved' as const, head: request.sourceSha })
+    : Effect.map(mergedRevision(request), revision => ({ status: 'merged' as const, revision }))
+
+/**
+ * The ChangeRequest as merged when a merge that failed made it anyway, as GitLab answers 403 or 405 to a merge request
+ * it just merged; null when it is not merged or cannot be read.
+ */
+const landedDespite = (forge: DeliveryForge, number: string, head: string | undefined, rebase: boolean) =>
+  forge.readChangeRequest(number).pipe(
+    Effect.flatMap(request =>
+      request?.state === 'merged' ? mergedAs(request, head, rebase) : Effect.succeed<null>(null)
+    ),
+    Effect.orElseSucceed(() => null)
+  )
+
 /**
  * Merges the ChangeRequest at `head`, rebased onto its target first where `rebase` allows; a refusal that leaves the
  * target as it was is a `conflict` with its reason, even once the source is rebased, and a head that is neither `head`
- * nor `head` rebased by then is `moved`.
+ * nor `head` rebased by then is `moved`. An answer it cannot read, such as GitLab's while it computes a merge request's
+ * diff, has it read the ChangeRequest and try again. A merge that fails reads the ChangeRequest once more, as one the
+ * forge merged is merged whatever it answered.
  */
 export const mergeOn = (
   forge: DeliveryForge,
   number: string,
   head: string | undefined,
   rebase: boolean,
-  retries: Omit<Parameters<DeliveryForge['mergeWhenReady']>[1], 'rebase'> = {}
+  retries: Omit<NonNullable<Parameters<DeliveryForge['mergeWhenReady']>[1]>, 'rebase'> = {}
 ) =>
   Effect.gen(function* () {
     const request = yield* readWithTarget(forge, number)
 
-    if (request.state === 'merged')
-      return head !== undefined && !rebase && request.sourceSha.toLowerCase() !== head.toLowerCase()
-        ? { status: 'moved' as const, head: request.sourceSha }
-        : { status: 'merged' as const, revision: yield* mergedRevision(request) }
+    if (request.state === 'merged') return yield* mergedAs(request, head, rebase)
 
     const rebases = rebase && forge.rebases
 
@@ -191,11 +224,23 @@ export const mergeOn = (
       ...(merged.head.toLowerCase() === pinned.toLowerCase() ? undefined : { rebasedTo: merged.head })
     }
   }).pipe(
-    Effect.catch(error => {
-      const reason = mergeRefusal(error)
-
-      return reason === undefined ? Effect.fail(error) : Effect.succeed({ status: 'conflict' as const, reason })
+    Effect.retry({
+      while: isUnreadableAnswer,
+      times: unreadableAnswerRetries,
+      schedule: Schedule.spaced(retries.pause ?? '2 seconds')
     }),
+    Effect.catch(error =>
+      Effect.gen(function* () {
+        const landed = yield* landedDespite(forge, number, head, rebase)
+
+        if (landed !== null) return landed
+        const reason = mergeRefusal(error)
+
+        if (reason === undefined) return yield* Effect.fail(error)
+
+        return { status: 'conflict' as const, reason }
+      })
+    ),
     Effect.catchIf(
       (error): error is Extract<typeof error, { readonly code: string }> =>
         'code' in error && error.code === 'SOURCE_REWRITTEN',
@@ -203,6 +248,67 @@ export const mergeOn = (
         Effect.map(readWithTarget(forge, number), request => ({ status: 'moved' as const, head: request.sourceSha }))
     )
   )
+
+/**
+ * A forge that answered no, as against one Kitman could not reach, sign in to or read. GitHub answers a refused GraphQL
+ * mutation with status 200 and its errors.
+ */
+const isStatedRefusal = (error: unknown): error is ForgeProviderError =>
+  error instanceof ForgeProviderError &&
+  (error.code === 'MERGE_CONFLICT' || /_HTTP_(?:200|400|405|409|422)$/.test(error.code))
+
+const queueTargetOf = (request: ChangeRequestSnapshot) => ({
+  number: request.number,
+  targetBranch: request.targetBranch,
+  sourceSha: request.sourceSha,
+  ...(request.nodeId === undefined ? undefined : { nodeId: request.nodeId })
+})
+
+const openRequest = (forge: DeliveryForge, number: string) =>
+  Effect.gen(function* () {
+    const request = yield* forge.readChangeRequest(number)
+
+    return request === null
+      ? yield* new ApplicationError('step_refused', `ChangeRequest ${number} does not exist`)
+      : request
+  })
+
+/** Whether the ChangeRequest's target lands through the forge's merge queue, and whether it is in it. */
+export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
+  Effect.gen(function* () {
+    const request = yield* openRequest(forge, number)
+
+    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false }
+
+    return {
+      available: true,
+      queued: request.state === 'opened' && (yield* forge.client.isQueued(queueTargetOf(request)))
+    }
+  })
+
+/**
+ * Puts the ChangeRequest in its target's merge queue at `head`, which the forge pins; one already in it is `queued`. A
+ * refusal the forge answers with is `refused`, as for one that lacks what the queue asks for.
+ */
+export const enqueueOn = (forge: DeliveryForge, number: string, head: string) =>
+  Effect.gen(function* () {
+    const request = yield* openRequest(forge, number)
+
+    if (request.state === 'merged') return { status: 'merged' } as const
+
+    if (request.state !== 'opened') return { status: 'refused', reason: 'It is closed' } as const
+
+    if (request.sourceSha.toLowerCase() !== head.toLowerCase())
+      return { status: 'moved', head: request.sourceSha } as const
+    const target = queueTargetOf(request)
+
+    if (yield* forge.client.isQueued(target)) return { status: 'queued' } as const
+
+    return yield* forge.client.enqueueMerge(target).pipe(
+      Effect.as({ status: 'queued' } as const),
+      Effect.catchIf(isStatedRefusal, error => Effect.succeed({ status: 'refused', reason: error.message } as const))
+    )
+  })
 
 /** The repository's forge, with the Workspace's connected credentials for that host. */
 const forgeConnector =
@@ -361,10 +467,12 @@ export const ForgeWritesLive = Layer.effect(
             includes: ({ source, target }) => includes(source, target),
             merge: ({ number, head, rebase }) => mergeOn(forge, number, head, rebase === true),
             findMerge: ({ number }) => findMergeOn(forge, number),
+            mergeQueue: ({ number }) => mergeQueueOn(forge, number),
+            enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
-            pipelineAt: ({ branch }) =>
+            pipelineAt: at =>
               Effect.gen(function* () {
-                const head = yield* client.branch(branch)
+                const head = 'revision' in at ? at.revision : yield* client.branch(at.branch)
 
                 if (head === null) return null
                 const checks = yield* client.checks(head)
@@ -426,7 +534,8 @@ export const ForgeWritesLive = Layer.effect(
                 effectMarker: input.effectMarker
               })
             }),
-          find: input => forge.findRelease(input)
+          find: input => forge.findRelease(input),
+          tagged: input => forge.readTagged(input)
         }))
     })
   })

@@ -42,6 +42,8 @@ export type QuestionView = {
   readonly refusedOperation?: string
   /** A PM asked it: the kind of decision, and the PM Run that asked. */
   readonly pm?: { readonly kind: string; readonly askedByRunId: string }
+  /** Why the Mission's PM handed this Question to a person: handed on with advice, passed, lapsed, or stopped. */
+  readonly pmHandedToPerson?: string
   readonly source?: QuestionSource
 }
 
@@ -83,9 +85,16 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(question.split === undefined ? undefined : { split: question.split }),
     ...(question.humanOnly === true ? { humanOnly: true } : undefined),
     ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
-    ...(question.pm === undefined
+    ...(question.pm?.askedByRunId === undefined
       ? undefined
       : { pm: { kind: pmKindLabels[question.pm.kind], askedByRunId: question.pm.askedByRunId } }),
+    ...(question.pm?.handedOnByRunId !== undefined
+      ? {
+          pmHandedToPerson: `Handed on by the PM (${pmKindLabels[question.pm.kind]}), recommending ${question.pm.recommendation}: ${question.pm.reason}`
+        }
+      : question.pmPassed !== undefined
+        ? { pmHandedToPerson: `Handed to a person: ${question.pmPassed.reason}` }
+        : undefined),
     ...(source === undefined ? undefined : { source })
   }
 }

@@ -5,9 +5,11 @@ import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import type * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
+import { preparing } from './checks-under-way'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
 import { EgressProxyImage } from './docker-sandbox'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { helperScriptPath } from './helper-scripts'
 
@@ -98,6 +100,7 @@ export const checkDockerDaemonArgs = (input: {
   'run',
   '--detach',
   ...cgroupParentArgs(input.cgroupParent),
+  ...cpuSharesArgs('compute'),
   '--name',
   input.name,
   ...input.labels.flatMap(([key, value]) => ['--label', `${key}=${value}`]),
@@ -407,7 +410,8 @@ export const dockerCheckDaemon =
         Effect.ignore(removeContainers).pipe(
           Effect.andThen(Effect.validate([network, outside], removeNetwork, { discard: true })),
           Effect.retry(Schedule.spaced('2 seconds').pipe(Schedule.upTo({ duration: '3 minutes' }))),
-          Effect.ignore
+          Effect.ignore,
+          preparing
         )
       )
 

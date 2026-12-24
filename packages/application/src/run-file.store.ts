@@ -1,13 +1,17 @@
 import {
   createId,
+  isStoredCompressed,
   redactCredentials,
   RunFileRefused,
+  type RunFileSearchResult,
+  type RunFileStorageBreakdown,
   type RunFileText,
   type RunFileTextRequest,
   type RunFileView,
   type WorkspaceStorageSaved,
   type WorkspaceStorageSettings
 } from '@kitman/core'
+import { Compression, makeCompression } from '@kitman/core/compression'
 import { currentDate, toDate, toIso } from '@kitman/core/time'
 import {
   runFiles,
@@ -15,32 +19,53 @@ import {
   stepAttempts,
   users,
   workUnits,
+  type RunFileEncoding,
   type RunFileKind,
   type RunFileMaker,
   type RunFilePurpose
 } from '@kitman/db'
+import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
 import { and, asc, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { KitmanDb } from './db'
+import type * as Stream from 'effect/Stream'
+import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { ObjectStorage, type PresignedPart, type PresignedUrl, type UploadedPart } from './object-storage'
 import type { Transaction } from './program-journal'
 import { requireLease, requireStepLease, requireVerificationLease, type ProgramLease } from './program-run.store'
+import { runFileNotKept } from './run-file-not-kept'
 import { announceRunFile, discardUploads } from './run-file-uploads'
+import {
+  queryCheckTestFailures,
+  defaultCheckTestFailureLimits,
+  defaultRunFileSearchLimits,
+  searchRunFilesInStore,
+  streamRunFileBytes,
+  type RunFileSearchLimits,
+  type CheckTestFailureLimits,
+  type CheckTestFailuresInput,
+  type CheckTestFailuresRead,
+  type RunFileSearchInput
+} from './run-file-search'
 import { leaseHolderServes } from './runner-eligibility'
 import {
   convertStorage,
   countPastRetention,
   expireRunFiles,
+  freeStorage,
   ledgerPurpose,
   markForDisposal,
+  reserveMakingRoom,
   reserveStorage,
   runFileRetention,
   setRunFileRetention,
   StorageQuotaExceeded,
+  unlimitedBytes,
   WorkspaceStorage,
   workspaceStorageUsage
 } from './workspace-storage'
@@ -63,7 +88,12 @@ export type RunFileScope = { readonly workspaceId: string; readonly runId: strin
 
 export type RunFileRun = { readonly workspaceId: string; readonly runId: string }
 
-export type RunFileLimits = { readonly maxFileBytes: number; readonly maxFilesPerRun: number }
+export type RunFileLimits = {
+  readonly maxFileBytes: number
+  readonly maxFilesPerRun: number
+  readonly search?: RunFileSearchLimits
+  readonly testFailures?: CheckTestFailureLimits
+}
 
 export const defaultRunFileLimits: RunFileLimits = { maxFileBytes: 2 * 1024 ** 3, maxFilesPerRun: 200 }
 
@@ -78,6 +108,8 @@ export type RunFile = {
   readonly kind: RunFileKind
   readonly byteSize: number
   readonly sha256: string
+  readonly encoding?: RunFileEncoding
+  readonly contentBytes?: number
   readonly status: 'uploading' | 'available' | 'rejected' | 'refused' | 'removing' | 'removed' | 'expired'
   readonly createdAt: Date
 }
@@ -102,8 +134,11 @@ export type RunFileSlotInput = {
   readonly name: string
   readonly caption?: string
   readonly contentType: string
+  /** The bytes the maker uploads, compressed for an `encoding`; `contentBytes` is then what they decompress to. */
   readonly byteSize: number
   readonly sha256: string
+  readonly encoding?: RunFileEncoding | undefined
+  readonly contentBytes?: number | undefined
 }
 
 export interface RunFileStoreValue {
@@ -128,16 +163,34 @@ export interface RunFileStoreValue {
     run: RunFileRun,
     input: { readonly fileId: string; readonly by: string; readonly note?: string }
   ) => Effect.Effect<RunFileView, Error>
+  /**
+   * An available file of a Run under the same root Run as `run`, which every reader of `run` may read. One that is no
+   * longer kept fails with why; any other id fails as not found.
+   */
+  readonly underRoot: (run: RunFileRun, fileId: string) => Effect.Effect<RunFileView, Error>
   /** Presigns a GET of each available file; any other id fails as not found. */
   readonly urls: (
     run: RunFileRun,
     ids: readonly string[]
-  ) => Effect.Effect<readonly (PresignedUrl & { readonly id: string })[], Error>
-  /** Part of an available text file, redacted: the end of it without an `offset`. */
+  ) => Effect.Effect<readonly (PresignedUrl & { readonly id: string; readonly encoding?: RunFileEncoding })[], Error>
+  /** Part of an available text file's content, decompressed and redacted: the end of it without an `offset`. */
   readonly readText: (
     run: RunFileRun,
     input: { readonly fileId: string } & RunFileTextRequest
   ) => Effect.Effect<RunFileText, Error>
+  /** An available file's content stream, transparently decompressed when stored encoded. */
+  readonly readContentStream: (
+    run: RunFileRun,
+    input: { readonly fileId: string }
+  ) => Effect.Effect<{ readonly file: RunFileView; readonly stream: Stream.Stream<Uint8Array, Error> }, Error>
+  /** Fails unless the scope's lease is still live: an agent's StepAttempt still waiting on an unexpired lease. */
+  readonly requireLive: (scope: RunFileScope) => Effect.Effect<void, Error>
+  /** Searches available text Run Files across Runs in a Workspace by literal text or regex. */
+  readonly search: (input: RunFileSearchInput) => Effect.Effect<RunFileSearchResult, Error>
+  /** Aggregates failed tests across Runs for retrospectives: which tests failed, how often and since when. */
+  readonly testFailures: (input: CheckTestFailuresInput) => Effect.Effect<CheckTestFailuresRead, Error>
+  /** How many more evidence files the Run may keep under its file limit. */
+  readonly fileRoom: (run: RunFileRun) => Effect.Effect<number, Error>
   readonly storage: (workspaceId: string) => Effect.Effect<WorkspaceStorageSettings, Error>
   /** Keeps the Workspace's Run Files `days` after their Run settles, or as long as the Run for null. */
   readonly retain: (workspaceId: string, days: number | null) => Effect.Effect<WorkspaceStorageSaved, Error>
@@ -164,7 +217,17 @@ const kinds = new Map<string, RunFileKind>([
   ['application/pdf', 'other'],
   ['application/zip', 'other'],
   ['application/gzip', 'other'],
+  ['application/zstd', 'other'],
   ['application/x-tar', 'other']
+])
+
+/** Structured check result types accepted from checks (JUnit XML, JSON, NDJSON, CSV) and stored compressed. */
+const checkKinds = new Map<string, RunFileKind>([
+  ['application/xml', 'text'],
+  ['text/xml', 'text'],
+  ['application/json', 'text'],
+  ['application/x-ndjson', 'text'],
+  ['text/csv', 'text']
 ])
 
 const bytesOf = (text: string) => Array.from(text, character => character.charCodeAt(0))
@@ -183,8 +246,24 @@ const signatures = new Map<string, (head: Uint8Array) => boolean>([
   ['application/pdf', head => startsWith(head, bytesOf('%PDF-'))],
   ['application/zip', head => startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])],
   ['application/gzip', head => startsWith(head, [0x1f, 0x8b])],
+  ['application/zstd', head => startsWith(head, [0x28, 0xb5, 0x2f, 0xfd])],
   ['application/x-tar', head => startsWith(head, bytesOf('ustar'), 257)]
 ])
+
+/** Why a maker's `encoding` and `contentBytes` do not fit its file, if they do not. */
+export const storedEncodingProblem = (
+  input: Pick<RunFileSlotInput, 'encoding' | 'contentBytes'>,
+  contentType: string
+): string | undefined => {
+  if (input.encoding === undefined)
+    return input.contentBytes === undefined ? undefined : 'Only an encoded Run File names the bytes it decompresses to'
+
+  if (input.contentBytes === undefined) return `A ${input.encoding} Run File names the bytes it decompresses to`
+
+  if (!isStoredCompressed(contentType)) return `A ${contentType} Run File is stored as made, not ${input.encoding}`
+
+  return undefined
+}
 
 const defaultTextBytes = 64 * 1024
 
@@ -224,6 +303,16 @@ const objectKey = (workspaceId: string, runId: string, fileId: string) =>
 
 type RunFileRow = typeof runFiles.$inferSelect
 
+const storedEncoding = (row: RunFileRow) =>
+  row.encoding === null || row.contentBytes === null
+    ? undefined
+    : { encoding: row.encoding, contentBytes: row.contentBytes }
+
+/** The bytes a file holds once read. */
+const contentBytesOf = (row: RunFileRow) => row.contentBytes ?? row.byteSize
+
+const zstdMagic = [0x28, 0xb5, 0x2f, 0xfd] as const
+
 const toRunFile = (row: RunFileRow): RunFile => ({
   id: row.id,
   runId: row.runId,
@@ -235,6 +324,7 @@ const toRunFile = (row: RunFileRow): RunFile => ({
   kind: row.kind,
   byteSize: row.byteSize,
   sha256: row.sha256,
+  ...storedEncoding(row),
   status: row.status,
   createdAt: row.createdAt
 })
@@ -253,6 +343,7 @@ const toView = (row: RunFileRow, removedByName: string | null): RunFileView => (
   contentType: row.contentType,
   byteSize: row.byteSize,
   sha256: row.sha256,
+  ...storedEncoding(row),
   status: row.status,
   ...(row.reason === null ? undefined : { reason: row.reason }),
   ...(row.refusedLimit === null ? undefined : { limit: row.refusedLimit }),
@@ -268,6 +359,69 @@ const readable = (run: RunFileRun, step: string | undefined) =>
     eq(runFiles.runId, run.runId),
     eq(runFiles.purpose, 'evidence'),
     step === undefined ? undefined : eq(runFiles.step, step)
+  )
+
+const rootOf = (runId: AnyPgColumn) => sql`(
+  WITH RECURSIVE above(id, parent_run_id) AS (
+    SELECT start.id, start.parent_run_id FROM ${runs} start WHERE start.id = ${runId}
+    UNION
+    SELECT parent.id, parent.parent_run_id FROM ${runs} parent JOIN above ON parent.id = above.parent_run_id
+  )
+  SELECT above.id FROM above WHERE above.parent_run_id IS NULL
+)`
+
+/** The evidence files a Workspace's quota counts, by where they are. */
+const runFileBreakdown = (tx: Transaction, workspaceId: string) =>
+  Effect.map(
+    tx
+      .select({
+        uploading: sql<boolean>`${runFiles.status} = 'uploading'`,
+        child: sql<boolean>`${runs.parentRunId} IS NOT NULL`,
+        files: count(),
+        bytes: sql<number>`coalesce(sum(${runFiles.byteSize}), 0)`.mapWith(Number)
+      })
+      .from(runFiles)
+      .innerJoin(runs, eq(runs.id, runFiles.runId))
+      .where(
+        and(
+          eq(runFiles.workspaceId, workspaceId),
+          eq(runFiles.purpose, 'evidence'),
+          inArray(runFiles.status, ['available', 'uploading'])
+        )
+      )
+      .groupBy(sql`1`, sql`2`),
+    (groups): RunFileStorageBreakdown => {
+      const of = (match: (group: (typeof groups)[number]) => boolean) =>
+        groups
+          .filter(match)
+          .reduce((total, group) => ({ files: total.files + group.files, bytes: total.bytes + group.bytes }), {
+            files: 0,
+            bytes: 0
+          })
+
+      return {
+        topLevelRuns: of(group => !group.uploading && !group.child),
+        childRuns: of(group => !group.uploading && group.child),
+        uploading: of(group => group.uploading)
+      }
+    }
+  )
+
+/** The evidence files a Run holds against its file limit: all but the refused and rejected. */
+const evidenceFileCount = (tx: Transaction | KitmanDbValue, run: RunFileRun) =>
+  Effect.map(
+    tx
+      .select({ files: count() })
+      .from(runFiles)
+      .where(
+        and(
+          eq(runFiles.workspaceId, run.workspaceId),
+          eq(runFiles.runId, run.runId),
+          eq(runFiles.purpose, 'evidence'),
+          notInArray(runFiles.status, ['refused', 'rejected'])
+        )
+      ),
+    ([counted]) => counted?.files ?? 0
   )
 
 const runNotFound = () => new ApplicationNotFoundError('Run not found')
@@ -385,6 +539,20 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
       const db = yield* KitmanDb
       const objects = yield* ObjectStorage
       const { quotaBytes } = yield* WorkspaceStorage
+      const compression = Option.getOrElse(yield* Effect.serviceOption(Compression), () => makeCompression())
+
+      /** `length` bytes of a file's content from `start`, reading only the frames of an encoded one that hold them. */
+      const readContent = (row: RunFileRow, start: number, length: number) =>
+        Effect.gen(function* () {
+          if (row.encoding === null) return yield* objects.readRange(row.objectKey, { start, length })
+
+          const source = {
+            size: row.byteSize,
+            read: (offset: number, bytes: number) => objects.readRange(row.objectKey, { start: offset, length: bytes })
+          }
+
+          return yield* compression.zstd.readFramed(source, yield* compression.zstd.frameIndex(source), start, length)
+        })
 
       const storage = (tx: Transaction, workspaceId: string) =>
         Effect.gen(function* () {
@@ -397,6 +565,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             quotaBytes,
             byPurpose,
             limits: { fileBytes: limits.maxFileBytes, filesPerRun: limits.maxFilesPerRun },
+            runFiles: yield* runFileBreakdown(tx, workspaceId),
             runFileRetentionDays: yield* runFileRetention(tx, workspaceId)
           }
         })
@@ -472,12 +641,21 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
         Effect.gen(function* () {
           const run = yield* requireScope(tx, scope)
           const purpose = run.maker?.purpose ?? 'evidence'
-          // Each session is a new file, so a later checkpoint never meets an earlier one's name.
-          const named = purpose === 'checkpoint' ? { name: `session-${requested.sha256}.gz` } : undefined
-          const input = { ...requested, ...run.maker, ...named }
+          const asked = { ...requested, ...run.maker }
+          const contentType = essence(asked.contentType)
+          const extension = contentType === 'application/zstd' ? 'zst' : 'gz'
+          // Each session is a new file, so a later checkpoint never meets an earlier one's name; its extension names its format.
+          const named = purpose === 'checkpoint' ? { name: `session-${requested.sha256}.${extension}` } : undefined
+
+          const input = { ...asked, ...named }
+
+          const encodingProblem = storedEncodingProblem(input, contentType)
+
+          if (encodingProblem !== undefined)
+            return yield* new ApplicationError('run_file_encoding_invalid', encodingProblem)
+
           const now = yield* currentDate
-          const contentType = essence(input.contentType)
-          const kind = kinds.get(contentType)
+          const kind = kinds.get(contentType) ?? (input.madeBy === 'check' ? checkKinds.get(contentType) : undefined)
           const id = createId()
 
           const record = (status: 'uploading' | 'refused', refused?: RunFileRefused) =>
@@ -501,6 +679,8 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
                   kind: kind ?? 'other',
                   byteSize: input.byteSize,
                   sha256: input.sha256,
+                  encoding: input.encoding ?? null,
+                  contentBytes: input.encoding === undefined ? null : (input.contentBytes ?? null),
                   status,
                   reason: refused?.reason ?? null,
                   refusedLimit: refused?.limit ?? null,
@@ -551,37 +731,30 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               workspaceId: scope.workspaceId,
               purpose: 'checkpoint',
               bytes: input.byteSize,
-              quotaBytes: Number.MAX_SAFE_INTEGER
+              quotaBytes: unlimitedBytes
             })
 
             return { row: yield* record('uploading') }
           }
 
-          const [counted] = yield* tx
-            .select({ files: count() })
-            .from(runFiles)
-            .where(
-              and(
-                eq(runFiles.workspaceId, scope.workspaceId),
-                eq(runFiles.runId, scope.runId),
-                eq(runFiles.purpose, 'evidence'),
-                notInArray(runFiles.status, ['refused', 'rejected'])
-              )
-            )
-
-          const files = (counted?.files ?? 0) + 1
+          const files = (yield* evidenceFileCount(tx, scope)) + 1
 
           if (files > limits.maxFilesPerRun)
             return yield* refuse(
               new RunFileRefused({ reason: 'too_many', limit: limits.maxFilesPerRun, actual: files })
             )
 
-          const overQuota = yield* reserveStorage(tx, {
+          const reservation = {
             workspaceId: scope.workspaceId,
-            purpose: 'run_file',
+            purpose: 'run_file' as const,
             bytes: input.byteSize,
-            quotaBytes
-          }).pipe(Effect.as(undefined), Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed))
+            quotaBytes: quotaBytes ?? unlimitedBytes
+          }
+
+          const overQuota = yield* reserveMakingRoom(tx, reservation).pipe(
+            Effect.as(undefined),
+            Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed)
+          )
 
           if (overQuota !== undefined)
             return yield* refuse(
@@ -602,7 +775,9 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             digest !== undefined &&
             digest.byteSize === row.byteSize &&
             digest.sha256 === row.sha256 &&
-            (signatures.get(row.contentType)?.(digest.head) ?? true)
+            (row.encoding === 'zstd'
+              ? startsWith(digest.head, zstdMagic)
+              : (signatures.get(row.contentType)?.(digest.head) ?? true))
         )
 
       const settle = (scope: RunFileScope, fileId: string, matches: boolean) =>
@@ -719,20 +894,50 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
 
               if (removed === undefined) return yield* fileNotFound()
 
+              // A removed file stops counting now, not once its object is deleted.
               yield* markForDisposal(tx, [
-                {
-                  workspaceId: run.workspaceId,
-                  objectKey: removed.objectKey,
-                  bytes: removed.byteSize,
-                  purpose: 'run_file'
-                }
+                { workspaceId: run.workspaceId, objectKey: removed.objectKey, bytes: 0, purpose: 'run_file' }
               ])
+              yield* freeStorage(tx, { workspaceId: run.workspaceId, purpose: 'run_file', bytes: removed.byteSize })
 
               const [remover] = yield* tx.select({ name: users.name }).from(users).where(eq(users.id, input.by))
 
               return toView(removed, remover?.name ?? null)
             })
           ),
+        underRoot: (run, fileId) =>
+          Effect.gen(function* () {
+            const reading = alias(runs, 'reading_run')
+            const keeping = alias(runs, 'keeping_run')
+
+            const [found] = yield* db
+              .select({ file: runFiles })
+              .from(runFiles)
+              .innerJoin(keeping, eq(keeping.id, runFiles.runId))
+              .innerJoin(reading, and(eq(reading.id, run.runId), eq(reading.workspaceId, run.workspaceId)))
+              .where(
+                and(
+                  eq(runFiles.id, fileId),
+                  eq(runFiles.workspaceId, run.workspaceId),
+                  eq(runFiles.purpose, 'evidence'),
+                  runReadByEveryReaderOf('keeping_run', { runId: reading.id, teamId: reading.teamId }),
+                  sql`${rootOf(keeping.id)} = ${rootOf(reading.id)}`
+                )
+              )
+              .limit(1)
+
+            if (found === undefined) return yield* fileNotFound()
+            const { file } = found
+
+            if (file.status === 'available') return toView(file, null)
+
+            return yield* new ApplicationError(
+              'run_file_unavailable',
+              file.status === 'uploading'
+                ? 'The upload of the file has not finished.'
+                : (runFileNotKept(file, 'the file') ?? 'Kitman no longer holds the file.')
+            )
+          }),
         urls: (run, ids) =>
           Effect.gen(function* () {
             const wanted = [...new Set(ids)]
@@ -747,11 +952,17 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             return yield* Effect.forEach(rows, row =>
               Effect.map(
                 objects.presignGet(row.objectKey, {
-                  contentType: row.contentType,
-                  filename: row.name,
+                  // An encoded file downloads as stored, so its digest holds; readText reads its content.
+                  ...(row.encoding === 'zstd'
+                    ? { contentType: 'application/zstd', filename: `${row.name}.zst` }
+                    : { contentType: row.contentType, filename: row.name }),
                   expiresIn: urlSeconds
                 }),
-                presigned => ({ id: row.id, ...presigned })
+                presigned => ({
+                  id: row.id,
+                  ...presigned,
+                  ...(row.encoding === null ? undefined : { encoding: row.encoding })
+                })
               )
             )
           }),
@@ -768,18 +979,20 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             if (!isTextFile(row))
               return yield* new ApplicationError('run_file_not_text', `${row.name} is not a text file`)
 
-            const start = Math.min(offset ?? Math.max(0, row.byteSize - length), row.byteSize)
+            const size = contentBytesOf(row)
+            const start = Math.min(offset ?? Math.max(0, size - length), size)
+
+            if (start >= size) return { file: toView(row, null), offset: size, end: size, text: '' }
 
             const window = (bytesWanted: number) =>
-              Effect.map(
-                objects.readRange(row.objectKey, { start, length: Math.min(bytesWanted, row.byteSize - start) }),
-                bytes => wholeCharacters(bytes, start + bytes.byteLength < row.byteSize)
+              Effect.map(readContent(row, start, Math.min(bytesWanted, size - start)), bytes =>
+                wholeCharacters(bytes, start + bytes.byteLength < size)
               )
 
             const asked = yield* window(length)
 
             const whole =
-              asked.byteLength === 0 && length < wholeCharacterBytes && start < row.byteSize
+              asked.byteLength === 0 && length < wholeCharacterBytes && start < size
                 ? yield* window(wholeCharacterBytes)
                 : asked
 
@@ -790,6 +1003,27 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               text: redactCredentials(new TextDecoder().decode(whole))
             }
           }),
+        readContentStream: (run, { fileId }) =>
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .select()
+              .from(runFiles)
+              .where(and(readable(run, undefined), eq(runFiles.id, fileId), eq(runFiles.status, 'available')))
+              .limit(1)
+
+            if (row === undefined) return yield* fileNotFound()
+
+            return {
+              file: toView(row, null),
+              stream: streamRunFileBytes(objects, compression, row)
+            }
+          }),
+        requireLive: scope => db.transaction(tx => Effect.asVoid(requireScope(tx, scope))),
+        search: input =>
+          searchRunFilesInStore(db, objects, compression, limits.search ?? defaultRunFileSearchLimits, input),
+        testFailures: input =>
+          queryCheckTestFailures(db, objects, compression, limits.testFailures ?? defaultCheckTestFailureLimits, input),
+        fileRoom: run => Effect.map(evidenceFileCount(db, run), files => Math.max(0, limits.maxFilesPerRun - files)),
         storage: workspaceId => storage(db, workspaceId),
         retain: (workspaceId, days) =>
           db.transaction(tx =>

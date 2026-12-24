@@ -15,12 +15,20 @@ const loggedErrorsKept = 8
 /** A glog line, as `E1129 18:12:01.123456   74 server.go:282] …`, and the level and message it records. */
 const glogLine = /^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+ [^\]]+\] (.+)$/
 
+/** Benign startup/housekeeping log lines that do not explain why the Harness stopped. */
+const benignLogError = /skipping empty or temp file:|Failed to read conversations directory/i
+
 /** The distinct errors a glog-style log recorded, latest last, with any line naming an error ID. */
 export const loggedErrors = (log: string) => {
   const errors = log.split('\n').flatMap(line => {
     const [, level, said] = glogLine.exec(line.trim()) ?? []
 
-    return said !== undefined && (level === 'E' || level === 'F' || /error ID:/i.test(said)) ? [said.trim()] : []
+    if (said === undefined) return []
+    const trimmed = said.trim()
+
+    return (level === 'E' || level === 'F' || /error ID:/i.test(trimmed)) && !benignLogError.test(trimmed)
+      ? [trimmed]
+      : []
   })
 
   return [...new Set(errors.toReversed())].slice(0, loggedErrorsKept).toReversed()

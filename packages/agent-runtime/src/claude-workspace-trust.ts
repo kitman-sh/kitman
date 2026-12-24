@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- rmdir atomically removes only empty directories without touching non-empty ones
+import { rmdir } from 'node:fs/promises'
 import { decodeJsonString, encodePrettyJsonString } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -59,12 +61,51 @@ export const trustClaudeWorkspace = (home: string, workspace: string) => {
   return permit.withPermits(1)(trust(home, workspace))
 }
 
+const tempDirPrefix = '.claude.json.kitman-'
+
+const staleTrustDirMs = 60_000
+
+const sweptHomes = new Set<string>()
+
+/** Best-effort sweep of stale empty `.claude.json.kitman-*` temporary directories left behind by crashed runs. */
+export const sweepStaleClaudeTrustDirs = (home: string, minAgeMs = staleTrustDirMs) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const now = yield* Clock.currentTimeMillis
+    const entries = yield* fs.readDirectory(home).pipe(Effect.orElseSucceed(() => []))
+
+    for (const entry of entries) {
+      if (!entry.startsWith(tempDirPrefix)) continue
+      const candidate = `${home}/${entry}`
+      const info = yield* fs.stat(candidate).pipe(Effect.option)
+
+      if (Option.isNone(info) || info.value.type !== 'Directory') continue
+
+      const mtimeMs = Option.getOrElse(
+        Option.map(info.value.mtime, date => date.getTime()),
+        () => 0
+      )
+
+      if (now - mtimeMs < minAgeMs) continue
+      const children = yield* fs.readDirectory(candidate).pipe(Effect.orElseSucceed(() => undefined))
+
+      // rmdir only succeeds if still empty, so a concurrent process writing inside is never touched.
+      if (children !== undefined && children.length === 0)
+        yield* Effect.ignore(Effect.tryPromise(() => rmdir(candidate)))
+    }
+  }).pipe(Effect.ignore)
+
 const trust = (home: string, workspace: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const file = `${home}/.claude.json`
 
     yield* fs.makeDirectory(home, { recursive: true })
+
+    if (!sweptHomes.has(home)) {
+      sweptHomes.add(home)
+      yield* sweepStaleClaudeTrustDirs(home)
+    }
 
     for (let attempt = 0; attempt < recordAttempts; attempt++) {
       if (yield* isTrusted(file, workspace)) return
@@ -158,7 +199,7 @@ const record = (home: string, workspace: string) =>
       codeModeCaveats.reduce((settled, key) => withEntry(settled, key, true), trusted)
     )
 
-    const temporary = `${yield* tempDirectoryScoped(fs, { directory: home, prefix: '.claude.json.kitman-' })}/.claude.json`
+    const temporary = `${yield* tempDirectoryScoped(fs, { directory: home, prefix: tempDirPrefix })}/.claude.json`
 
     yield* fs.writeFileString(temporary, `${json}\n`, { mode: 0o600 })
     yield* fs.rename(temporary, file)

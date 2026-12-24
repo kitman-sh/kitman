@@ -1,4 +1,4 @@
-import type { RunnerCapabilities } from '@kitman/core'
+import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
@@ -6,6 +6,7 @@ import {
   drainingForUpdate,
   pausedForDiskLow,
   drainWaits,
+  heldBackByHostPressure,
   servesRun,
   unrunnable,
   verificationNeed,
@@ -33,7 +34,8 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
   personalOwnerUserId: owner,
   capabilities: capabilities(more),
   reach: personalReach,
-  takesWork: true
+  takesWork: true,
+  takesCompute: true
 })
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
@@ -89,6 +91,29 @@ describe('which online Runner claims an agent Step', () => {
     expect(claimantsOf([ada], { ...dev, heldIn: 'home' }, step)).toEqual([ada])
     expect(claimantsOf([attached], work, step)).toEqual([attached])
   })
+
+  test('a Runner whose harness was opted out via disabledHarnesses is excluded from claiming that harness', () => {
+    const reported = capabilities({ harnesses: ['claude', 'antigravity'] })
+
+    const optedOut: OnlineRunner = {
+      ...ada,
+      capabilities: claimCapabilities(reported, 'antigravity', ['antigravity']),
+      disabledHarnesses: ['antigravity'],
+      disabledModels: ['claude/haiku']
+    }
+
+    expect(optedOut.capabilities.harnesses).toEqual(['claude'])
+    expect(optedOut.capabilities.defaultHarness).toBe('claude')
+    expect(optedOut.disabledHarnesses).toEqual(['antigravity'])
+    expect(optedOut.disabledModels).toEqual(['claude/haiku'])
+    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })).toEqual([])
+    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['claude'], sandbox: null })).toEqual([
+      optedOut
+    ])
+    expect(
+      unrunnable([optedOut], teamless, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })?.why
+    ).toBe('Runner "ada-laptop" has none of its Harnesses (antigravity)')
+  })
 })
 
 describe('why no online Runner can run a Work Unit', () => {
@@ -101,7 +126,7 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
-    isolated: false,
+    resourceClass: 'compute' as const,
     requestedByUserId: null
   }
 
@@ -119,26 +144,26 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
   })
 
-  test('an isolated verify waits for a Runner that runs it isolated', () => {
-    const isolated = verificationNeed({
+  test('an exclusive verify waits for a Runner that runs it alone', () => {
+    const exclusive = verificationNeed({
       ...verification,
       deploy: false,
       deployScriptFound: false,
       profile: true,
-      isolated: true
+      resourceClass: 'exclusive'
     })
 
     const inTeam = { ...teamless, teamId: 'team-1' }
 
-    expect(unrunnable([personal('ada', { profile: true })], inTeam, isolated)?.why).toContain(
+    expect(unrunnable([personal('ada', { profile: true })], inTeam, exclusive)?.why).toContain(
       'does not run isolated checks'
     )
-    expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, isolated)).toBeUndefined()
+    expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, exclusive)).toBeUndefined()
   })
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+      "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
   })
 
@@ -149,7 +174,8 @@ describe('why no online Runner can run a Work Unit', () => {
       name: 'ci',
       capabilities: capabilities(),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
-      takesWork: true
+      takesWork: true,
+      takesCompute: true
     }
 
     const open = { kind: 'orchestration', openNetwork: true } as const
@@ -173,7 +199,8 @@ describe('why no online Runner can run a Work Unit', () => {
         }
       }),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
-      takesWork: true
+      takesWork: true,
+      takesCompute: true
     }
 
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
@@ -214,6 +241,65 @@ describe('which online Runners paused claiming because their disk is low', () =>
     expect(pausedForDiskLow([paused], work, codexStep)).toEqual([])
     expect(pausedForDiskLow([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
     expect(pausedForDiskLow([{ ...paused, personalOwnerUserId: 'bob' }], work, step)).toEqual([])
+  })
+})
+
+describe('which online Runners hold work back under host pressure', () => {
+  const step = { ...codexStep, harnesses: ['pi'] }
+  const check = { kind: 'verification', pool: 'compute' } as const
+  const work = { ...teamless, heldIn: null }
+  const cpu = [{ code: 'host_overloaded', reading: 'other processes use 62% of the host CPU' }] as const
+  const overloaded = { ...personal('ada'), hostPressure: cpu }
+  const draining = { ...overloaded, takesWork: false }
+
+  test('under CPU contention it holds back no agent Step, check it has room for, or orchestration', () => {
+    expect(heldBackByHostPressure([overloaded], work, step)).toEqual([])
+    expect(heldBackByHostPressure([overloaded], { ...work, teamId: 'team-1' }, check)).toEqual([])
+    expect(heldBackByHostPressure([overloaded], work, { kind: 'orchestration', openNetwork: false })).toEqual([])
+  })
+
+  test('with its checks throttled under CPU contention to the ones it runs, it holds back checks', () => {
+    const throttledIds = new Set([overloaded.id])
+
+    expect(heldBackByHostPressure([overloaded], { ...work, teamId: 'team-1' }, check, throttledIds)).toEqual([
+      overloaded
+    ])
+    expect(heldBackByHostPressure([personal('ada')], { ...work, teamId: 'team-1' }, check, throttledIds)).toEqual([])
+  })
+
+  test('a Runner that takes no compute work under CPU pressure holds checks back', () => {
+    const degraded = { ...overloaded, takesCompute: false }
+
+    expect(heldBackByHostPressure([degraded], { ...work, teamId: 'team-1' }, check)).toEqual([degraded])
+  })
+
+  test('holding back only compute work, it holds back no resolveRevisions Step', () => {
+    const resolve = { kind: 'verification', capability: 'resolve' } as const
+    const inTeam = { ...work, teamId: 'team-1' }
+
+    const runner = (capabilities: Parameters<typeof personal>[1]) => ({
+      ...personal('ada', capabilities),
+      hostPressure: cpu,
+      takesCompute: false
+    })
+
+    const older = runner({ resolve: true })
+    const besideSlots = runner({ resolve: true, resolveBesideSlots: true })
+
+    expect(heldBackByHostPressure([besideSlots], inTeam, resolve)).toEqual([])
+    expect(heldBackByHostPressure([besideSlots], inTeam, check)).toEqual([besideSlots])
+    // Resolving revisions is io work, which pressure that stops only compute work leaves alone.
+    expect(heldBackByHostPressure([older], inTeam, resolve)).toEqual([])
+  })
+
+  test('draining under pressure it holds back every kind of work', () => {
+    expect(heldBackByHostPressure([draining], work, step)).toEqual([draining])
+    expect(heldBackByHostPressure([draining], work, { kind: 'orchestration', openNetwork: false })).toEqual([draining])
+  })
+
+  test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {
+    expect(heldBackByHostPressure([draining, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
+    expect(heldBackByHostPressure([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
   })
 })
 

@@ -27,6 +27,8 @@ import { WorkerServicesLive } from './layer'
 import {
   followKitReleases,
   fireProgramClocks,
+  pruneLiveEventsPass,
+  reapStaleRunnerReplicasPass,
   recordWorkerStartup,
   runScheduleHostTick,
   runWorker,
@@ -238,6 +240,86 @@ describe('worker shutdown', () => {
 
       expect(order).toEqual(['clock stopped', 'services closed'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('worker maintenance sweeps', () => {
+  it.effect('prunes old live_events in batches while keeping at least the newest row', () =>
+    Effect.gen(function* () {
+      const deletedBatches: number[] = []
+      let selectCalls = 0
+
+      const fakeDb = {
+        select: () => ({
+          from: () => ({
+            orderBy: () => ({
+              limit: () => {
+                selectCalls += 1
+
+                return Effect.succeed([{ commitPosition: 500n }])
+              }
+            }),
+            where: () => ({
+              orderBy: () => ({
+                limit: () => {
+                  selectCalls += 1
+
+                  if (selectCalls === 2) return Effect.succeed([{ id: 'ev-1' }, { id: 'ev-2' }])
+
+                  if (selectCalls === 3) return Effect.succeed([{ id: 'ev-3' }])
+
+                  return Effect.succeed([])
+                }
+              })
+            })
+          })
+        }),
+        delete: () => ({
+          where: () =>
+            Effect.sync(() => {
+              deletedBatches.push(selectCalls)
+
+              return undefined
+            })
+        })
+      }
+
+      const deleted = yield* pruneLiveEventsPass({ batchSize: 2, maxBatches: 5 }).pipe(
+        // SAFETY: test double; only the query builders exercised by pruneLiveEventsPass are provided.
+        Effect.provideService(KitmanDb, fakeDb as never)
+      )
+
+      expect(deleted).toBe(3)
+      expect(deletedBatches).toEqual([2, 3])
+    })
+  )
+
+  it.effect('reaps stale active runner_replicas to stopped and drained', () =>
+    Effect.gen(function* () {
+      const updates: { readonly status?: string; readonly drainState?: string }[] = []
+
+      const fakeDb = {
+        update: () => ({
+          set: (values: { readonly status?: string; readonly drainState?: string }) => {
+            updates.push(values)
+
+            return {
+              where: () => ({
+                returning: () => Effect.succeed([{ id: 'replica-stale-1' }, { id: 'replica-stale-2' }])
+              })
+            }
+          }
+        })
+      }
+
+      const reaped = yield* reapStaleRunnerReplicasPass().pipe(
+        // SAFETY: test double; only the update builder exercised by reapStaleRunnerReplicasPass is provided.
+        Effect.provideService(KitmanDb, fakeDb as never)
+      )
+
+      expect(reaped).toBe(2)
+      expect(updates).toEqual([expect.objectContaining({ status: 'stopped', drainState: 'drained' })])
+    })
   )
 })
 

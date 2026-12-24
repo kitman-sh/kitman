@@ -5,7 +5,13 @@ import { toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import type { AgentFeedbackBugs, KitmanHosting } from '@kitman/core'
+import {
+  CuratedModelCatalogue,
+  defaultWorkspaceModelRoutingPolicy,
+  type AgentFeedbackBugs,
+  type KitmanHosting
+} from '@kitman/core'
+import { workspaceModelRouting } from '@kitman/application'
 import type { ActorContext } from '../auth/actor-context'
 import { ForbiddenError } from '../http-error'
 import { agentWorkspaceAccess, humanUserIdForSelfJoin } from './workspace-access.service'
@@ -13,6 +19,7 @@ import {
   agentFeedbackForActor,
   createWorkspaceForActor,
   findWorkspaceForActor,
+  modelRoutingForActor,
   setActiveWorkspaceForActor,
   setAgentFeedbackForActor,
   updateWorkspaceForActor
@@ -514,6 +521,70 @@ describe('workspace update', () => {
     })
   )
 
+  it.effect('persists workspace modelRouting policy into metadata and reads defaults when absent or malformed', () =>
+    Effect.gen(function* () {
+      let settings: { readonly [field: string]: JsonValue } | undefined
+
+      const updated = yield* updateWorkspaceForActor(
+        {
+          findById: () =>
+            Effect.succeed({
+              id: 'workspace-1',
+              name: 'Kitman',
+              slug: 'kitman',
+              metadata: encodeJsonStringSync({ plan: 'team_starter', releaseChannel: 'next' }),
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1', role: 'admin' }]
+            }),
+          findBySlug: () => Effect.succeed(null),
+          updateOrganization: input => {
+            settings = input.settings
+
+            return Effect.succeed({
+              id: input.organizationId,
+              name: 'Kitman',
+              slug: 'kitman',
+              metadata: encodeJsonStringSync({ plan: 'team_starter', releaseChannel: 'next', ...input.settings }),
+              createdAt: toDate(0)
+            })
+          }
+        },
+        actor,
+        'workspace-1',
+        {
+          modelRouting: {
+            posture: 'balanced',
+            disabledHarnesses: ['opencode'],
+            disabledModels: ['claude/haiku'],
+            crossVendorReview: false
+          }
+        }
+      )
+
+      expect(settings).toEqual({
+        modelRouting: {
+          posture: 'balanced',
+          disabledHarnesses: ['opencode'],
+          disabledModels: ['claude/haiku'],
+          crossVendorReview: false
+        }
+      })
+      expect(updated.modelRouting).toEqual({
+        posture: 'balanced',
+        disabledHarnesses: ['opencode'],
+        disabledModels: ['claude/haiku'],
+        customModels: [],
+        overrides: {},
+        crossVendorReview: false
+      })
+      expect(updated.releaseChannel).toBe('next')
+      expect(workspaceModelRouting(undefined)).toEqual(defaultWorkspaceModelRoutingPolicy)
+      expect(workspaceModelRouting(encodeJsonStringSync({ modelRouting: { posture: 'invalid' } }))).toEqual(
+        defaultWorkspaceModelRoutingPolicy
+      )
+    })
+  )
+
   it.effect('requires owner or admin role', () =>
     Effect.gen(function* () {
       expect(
@@ -650,6 +721,130 @@ describe('agent Kitman Feedback bugs', () => {
 
       expect(error).toBeInstanceOf(ForbiddenError)
       expect(stored.size).toBe(0)
+    })
+  )
+})
+
+describe('workspace model routing preview', () => {
+  const organization = (metadata?: string) => ({
+    id: 'workspace-1',
+    name: 'Kitman',
+    slug: 'kitman',
+    metadata,
+    createdAt: toDate(0),
+    members: [{ userId: 'user-1', role: 'member' }]
+  })
+
+  it.effect('returns policy, curated catalogue, live fleet supply, and domain-filtered preview', () =>
+    Effect.gen(function* () {
+      const result = yield* modelRoutingForActor(
+        {
+          findById: () =>
+            Effect.succeed(
+              organization(
+                encodeJsonStringSync({
+                  modelRouting: {
+                    posture: 'balanced',
+                    disabledHarnesses: ['opencode']
+                  }
+                })
+              )
+            ),
+          findBySlug: () => Effect.succeed(null),
+          fleet: () =>
+            Effect.succeed([
+              {
+                id: 'runner-host',
+                name: 'Host Runner',
+                harnesses: ['antigravity', 'claude'],
+                disabledHarnesses: ['opencode'],
+                disabledModels: ['claude/haiku'],
+                holds: [
+                  {
+                    harness: 'antigravity',
+                    model: 'gemini-4-neon',
+                    reason: 'out_of_quota',
+                    until: '2026-12-18T00:00:00.000Z',
+                    since: '2026-12-17T12:00:00.000Z'
+                  }
+                ]
+              },
+              {
+                id: 'runner-docker',
+                name: 'Docker Runner',
+                harnesses: ['claude'],
+                disabledHarnesses: [],
+                disabledModels: [],
+                holds: []
+              }
+            ])
+        },
+        actor,
+        'workspace-1',
+        { domain: 'backend' }
+      )
+
+      expect(result.policy.posture).toBe('balanced')
+      expect(result.policy.disabledHarnesses).toEqual(['opencode'])
+      expect(result.catalogue).toEqual(CuratedModelCatalogue)
+      expect(result.fleet.onlineRunnerCount).toBe(2)
+      expect(result.fleet.harnesses).toEqual(['antigravity', 'claude'])
+      expect(result.preview.domains).toEqual(['backend'])
+      expect(result.preview.cells.every(cell => cell.domain === 'backend')).toBe(true)
+
+      const reviewerBackend = result.preview.cells.find(cell => cell.role === 'reviewer')
+
+      expect(reviewerBackend?.primary).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+      // Only runner-host has antigravity and its gemini-4-neon is held, so activeChoice falls back to an available choice.
+      expect(reviewerBackend?.availability).toBe('available')
+      expect(reviewerBackend?.activeChoiceIndex).toBeGreaterThan(0)
+    })
+  )
+
+  it.effect('keeps a choice available when another online runner with that harness is not held', () =>
+    Effect.gen(function* () {
+      const result = yield* modelRoutingForActor(
+        {
+          findById: () => Effect.succeed(organization()),
+          findBySlug: () => Effect.succeed(null),
+          fleet: () =>
+            Effect.succeed([
+              {
+                id: 'runner-1',
+                name: 'Runner 1',
+                harnesses: ['antigravity'],
+                disabledHarnesses: [],
+                disabledModels: [],
+                holds: [
+                  {
+                    harness: 'antigravity',
+                    model: 'gemini-4-neon',
+                    reason: 'rate_limited',
+                    until: '2026-12-18T00:00:00.000Z',
+                    since: '2026-12-17T12:00:00.000Z'
+                  }
+                ]
+              },
+              {
+                id: 'runner-2',
+                name: 'Runner 2',
+                harnesses: ['antigravity'],
+                disabledHarnesses: [],
+                disabledModels: [],
+                holds: []
+              }
+            ])
+        },
+        actor,
+        'workspace-1',
+        { domain: 'devops' }
+      )
+
+      const reviewerDevops = result.preview.cells.find(cell => cell.role === 'reviewer')
+
+      expect(reviewerDevops?.availability).toBe('available')
+      expect(reviewerDevops?.activeChoiceIndex).toBe(0)
+      expect(reviewerDevops?.activeChoice).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
     })
   )
 })

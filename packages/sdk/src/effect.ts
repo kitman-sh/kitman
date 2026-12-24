@@ -122,6 +122,8 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -209,14 +211,14 @@ import type {
   RunDriftDismiss,
   RunFileList,
   RunFileRemoveRequest,
+  CheckTestFailuresResult,
+  RunFileSearchResult,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
   RunFileUrlsRequest,
   RunFileView,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -253,9 +255,6 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -327,6 +326,8 @@ import type {
   GitlabConnectComplete,
   GitlabConnectStart,
   Workspace,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
   WorkspaceSetup,
   WorkspaceStorageSaved,
   WorkspaceStorageSettings,
@@ -586,16 +587,44 @@ export type PmAction = {
   readonly kind: string
   readonly subject: { readonly type: string; readonly id: string }
   readonly reason: string
+  /** The failure it acted on: the Child Run that failed it, and its failure summary in a sentence. */
+  readonly failure?: { readonly runId?: string; readonly summary?: string }
   readonly runId: string
 }
 
 export type PmTokens = { readonly input: string; readonly output: string; readonly cached: string }
 
+/** A Question whose PM turn passed its limit unanswered and went to people; `ageSeconds` is how long the turn waited. */
+export type PmLapsedTurn = {
+  readonly questionId: string
+  readonly runId: string
+  readonly askedAt: string
+  readonly lapsedAt: string
+  readonly ageSeconds: number
+}
+
+/** A Run of the PM on now and the Loop version it runs: `behind` when its Loop resolves to another now. */
+export type PmRunVersion = {
+  readonly runId: string
+  readonly loop: string
+  /** The Mission a Child Run drives. */
+  readonly missionId?: string
+  readonly version?: string
+  readonly latestVersion?: string
+  readonly behind: boolean
+  /** Why one behind does not move at its next turn. */
+  readonly heldBack?: string
+}
+
 /** A Vision's or Mission's PM as you may see it: its state, its actions newest first, and its token spend. */
 export type PmShow = {
   readonly state: 'off' | 'running' | 'paused'
   readonly runId: string | null
+  /** The PM Run and its Child Runs driving Missions you can see, while a PM is on; left out by an older server. */
+  readonly runs?: readonly PmRunVersion[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
+  readonly lapsedTurns?: readonly PmLapsedTurn[]
   readonly spend: {
     readonly tokens: PmTokens
     /** Agent Step attempts that ended with no token report; the spend is incomplete while any are. */
@@ -656,8 +685,8 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** Where a network host applies: a Team, or a RepoBinding. */
-export type NetworkHostScopeOptions = { readonly teamId: string } | { readonly repoBindingId: string }
+/** The Team a network host applies to. */
+export type NetworkHostScopeOptions = { readonly teamId: string }
 
 /** A Team's layer; without one, the Workspace's. */
 export type KitScopeOptions = { readonly teamId?: string }
@@ -809,7 +838,8 @@ export type ProposalDetail = {
   readonly checks: readonly ProposalCheck[]
 }
 
-export type ProposalApproval = { readonly teamId?: string }
+/** `revisionId` is the revision reviewed, refused once a newer one exists; a mission Proposal requires it. */
+export type ProposalApproval = { readonly teamId?: string; readonly revisionId?: string }
 
 /** With `revision`, the Proposal with only that revision. */
 export type ProposalGetOptions = { readonly revision?: number }
@@ -1089,6 +1119,17 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceModelRouting(
+    workspaceId: string,
+    options: WorkspaceModelRoutingQuery = {}
+  ): Effect.Effect<WorkspaceModelRouting, KitmanClientError> {
+    const query = options.domain === undefined ? '' : `?domain=${encodeURIComponent(options.domain)}`
+
+    return this.request('getWorkspaceModelRouting', `/workspaces/${segment(workspaceId)}/model-routing${query}`, {
+      headers: this.headers()
     })
   }
 
@@ -2510,7 +2551,7 @@ export class KitmanEffectClient {
 
   listNetworkHosts(
     workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
+    options: { readonly teamId?: string } = {}
   ): Effect.Effect<NetworkHostList, KitmanClientError> {
     return this.request(
       'listNetworkHosts',
@@ -2763,79 +2804,6 @@ export class KitmanEffectClient {
     )
   }
 
-  listApprovedVerifications(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<ApprovedVerificationList, KitmanClientError> {
-    return this.request(
-      'listApprovedVerifications',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications`,
-      { headers: this.headers() }
-    )
-  }
-
-  /** A `command` kind is run only by a `command` Step that names it, never by `verify`. */
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Effect.Effect<ApprovedVerification, KitmanClientError> {
-    const { name, ...body } = check
-
-    return this.request(
-      'approveVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(body) }
-    )
-  }
-
-  removeVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    name: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
-  listStandingConstraints(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<StandingConstraintList, KitmanClientError> {
-    return this.request(
-      'listStandingConstraints',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { headers: this.headers() }
-    )
-  }
-
-  addStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    text: string
-  ): Effect.Effect<StandingConstraint, KitmanClientError> {
-    return this.request(
-      'addStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { method: 'POST', headers: this.headers(true), body: JSON.stringify({ text }) }
-    )
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints/${segment(constraintId)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
   listRepoBindings(workspaceId: string): Effect.Effect<RepoBindingList, KitmanClientError> {
     return this.request('listRepoBindings', `/workspaces/${segment(workspaceId)}/repo-bindings`, {
       headers: this.headers()
@@ -3060,7 +3028,7 @@ export class KitmanEffectClient {
     })
   }
 
-  /** Records a review; an independent approval is what readiness and Shepherd's approval wait need. */
+  /** Records a review; an independent approval is what readiness and Conductor's approval wait need. */
   recordChangeRequestReview(
     changeRequestId: string,
     input: ChangeRequestReviewInput
@@ -3179,6 +3147,19 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  /** The whole Mission as an open mission Proposal for the Vision should now read, as its next revision. */
+  reviseMissionProposal(
+    visionId: string,
+    proposalId: string,
+    input: MissionProposalDiff
+  ): Effect.Effect<ProposalRevision, KitmanClientError> {
+    return this.request(
+      'reviseMissionProposal',
+      `/visions/${segment(visionId)}/mission-proposals/${segment(proposalId)}/revisions`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
   }
 
   /** A Task Proposal needs the Team its Task goes to. */
@@ -3705,6 +3686,30 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Searches available text Run Files across Runs in the Workspace by text or regex. */
+  searchRunFiles(
+    workspaceId: string,
+    search: RunFileSearchOptions
+  ): Effect.Effect<RunFileSearchResult, KitmanClientError> {
+    return this.request(
+      'searchRunFiles',
+      `/workspaces/${segment(workspaceId)}/run-files/search${runFileSearchQuery(search)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Aggregates failed tests across Runs so retrospectives can query which tests failed, how often and since when. */
+  listCheckTestFailures(
+    workspaceId: string,
+    options: CheckTestFailuresOptions = {}
+  ): Effect.Effect<CheckTestFailuresResult, KitmanClientError> {
+    return this.request(
+      'listCheckTestFailures',
+      `/workspaces/${segment(workspaceId)}/checks/test-failures${checkTestFailuresQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
   /** The Marketplace's Kits, Loops and Kits, each with its state in the Workspace, or in `options.teamId`. */
   listMarketplace(
     workspaceId: string,
@@ -4057,6 +4062,22 @@ export class KitmanEffectClient {
     teamId: string
   ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
     return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerHarnessHolds(runnerId: string): Effect.Effect<RunnerHarnessHoldList, KitmanClientError> {
+    return this.request('listRunnerHarnessHolds', `/runners/${segment(runnerId)}/harness-holds`, {
+      headers: this.headers()
+    })
+  }
+
+  clearRunnerHarnessHold(
+    runnerId: string,
+    harness: string
+  ): Effect.Effect<RunnerHarnessHoldClearResult, KitmanClientError> {
+    return this.request('clearRunnerHarnessHold', `/runners/${segment(runnerId)}/harness-holds/${segment(harness)}`, {
       method: 'DELETE',
       headers: this.headers()
     })
@@ -5040,6 +5061,34 @@ export type TranscriptReadOptions = { readonly after?: number; readonly before?:
 
 export type TranscriptSearchOptions = { readonly q: string; readonly limit?: number }
 
+export type RunFileSearchOptions = {
+  readonly q: string
+  readonly mode?: 'text' | 'regex'
+  readonly caseSensitive?: boolean
+  readonly task?: string
+  readonly runId?: string
+  readonly loop?: string
+  readonly check?: string
+  readonly status?: string
+  readonly since?: string
+  readonly until?: string
+  readonly name?: string
+  readonly limit?: number
+  readonly cursor?: string
+}
+
+export type CheckTestFailuresOptions = {
+  readonly task?: string
+  readonly runId?: string
+  readonly loop?: string
+  readonly check?: string
+  readonly repoBindingId?: string
+  readonly test?: string
+  readonly since?: string
+  readonly until?: string
+  readonly limit?: number
+}
+
 export type MarketplaceListOptions = {
   readonly teamId?: string
   readonly q?: string
@@ -5058,6 +5107,50 @@ function marketplaceQuery({ teamId, q, kind }: MarketplaceListOptions): string {
 
 function transcriptSearchQuery({ q, limit }: TranscriptSearchOptions): string {
   return `?${new URLSearchParams({ q, ...(limit === undefined ? undefined : { limit: String(limit) }) })}`
+}
+
+function runFileSearchQuery(input: RunFileSearchOptions): string {
+  const entries: readonly (readonly [string, string | number | boolean | undefined])[] = [
+    ['q', input.q],
+    ['mode', input.mode],
+    ['caseSensitive', input.caseSensitive],
+    ['task', input.task],
+    ['runId', input.runId],
+    ['loop', input.loop],
+    ['check', input.check],
+    ['status', input.status],
+    ['since', input.since],
+    ['until', input.until],
+    ['name', input.name],
+    ['limit', input.limit],
+    ['cursor', input.cursor]
+  ]
+
+  const search = new URLSearchParams()
+
+  for (const [key, value] of entries) if (value !== undefined) search.set(key, String(value))
+
+  return `?${search.toString()}`
+}
+
+function checkTestFailuresQuery(input: CheckTestFailuresOptions): string {
+  const entries: readonly (readonly [string, string | number | undefined])[] = [
+    ['task', input.task],
+    ['runId', input.runId],
+    ['loop', input.loop],
+    ['check', input.check],
+    ['repoBindingId', input.repoBindingId],
+    ['test', input.test],
+    ['since', input.since],
+    ['until', input.until],
+    ['limit', input.limit]
+  ]
+
+  const search = new URLSearchParams()
+
+  for (const [key, value] of entries) if (value !== undefined) search.set(key, String(value))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function transcriptQuery({ after, before, limit }: TranscriptReadOptions): string {
@@ -5108,14 +5201,8 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
-function networkHostQuery(options: { readonly teamId?: string; readonly repoBindingId?: string }): string {
-  const search = new URLSearchParams()
-
-  if (options.teamId !== undefined) search.set('teamId', options.teamId)
-
-  if (options.repoBindingId !== undefined) search.set('repoBindingId', options.repoBindingId)
-
-  return search.size === 0 ? '' : `?${search.toString()}`
+function networkHostQuery(options: { readonly teamId?: string }): string {
+  return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
 }
 
 function secretScopeQuery(options: SecretScopeOptions | KitScopeOptions): string {

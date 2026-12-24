@@ -1,6 +1,8 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- runs the hook's sh command as agy does, with its payload
+import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
-import { harnessTakesEffort, type AgentCapability } from '@kitman/core'
+import { harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   HarnessAdapters,
@@ -116,24 +118,9 @@ describe('harness adapters', () => {
           CLAUDE_CODE_SANDBOXED: '1',
           MCP_TOOL_TIMEOUT: '86400000',
           CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: '/run/kitman/login',
           CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
         },
         files: [],
-        renewedLogin: {
-          path: '/run/kitman/login',
-          source: '/home/r/.claude/.credentials.json',
-          format: 'claude',
-          binary: 'claude',
-          hosts: { claudeAiOauth: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai'] },
-          referenceName: 'claude-code-login',
-          linksDirectory: true,
-          refresh: {
-            args: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
-            env: {},
-            within: '4 minutes'
-          }
-        },
         sandboxed: {
           env: {},
           globalConfig: {
@@ -339,12 +326,14 @@ describe('harness adapters', () => {
 
     expect(launch).toMatchObject({
       binary: 'agy',
-      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'medium'],
-      env: { HOME: '/run/kitman' },
+      // gemini-4-neon rejects --effort, so effortArgs are omitted for it.
+      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon'],
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K', HOME: '/run/kitman' },
       ownHome: {
         path: '/run/kitman',
         source: '/home/r',
         own: ['.gemini', '.agents'],
+        directories: ['/run/kitman/.gemini/antigravity-cli/conversations'],
         copies: [
           {
             path: '/run/kitman/.gemini/antigravity-cli/cache/onboarding.json',
@@ -357,6 +346,18 @@ describe('harness adapters', () => {
         ]
       }
     })
+
+    const withEffort = resolveHarnessLaunch({
+      adapter,
+      model: 'gemini-3-pro',
+      effort: 'medium',
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/r',
+      workspace: '/work/tree'
+    })
+
+    expect(withEffort.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-3-pro', '--effort', 'medium'])
     // It starts a server with its own environment and expands no variable in this file.
     expect(launch.files).toEqual([
       {
@@ -366,7 +367,8 @@ describe('harness adapters', () => {
       {
         path: '/run/kitman/.gemini/antigravity-cli/settings.json',
         content: expect.stringContaining('"trustedWorkspaces":["/work/tree"]')
-      }
+      },
+      { path: '/run/kitman/.gemini/config/hooks.json', content: expect.stringContaining('kitman-bounded-reads') }
     ])
     const settingsFile = launch.files.find(file => file.path === '/run/kitman/.gemini/antigravity-cli/settings.json')
     expect(JSON.parse(String(settingsFile?.content))).toMatchObject({
@@ -375,7 +377,77 @@ describe('harness adapters', () => {
       allowNonWorkspaceAccess: true,
       enableTerminalSandbox: false,
       artifactReviewPolicy: 'always-proceed',
+      orchestrator: { planner: '', executor: 'Gemini Helium (High)' },
       trustedWorkspaces: ['/work/tree']
+    })
+  })
+
+  test('resume a restored antigravity conversation by its id, and start a new one with none', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const id = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r', session }).args
+
+    expect(launch({ id, transcript: `/run/kitman/.gemini/antigravity-cli/brain/${id}/transcript_full.jsonl` })).toEqual(
+      ['--conversation', id, '--dangerously-skip-permissions']
+    )
+    expect(launch({ id })).toEqual(['--dangerously-skip-permissions'])
+  })
+
+  test('start an antigravity Orchestrator without --effort, which agy refuses for it', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = resolveHarnessLaunch({
+      adapter,
+      model: 'gemini-pro-orchestrator-neon',
+      effort: 'high',
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/r',
+      workspace: '/work/tree'
+    })
+
+    expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-pro-orchestrator-neon'])
+  })
+
+  type ReadFileArgs = {
+    readonly Path: string
+    readonly StartLine?: number
+    readonly EndLine?: number
+    readonly ByteOffset?: number
+  }
+
+  test('bound an antigravity read_file without a range to 250 lines, and allow every other read', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r' })
+    const hooks = launch.files.find(file => file.path === '/run/kitman/.gemini/config/hooks.json')
+    const handler = JSON.parse(String(hooks?.content))['kitman-bounded-reads'].PreToolUse[0]
+
+    const decide = (args: ReadFileArgs, lastUserInput = '') =>
+      JSON.parse(
+        execFileSync('sh', ['-c', handler.hooks[0].command], {
+          input: JSON.stringify({ hookEventName: 'PreToolUse', lastUserInput, toolCall: { name: 'read_file', args } })
+        }).toString()
+      )
+
+    expect(handler.matcher).toBe('^read_file$')
+    expect(decide({ Path: '/w/a.ts' })).toEqual({ decision: 'allow', overwrite: { StartLine: 1, EndLine: 250 } })
+    expect(decide({ Path: '/w/a.ts', StartLine: 900, EndLine: 950 })).toEqual({ decision: 'allow' })
+    expect(decide({ Path: '/w/a.ts', EndLine: 40 })).toEqual({ decision: 'allow' })
+    expect(decide({ Path: '/w/a.bin', ByteOffset: 4096 })).toEqual({ decision: 'allow' })
+    // A brief that quotes the arguments leaves the cap on.
+    expect(decide({ Path: '/w/a.ts' }, 'Pass {"StartLine": 1, "EndLine": 9}')).toEqual({
+      decision: 'allow',
+      overwrite: { StartLine: 1, EndLine: 250 }
     })
   })
 
@@ -533,6 +605,15 @@ describe('harness adapters', () => {
       'opencode',
       'antigravity'
     ])
+    expect(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id)).toEqual([
+      ...ToollessHarnessIds
+    ])
+  })
+
+  test('route a tool-less Step only to the Harnesses whose adapter can start it tool-less', () => {
+    expect(
+      new Set(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id))
+    ).toEqual(new Set(ToollessHarnessIds))
   })
 
   describe("apply an Agent's tool capabilities as far as each Harness allows", () => {

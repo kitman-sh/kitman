@@ -1,7 +1,6 @@
 import {
   ApplicationError,
   defaultRunFileLimits,
-  defaultStorageQuotaBytes,
   makeLocalObjectStorage,
   makeS3ObjectStorage,
   makeWorkspaceStorage,
@@ -98,14 +97,16 @@ export const ObjectStorageLive = Layer.effect(
 
 export const WorkspaceStorageLive = Layer.effect(
   WorkspaceStorage,
-  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? defaultStorageQuotaBytes))
+  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? null))
 )
 
 export const RunFileStoreAppLive = Layer.unwrap(
   Effect.map(AppConfig, config =>
     runFileStoreLayer({
       maxFileBytes: config.runFileMaxBytes ?? defaultRunFileLimits.maxFileBytes,
-      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun
+      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun,
+      ...(config.runFileSearch === undefined ? undefined : { search: config.runFileSearch }),
+      ...(config.runFileTestFailures === undefined ? undefined : { testFailures: config.runFileTestFailures })
     })
   )
 )

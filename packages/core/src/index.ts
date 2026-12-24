@@ -54,6 +54,8 @@ export * from './personal-development-profile'
 
 export * from './repo-binding'
 
+export * from './resource-class'
+
 export * from './runner'
 
 export * from './release-channel'
@@ -71,6 +73,8 @@ export * from './work-unit'
 export * from './tokens'
 
 export * from './test-report'
+
+export * from './check-log'
 
 export * from './parallel-output'
 
@@ -204,6 +208,8 @@ export * from './data-lifecycle'
 
 export * from './run-display'
 
+export * from './release-outcome'
+
 export * from './run-queue'
 
 export * from './step-fallback'
@@ -231,3 +237,5 @@ export * from './kit-install'
 export * from './callable-loop'
 
 export * from './mission-delivery'
+
+export * from './model-routing'

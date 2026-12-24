@@ -64,6 +64,15 @@ export default defineNuxtConfig({
   },
 
   routeRules: {
+    '/**': {
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
+      }
+    },
     '/decisions': { redirect: '/knowledge?tab=decisions' }
   },
 
@@ -82,7 +91,9 @@ export default defineNuxtConfig({
 
   // Precompressed gzip and brotli copies of the client assets, served by Accept-Encoding; nothing in front compresses them.
   nitro: {
-    compressPublicAssets: true
+    compressPublicAssets: true,
+    // The server runs on Bun, and Kitman's Compression module uses its zstd.
+    typescript: { tsConfig: { compilerOptions: { types: ['bun-types'] } } }
   },
   vite: {
     server:

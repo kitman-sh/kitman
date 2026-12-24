@@ -369,7 +369,9 @@ describe('pm-mission classifying a finished Release', () => {
       .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
 
   const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
-    ran.steps.filter(step => !['next_events', 'action', 'get_mission', 'mission_catch_up'].includes(step.kind))
+    ran.steps.filter(
+      step => !['next_events', 'action', 'get_mission', 'mission_catch_up', 'release_backlog'].includes(step.kind)
+    )
 
   it('hands on a failed Release with no tag, and a completed one whose Output is gate_failed, as ReleaseFailed', async () => {
     const ran = await classify(
@@ -486,7 +488,7 @@ describe('pm and Runs that fail on a Runner host', () => {
   it("asks one human-only Question naming the Runner, the cause and each Run, across its Missions' Loops", async () => {
     const failures = [
       hostFailed('build-1', 'm-1'),
-      hostFailed('shepherd-1', 'm-2', { loop: 'shepherd' }),
+      hostFailed('conductor-1', 'm-2', { loop: 'conductor' }),
       hostFailed('land-1', 'm-2', { loop: 'land' })
     ]
 
@@ -499,7 +501,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(ran.openedQuestions).toHaveLength(1)
     expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, recommended: hostFixed })
     expect(prompts(ran)[0]).toContain('Runner mk-desktop failed 3 Runs on its host: its disk is full')
-    expect(prompts(ran)[0]).toContain('build-1, shepherd-1, land-1')
+    expect(prompts(ran)[0]).toContain('build-1, conductor-1, land-1')
     expect(retried(ran)).toEqual([])
   })
 
@@ -680,5 +682,47 @@ describe('pm and Runs that fail on a Runner host', () => {
 
     expect(ran.openedQuestions).toEqual([])
     expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-3')
+  })
+})
+
+describe('pm steered while it waits on Events', () => {
+  it("reads the steer, then decides each of its Missions' Questions it has the turn on, with the steer in the prompt", async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(mission('active-1', 'active', { visionId })),
+        'events:1': { events: [], cursor: 100, steered: true },
+        'steered_questions:1:active-1': {
+          failedRuns: [],
+          openQuestions: [
+            {
+              runId: 'build-1',
+              questionId: 'question-1',
+              humanOnly: false,
+              occurredAt: '2026-12-16T01:00:00.000Z',
+              loop: 'build',
+              name: 'standing/unsettled',
+              pmTurnOpen: true
+            }
+          ]
+        },
+        'grounds:question-1': {
+          question: { id: 'question-1', prompt: 'Build again?', options: ['Taken over', 'Build again'] },
+          run: { id: 'build-1', loop: 'build', steps: [] },
+          mission: { id: 'active-1', name: 'Builds that finish' }
+        }
+      },
+      recordedEvents: [visionStatus('active', 'canceled')],
+      outputs: {
+        'steered:1': { steer: 'Take both Builds over.', reply: 'I hand each on.' },
+        'answer:question-1': { decision: { _tag: 'Answer', value: 'Taken over', reason: 'The person steered it' } }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
+    expect(ran.agentLaunches[1]?.prompt).toContain('Take both Builds over.')
+    expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
+    expect(actionKinds(ran.journal.activities)).toContain('steered vision-1')
   })
 })

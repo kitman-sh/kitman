@@ -1,0 +1,356 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a8c51fcc-cbe1-48dd-a209-7a989a94544e",
+  "prevIds": [
+    "78721756-7d5a-4edb-8c8a-8d1007ceb512"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_losses"
+      ],
+      "writes": [
+        "s|tbl|public.runner_losses",
+        "n|tbl|public.runner_losses",
+        "e|tbl|public.runner_losses",
+        "n|rel|public.runner_losses",
+        "n|type|public.runner_losses",
+        "n|rel|public.runner_losses_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_losses",
+        "runner_losses_runner_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_losses_runner_idx",
+        "n|idx|public.runner_losses_runner_idx",
+        "e|idx|public.runner_losses_runner_idx",
+        "n|rel|public.runner_losses_runner_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_losses",
+        "n|sch|public",
+        "n|col|public.runner_losses.runner_id",
+        "n|col|public.runner_losses.lost_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_losses",
+        "runner_losses_step_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_losses_step_idx",
+        "n|idx|public.runner_losses_step_idx",
+        "e|idx|public.runner_losses_step_idx",
+        "n|rel|public.runner_losses_step_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_losses",
+        "n|sch|public",
+        "n|col|public.runner_losses.run_id",
+        "n|col|public.runner_losses.deferred_name"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_losses"
+      ],
+      "writes": [
+        "s|fk|public.runner_losses.runner_losses_workspace_id_organizations_id_fkey",
+        "n|fk|public.runner_losses.runner_losses_workspace_id_organizations_id_fkey",
+        "e|fk|public.runner_losses.runner_losses_workspace_id_organizations_id_fkey",
+        "n|con|public.runner_losses.runner_losses_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_losses",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.runner_losses.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_losses"
+      ],
+      "writes": [
+        "s|fk|public.runner_losses.runner_losses_run_id_runs_id_fkey",
+        "n|fk|public.runner_losses.runner_losses_run_id_runs_id_fkey",
+        "e|fk|public.runner_losses.runner_losses_run_id_runs_id_fkey",
+        "n|con|public.runner_losses.runner_losses_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_losses",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runner_losses.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "runner_losses",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "deferred_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "work_unit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "lost_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_losses_runner_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "runner_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "lost_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_losses_step_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "deferred_name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_losses_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_losses_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_losses",
+        "name": "runner_losses_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

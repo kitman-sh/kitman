@@ -56,7 +56,7 @@ export class ChecksFailed extends Schema.TaggedError<ChecksFailed>()('ChecksFail
   failed: Schema.Array(Schema.String)
 }) {}
 
-/** Runs the repository's approved checks at the Run's head. */
+/** Runs the repository's checks at the Run's head. */
 export const checked = step('checked', {
   payload: {},
   success: Passed,

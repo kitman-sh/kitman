@@ -338,6 +338,48 @@ contract('A converse session acts through its lease-bound converse credential', 
     })
   )
 
+  it.live(
+    "lets a Mission conversation write Memory about its Mission, and refuses its Vision's Proposals and steering another Mission's PM with NotGranted",
+    () =>
+      Effect.gen(function* () {
+        const { missionId, visionId, teamId } = yield* seeded
+        const visionPm = yield* conversation('vision-pm', () => [])
+        const otherMissionPm = yield* conversation('other-mission-pm', () => [])
+
+        // As talk-to-pm grants a conversation about a Mission under a Vision.
+        const runId = yield* conversation('mission-talk', () => [
+          ...['memories.create', 'memories.propose', 'memories.edit', 'memories.deprecate'].map(operation => ({
+            operation,
+            subject: { mission: missionId }
+          })),
+          { operation: 'runs.steer', subject: { run: visionPm } }
+        ])
+
+        const live = yield* session((yield* claim(runId)).credential)
+
+        const remembered = yield* live.execute(
+          `return await kitman.memories.create({ input: { missionId: ${encodeJsonStringSync(missionId)}, content: 'Pin the schema first.' } })`
+        )
+
+        expect(textOf(remembered)).toContain('"ok\\":true')
+        expect(textOf(remembered)).toContain('Pin the schema first.')
+
+        const proposed = yield* live.execute(
+          `return await kitman.proposals.proposeMission({ visionId: ${encodeJsonStringSync(visionId)}, input: { name: 'Next', promise: 'It ships.', scope: { in: [], out: [] }, rationale: 'It ships.', measureIds: [], rank: 1, teamId: ${encodeJsonStringSync(teamId)} } })`
+        )
+
+        expect(textOf(proposed)).toContain('NotGranted')
+        expect(textOf(proposed)).toContain('proposals.proposeMission')
+
+        const steered = yield* live.execute(
+          `return await kitman.runs.steer({ runId: ${encodeJsonStringSync(otherMissionPm)}, input: { text: 'Drop it.', idempotencyKey: 'steer-other-mission' } })`
+        )
+
+        expect(textOf(steered)).toContain('NotGranted')
+        expect(textOf(steered)).toContain('runs.steer')
+      })
+  )
+
   it.live('refuses a granted write the starter may not make, and allows a read the starter may do', () =>
     Effect.gen(function* () {
       const { hiddenMissionId, missionId } = yield* seeded

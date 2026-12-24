@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@effect/vitest'
 import type { JsonObject } from '@kitman/core/runtime-type'
+import type { PmShow } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
+import { pmShowLines } from './pm-commands'
 import { cliTest, failureMessage, fakeFetch, jsonBody, logged, withFetch } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
@@ -32,6 +34,15 @@ const fakeApi = () => {
                 kind: 'retried',
                 subject: { type: 'run', id: 'build-1' },
                 reason: 'Retried once after AgentBackendRefusal in implement',
+                runId: 'run-child-1'
+              },
+              {
+                v: 1,
+                at: '2026-12-10T10:04:00.000Z',
+                kind: 'retried',
+                subject: { type: 'run', id: 'build-2' },
+                reason: 'Retried once after ChildFailed in rallied/reviewed/review',
+                failure: { runId: 'review-child-1', summary: 'The review agent submitted no Output.' },
                 runId: 'run-child-1'
               }
             ],
@@ -169,12 +180,135 @@ describe('kitman pm', () => {
           'Tasks released while a PM was on: 2',
           'Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)',
           '  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement',
+          '  2026-12-10T10:04:00.000Z  retried  run build-2: Retried once after ChildFailed in rallied/reviewed/review',
+          '    Original failure: Child Run review-child-1: The review agent submitted no Output.',
           'More: repeat this command with --cursor next-page'
         ])
           expect(printed).toContain(line)
       })
     )
   )
+
+  it('escapes control characters in an original failure, and prints no line for an empty one', () => {
+    const retried = (failure: { readonly runId?: string; readonly summary?: string }) => ({
+      v: 1 as const,
+      at: '2026-12-10T10:04:00.000Z',
+      kind: 'retried',
+      subject: { type: 'run' as const, id: 'build-2' },
+      reason: 'Retried once after ChildFailed in review',
+      failure,
+      runId: 'run-child-1'
+    })
+
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: { items: [retried({ summary: 'Red \u001b[31malert\u001b[0m.' }), retried({})] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines.filter(line => line.includes('Original failure'))).toEqual([
+      '    Original failure: Red \\u001b[31malert\\u001b[0m.'
+    ])
+  })
+
+  it('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () => {
+    const lines = pmShowLines(
+      { kind: 'Vision', name: 'Checkout' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        runs: [
+          { runId: 'run-pm-1', loop: 'pm', version: '1.0.0', latestVersion: '1.0.0', behind: false },
+          {
+            runId: 'run-child-1',
+            loop: 'pm-mission',
+            missionId: 'mission-1',
+            version: '1.0.0',
+            latestVersion: '1.1.0',
+            behind: true
+          },
+          {
+            runId: 'run-child-2',
+            loop: 'pm-mission',
+            missionId: 'mission-2',
+            version: '1.0.0',
+            latestVersion: '1.1.0',
+            behind: true,
+            heldBack: 'this server cannot run it yet'
+          }
+        ],
+        actions: { items: [] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines.slice(1, 5)).toEqual([
+      'Loop versions:',
+      '  PM Run run-pm-1: pm 1.0.0',
+      '  Child Run for Mission mission-1 run-child-1: pm-mission 1.0.0 (behind: 1.1.0 is released; it moves at its next turn)',
+      '  Child Run for Mission mission-2 run-child-2: pm-mission 1.0.0 (behind: 1.1.0 is released; held back: this server cannot run it yet)'
+    ])
+  })
+
+  it('lists each Question whose PM turn lapsed unanswered with its age, and nothing when none did', () => {
+    const spend = {
+      tokens: { input: '0', output: '0', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet' as const
+    }
+
+    const shown = (lapsedTurns: PmShow['lapsedTurns']) =>
+      pmShowLines(
+        { kind: 'Mission', name: 'Launch' },
+        {
+          state: 'running',
+          runId: 'run-pm-1',
+          actions: { items: [] },
+          spend,
+          ...(lapsedTurns === undefined ? undefined : { lapsedTurns })
+        }
+      )
+
+    expect(
+      shown([
+        {
+          questionId: 'question-1',
+          runId: 'build-1',
+          askedAt: '2026-12-16T01:24:00.000Z',
+          lapsedAt: '2026-12-16T15:40:00.000Z',
+          ageSeconds: 51_360
+        },
+        {
+          questionId: 'question-2',
+          runId: 'build-2',
+          askedAt: '2026-12-16T15:20:00.000Z',
+          lapsedAt: '2026-12-16T15:35:30.000Z',
+          ageSeconds: 930
+        }
+      ]).slice(-3)
+    ).toEqual([
+      'Questions whose PM turn lapsed unanswered, now with people:',
+      '  2026-12-16T15:40:00.000Z  question question-1 of run build-1: lapsed after 14h 16m',
+      '  2026-12-16T15:35:30.000Z  question question-2 of run build-2: lapsed after 15m'
+    ])
+    expect(shown([]).join('\n')).not.toContain('lapsed')
+    expect(shown(undefined).join('\n')).not.toContain('lapsed')
+  })
 
   it.live("shows a Mission's PM that is off, with spend per released Task none yet", () =>
     cliTest(() =>

@@ -15,12 +15,12 @@ export {
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
   runnerUpdate,
-  autoRunnerConcurrency,
-  autoVerificationConcurrency,
-  verificationCap,
-  legacyRunnerSettings,
-  LegacyRunnerMaxConcurrency
+  autoComputeConcurrency,
+  autoIoConcurrency,
+  poolConcurrency
 } from './runner'
+
+export { ResourceClasses, ResourcePools, resourcePool } from './resource-class'
 
 export { DefaultReleaseChannel, ReleaseChannels } from './release-channel'
 
@@ -78,11 +78,24 @@ export { gitlabTokenPageUrl } from './integration'
 
 export { transcriptEnd } from './transcript'
 
-export { formatBytes, maxRunFileRetentionDays, storageLimitWords } from './storage'
+export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimitWords } from './storage'
 
-export { isRunFileRefusalReason, runFileRefusalWords } from './run-file'
+export { alignCheckLogColumns } from './check-log'
 
-export type { WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'
+export { isRunFileRefusalReason, RunFileSearchModes, runFileContentBytes, runFileRefusalWords } from './run-file'
+
+export type {
+  CheckTestFailureSample,
+  CheckTestFailuresQuery,
+  CheckTestFailuresResult,
+  CheckTestFailureSummary,
+  RunFileSearchMatch,
+  RunFileSearchMode,
+  RunFileSearchQuery,
+  RunFileSearchResult
+} from './run-file'
+
+export type { RunFileStorageBreakdown, WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'
 
 export { baseBranchLayerWords, isBranchName } from './target-branch'
 
@@ -104,3 +117,46 @@ export type {
   MissionReleaseResult,
   MissionRepository
 } from './mission-delivery'
+
+export {
+  buildRoutingPreview,
+  CatalogModel,
+  CuratedModelCatalogue,
+  CustomModelEntry,
+  defaultWorkspaceModelRoutingPolicy,
+  DomainSource,
+  DomainSources,
+  effectiveModelCatalogue,
+  extractTaskPaths,
+  inferWorkDomain,
+  ModelProvider,
+  ModelProviders,
+  ModelRoutingChoice,
+  ModelTier,
+  ModelTiers,
+  providerOfChoice,
+  resolveRoutingRole,
+  routeModelChoices,
+  RoutingAvailabilityStatus,
+  RoutingAvailabilityStatuses,
+  RoutingPosture,
+  RoutingPostures,
+  RoutingRole,
+  RoutingRoles,
+  StepRoutingProvenance,
+  StepRoutingSource,
+  StepRoutingSources,
+  WorkDomain,
+  WorkDomains,
+  WorkspaceModelRoutingPolicy
+} from './model-routing'
+
+export type {
+  BuildRoutingPreviewInput,
+  InferredWorkDomain,
+  InferWorkDomainInput,
+  RouteModelChoicesInput,
+  RouteModelChoicesResult,
+  RoutingPreviewCell,
+  RoutingPreviewMatrix
+} from './model-routing'

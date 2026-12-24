@@ -5,33 +5,57 @@ import {
   isLoopSafeText,
   type AnswerSchema,
   type AnswerSchemaJson,
-  type ApprovedCheck,
   type EarlierAnswer,
   journalSuccess,
+  runQuestionAskedEvent,
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
-  type QuestionEvidence
+  type QuestionEvidence,
+  type ReleaseTrigger
 } from '@kitman/core'
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
-import { questions, runs } from '@kitman/db'
+import {
+  changeRequests,
+  missions,
+  questions,
+  repoBindings,
+  runs,
+  stepAttempts,
+  tasks,
+  visions,
+  workUnits
+} from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
-import { notify, resolveRun } from '../notifications'
+import { visibleEvents } from '../event-visibility'
+import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
+import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
+import { resolveReleaseTriggerIn } from '../release-trigger'
 import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
-import { questionSettledIn, runQuestionAskedIn } from '../run-events'
+import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
-import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
-import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
+import { planTasksStore } from './plan-tasks'
+import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
+import {
+  type ProgramLease,
+  type StoreContext,
+  requireGranted,
+  requireRunLease,
+  rootRunOf,
+  unsettledStatuses
+} from './shared'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -43,8 +67,6 @@ export interface QuestionsStore {
       readonly options?: readonly string[]
       /** The schema a structured answer is checked against. */
       readonly answerSchema?: AnswerSchemaJson
-      /** Answering `Approve` approves this verification for the Run's repository. */
-      readonly verification?: ApprovedCheck
       /** Only a person may answer it; Kitman also holds an approval to a person whether declared or not. */
       readonly humanOnly?: boolean
       /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
@@ -84,16 +106,96 @@ export interface QuestionsStore {
     step: string,
     question: Omit<
       Parameters<QuestionsStore['putQuestion']>[1],
-      'step' | 'deferredName' | 'settlesAsEvent' | 'verification' | 'answerSchema'
+      'step' | 'deferredName' | 'settlesAsEvent' | 'answerSchema'
     >
   ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
-  /** Answers each open Question whose default is due with that default; how many it answered. */
+  /**
+   * The Mission's PM answers a work Run's Question on its turn, with its reason, from the Mission's current PM Run or
+   * pm-mission Child Run; recorded as the PM's, by that Run.
+   */
+  readonly pmAnswer: (
+    lease: ProgramLease,
+    answer: { readonly questionId: string; readonly value: string; readonly reason: string }
+  ) => Effect.Effect<Question, Error>
+  /**
+   * The Mission's PM hands a work Run's Question on to the first person who can see its Run, else that Run's Delivery
+   * Owner, with its kind, recommendation and reason, ending its turn and telling them.
+   */
+  readonly handOn: (lease: ProgramLease, handOff: PmHandOff) => Effect.Effect<Question, Error>
+  /** The Mission's PM ends its turn on a work Run's Question with no decision; it goes to whom it would have without a PM. */
+  readonly passTurn: (
+    lease: ProgramLease,
+    pass: { readonly questionId: string; readonly reason: string }
+  ) => Effect.Effect<Question, Error>
+  /**
+   * What the Mission's PM decides a work Run's Question from, on its turn: the Question, its Run's Steps and Task, and
+   * the Mission's Promise. The same authority and refusals as `pmAnswer`.
+   */
+  readonly pmQuestionGrounds: (
+    lease: ProgramLease,
+    of: { readonly questionId: string }
+  ) => Effect.Effect<PmQuestionGrounds, Error>
+  /**
+   * Ends each PM turn held past its limit, telling the addressee, then answers each open Question whose default is due
+   * with that default; how many it answered.
+   */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
   /**
    * Every answered Question of the Run's lineage, its Child Runs included, an agent's or a program's, oldest first; only
    * those of Runs everyone reading this Run, or a Run above it, may read.
    */
   readonly lineageAnswers: (runId: string) => Effect.Effect<readonly EarlierAnswer[], Error>
+}
+
+export type PmQuestionGrounds = {
+  readonly question: {
+    readonly id: string
+    readonly prompt: string
+    readonly options?: readonly string[]
+    readonly answerSchema?: AnswerSchemaJson
+    readonly recommended?: string
+    readonly recommendationReason?: string
+  }
+  readonly run: {
+    readonly id: string
+    readonly loop: string
+    readonly steps: readonly { readonly name: string; readonly status: string; readonly failure?: string }[]
+  }
+  readonly task?: {
+    readonly id: string
+    readonly key: string
+    readonly title: string
+    readonly promise?: string
+    readonly description?: string
+    readonly acceptanceCriteria: readonly string[]
+  }
+  readonly changeRequest?: {
+    readonly id: string
+    readonly sourceBranch: string
+    readonly targetBranch: string
+    readonly defaultBranch: string
+  }
+  readonly mission: {
+    readonly id: string
+    readonly name: string
+    readonly promise?: string
+    readonly releaseTrigger?: ReleaseTrigger
+    readonly targetBranch?: string
+  }
+}
+
+/** The ChangeRequest a Run's Input names, as a Conductor's does. */
+const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
+
+/** The most of a Step's failure the PM's grounds carry. */
+const groundsFailureChars = 500
+
+/** How a PM hands a work Run's Question on to a person. */
+export type PmHandOff = {
+  readonly questionId: string
+  readonly kind: NonNullable<Question['pm']>['kind']
+  readonly recommendation: string
+  readonly reason: string
 }
 
 /** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
@@ -144,11 +246,254 @@ const addresseeOf = (
     )
   })
 
+/**
+ * Takes the Workspace's Event waits lock before the lease's Run when that Run's Questions record `run.question_asked`
+ * or `question.settled`, in delivery's order, so the PM's Runs it then locks come after it, as they do when an Event
+ * wakes them.
+ */
+const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
+  Effect.gen(function* () {
+    const [leased] = yield* tx
+      .select({ run: runs })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .where(eq(workUnits.id, lease.workUnitId))
+      .limit(1)
+
+    if (leased === undefined) return
+
+    if (settlesAsEvent) {
+      yield* lockEventWaits(tx, leased.run.workspaceId)
+
+      return
+    }
+
+    const subjects = yield* runSubjectsIn(tx, leased.run)
+
+    if (subjects.missionId !== undefined || subjects.visionId !== undefined)
+      yield* lockEventWaits(tx, leased.run.workspaceId)
+  })
+
+const runningRun = (row: typeof runs.$inferSelect | undefined): row is typeof runs.$inferSelect =>
+  row !== undefined && unsettledStatuses.includes(row.status) && row.pausedAt === null
+
+/**
+ * The running PM Run that may get the first turn on a Question just opened in a work Run, locked FOR SHARE before the
+ * Question's `run.question_asked` can wake its pm-mission Child Run, so the parent is locked before its Child. Undefined
+ * for a human-only Question, the PM's own, and one in a Mission no running PM drives.
+ */
+const pmOfQuestionIn = (tx: Transaction, run: typeof runs.$inferSelect, question: typeof questions.$inferSelect) =>
+  Effect.gen(function* () {
+    if (question.humanOnly || (yield* isPmRunIn(tx, run))) return undefined
+
+    const subjects = yield* runSubjectsIn(tx, run)
+
+    if (subjects.missionId === undefined) return undefined
+
+    const [mission] = yield* tx
+      .select({ pmChildRunId: missions.pmChildRunId })
+      .from(missions)
+      .where(eq(missions.id, subjects.missionId))
+      .limit(1)
+
+    if (mission?.pmChildRunId == null) return undefined
+
+    const [named] = yield* tx
+      .select({ parentRunId: runs.parentRunId })
+      .from(runs)
+      .where(eq(runs.id, mission.pmChildRunId))
+      .limit(1)
+
+    if (named?.parentRunId == null) return undefined
+
+    const [pm] = yield* tx.select().from(runs).where(eq(runs.id, named.parentRunId)).for('share').limit(1)
+
+    return runningRun(pm) ? { pm, childRunId: mission.pmChildRunId, subjects } : undefined
+  })
+
+/**
+ * The pm-mission Child Run that gets the first turn on the Question, locked FOR SHARE after its PM Run, so a pause or
+ * settle that ends the PM's turns waits for the Question, or the Question sees the PM stopped. Undefined when the Child
+ * Run is not running, or the PM Run's Delivery Owner may not read the Question as `nextEvents` reads
+ * `run.question_asked`.
+ */
+const pmTurnHolderIn = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  question: typeof questions.$inferSelect,
+  { pm, childRunId, subjects }: NonNullable<Effect.Success<ReturnType<typeof pmOfQuestionIn>>>
+) =>
+  Effect.gen(function* () {
+    const [child] = yield* tx.select().from(runs).where(eq(runs.id, childRunId)).for('share').limit(1)
+
+    if (!runningRun(child) || child.parentRunId !== pm.id) return undefined
+
+    const readable = yield* visibleEvents(
+      tx,
+      [
+        {
+          eventType: runQuestionAskedEvent,
+          correlation: { ...subjects },
+          data: { runId: run.id, questionId: question.id, ...subjects }
+        }
+      ],
+      run.workspaceId,
+      { person: deliveryOwnerOf(pm) }
+    )
+
+    return readable.length > 0 ? child.id : undefined
+  })
+
+/**
+ * Announces a newly stored open Question: records `run.question_asked`, opens the Mission PM's first turn on it when
+ * eligible (locking the PM Run FOR SHARE before the Event and its pm-mission Child Run FOR SHARE after), and notifies
+ * the addressee immediately only when no PM turn opened.
+ */
+export const announceQuestionWithPmTurnIn = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  stored: typeof questions.$inferSelect,
+  now: Date,
+  addressee?: string
+) =>
+  Effect.gen(function* () {
+    const pm = yield* pmOfQuestionIn(tx, run, stored)
+
+    yield* runQuestionAskedIn(tx, run, {
+      id: stored.id,
+      name: stored.stepKey,
+      humanOnly: stored.humanOnly,
+      at: now
+    })
+
+    const turnHolder = pm === undefined ? undefined : yield* pmTurnHolderIn(tx, run, stored, pm)
+
+    const asked = turnHolder === undefined ? stored : { ...stored, pmTurn: 'open' as const, pmTurnRunId: turnHolder }
+
+    if (turnHolder !== undefined)
+      yield* tx.update(questions).set({ pmTurn: 'open', pmTurnRunId: turnHolder }).where(eq(questions.id, stored.id))
+
+    // While the PM has the first turn, nobody is told: the turn's end tells them.
+    if (asked.pmTurn !== 'open')
+      yield* notify(tx, {
+        run,
+        kind: 'question_waiting',
+        cause: stored.waitId,
+        shown: stored.stepKey,
+        ...(addressee === undefined ? undefined : { addressee })
+      })
+
+    return asked
+  })
+
+/**
+ * The open Question a PM decides on its turn, locked unless `lock` is false, refused unless the lease's Run is the current PM Run or pm-mission
+ * Child Run of the Mission its Run works for, and unless it is not human-only and the PM's turn on it is open.
+ */
+const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: string, lock = true) =>
+  Effect.gen(function* () {
+    const [named] = yield* tx
+      .select({ runId: questions.runId, callerRunId: runs.id })
+      .from(questions)
+      .innerJoin(runs, eq(runs.workspaceId, questions.workspaceId))
+      .innerJoin(workUnits, eq(workUnits.runId, runs.id))
+      .where(and(eq(questions.id, questionId), eq(workUnits.id, lease.workUnitId)))
+      .limit(1)
+
+    if (named === undefined) {
+      yield* requireRunLease(tx, lease)
+
+      return yield* new ApplicationNotFoundError('Question not found')
+    }
+
+    const [askingParent] = yield* tx
+      .select({ parentRunId: runs.parentRunId })
+      .from(runs)
+      .where(eq(runs.id, named.runId))
+      .limit(1)
+
+    const askingQuery = tx.select().from(runs).where(eq(runs.id, named.runId)).limit(1)
+    const lockAsking = lock ? askingQuery.for('no key update') : askingQuery
+
+    // A Child Run's parent before it; otherwise the asking Run before the PM's, as opening a Question takes them.
+    const callerFirst = askingParent?.parentRunId === named.callerRunId
+    const callerLeased = callerFirst ? yield* requireRunLease(tx, lease) : undefined
+    const [asking] = yield* lockAsking
+    const { run: caller } = callerLeased ?? (yield* requireRunLease(tx, lease))
+    const questionQuery = tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+    const [question] = yield* lock ? questionQuery.for('update') : questionQuery
+
+    if (asking === undefined || question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    const { missionId } = yield* runSubjectsIn(tx, asking)
+
+    const [mission] =
+      missionId === undefined
+        ? []
+        : yield* tx
+            .select({ pmRunId: missions.pmRunId, pmChildRunId: missions.pmChildRunId, visionPmRunId: visions.pmRunId })
+            .from(missions)
+            .leftJoin(visions, eq(visions.id, missions.visionId))
+            .where(eq(missions.id, missionId))
+            .limit(1)
+
+    const pmRuns = mission === undefined ? [] : [mission.pmChildRunId, mission.visionPmRunId ?? mission.pmRunId]
+
+    if (!pmRuns.includes(caller.id))
+      return yield* new ApplicationError(
+        'not_the_pm',
+        "Only the PM of the Mission this Question's Run works for may decide it, and this Run is not it"
+      )
+
+    if (question.status !== 'open')
+      return yield* new ApplicationError(
+        'question_not_open',
+        `Question is already settled (${question.status}), so this changes nothing`
+      )
+
+    if (question.humanOnly)
+      return yield* new ApplicationError(humanOnlyCode, 'Only a person may answer this Question: no agent can')
+
+    if (question.pmTurn !== 'open')
+      return yield* new ApplicationError(
+        'pm_turn_not_open',
+        `${pmTurnEndedBecause(question)}, so it is a person's to answer`
+      )
+
+    return { caller, asking, question, missionId }
+  })
+
+/** Why the PM no longer has, or never had, its turn on a Question. */
+const pmTurnEndedBecause = (question: typeof questions.$inferSelect) => {
+  if (question.pmTurn === null) return 'The PM had no turn on this Question: it went to a person when it was asked'
+
+  if (question.pmTurnLapsedAt !== null)
+    return `The PM's turn on this Question lapsed at ${question.pmTurnLapsedAt.toISOString()}, ${pmTurnLimitMillis / 60_000} minutes after the PM read it`
+
+  if (question.handedOnByRunId !== null)
+    return question.pmReason === null
+      ? "The PM's turn on this Question ended as the PM handed it on"
+      : `The PM's turn on this Question ended as the PM handed it on: ${redactCredentials(question.pmReason)}`
+
+  if (question.pmReason !== null) return `The PM's turn on this Question ended: ${redactCredentials(question.pmReason)}`
+
+  return "The PM's turn on this Question has ended"
+}
+
+const refuseBlankReason = (reason: string) =>
+  reason.trim() === ''
+    ? Effect.fail(new ApplicationError('pm_reason_required', "A PM's decision on a Question says why: set its reason"))
+    : Effect.void
+
 /** The shortest wait before a default is taken, so a person is told before it happens. */
 export const minimumDefaultWaitMillis = 60_000
 
+/** The agent a PM's answer is recorded as given by. */
+const pmAgent = 'pm'
+
 type Answer = {
   readonly value: string
+  readonly answeredByAgent?: string
   readonly idempotencyKey: string
   readonly answeredByUserId?: string
   readonly byDefault?: true
@@ -293,6 +638,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          yield* lockMissionEventWaitsIn(tx, lease, question.settlesAsEvent === true)
           const run = yield* requireGranted(tx, lease, 'ask')
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
@@ -332,11 +678,8 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           const answerSchema = yield* declaredSchema(question)
 
-          if (question.verification !== undefined && run.repoBindingId !== null)
-            yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
-
           const addressee = yield* addresseeOf(tx, run, question)
-          const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
+          const classed = humanOnlyClass({ declared: question.humanOnly })
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
 
@@ -355,9 +698,6 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
               prompt: question.prompt,
               deferredName: question.deferredName,
               options: question.options === undefined ? null : [...question.options],
-              ...(question.verification === undefined
-                ? undefined
-                : { suggestedVerificationJson: question.verification }),
               freeText: question.options === undefined && answerSchema === undefined,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
@@ -407,19 +747,17 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
           if (taken !== undefined) return taken
 
           if (opened.length > 0)
-            yield* runQuestionAskedIn(tx, run, {
-              id: stored.id,
-              name: stored.stepKey,
-              humanOnly: stored.humanOnly,
-              at: now
+            return questionFromRow(yield* announceQuestionWithPmTurnIn(tx, run, stored, now, addressee))
+
+          // While the PM has the first turn, nobody is told: the turn's end tells them.
+          if (stored.pmTurn !== 'open')
+            yield* notify(tx, {
+              run,
+              kind: 'question_waiting',
+              cause: stored.waitId,
+              shown: stored.stepKey,
+              ...(addressee === undefined ? undefined : { addressee })
             })
-          yield* notify(tx, {
-            run,
-            kind: 'question_waiting',
-            cause: stored.waitId,
-            shown: stored.stepKey,
-            ...(addressee === undefined ? undefined : { addressee })
-          })
 
           return questionFromRow(stored)
         })
@@ -452,18 +790,243 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
       // Its own transaction, after the answer's, in the order an Event's delivery takes its locks.
       yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
 
+      // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
+      if (answered.split !== undefined)
+        yield* planTasksStore({ db, noticed, ...context }).fileApprovedSplit(answered.id)
+
       return answered
     }),
+  pmAnswer: (lease, { questionId, value, reason }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* refuseBlankReason(reason)
+          // Settling an openQuestion's Question records question.settled, which takes the Event waits lock.
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          const { caller } = yield* requirePmTurnIn(tx, lease, questionId)
+
+          yield* tx
+            .update(questions)
+            .set({ answeredByRunId: caller.id, pmReason: reason })
+            .where(eq(questions.id, questionId))
+
+          return yield* answerIn(tx, questionId, {
+            value,
+            idempotencyKey: `pm:${questionId}`,
+            answeredByAgent: pmAgent
+          })
+        })
+      )
+      .pipe(noticed),
+  handOn: (lease, { questionId, kind, recommendation, reason }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* refuseBlankReason(reason)
+
+          if (recommendation.trim() === '')
+            return yield* new ApplicationError(
+              'pm_recommendation_required',
+              'A PM hands a Question on with the answer it recommends: set its recommendation'
+            )
+
+          const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId)
+          const addressee = yield* pmQuestionRecipientIn(tx, asking, missionId === undefined ? {} : { missionId })
+          const now = yield* currentDate
+
+          const [handedOn] = yield* tx
+            .update(questions)
+            .set({
+              pmTurn: 'ended',
+              pmKind: kind,
+              pmRecommendation: recommendation,
+              pmReason: reason,
+              handedOnByRunId: caller.id,
+              responderPolicyJson: {
+                ...question.responderPolicyJson,
+                eligibleMemberIds: [
+                  ...new Set([
+                    ...(addressee === undefined ? [] : [addressee]),
+                    ...question.responderPolicyJson.eligibleMemberIds
+                  ])
+                ],
+                allowWorkspaceAdmins: true
+              },
+              updatedAt: now
+            })
+            .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
+            .returning()
+
+          if (handedOn === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          yield* notify(tx, {
+            run: asking,
+            kind: 'question_waiting',
+            cause: handedOn.waitId,
+            shown: handedOn.stepKey,
+            ...(addressee === undefined ? undefined : { addressee })
+          })
+
+          return questionFromRow(handedOn)
+        })
+      )
+      .pipe(noticed),
+  passTurn: (lease, { questionId, reason }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* refuseBlankReason(reason)
+          yield* requirePmTurnIn(tx, lease, questionId)
+          const now = yield* currentDate
+
+          const [passed] = yield* tx
+            .update(questions)
+            .set({ pmTurn: 'ended', pmReason: reason, updatedAt: now })
+            .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
+            .returning()
+
+          if (passed === undefined) return yield* new ApplicationNotFoundError('Question not found')
+          yield* noticeAfterPmTurnIn(tx, passed, reason)
+
+          return questionFromRow(passed)
+        })
+      )
+      .pipe(noticed),
+  pmQuestionGrounds: (lease, { questionId }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId, false)
+
+        const [mission] =
+          missionId === undefined
+            ? []
+            : yield* tx
+                .select({
+                  id: missions.id,
+                  name: missions.name,
+                  promise: missions.promise,
+                  workspaceId: missions.workspaceId,
+                  targetBranch: missions.targetBranch
+                })
+                .from(missions)
+                .where(eq(missions.id, missionId))
+                .limit(1)
+
+        if (mission === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+
+        const { trigger: releaseTrigger } = yield* resolveReleaseTriggerIn(tx, {
+          workspaceId: mission.workspaceId,
+          teamId: asking.teamId ?? undefined,
+          projectId: mission.id
+        })
+
+        const changeRequestId = Option.getOrUndefined(changeRequestInput(asking.inputJson))?.changeRequestId
+
+        const [changeRequest] =
+          changeRequestId !== undefined
+            ? yield* tx
+                .select({
+                  id: changeRequests.id,
+                  sourceBranch: changeRequests.sourceBranch,
+                  targetBranch: changeRequests.targetBranch,
+                  defaultBranch: repoBindings.defaultTargetBranch
+                })
+                .from(changeRequests)
+                .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+                .where(
+                  and(
+                    eq(changeRequests.id, changeRequestId),
+                    eq(changeRequests.workspaceId, asking.workspaceId),
+                    asking.teamId === null ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, asking.teamId),
+                    asking.repoBindingId === null ? undefined : eq(changeRequests.repoBindingId, asking.repoBindingId)
+                  )
+                )
+                .limit(1)
+            : []
+
+        const taskId = question.taskId ?? asking.taskId
+        const [task] = taskId === null ? [] : yield* tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1)
+
+        const attempts = yield* tx
+          .selectDistinctOn([stepAttempts.stepKey], {
+            name: stepAttempts.stepKey,
+            status: stepAttempts.status,
+            failure: stepAttempts.failureSummary,
+            sequence: stepAttempts.sequence
+          })
+          .from(stepAttempts)
+          .where(eq(stepAttempts.runId, asking.id))
+          .orderBy(stepAttempts.stepKey, sql`${stepAttempts.attempt} desc`)
+
+        const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
+
+        return {
+          question: {
+            id: question.id,
+            prompt,
+            ...(options === undefined ? undefined : { options }),
+            ...(answerSchema === undefined ? undefined : { answerSchema }),
+            ...(recommended === undefined ? undefined : { recommended }),
+            ...(recommendationReason === undefined ? undefined : { recommendationReason })
+          },
+          run: {
+            id: asking.id,
+            loop: asking.loopId,
+            steps: attempts
+              .toSorted((a, b) => a.sequence - b.sequence)
+              .map(({ name, status, failure }) => ({
+                name,
+                status,
+                ...(failure === null
+                  ? undefined
+                  : { failure: redactCredentials(failure).slice(0, groundsFailureChars) })
+              }))
+          },
+          ...(task === undefined
+            ? undefined
+            : {
+                task: {
+                  id: task.id,
+                  key: task.taskKey,
+                  title: task.title,
+                  ...(task.promise === null ? undefined : { promise: task.promise }),
+                  ...(task.description === null ? undefined : { description: task.description }),
+                  acceptanceCriteria: task.acceptanceCriteriaJson
+                }
+              }),
+          ...(changeRequest === undefined ? undefined : { changeRequest }),
+          mission: {
+            id: mission.id,
+            name: mission.name,
+            ...(mission.promise === null ? undefined : { promise: mission.promise }),
+            releaseTrigger,
+            ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
+          }
+        }
+      })
+    ),
   answerDueDefaults: candidateNow =>
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
+
+      const [lapsing] = yield* db.select({ id: questions.id }).from(questions).where(lapsingPmTurnWhere(now)).limit(1)
+
+      if (lapsing !== undefined) {
+        yield* db
+          .transaction(tx => endLapsedPmTurnsIn(tx, now))
+          .pipe(
+            noticed,
+            // Tried again on the next tick; the defaults below still go.
+            Effect.catch(error => Effect.logWarning('pm_turn_lapse_failed', { error }))
+          )
+      }
 
       const due = yield* db
         .select({ id: questions.id, defaultValue: questions.defaultValue })
         .from(questions)
         .where(
           and(
-            eq(questions.status, 'open'),
+            sql`${questions.status} = 'open'`,
             eq(questions.humanOnly, false),
             or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
             isNotNull(questions.defaultValue),
@@ -552,10 +1115,32 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
  */
 export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
   Effect.gen(function* () {
+    const locked = yield* tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .orderBy(asc(questions.id))
+      .for('update')
+
+    if (locked.length === 0) return
+
     const canceled = yield* tx
       .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .set({
+        status: 'cancelled',
+        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        resolvedAt: now,
+        updatedAt: now
+      })
+      .where(
+        and(
+          inArray(
+            questions.id,
+            locked.map(row => row.id)
+          ),
+          eq(questions.status, 'open')
+        )
+      )
       .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
 
     for (const question of canceled)
@@ -567,16 +1152,30 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
 export const humanOnlyCode = 'HumanOnly'
 
 /** Who gave a structured answer, which its Loop reads with it. */
-const takenBy = (answer: Answer) => (answer.byAuto === true ? 'auto' : answer.byDefault === true ? 'default' : 'person')
+const takenBy = (answer: Answer) =>
+  answer.byAuto === true
+    ? 'auto'
+    : answer.byDefault === true
+      ? 'default'
+      : answer.answeredByAgent === pmAgent
+        ? 'pm'
+        : 'person'
 
 /** Answers the Question, resolving its deferred and offering its Run again. */
 const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
-      .select({ runId: questions.runId })
+      .select({
+        runId: questions.runId,
+        workspaceId: questions.workspaceId,
+        settlesAsEvent: questions.settlesAsEvent
+      })
       .from(questions)
       .where(eq(questions.id, questionId))
       .limit(1)
+
+    // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
+    if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =
@@ -622,6 +1221,12 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         'Only a person may answer this Question: no agent, default or full auto can'
       )
 
+    if (question.pmTurn !== null && answer.byAgent === true)
+      return yield* new ApplicationError(
+        'pm_turn_open',
+        "Only the Mission's PM may answer this Question as an agent: once its turn ends, a person answers it"
+      )
+
     if (question.options !== null && !question.options.includes(answer.value))
       return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
 
@@ -657,26 +1262,20 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
+          ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
+        ...(question.pmTurn === 'open' ? { pmTurn: 'ended' as const } : undefined),
         resolvedAt: now,
         updatedAt: now
       })
-      .where(eq(questions.id, question.id))
+      .where(and(eq(questions.id, question.id), eq(questions.status, 'open')))
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
-
-    // A default never approves a verification: only a person can.
-    if (
-      question.suggestedVerificationJson !== null &&
-      answer.value === 'Approve' &&
-      answer.answeredByUserId !== undefined
-    )
-      yield* approveSuggestion(tx, question, answer.answeredByUserId)
 
     // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
     if (question.settlesAsEvent) {
@@ -696,26 +1295,4 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
     } else if (resumes) yield* offerResume(tx, question.runId, now)
 
     return questionFromRow(answered)
-  })
-
-const approveSuggestion = (tx: Transaction, question: typeof questions.$inferSelect, answeredByUserId: string) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
-
-    if (
-      run === undefined ||
-      run.repoBindingId === null ||
-      run.teamId === null ||
-      question.suggestedVerificationJson === null
-    )
-      return yield* new ApplicationError('step_refused', 'The Run has no repository to approve a verification for')
-
-    yield* approveVerificationIn(tx, {
-      workspaceId: run.workspaceId,
-      teamId: run.teamId,
-      repoBindingId: run.repoBindingId,
-      check: question.suggestedVerificationJson,
-      actor: { actorType: 'human', actorId: answeredByUserId },
-      via: 'question'
-    })
   })

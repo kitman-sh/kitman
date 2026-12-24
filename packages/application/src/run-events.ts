@@ -1,24 +1,30 @@
 import {
   canonicalSha256,
   questionSettledEvent,
+  reportedUnsettled,
   runFailedEvent,
   runHostFailedEvent,
+  runPartialEvent,
   runQuestionAskedEvent,
   runSettledEvent,
+  safeFailureSummary,
   type Event,
   type RunContext
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
-import type { JsonObject } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
+import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
+import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -324,6 +330,62 @@ export const runHostFailedIn = (
     )
   })
 
+/** How a Child Run that fails its parent's call Step ends. */
+const unsettledChild = ['failed', 'canceled', 'expired'] as const
+
+/**
+ * What a failed Run's Event says failed it: the Child Run of the call Step that failed it, when a call did, with the
+ * error class that failed it, followed down through Child Runs that failed on their own Child, and that Child Run's
+ * failure summary, or else the Run's own.
+ */
+export const runFailureCauseIn = (
+  tx: Transaction,
+  run: RunRow,
+  failed: { readonly stepKind: string; readonly step?: string }
+): Effect.Effect<
+  { readonly failedChildRunId?: string; readonly failedChildErrorClass?: string; readonly failureSummary?: string },
+  Error
+> =>
+  Effect.gen(function* () {
+    const [child] =
+      failed.stepKind === 'call' && failed.step !== undefined
+        ? yield* tx
+            .select()
+            .from(runs)
+            .where(
+              and(
+                eq(runs.parentRunId, run.id),
+                eq(runs.parentDeferredName, `call/${failed.step}`),
+                inArray(runs.status, unsettledChild)
+              )
+            )
+            .orderBy(desc(runs.completedAt), desc(runs.id))
+            .limit(1)
+        : []
+
+    const summary = child?.failureSummary ?? run.failureSummary
+    const childErrorClass = child === undefined ? undefined : yield* failedChildErrorClassIn(tx, child)
+
+    return {
+      ...(child === undefined ? undefined : { failedChildRunId: child.id }),
+      ...(childErrorClass === undefined ? undefined : { failedChildErrorClass: childErrorClass }),
+      ...(summary === null ? undefined : { failureSummary: safeFailureSummary(summary) })
+    }
+  })
+
+/** The error class that failed a Child Run, or the one below it when it failed on its own Child. */
+const failedChildErrorClassIn = (tx: Transaction, child: RunRow) =>
+  Effect.gen(function* () {
+    const record = yield* readRunFailure(tx, child.id)
+
+    if (record === undefined) return undefined
+    const failed = runFailureStep(record)
+
+    if (failed.errorClass !== 'ChildFailed') return failed.errorClass
+
+    return (yield* runFailureCauseIn(tx, child, failed)).failedChildErrorClass ?? failed.errorClass
+  })
+
 /**
  * Records `run.failed` for a Run, or Child Run, that just ended failed; with the cause on its Runner's host, if it
  * failed on one, and that Runner.
@@ -344,6 +406,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
           )
 
           const at = run.completedAt ?? run.updatedAt
+          const changeRequestId = yield* openChangeRequestOf(tx, run)
 
           return runEvent(run, {
             eventType: runFailedEvent,
@@ -356,15 +419,146 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               loop: run.loopId,
               ...(run.taskId === null ? undefined : { taskId: run.taskId }),
               ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+              ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+              ...(changeRequestId === undefined ? undefined : { changeRequestId }),
               attempt: run.attempt,
               ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,
               ...host,
+              ...(yield* runFailureCauseIn(tx, run, failed)),
               ...subjects
             }
           })
         })
       )
+
+/** The longest `reason` a `run.partial` carries. */
+const partialReasonMaxLength = 500
+
+const laterAttempts = alias(stepAttempts, 'later_attempts')
+
+const earlierAttempts = alias(stepAttempts, 'earlier_attempts')
+
+/** The Steps of the Run whose latest attempt failed, as `missingParts` reads them. */
+const failedStepsOf = (tx: Transaction, run: RunRow) => {
+  const settledAt = run.completedAt ?? run.updatedAt
+
+  return tx
+    .select({ step: stepAttempts.deferredName, failure: stepAttempts.failureSummary })
+    .from(stepAttempts)
+    .where(
+      and(
+        eq(stepAttempts.runId, run.id),
+        isNotNull(stepAttempts.deferredName),
+        not(unstartedJudge),
+        eq(stepAttempts.status, 'failed'),
+        sql`not exists (select 1 from ${stepAttempts} as ${sql.identifier('later_attempts')} where ${laterAttempts.runId} = ${stepAttempts.runId} and ${laterAttempts.stepKey} = ${stepAttempts.stepKey} and ${laterAttempts.deferredName} is not null and (${laterAttempts.createdAt}, ${laterAttempts.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt}))`,
+        sql`exists (select 1 from ${stepAttempts} as ${sql.identifier('earlier_attempts')} where ${earlierAttempts.runId} = ${stepAttempts.runId} and ${earlierAttempts.stepKey} = ${stepAttempts.stepKey} and ${earlierAttempts.deferredName} is not null and ${earlierAttempts.createdAt} < ${settledAt})`
+      )
+    )
+    .orderBy(asc(stepAttempts.createdAt))
+}
+
+/** What the current Runs below the Run report left unsettled, nearest first, as its Run page reads them. */
+const unsettledBelowOf = (tx: Transaction, run: RunRow) =>
+  Effect.map(
+    tx.execute<{ readonly output: JsonValue }>(
+      sql`${currentRunsBelow(parent => sql`${parent} = ${run.id}`, undefined)} select below.output_json as output from below join ${runs} on ${runs.id} = below.id where below.output_json @? ${reportsUnsettled} order by below.depth, ${runs.createdAt}, ${runs.id}`
+    ),
+    reported => reported.rows.flatMap(({ output }) => reportedUnsettled(output) ?? [])
+  )
+
+/**
+ * Why a completed Run reads partial: what it and the Runs below it left unsettled, its Child Runs that did not
+ * complete, its Steps that failed, its failed checks.
+ */
+const partialReasonOf = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    const unsettled = reportedUnsettled(run.outputJson) ?? []
+    const below = yield* unsettledBelowOf(tx, run)
+    const failedSteps = yield* failedStepsOf(tx, run)
+
+    const children = yield* tx
+      .select({ name: runs.parentDeferredName, loop: runs.loopId, status: runs.status, failure: runs.failureSummary })
+      .from(runs)
+      .where(and(eq(runs.parentRunId, run.id), ne(runs.status, 'completed')))
+      .orderBy(asc(runs.createdAt))
+
+    const checks = yield* tx
+      .select({ step: runVerifications.step })
+      .from(runVerifications)
+      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .orderBy(asc(runVerifications.createdAt))
+
+    const parts = [
+      ...unsettled,
+      ...below,
+      ...children.map(
+        child =>
+          `${(child.name ?? child.loop).replace(/^call\//, '')} ${child.status}${child.failure === null ? '' : `: ${child.failure}`}`
+      ),
+      ...failedSteps.map(step => `${step.step} failed${step.failure === null ? '' : `: ${step.failure}`}`),
+      ...checks.map(check => `${check.step} failed`)
+    ]
+
+    const reason = (parts.length === 0 ? 'It left work unfinished' : parts.join('; ')).replace(/\s+/g, ' ').trim()
+
+    return reason.length <= partialReasonMaxLength
+      ? reason
+      : `${reason.slice(0, partialReasonMaxLength - 1).trimEnd()}…`
+  })
+
+/** The purposes of the Task's other Runs, such as a Conductor a PM started for it. */
+const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
+  run.taskId === null
+    ? Effect.succeed([])
+    : Effect.map(
+        tx
+          .selectDistinct({ purpose: runs.purpose })
+          .from(runs)
+          .where(and(eq(runs.taskId, run.taskId), ne(runs.id, run.id), isNotNull(runs.purpose))),
+        rows => rows.flatMap(row => (row.purpose === null ? [] : [row.purpose])).sort()
+      )
+
+/**
+ * Records `run.partial` for a Run, or Child Run with its parent, that just completed partial, with why, the ChangeRequest it left open
+ * and the purposes of its Task's other Runs.
+ */
+export const runPartialIn = (tx: Transaction, run: RunRow) =>
+  run.status !== 'completed'
+    ? Effect.void
+    : Effect.gen(function* () {
+        if (!(yield* readsPartial(tx, run))) return
+
+        yield* recordFor(tx, run, subjects =>
+          Effect.gen(function* () {
+            const reason = yield* partialReasonOf(tx, run)
+            const changeRequestId = yield* openChangeRequestOf(tx, run)
+            const taskRunPurposes = yield* taskRunPurposesOf(tx, run)
+            const at = run.completedAt ?? run.updatedAt
+
+            return runEvent(run, {
+              eventType: runPartialEvent,
+              at,
+              occurrence: String(at.getTime()),
+              subjects,
+              data: {
+                runId: run.id,
+                loop: run.loopId,
+                ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+                ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+                ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+                attempt: run.attempt,
+                ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
+                ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+                ...(taskRunPurposes.length === 0 ? undefined : { taskRunPurposes }),
+                reason,
+                ...subjects
+              }
+            })
+          })
+        )
+      })
 
 /** Records `run.question_asked` for a Question that opened in a Run. */
 export const runQuestionAskedIn = (
@@ -381,6 +575,7 @@ export const runQuestionAskedIn = (
         subjects,
         data: {
           runId: run.id,
+          loop: run.loopId,
           questionId: question.id,
           name: question.name,
           humanOnly: question.humanOnly,
@@ -390,12 +585,19 @@ export const runQuestionAskedIn = (
     )
   )
 
-/** How a Question `openQuestion` opened ended: a person or full auto answered it, its default was taken, or its Run ended. */
+/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, or its Run ended. */
 export type QuestionSettlement =
-  | { readonly status: 'answered' | 'defaulted'; readonly answer: string; readonly by: 'person' | 'default' | 'auto' }
+  | {
+      readonly status: 'answered' | 'defaulted'
+      readonly answer: string
+      readonly by: 'person' | 'default' | 'auto' | 'pm'
+    }
   | { readonly status: 'canceled' }
 
-/** Records `question.settled` for a Question `openQuestion` opened, correlated by its Run. */
+/**
+ * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission it drives
+ * when that Run is a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
+ */
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
@@ -411,7 +613,19 @@ export const questionSettledIn = (
       data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
     })
 
-    yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id } }))
+    const [driven] = yield* tx
+      .select({ missionId: missions.id })
+      .from(missions)
+      .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
+      .limit(1)
+
+    yield* intakeIn(
+      tx,
+      yield* storeEventIn(tx, {
+        ...event,
+        correlation: { runId: run.id, ...(driven === undefined ? undefined : { missionId: driven.missionId }) }
+      })
+    )
   })
 
 const terminalStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']

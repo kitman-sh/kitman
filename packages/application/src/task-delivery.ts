@@ -4,6 +4,7 @@ import { announceMissionDelivery, announceTaskDelivery } from '@kitman/tasks/inf
 import * as Effect from 'effect/Effect'
 import { settleChangeRequestsIn } from './mission-events'
 import type { Transaction } from './program-journal'
+import { drainMergeIn } from './release-drain'
 import { settleChangeRequestTaskReleasesIn } from './task-releases'
 
 type ChangeRequestRow = typeof changeRequests.$inferSelect
@@ -38,11 +39,14 @@ type Delivered = Pick<
 >
 
 /**
- * Announces a ChangeRequest that is merged now or was before, and shows otherwise in its Tasks' deliveries; else, one
- * closed or compared again, which a Project's page may show as delivering its target branch.
+ * Announces a ChangeRequest that is merged now or was before, and shows otherwise in its Tasks' deliveries, and has a
+ * new merge wait for its Release under `drain`; else, one closed or compared again, which a Project's page may show as
+ * delivering its target branch.
  */
 export const announceDelivery = (tx: Transaction, before: Delivered | undefined, after: Delivered) => {
   const merged = after.status === 'merged'
+  // Only one seen before its merge waits: Kitman may learn of an old merge long after a Release took it.
+  const landed = merged && before !== undefined && before.status !== 'merged'
 
   const changed =
     merged === (before?.status === 'merged')
@@ -53,7 +57,7 @@ export const announceDelivery = (tx: Transaction, before: Delivered | undefined,
 
   if (changed)
     return Effect.andThen(
-      settleChangeRequestTaskReleasesIn(tx, after.id),
+      Effect.andThen(settleChangeRequestTaskReleasesIn(tx, after.id), landed ? drainMergeIn(tx, after) : Effect.void),
       Effect.andThen(
         announceTaskDelivery(tx, after.workspaceId),
         settleChangeRequestsIn(tx, after.workspaceId, [after.id])

@@ -1,4 +1,4 @@
-import { runQuestionAskedIn } from './run-events'
+import { runSubjectsIn } from './run-events'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
@@ -59,13 +59,14 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
+import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
-import { notify } from './notifications'
 import { isJudgement } from './oversight'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
-import { attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
+import { pmTurnLapseReason } from './program-run/pm-turn'
+import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
 import { SecretStore } from './secret.store'
@@ -131,7 +132,7 @@ export interface RunServiceValue {
   /** The scope the StepAttempt's agent keeps Run Files under, and its Step. */
   readonly stepFileScope?: (
     input: StepCredentialInput
-  ) => Effect.Effect<RunFileScope & { readonly step: string }, Error>
+  ) => Effect.Effect<RunFileScope & { readonly step: string; readonly teamId?: string | null }, Error>
   readonly stepFailedChecks?: (input: StepCredentialInput) => Effect.Effect<readonly StepFailedCheck[], Error>
   readonly stepFailedCheck?: (
     input: StepCredentialInput & { readonly evidenceId: string }
@@ -152,6 +153,7 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.taskId === null ? undefined : { taskId: row.taskId }),
     ...(row.sessionId === null ? undefined : { sessionId: row.sessionId }),
     loopId: row.loopId,
+    ...(row.role === null ? undefined : { role: row.role }),
     ...(row.kitVersionId === null ? undefined : { kitVersionId: row.kitVersionId }),
     resourceVersion: row.resourceVersion,
     status: row.status,
@@ -319,16 +321,36 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
-    ...(row.pmKind === null || row.pmRecommendation === null || row.pmReason === null || row.askedByRunId === null
+    ...(row.pmKind === null ||
+    row.pmRecommendation === null ||
+    row.pmReason === null ||
+    (row.askedByRunId === null && row.handedOnByRunId === null)
       ? undefined
       : {
           pm: {
             kind: row.pmKind,
             recommendation: redactCredentials(row.pmRecommendation),
             reason: redactCredentials(row.pmReason),
-            askedByRunId: row.askedByRunId
+            ...(row.askedByRunId === null ? undefined : { askedByRunId: row.askedByRunId }),
+            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId })
           }
         }),
+    ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
+    ...(row.answeredByRunId === null || row.pmReason === null
+      ? undefined
+      : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
+    ...(row.pmTurn === 'ended' &&
+    row.answeredByRunId === null &&
+    row.handedOnByRunId === null &&
+    row.askedByRunId === null &&
+    (row.pmReason !== null || row.pmTurnLapsedAt !== null)
+      ? {
+          pmPassed: {
+            reason: redactCredentials(row.pmReason ?? pmTurnLapseReason()),
+            ...(row.pmTurnLapsedAt === null ? undefined : { lapsedAt: row.pmTurnLapsedAt.toISOString() })
+          }
+        }
+      : undefined),
     ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
@@ -524,12 +546,21 @@ export const RunServiceLive = Layer.effect(
             return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
 
           yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
-        } else
+        } else {
+          // Lock the asking Run before its Questions and any PM Runs, in Row lock order.
+          yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, run.id)).for('no key update').limit(1)
+
           // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
           yield* tx
             .update(questions)
-            .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+            .set({
+              status: 'cancelled',
+              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+              resolvedAt: now,
+              updatedAt: now
+            })
             .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+        }
 
         const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
         const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
@@ -565,20 +596,12 @@ export const RunServiceLive = Layer.effect(
         if (endsStep) return questionFromRow(stored)
         const taken = yield* takeDueDefault(tx, stored, now)
 
-        if (taken === undefined) {
-          yield* runQuestionAskedIn(tx, run, {
-            id: stored.id,
-            name: stored.stepKey,
-            humanOnly: stored.humanOnly,
-            at: now
-          })
-          yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
-        }
+        const askedRow = taken === undefined ? yield* announceQuestionWithPmTurnIn(tx, run, stored, now) : undefined
 
         // Last, as the Task's row comes after the Run's rows that taking a default locks.
         if (split !== undefined) yield* confirmSplit(tx, run, split)
 
-        return taken ?? questionFromRow(stored)
+        return taken ?? questionFromRow(askedRow ?? stored)
       })
 
     /**
@@ -592,6 +615,22 @@ export const RunServiceLive = Layer.effect(
     ) =>
       db.transaction(tx =>
         Effect.gen(function* () {
+          if (!validation.ok) {
+            const [owning] = yield* tx
+              .select({ run: runs })
+              .from(stepAttempts)
+              .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+              .where(eq(stepAttempts.id, submitted.id))
+              .limit(1)
+
+            if (owning !== undefined) {
+              const subjects = yield* runSubjectsIn(tx, owning.run)
+
+              if (subjects.missionId !== undefined || subjects.visionId !== undefined)
+                yield* lockEventWaits(tx, owning.run.workspaceId)
+            }
+          }
+
           const [locked] = yield* tx
             .select({ row: stepAttempts, fencingToken: workUnits.fencingToken })
             .from(stepAttempts)
@@ -627,7 +666,12 @@ export const RunServiceLive = Layer.effect(
               // The Output answers a refusal's Question the agent did not wait on.
               yield* tx
                 .update(questions)
-                .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+                .set({
+                  status: 'cancelled',
+                  pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+                  resolvedAt: now,
+                  updatedAt: now
+                })
                 .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
             } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
@@ -652,7 +696,9 @@ export const RunServiceLive = Layer.effect(
             : yield* tx.select({ id: questions.id }).from(questions).where(eq(questions.waitId, waitId))
 
           const [run] =
-            asksNobody || parkedBefore !== undefined ? [] : yield* tx.select().from(runs).where(eq(runs.id, row.runId))
+            asksNobody || parkedBefore !== undefined
+              ? []
+              : yield* tx.select().from(runs).where(eq(runs.id, row.runId)).for('no key update')
 
           if (run !== undefined) {
             yield* tx
@@ -844,6 +890,7 @@ export const RunServiceLive = Layer.effect(
       stepFileScope: input =>
         Effect.map(credentialedAttempt(input), row => ({
           workspaceId: row.workspaceId,
+          teamId: row.teamId,
           runId: row.runId,
           step: row.stepKey,
           stepAttempt: { stepAttemptId: row.id, leaseId: row.leaseId, fencingToken: row.fencingToken }
@@ -895,7 +942,14 @@ export const RunServiceLive = Layer.effect(
           const now = yield* currentDate
 
           return yield* db.transaction(tx =>
-            putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
+            Effect.gen(function* () {
+              const subjects = yield* runSubjectsIn(tx, run)
+
+              if (subjects.missionId !== undefined || subjects.visionId !== undefined)
+                yield* lockEventWaits(tx, run.workspaceId)
+
+              return yield* putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
+            })
           )
         }).pipe(noticed),
       recordStepRefusal: input =>

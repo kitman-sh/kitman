@@ -1,8 +1,11 @@
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import {
   DefaultReleaseChannel,
+  defaultWorkspaceModelRoutingPolicy,
   ReleaseChannels,
+  WorkspaceModelRoutingPolicy,
   type ReleaseChannel,
   type WorkspaceNotificationPreferences
 } from '@kitman/core'
@@ -55,4 +58,32 @@ export function workspaceReleaseChannel<Metadata>(metadata: Metadata): ReleaseCh
       : undefined
 
   return ReleaseChannels.find(channel => channel === value) ?? DefaultReleaseChannel
+}
+
+const decodeWorkspaceModelRoutingPolicy = Schema.decodeUnknownOption(WorkspaceModelRoutingPolicy)
+
+/** A Workspace's model routing policy from its stored metadata, as text or parsed; defaults when absent or malformed. */
+export function workspaceModelRouting<Metadata>(metadata: Metadata): Required<WorkspaceModelRoutingPolicy> {
+  const parsed = parsedMetadata(metadata)
+
+  const value =
+    RuntimeType.isObject(parsed) && parsed !== null
+      ? Object.getOwnPropertyDescriptor(parsed, 'modelRouting')?.value
+      : undefined
+
+  if (!RuntimeType.isObject(value) || value === null || Array.isArray(value)) {
+    return defaultWorkspaceModelRoutingPolicy
+  }
+
+  return Option.match(decodeWorkspaceModelRoutingPolicy(value), {
+    onNone: () => defaultWorkspaceModelRoutingPolicy,
+    onSome: decoded => ({
+      posture: decoded.posture ?? defaultWorkspaceModelRoutingPolicy.posture,
+      disabledHarnesses: decoded.disabledHarnesses ?? defaultWorkspaceModelRoutingPolicy.disabledHarnesses,
+      disabledModels: decoded.disabledModels ?? defaultWorkspaceModelRoutingPolicy.disabledModels,
+      customModels: decoded.customModels ?? defaultWorkspaceModelRoutingPolicy.customModels,
+      overrides: decoded.overrides ?? defaultWorkspaceModelRoutingPolicy.overrides,
+      crossVendorReview: decoded.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
+    })
+  })
 }

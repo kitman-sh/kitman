@@ -5,7 +5,9 @@ import type {
   TeamDeliverySettingsUpdate,
   RepoBinding,
   RepoBindingCreate,
+  WorkDomain,
   Workspace,
+  WorkspaceModelRouting,
   WorkspaceUpdate
 } from '@kitman/core'
 import type { Ref } from 'vue'
@@ -108,6 +110,25 @@ export function useWorkspaceSettingsQuery(workspaceId: Ref<string>) {
   })
 }
 
+export function useWorkspaceModelRoutingQuery(workspaceId: Ref<string>, domain?: Ref<WorkDomain | undefined>) {
+  const config = useRuntimeConfig()
+
+  return useQuery<WorkspaceModelRouting>({
+    queryKey: computed(() => ['kitman', 'settings', 'model-routing', workspaceId.value, domain?.value ?? 'all']),
+    enabled: useHydratedQueryEnabled(() => workspaceId.value.length > 0),
+    queryFn: ({ signal }) =>
+      kitmanRequest(
+        'getWorkspaceModelRouting',
+        createKitmanClient(config.public.kitmanApiBaseUrl).getWorkspaceModelRouting(
+          workspaceId.value,
+          domain?.value === undefined ? undefined : { domain: domain.value }
+        ),
+        signal
+      ),
+    retry: false
+  })
+}
+
 export function useTeamDeliverySettingsQuery(teamId: Ref<string>) {
   const config = useRuntimeConfig()
 
@@ -162,6 +183,7 @@ export function useWorkspaceUpdateMutation(workspaceId: Ref<string>) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['kitman', 'scope-directory', 'workspaces'] }),
         queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'workspace', workspaceId.value] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'model-routing', workspaceId.value] }),
         // Each Runner shows the release channel it follows.
         queryClient.invalidateQueries({ queryKey: ['kitman', 'runners', 'operations', workspaceId.value] })
       ])

@@ -2,8 +2,6 @@
 import { readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 
-import { verificationCap, type RunnerSettings } from '@kitman/core'
-
 /** The CPUs a cgroup v2 `cpu.max` allows, as `400000 100000` for 4, or none for `max` or no file (not Linux, cgroup v1). */
 export const cpuQuota = (cpuMax: string | undefined) => {
   const [max, period] = (cpuMax ?? 'max').trim().split(/\s+/)
@@ -87,31 +85,19 @@ export const cgroupCpuQuota = (procCgroup: string | undefined, read: (file: stri
 /** The cores this process may use: those its affinity allows, lowered to its cgroup's CPU quota, which may be fractional. */
 export const effectiveCores = (
   affinity = affinityCores(),
-  quota = cgroupCpuQuota(readBytes('/proc/self/cgroup'), readAtBytePath)
-) => (quota === undefined ? affinity : Math.min(affinity, quota))
+  // `null` is no quota; leaving it out reads this process's cgroup, so a caller saying "none" never gets the host's.
+  quota: number | null = cgroupCpuQuota(readBytes('/proc/self/cgroup'), readAtBytePath) ?? null
+) => (quota === null ? affinity : Math.min(affinity, quota))
 
 /** Splits the cores between the Runner's concurrent attempts, so each does not size its thread pools to all of them. */
 export const threadBudget = (cores: number, concurrency: number) => Math.max(2, Math.floor(cores / concurrency))
 
-type VerificationSettings = Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>
-
-/** How many Verifications this Runner process runs at once, the default sized by this machine's effective cores and RAM. */
-export const runnerVerificationCap = (
-  settings: VerificationSettings,
-  cores = effectiveCores(),
-  totalMemoryBytes?: number
-) => verificationCap(settings, cores, totalMemoryBytes)
-
-/** Threads for each check: none unless Verifications are capped below the concurrency, then the cores split by that cap. */
-export const checkThreadBudget = (
-  settings: VerificationSettings,
-  cores = effectiveCores(),
-  totalMemoryBytes?: number
-) => {
-  const cap = runnerVerificationCap(settings, cores, totalMemoryBytes)
-
-  return cap < settings.concurrency ? threadBudget(cores, cap) : undefined
-}
+/**
+ * Threads for each check, and for whatever an agent starts: the cores split between the compute work running at once, so
+ * no tool sizes its pools to the whole machine.
+ */
+export const computeThreadBudget = (computeConcurrency: number, cores = effectiveCores()) =>
+  threadBudget(cores, computeConcurrency)
 
 export const threadBudgetVariables = [
   'GOMAXPROCS',

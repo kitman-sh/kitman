@@ -63,6 +63,7 @@ describe('file-tasks', () => {
 
         for (const part of [
           'One Promise',
+          'One Domain',
           '200k',
           '### web: Build web',
           'Promise: web is built',
@@ -70,6 +71,28 @@ describe('file-tasks', () => {
           'Blocked by: api'
         ])
           expect(prompt).toContain(part)
+      })
+    ))
+
+  it('forwards each ticket domain to plan-review and createTasks', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const domainTickets = [
+          { ...ticket('api'), domain: 'backend' as const },
+          { ...ticket('web', ['api']), domain: 'frontend' as const }
+        ]
+
+        const { run, requests } = yield* filing({
+          input: { tickets: domainTickets },
+          outputs: { 'plan-review': { concerns: [] } }
+        })
+
+        expect(requests).toEqual([{ tickets: domainTickets, planReviewed: true }])
+
+        const [, api, web] = (run.agentLaunches[0]?.prompt ?? '').split('### ')
+
+        expect(api).toContain('Domain: backend')
+        expect(web).toContain('Domain: frontend')
       })
     ))
 

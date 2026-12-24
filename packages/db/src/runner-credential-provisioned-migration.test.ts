@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261018165020_runner_credential_provisioned'
 
 contract('Runner credential provisioned migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('marks a Runner provisioned only where the Runner its identity names names that identity', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

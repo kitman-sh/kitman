@@ -31,6 +31,12 @@ import { StateCategory, StateNotInTeam, TaskMilestone, type WorkflowState } from
 
 export const TaskTitle = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
+export const TaskDomains = ['frontend', 'design', 'backend', 'devops', 'performance', 'general'] as const
+
+export const TaskDomain = Schema.Literals(TaskDomains)
+
+export type TaskDomain = typeof TaskDomain.Type
+
 export const TaskOrigin = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('manual') }),
   Schema.Struct({
@@ -97,6 +103,8 @@ export class Task extends Schema.Class<Task>('Task')({
   promise: Schema.optionalKey(Schema.String),
   /** The cases the Task does not handle. */
   outOfScope: Schema.Array(Schema.String),
+  /** Primary work domain for dynamic model selection. */
+  domain: Schema.optionalKey(TaskDomain),
   typeId: TaskTypeId,
   stateId: WorkflowStateId,
   stateCategory: StateCategory,
@@ -132,6 +140,7 @@ export class CreateTask extends Schema.TaggedClass<CreateTask>()('CreateTask', {
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   promise: Schema.optionalKey(Schema.String),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  domain: Schema.optionalKey(TaskDomain),
   typeId: TaskTypeId,
   /** The Team's default state when left out. */
   stateId: Schema.optionalKey(WorkflowStateId),
@@ -178,7 +187,9 @@ export class EditTask extends Schema.TaggedClass<EditTask>()('EditTask', {
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** An empty Promise removes it. */
   promise: Schema.optionalKey(Schema.String),
-  outOfScope: Schema.optionalKey(Schema.Array(Schema.String))
+  outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Null removes the domain. */
+  domain: Schema.optionalKey(Schema.NullOr(TaskDomain))
 }) {}
 
 export class ChangeTaskState extends Schema.TaggedClass<ChangeTaskState>()('ChangeTaskState', {
@@ -294,7 +305,9 @@ export class TaskEdited extends Schema.TaggedClass<TaskEdited>()('TaskEdited', {
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Empty when the Promise was removed. */
   promise: Schema.optionalKey(Schema.String),
-  outOfScope: Schema.optionalKey(Schema.Array(Schema.String))
+  outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Null when the domain was removed. */
+  domain: Schema.optionalKey(Schema.NullOr(TaskDomain))
 }) {}
 
 export class TaskStateChanged extends Schema.TaggedClass<TaskStateChanged>()('TaskStateChanged', {
@@ -637,6 +650,7 @@ const create = (command: CreateTask, facts: TaskFacts) => {
     acceptanceCriteria: command.acceptanceCriteria ?? [],
     ...(promise === undefined || promise === '' ? undefined : { promise }),
     outOfScope: command.outOfScope ?? [],
+    ...(command.domain === undefined ? undefined : { domain: command.domain }),
     typeId: command.typeId,
     stateId: state.id,
     stateCategory: state.category,
@@ -718,24 +732,34 @@ const edit = (state: Task, command: EditTask) => {
 
   const outOfScope = changedList(command.outOfScope, state.outOfScope)
 
+  const domain =
+    command.domain === undefined ||
+    (command.domain === null && state.domain === undefined) ||
+    command.domain === state.domain
+      ? undefined
+      : command.domain
+
   if (
     title === undefined &&
     description === undefined &&
     acceptanceCriteria === undefined &&
     promise === undefined &&
-    outOfScope === undefined
+    outOfScope === undefined &&
+    domain === undefined
   )
     return Result.succeed([])
 
   const described = description === '' ? without(state, 'description') : state
-  const base = promise === '' ? without(new Task(described), 'promise') : described
+  const promised = promise === '' ? without(new Task(described), 'promise') : described
+  const base = domain === null ? without(new Task(promised), 'domain') : promised
 
   const task = revise(new Task(base), command, {
     ...(title === undefined ? undefined : { title }),
     ...(description === undefined || description === '' ? undefined : { description }),
     ...(acceptanceCriteria === undefined ? undefined : { acceptanceCriteria }),
     ...(promise === undefined || promise === '' ? undefined : { promise }),
-    ...(outOfScope === undefined ? undefined : { outOfScope })
+    ...(outOfScope === undefined ? undefined : { outOfScope }),
+    ...(domain === undefined || domain === null ? undefined : { domain })
   })
 
   return Result.succeed([
@@ -748,7 +772,8 @@ const edit = (state: Task, command: EditTask) => {
         : { previousDescription: state.description }),
       ...(acceptanceCriteria === undefined ? undefined : { acceptanceCriteria }),
       ...(promise === undefined ? undefined : { promise }),
-      ...(outOfScope === undefined ? undefined : { outOfScope })
+      ...(outOfScope === undefined ? undefined : { outOfScope }),
+      ...(domain === undefined ? undefined : { domain })
     })
   ])
 }

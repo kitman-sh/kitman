@@ -12,7 +12,7 @@ export const DeliveryMode = Schema.Literals(['gated', 'auto'])
 
 export type DeliveryMode = (typeof DeliveryMode)['Type']
 
-/** Hours queued work of the Team waits for each priority level it gains, so no Run waits forever behind urgent ones. */
+/** Hours queued work of the Team waits for each priority level it gains, up to urgent; a more urgent Task still goes first. */
 const HoursPerPriorityLevel = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(168))
 
 export const TeamDeliverySettings = Schema.Struct({

@@ -58,6 +58,8 @@ export * from './review-recipient'
 
 export * from './transcript.store'
 
+export { releaseDrained } from './release-drained'
+
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
 export * from './release-records'
@@ -93,11 +95,11 @@ export * from './review-queue'
 
 export * from './run-displays'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
 
-export { drainWaits, runsHeldBy } from './runner-fit'
+export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 
-export * from './verification.store'
+export { notifyRunnerPeople } from './runner-people'
 
 export {
   ownerChainKits,
@@ -116,6 +118,8 @@ export * from './secret-keyring'
 export * from './secret.store'
 
 export * from './network-host.store'
+
+export * from './repository-profile-checks'
 
 export * from './owner'
 
@@ -161,9 +165,13 @@ export * from './workspace-deletion'
 
 export * from './run-file.store'
 
+export * from './run-file-search'
+
 export * from './run-file-uploads'
 
 export * from './push'
+
+export * from './retention'
 
 export * from './feedback-forwarding'
 

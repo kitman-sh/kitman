@@ -20,6 +20,7 @@ import {
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { type KitmanClientError, KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import { eq, sql } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -291,7 +292,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               status: 'active',
               healthStatus: 'healthy',
               drainState: 'accepting',
-              capacityJson: { maxConcurrentRuns: slots },
+              capacityJson: { ioConcurrency: slots, computeConcurrency: slots },
               lastHeartbeatAt: at(0),
               createdAt: now,
               updatedAt: now
@@ -307,7 +308,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             status: 'active',
             healthStatus: 'healthy',
             drainState: 'accepting',
-            capacityJson: { maxConcurrentRuns: 1 },
+            capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
             lastHeartbeatAt: at(-600),
             createdAt: now,
             updatedAt: now
@@ -394,9 +395,18 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             updatedAt: now
           })
 
-          for (const [step, status] of [
-            ['verify', 'waiting'],
-            ['lint', 'completed']
+          yield* db
+            .update(runners)
+            .set({
+              capabilitiesJson: sql`${runners.capabilitiesJson} || '{"resolve":true,"resolveBesideSlots":true}'::jsonb`
+            })
+            .where(eq(runners.id, build))
+
+          for (const [step, status, replica, resolve] of [
+            ['verify', 'waiting', ci, undefined],
+            ['lint', 'completed', ci, undefined],
+            ['pin-in-slot', 'waiting', ci, { revisions: ['origin/main'] }],
+            ['pin-beside-slots', 'waiting', build, { revisions: ['origin/main'] }]
           ] as const) {
             yield* db.insert(runVerifications).values({
               id: `${run}-${step}-verification`,
@@ -408,6 +418,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               deferredName: `${step}/${step}`,
               revision: 'head',
               checksJson: [],
+              ...(resolve === undefined ? undefined : { resolveJson: resolve }),
               status
             })
             yield* db.insert(workUnits).values({
@@ -417,7 +428,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               runId: run,
               kind: 'verification',
               status: status === 'completed' ? 'completed' : 'active',
-              leaseRunnerReplicaId: `${ci}-replica`,
+              leaseRunnerReplicaId: `${replica}-replica`,
               leaseExpiresAt: at(60)
             })
           }
@@ -437,16 +448,23 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               { runId: run, task: onTask },
               { runId: run, stepKey: 'build', task: onTask }
             ],
-            capacitySlots: 2
+            capacitySlots: 4
           },
-          { runnerId: ci, working: [{ runId: run, stepKey: 'verify', task: onTask }], capacitySlots: 1 }
+          {
+            runnerId: ci,
+            working: [
+              { runId: run, stepKey: 'verify', task: onTask },
+              { runId: run, stepKey: 'pin-in-slot', task: onTask }
+            ],
+            capacitySlots: 2
+          }
         ])
       )
 
       expect((yield* as(olive).listRunnerActivity(workspace)).items).toContainEqual({
         runnerId: othersLaptop,
         working: [{ runId: run, stepKey: 'verify', task: onTask }],
-        capacitySlots: 1
+        capacitySlots: 2
       })
     })
   )

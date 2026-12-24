@@ -314,7 +314,7 @@ describe('a Vision page', () => {
     await flushPromises()
 
     expect(sent).toEqual([
-      { method: 'POST', path: '/v1/proposals/second/approve', body: {} },
+      { method: 'POST', path: '/v1/proposals/second/approve', body: { revisionId: 'second-r1' } },
       { method: 'POST', path: '/v1/proposals/second/apply', body: { revisionId: 'second-r1' } }
     ])
   })

@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261108001859_finish_what_is_started_first'
 
 contract('Claim rank migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       "ranks a new Run's first Work Unit behind work of a Run in progress, and one finishing a ChangeRequest between",
       () =>

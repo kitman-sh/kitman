@@ -44,7 +44,12 @@ export type RunGraphStep =
       readonly passed?: boolean
     })
   | (Reached & { readonly kind: 'question'; readonly question?: Question['status'] })
-  | (Reached & { readonly kind: 'child'; readonly child?: RunGraphNode['child'] })
+  | (Reached & {
+      readonly kind: 'child'
+      readonly child?: RunGraphNode['child']
+      /** The Child Run waits for nothing but a Runner slot. */
+      readonly waitsOnlyForSlot?: boolean
+    })
   | (Reached & { readonly kind: 'wait' })
   | {
       readonly kind: 'activity'
@@ -53,7 +58,11 @@ export type RunGraphStep =
       readonly recordedAt: string
       readonly ok: boolean
       /** The Step its launch started, which ends when its deferred resolves; absent when the Activity is all of it. */
-      readonly launched?: Pick<Reached, 'resolved' | 'stoppedAt'> & { readonly verification?: ReachedVerification }
+      readonly launched?: Pick<Reached, 'resolved' | 'stoppedAt'> & {
+        readonly verification?: ReachedVerification
+        /** A command whose Runner stopped while it ran. */
+        readonly interrupted?: boolean
+      }
       /** How the defined Step's visit it records ended. */
       readonly outcome?: string
     }
@@ -107,6 +116,9 @@ const verificationState = (verification: ReachedVerification, passed?: boolean):
   }
 }
 
+const childState = ({ child, waitsOnlyForSlot }: Extract<RunGraphStep, { kind: 'child' }>) =>
+  child?.display.state === 'running' && waitsOnlyForSlot === true ? 'queued' : child?.display.state
+
 /** A launch that settles itself resolves before it is recorded. */
 const endOf = (startedAt: string, at: string | undefined) =>
   at === undefined ? undefined : { endedAt: Date.parse(at) < Date.parse(startedAt) ? startedAt : at }
@@ -143,8 +155,10 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
       name: step.name,
       kind: step.kind,
       status:
-        ended?.state ??
-        (launched.verification === undefined ? waitingState(run) : verificationState(launched.verification)),
+        launched.interrupted === true
+          ? 'stopped'
+          : (ended?.state ??
+            (launched.verification === undefined ? waitingState(run) : verificationState(launched.verification))),
       startedAt: step.recordedAt,
       ...endOf(step.recordedAt, ended?.at),
       ...(step.outcome === undefined ? undefined : { outcome: step.outcome }),
@@ -221,7 +235,7 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
     case 'child':
       return {
         ...base,
-        status: stopped ?? step.child?.display.state ?? ended?.state ?? 'queued',
+        status: stopped ?? childState(step) ?? ended?.state ?? 'queued',
         attempts: [],
         ...(step.child === undefined ? undefined : { child: step.child })
       }

@@ -2,14 +2,21 @@ import { formatBytes, maxRunFileRetentionDays } from '@kitman/core/browser'
 import type { WorkspaceStorageSaved, WorkspaceStorageSettings } from '@kitman/core/browser'
 
 export const meterLabel = (storage: Pick<WorkspaceStorageSettings, 'usedBytes' | 'quotaBytes'>) =>
-  `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.quotaBytes)} used`
+  storage.quotaBytes === null
+    ? `${formatBytes(storage.usedBytes)} used`
+    : `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.quotaBytes)} used`
 
-const percentOf = (bytes: number, quotaBytes: number) =>
-  quotaBytes === 0 ? 0 : Math.min(100, Math.round((bytes / quotaBytes) * 100))
+const percentOf = (bytes: number, wholeBytes: number) =>
+  wholeBytes === 0 ? 0 : Math.min(100, Math.round((bytes / wholeBytes) * 100))
 
+/** Undefined when no quota is set. */
 export const usedPercent = (storage: Pick<WorkspaceStorageSettings, 'usedBytes' | 'quotaBytes'>) =>
-  percentOf(storage.usedBytes, storage.quotaBytes)
+  storage.quotaBytes === null ? undefined : percentOf(storage.usedBytes, storage.quotaBytes)
 
+export const isFull = (storage: Pick<WorkspaceStorageSettings, 'usedBytes' | 'quotaBytes'>) =>
+  storage.quotaBytes !== null && storage.usedBytes >= storage.quotaBytes
+
+/** Each use's share of the quota, or of what is used when no quota is set. */
 export const meterParts = (storage: Pick<WorkspaceStorageSettings, 'byPurpose' | 'quotaBytes'>) =>
   (
     [
@@ -21,7 +28,10 @@ export const meterParts = (storage: Pick<WorkspaceStorageSettings, 'byPurpose' |
     purpose,
     label,
     size: formatBytes(storage.byPurpose[purpose]),
-    percent: percentOf(storage.byPurpose[purpose], storage.quotaBytes)
+    percent: percentOf(
+      storage.byPurpose[purpose],
+      storage.quotaBytes ?? storage.byPurpose.runFile + storage.byPurpose.taskAsset + storage.byPurpose.checkpoint
+    )
   }))
 
 const days = (count: number) => `${count} ${count === 1 ? 'day' : 'days'}`

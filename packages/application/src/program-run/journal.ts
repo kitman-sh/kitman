@@ -20,7 +20,7 @@ import {
   stepAttempts,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -35,7 +35,7 @@ import { occupationEnded } from '../run-idle'
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
-import { runHostFailedIn, runSettledEventIn, runFailedIn } from '../run-events'
+import { runHostFailedIn, runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
@@ -144,7 +144,8 @@ const refusalReason = (exit: JsonValue) =>
     return Option.isSome(error) ? error.value.message : 'it did not decode'
   })
 
-const wakeWhere = (now: Date) => and(eq(workUnits.status, 'active'), lte(workUnits.wakeAt, now))
+const wakeWhere = (now: Date) =>
+  and(sql`${workUnits.status} = 'active'`, isNotNull(workUnits.wakeAt), lte(workUnits.wakeAt, now))
 
 /** Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, and sets its next wake. */
 const wakeAtResets = (tx: Transaction, now: Date) =>
@@ -327,6 +328,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                             deployFinishedIn(tx, settled),
                             releaseFinishedIn(tx, settled),
                             runFailedIn(tx, settled),
+                            runPartialIn(tx, settled),
                             runSettledEventIn(tx, settled),
                             // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
                             settled.status === 'completed'

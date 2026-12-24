@@ -11,6 +11,7 @@ describe('errorStatus', () => {
     ['secret_missing', 400],
     ['personal_runner_missing', 400],
     ['validation_failed', 400],
+    ['no_harness_for_step', 400],
     ['verification_is_command', 400],
     ['task_not_found', 404],
     ['team_not_found', 404],
@@ -20,6 +21,9 @@ describe('errorStatus', () => {
     ['effect_unconfirmed', 503],
     ['not_the_pm', 403],
     ['child_run_settled', 409],
+    ['pm_turn_not_open', 400],
+    ['pm_reason_required', 400],
+    ['pm_recommendation_required', 400],
     ['run_not_admitted', 500]
   ])('answers the application error %s with %i', (code, status) => {
     expect(errorStatus(new ApplicationError(code, 'refused'))).toBe(status)

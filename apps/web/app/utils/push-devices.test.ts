@@ -90,3 +90,65 @@ describe('pushApi', () => {
     ])
   })
 })
+
+describe('service worker notificationclick origin validation', () => {
+  type SwNotificationClickEvent = {
+    readonly action: string
+    readonly notification: { readonly close: () => void; readonly data: { readonly url: string } }
+    readonly waitUntil: (promise: Promise<unknown>) => void
+  }
+
+  test('opens same-origin URLs and ignores cross-origin URLs', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { runInNewContext } = await import('node:vm')
+    const source = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8')
+    const listeners = new Map<string, (event: SwNotificationClickEvent) => void>()
+    const opened: string[] = []
+    const navigated: string[] = []
+
+    const sandbox = {
+      URL,
+      Notification: { prototype: {} },
+      fetch: vi.fn<typeof fetch>(),
+      self: {
+        location: { href: 'https://app.kitman.example/sw.js', origin: 'https://app.kitman.example' },
+        skipWaiting: vi.fn<() => void>(),
+        clients: {
+          claim: vi.fn<() => void>(),
+          matchAll: vi.fn<() => Promise<readonly []>>(async () => []),
+          openWindow: vi.fn<(url: string) => Promise<void>>(async (url: string) => {
+            opened.push(url)
+          })
+        },
+        registration: { showNotification: vi.fn<() => void>() },
+        addEventListener: (name: string, fn: (event: SwNotificationClickEvent) => void) => {
+          listeners.set(name, fn)
+        }
+      }
+    }
+
+    runInNewContext(source, sandbox)
+    const onClick = listeners.get('notificationclick')
+    expect(onClick).toBeDefined()
+
+    const click = async (url: string) => {
+      let pending: Promise<unknown> | undefined
+      onClick?.({
+        action: '',
+        notification: { close: vi.fn<() => void>(), data: { url } },
+        waitUntil: (promise: Promise<unknown>) => {
+          pending = promise
+        }
+      })
+      await pending
+    }
+
+    await click('https://evil.example/phish')
+    await click('javascript:alert(1)')
+    expect(opened).toEqual([])
+    expect(navigated).toEqual([])
+
+    await click('/inbox?item=1')
+    expect(opened).toEqual(['https://app.kitman.example/inbox?item=1'])
+  })
+})

@@ -18,7 +18,6 @@ const row: typeof questions.$inferSelect = {
   deferredName: null,
   stepAttemptId: null,
   options: ['Keep glpat-abcdefghijklmnop', 'Replace it'],
-  suggestedVerificationJson: null,
   splitJson: null,
   freeText: false,
   answerSchemaJson: null,
@@ -36,6 +35,12 @@ const row: typeof questions.$inferSelect = {
   pmRecommendation: null,
   pmReason: null,
   askedByRunId: null,
+  pmTurn: null,
+  pmTurnRunId: null,
+  pmTurnReadAt: null,
+  pmTurnLapsedAt: null,
+  answeredByRunId: null,
+  handedOnByRunId: null,
   approvesChangeRequestId: null,
   approvesHeadCommitSha: null,
   status: 'open',
@@ -85,4 +90,66 @@ test('leaves a Question that names a secret reference readable', () => {
   expect(question.recommendationReason).toBe(
     'A reference such as secret://team/{{NAME}} or secret://team/ghp_Example123 is not a secret.'
   )
+})
+
+test('exposes pmPassed when the PM turn ended unanswered, with lapsedAt when lapsed, and omits it otherwise', () => {
+  const lapsedAt = toDate(15 * 60_000)
+
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      pmReason: 'Passed: Kitman refused its answer with token=abc123'
+    }).pmPassed
+  ).toEqual({
+    reason: 'Passed: Kitman refused its answer with [REDACTED:credential]'
+  })
+
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      pmTurnLapsedAt: lapsedAt,
+      pmReason: 'The PM did not decide it within 15 minutes of reading it'
+    }).pmPassed
+  ).toEqual({
+    reason: 'The PM did not decide it within 15 minutes of reading it',
+    lapsedAt: lapsedAt.toISOString()
+  })
+
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      pmTurnLapsedAt: lapsedAt,
+      pmReason: null
+    }).pmPassed
+  ).toEqual({
+    reason: 'The PM did not decide it within 15 minutes of reading it',
+    lapsedAt: lapsedAt.toISOString()
+  })
+
+  // PM-answered, PM-handed-on, person-answered and canceled rows do not set pmPassed.
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      answeredByRunId: 'pm-child-1',
+      pmReason: 'Two weeks saved.'
+    }).pmPassed
+  ).toBeUndefined()
+
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      pmKind: 'mission_scope',
+      pmRecommendation: 'Narrow',
+      pmReason: 'Scope change.',
+      handedOnByRunId: 'pm-child-1'
+    }).pmPassed
+  ).toBeUndefined()
+
+  expect(questionFromRow({ ...row, pmTurn: 'ended', status: 'cancelled' }).pmPassed).toBeUndefined()
+  expect(questionFromRow({ ...row, pmTurn: 'open' }).pmPassed).toBeUndefined()
 })

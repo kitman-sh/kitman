@@ -55,6 +55,14 @@ import { Implemented, implemented } from './implemented'
 import { landed } from './landed'
 import { Opened, opened } from './opened'
 import plan, {
+  BranchBroken,
+  branchChecked,
+  BranchFailing,
+  branchRepaired,
+  BranchUnverified,
+  BranchVerified,
+  branchVerified,
+  RepairTried,
   buildTried,
   Built,
   chosen,
@@ -72,6 +80,7 @@ import plan, {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -83,11 +92,13 @@ import plan, {
   Steer,
   StopHere,
   Stopped,
-  ticketBuilt
+  ticketBuilt,
+  ticketCaughtUp
 } from './plan'
 import missionUpdate, { posted, written } from './mission-update'
 import pm, { PmSubjectMissing } from './pm'
 import pmMission from './pm-mission'
+import talkToPm from './talk-to-pm'
 import {
   BaseUnpinned,
   DisputeStands,
@@ -105,6 +116,8 @@ import {
 } from './rallied'
 import { BaseVerified, NotNeeded, Reproduced, reproduced } from './reproduced'
 import release, {
+  adopt,
+  Adopted,
   approve,
   Approved as ReleaseApproved,
   Cut,
@@ -157,18 +170,25 @@ import review, {
   seated,
   SeatOutput
 } from './review'
-import shepherd, {
+import conductor, {
   Again,
   answered,
   backported,
   backportStarted,
   blockerRechecked,
   caughtUp,
-  Charge as ShepherdCharge,
+  Charge as ConductorCharge,
+  CiFix,
   CiFixDue,
+  ciFixAimed,
   ciFixed,
+  ciFixOverran,
   epicLanded,
+  FailedAgain,
+  failureRechecked,
   filesReviewed,
+  ForgePolled,
+  forgeRechecked,
   handedBack,
   HandedBack,
   headFixed,
@@ -179,12 +199,17 @@ import shepherd, {
   Left,
   looked,
   MergedElsewhere,
+  landedInLine,
+  carLanded,
   mergedOnTurn,
   NeedsYou,
   Onward,
   Passed,
   pushSeen,
   pushShown,
+  queueLanded,
+  QueueLooked,
+  queueLooked,
   Ready,
   released,
   replied,
@@ -193,7 +218,7 @@ import shepherd, {
   roundAllowed,
   RoundsSpent,
   RoundTaken,
-  Shepherding,
+  Conducting,
   targetChecked,
   targetLooked,
   TargetMoved,
@@ -205,7 +230,7 @@ import shepherd, {
   waitedOut,
   Wanted,
   Watching
-} from './shepherd'
+} from './conductor'
 import { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver } from './standing'
 import { ChangeBuilt, isNothingToDo, NothingToDo } from './build-schemas'
 import sweep, {
@@ -226,6 +251,24 @@ import sweep, {
   superseded,
   Verified
 } from './sweep'
+import {
+  Baton,
+  Car,
+  EvictedCar,
+  prefixChecked,
+  trainChecked,
+  trainRechecked,
+  TrainFailing,
+  TrainGate,
+  TrainGreen,
+  TrainOff,
+  trainTargetChecked,
+  TrainTargetRed,
+  TrainTested,
+  trainTested,
+  trainVerified,
+  trainWatched
+} from './train'
 import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy'
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
@@ -241,6 +284,7 @@ export const loops = {
   'mission-update': missionUpdate,
   pm,
   'pm-mission': pmMission,
+  'talk-to-pm': talkToPm,
   release,
   'release-set': releaseSet,
   research,
@@ -249,7 +293,7 @@ export const loops = {
   'land-epic': landEpic,
   review,
   revert,
-  shepherd,
+  conductor,
   sweep,
   tidy
 } as const
@@ -257,6 +301,9 @@ export const loops = {
 /** The Steps the Kit defines, by name, for a Loop of your own to call or a fork to replace with a Layer. */
 export const steps = {
   approved,
+  branchChecked,
+  branchRepaired,
+  branchVerified,
   buildTried,
   chosen,
   delivered,
@@ -277,6 +324,7 @@ export const steps = {
   retried,
   standing,
   ticketBuilt,
+  ticketCaughtUp,
   listed,
   assessed,
   batched,
@@ -300,12 +348,16 @@ export const steps = {
   pushSeen,
   reviewReused,
   blockerRechecked,
+  forgeRechecked,
   caughtUp,
   targetChecked,
   targetReread,
   waitedOut,
   roundAllowed,
+  failureRechecked,
+  ciFixAimed,
   ciFixed,
+  ciFixOverran,
   reran,
   replied,
   answered,
@@ -317,7 +369,18 @@ export const steps = {
   targetLooked,
   targetWatched,
   heldReady,
+  carLanded,
+  landedInLine,
   mergedOnTurn,
+  prefixChecked,
+  queueLanded,
+  queueLooked,
+  trainChecked,
+  trainRechecked,
+  trainTargetChecked,
+  trainTested,
+  trainVerified,
+  trainWatched,
   landingTried,
   epicLanded,
   released,
@@ -334,6 +397,7 @@ export const steps = {
   approve,
   land: landStep,
   publish,
+  adopt,
   deploy: deployStep,
   setDrafted,
   setApproved,
@@ -370,6 +434,7 @@ export { landed }
 
 /** What Release's Steps end in, for a Layer that replaces one. */
 export {
+  Adopted,
   ReleaseApproved,
   Cut,
   Deployed,
@@ -461,6 +526,14 @@ export { found, improved, proposed }
 export { posted, written }
 
 export {
+  BranchBroken,
+  branchChecked,
+  BranchFailing,
+  branchRepaired,
+  BranchUnverified,
+  BranchVerified,
+  branchVerified,
+  RepairTried,
   buildTried,
   Built,
   chosen,
@@ -478,6 +551,7 @@ export {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -489,13 +563,31 @@ export {
   Steer,
   StopHere,
   Stopped,
-  ticketBuilt
+  ticketBuilt,
+  ticketCaughtUp
 }
 
-/** What Shepherd's Steps end in, and what they carry, for a Layer that replaces one. */
+/** What a train's Steps take and end in, for a Layer that replaces one. */
+export {
+  Baton,
+  Car,
+  EvictedCar,
+  QueueLooked,
+  TrainFailing,
+  TrainGate,
+  TrainGreen,
+  TrainOff,
+  TrainTargetRed,
+  TrainTested
+}
+
+/** What Conductor's Steps end in, and what they carry, for a Layer that replaces one. */
 export {
   Again,
+  CiFix,
   CiFixDue,
+  FailedAgain,
+  ForgePolled,
   HandedBack,
   Landed,
   Left,
@@ -506,8 +598,8 @@ export {
   Ready,
   RoundsSpent,
   RoundTaken,
-  ShepherdCharge,
-  Shepherding,
+  ConductorCharge,
+  Conducting,
   TargetMoved,
   TargetPassed,
   Waited,
@@ -551,6 +643,7 @@ export {
   pm,
   pmMission,
   PmSubjectMissing,
+  talkToPm,
   release,
   releaseSet,
   research,
@@ -559,7 +652,7 @@ export {
   landEpic,
   review,
   revert,
-  shepherd,
+  conductor,
   sweep,
   tidy
 }

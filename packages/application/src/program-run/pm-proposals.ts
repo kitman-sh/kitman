@@ -351,6 +351,57 @@ const ownProposal = (tx: Transaction, run: PmRun, visionId: string, proposalId: 
     return proposal
   })
 
+/** The Vision's measures, each with its newest values, newest first. */
+export const measuresOf = (tx: Transaction, visionId: string) =>
+  Effect.gen(function* () {
+    const measureRows = yield* tx
+      .select()
+      .from(visionMeasures)
+      .where(eq(visionMeasures.visionId, visionId))
+      .orderBy(visionMeasures.createdAt, visionMeasures.id)
+
+    const measures: GroundsMeasure[] = []
+
+    for (const measure of measureRows) {
+      const values = yield* tx
+        .select({ value: visionMeasureValues.value, at: visionMeasureValues.at })
+        .from(visionMeasureValues)
+        .where(eq(visionMeasureValues.measureId, measure.id))
+        .orderBy(desc(visionMeasureValues.at), desc(visionMeasureValues.recordedAt), desc(visionMeasureValues.sequence))
+        .limit(recentValues)
+
+      measures.push({
+        id: measure.id,
+        name: measure.name,
+        unit: measure.unit,
+        direction: measure.direction,
+        target: measure.target,
+        ...(measure.baseline === null ? undefined : { baseline: measure.baseline }),
+        values: values.map(value => ({ value: value.value, at: value.at.toISOString() }))
+      })
+    }
+
+    return measures
+  })
+
+/** The open mission Proposals of the Vision; `ours` when its PM filed one. */
+export const openMissionProposals = (tx: Transaction, visionId: string) =>
+  Effect.map(openProposals(tx, visionId), open =>
+    open.flatMap(row =>
+      row.payload.mission === undefined
+        ? []
+        : [
+            {
+              proposalId: row.proposalId,
+              revision: row.revision,
+              status: row.status,
+              ours: row.pmVisionId === visionId,
+              mission: row.payload.mission
+            }
+          ]
+    )
+  )
+
 export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStore => ({
   proposalGrounds: (lease, { visionId }) =>
     db.transaction(tx =>
@@ -359,36 +410,7 @@ export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStor
         const person = deliveryOwnerOf(run)
         const at = yield* currentDate
 
-        const measureRows = yield* tx
-          .select()
-          .from(visionMeasures)
-          .where(eq(visionMeasures.visionId, visionId))
-          .orderBy(visionMeasures.createdAt, visionMeasures.id)
-
-        const measures: GroundsMeasure[] = []
-
-        for (const measure of measureRows) {
-          const values = yield* tx
-            .select({ value: visionMeasureValues.value, at: visionMeasureValues.at })
-            .from(visionMeasureValues)
-            .where(eq(visionMeasureValues.measureId, measure.id))
-            .orderBy(
-              desc(visionMeasureValues.at),
-              desc(visionMeasureValues.recordedAt),
-              desc(visionMeasureValues.sequence)
-            )
-            .limit(recentValues)
-
-          measures.push({
-            id: measure.id,
-            name: measure.name,
-            unit: measure.unit,
-            direction: measure.direction,
-            target: measure.target,
-            ...(measure.baseline === null ? undefined : { baseline: measure.baseline }),
-            values: values.map(value => ({ value: value.value, at: value.at.toISOString() }))
-          })
-        }
+        const measures = yield* measuresOf(tx, visionId)
 
         const missionRows = yield* tx
           .select({
@@ -408,7 +430,7 @@ export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStor
           .where(and(eq(missions.visionId, visionId), readableMission(missions.id, { person })))
           .orderBy(missions.createdAt, missions.id)
 
-        const open = yield* openProposals(tx, visionId)
+        const open = yield* openMissionProposals(tx, visionId)
 
         const readableTeams = yield* tx
           .select({ id: teams.id, name: teams.name })
@@ -425,19 +447,7 @@ export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStor
             status: row.status,
             ...(row.payload?.mission === undefined ? undefined : { promise: row.payload.mission.promise })
           })),
-          proposals: open.flatMap(row =>
-            row.payload.mission === undefined
-              ? []
-              : [
-                  {
-                    proposalId: row.proposalId,
-                    revision: row.revision,
-                    status: row.status,
-                    ours: row.pmVisionId === visionId,
-                    mission: row.payload.mission
-                  }
-                ]
-          ),
+          proposals: open,
           teams: readableTeams,
           ...(vision.pmProposedAt === null ? undefined : { since: vision.pmProposedAt.toISOString() }),
           at: at.toISOString()

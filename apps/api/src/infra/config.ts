@@ -1,4 +1,11 @@
-import { defaultRunFileLimits, defaultStorageQuotaBytes, feedbackIntakeUrlConfig } from '@kitman/application'
+import {
+  defaultCheckTestFailureLimits,
+  defaultRunFileLimits,
+  defaultRunFileSearchLimits,
+  feedbackIntakeUrlConfig,
+  type CheckTestFailureLimits,
+  type RunFileSearchLimits
+} from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
@@ -42,11 +49,19 @@ export interface AppConfigValue {
   readonly assetMaxBytes?: number
   readonly assetPresignSeconds?: number
   readonly assetLocalDir?: string
-  /** Bytes each Workspace may store: Run Files, Task assets and checkpoint sessions together. */
+  /** Bytes each Workspace may store: Run Files, Task assets and checkpoint sessions together. Unset, no quota. */
   readonly storageQuotaBytes?: number
   readonly runFileMaxBytes?: number
   readonly runFileMaxPerRun?: number
+  /** What one Run File search request may spend: matches per page, content bytes read, time matching, line bytes held. */
+  readonly runFileSearch?: RunFileSearchLimits
+  /** What one test failure query may read: failed check results, JUnit bytes per report and in all; recent Runs per test. */
+  readonly runFileTestFailures?: CheckTestFailureLimits
   readonly runnerBinariesDir?: string
+  /** Whether `/openapi` is mounted; disabled by default in `NODE_ENV=production` unless `KITMAN_ENABLE_OPENAPI=true`. */
+  readonly enableOpenApi?: boolean
+  /** Optional bearer token protecting `/v1/metrics`; when unset, `/v1/metrics` stays unauthenticated. */
+  readonly metricsToken?: Redacted.Redacted<string>
   /** The release and commit the image was built from, which its build bakes in; absent outside an image. */
   readonly build?: { readonly version?: string; readonly commit?: string }
   /** The deployment's own GitHub App, which connects GitHub.com in one click. */
@@ -84,12 +99,13 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const assetPresignSeconds = yield* Config.Int('KITMAN_ASSET_PRESIGN_SECONDS').pipe(Config.withDefault(900))
     const assetLocalDir = yield* Config.String('KITMAN_ASSET_LOCAL_DIR').pipe(Config.option)
     const runnerBinariesDir = yield* Config.String('KITMAN_RUNNER_BINARIES_DIR').pipe(Config.withDefault(''))
+    const nodeEnv = yield* Config.String('NODE_ENV').pipe(Config.withDefault(''))
+    const enableOpenApiRaw = yield* Config.String('KITMAN_ENABLE_OPENAPI').pipe(Config.withDefault(''))
+    const metricsToken = yield* Config.Redacted('KITMAN_METRICS_TOKEN').pipe(Config.option)
     const buildVersion = yield* Config.String('KITMAN_VERSION').pipe(Config.withDefault(''))
     const buildCommit = yield* Config.String('KITMAN_COMMIT').pipe(Config.withDefault(''))
 
-    const storageQuotaBytes = yield* Config.Int('KITMAN_STORAGE_QUOTA_BYTES').pipe(
-      Config.withDefault(defaultStorageQuotaBytes)
-    )
+    const storageQuotaBytes = Option.getOrUndefined(yield* Config.Int('KITMAN_STORAGE_QUOTA_BYTES').pipe(Config.option))
 
     const runFileMaxBytes = yield* Config.Int('KITMAN_RUN_FILE_MAX_BYTES').pipe(
       Config.withDefault(defaultRunFileLimits.maxFileBytes)
@@ -97,6 +113,46 @@ export const AppConfigLive = Layer.effect(AppConfig)(
 
     const runFileMaxPerRun = yield* Config.Int('KITMAN_RUN_FILE_MAX_PER_RUN').pipe(
       Config.withDefault(defaultRunFileLimits.maxFilesPerRun)
+    )
+
+    const runFileSearchPageSize = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_PAGE_SIZE').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.pageSize)
+    )
+
+    const runFileSearchMaxPageSize = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_MAX_PAGE_SIZE').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.maxPageSize)
+    )
+
+    const runFileSearchLineBytes = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_LINE_BYTES').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.lineBytes)
+    )
+
+    const runFileSearchScanBytes = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_SCAN_BYTES').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.scanBytes)
+    )
+
+    const runFileSearchScanMillis = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_SCAN_MILLIS').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.scanMillis)
+    )
+
+    const testFailuresMaxResults = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_MAX_RESULTS').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.maxResults)
+    )
+
+    const testFailuresReportBytes = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.reportBytes)
+    )
+
+    const testFailuresReadBytes = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_READ_BYTES').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.readBytes)
+    )
+
+    const testFailuresReadMillis = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_READ_MILLIS').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.readMillis)
+    )
+
+    const testFailuresRecent = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_RECENT').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.recentSamples)
     )
 
     const corsOriginsRaw = yield* Config.String('CORS_ORIGINS').pipe(Config.withDefault(''))
@@ -206,6 +262,17 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       })
     }
 
+    const trimmedMetricsToken = Option.match(metricsToken, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    const enableOpenApi = nodeEnv.trim() === 'production' ? enableOpenApiRaw.trim() === 'true' : true
+
     const hasAnyAssetS3Config =
       trimmedAssetS3Endpoint !== undefined ||
       trimmedAssetS3Bucket !== undefined ||
@@ -263,7 +330,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     if (assetPresignSeconds < 1)
       return yield* new InternalError({ message: 'KITMAN_ASSET_PRESIGN_SECONDS must be at least 1' })
 
-    if (storageQuotaBytes < 0)
+    if (storageQuotaBytes !== undefined && storageQuotaBytes < 0)
       return yield* new InternalError({ message: 'KITMAN_STORAGE_QUOTA_BYTES must not be negative' })
 
     if (runFileMaxBytes < 1)
@@ -284,6 +351,40 @@ export const AppConfigLive = Layer.effect(AppConfig)(
 
     if (runFileMaxPerRun < 1)
       return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_PER_RUN must be at least 1' })
+
+    if (runFileSearchPageSize < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_PAGE_SIZE must be at least 1' })
+
+    if (runFileSearchMaxPageSize < runFileSearchPageSize)
+      return yield* new InternalError({
+        message: 'KITMAN_RUN_FILE_SEARCH_MAX_PAGE_SIZE must be at least KITMAN_RUN_FILE_SEARCH_PAGE_SIZE'
+      })
+
+    if (runFileSearchLineBytes < 4)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_LINE_BYTES must be at least 4' })
+
+    if (runFileSearchScanBytes < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_SCAN_BYTES must be at least 1' })
+
+    if (runFileSearchScanMillis < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_SCAN_MILLIS must be at least 1' })
+
+    if (testFailuresMaxResults < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_MAX_RESULTS must be at least 1' })
+
+    if (testFailuresReportBytes < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES must be at least 1' })
+
+    if (testFailuresReadBytes < testFailuresReportBytes)
+      return yield* new InternalError({
+        message: 'KITMAN_RUN_FILE_TEST_FAILURES_READ_BYTES must be at least KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES'
+      })
+
+    if (testFailuresReadMillis < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_READ_MILLIS must be at least 1' })
+
+    if (testFailuresRecent < 0)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_RECENT must be at least 0' })
 
     return {
       postgresUrl,
@@ -320,6 +421,8 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         }
       }),
       ...(runnerBinariesDir.trim() ? { runnerBinariesDir: runnerBinariesDir.trim() } : undefined),
+      enableOpenApi,
+      ...(trimmedMetricsToken ? { metricsToken: trimmedMetricsToken } : undefined),
       build: {
         ...(buildVersion.trim() ? { version: buildVersion.trim() } : undefined),
         ...(buildCommit.trim() ? { commit: buildCommit.trim() } : undefined)
@@ -340,9 +443,23 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,
       assetPresignSeconds,
-      storageQuotaBytes,
+      ...(storageQuotaBytes === undefined ? undefined : { storageQuotaBytes }),
       runFileMaxBytes,
-      runFileMaxPerRun
+      runFileMaxPerRun,
+      runFileSearch: {
+        pageSize: runFileSearchPageSize,
+        maxPageSize: runFileSearchMaxPageSize,
+        scanBytes: runFileSearchScanBytes,
+        scanMillis: runFileSearchScanMillis,
+        lineBytes: runFileSearchLineBytes
+      },
+      runFileTestFailures: {
+        maxResults: testFailuresMaxResults,
+        reportBytes: testFailuresReportBytes,
+        readBytes: testFailuresReadBytes,
+        readMillis: testFailuresReadMillis,
+        recentSamples: testFailuresRecent
+      }
     }
   })
 )

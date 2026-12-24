@@ -1,44 +1,94 @@
-import { firstHoldToEnd, offeredChoice, type AgentChoice, type RunWaiting } from '@kitman/core'
+import {
+  firstHoldToEnd,
+  harnessesThatCanRun,
+  JudgementNeeds,
+  offeredChoice,
+  type AgentChoice,
+  type RunWaiting,
+  type StepNeeds
+} from '@kitman/core'
+import { resourcePool, type ResourceClass } from '@kitman/core/resource-class'
 import {
   claimRankOf,
   queuePlaces,
+  reasonBesideSlots,
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
+  hostPressureWords,
   updateDrainWords,
-  type FullRunner
+  unseenWorkWords,
+  type ClaimTurn,
+  type FullRunner,
+  type HeldSlots,
+  type QueuePlace
 } from '@kitman/core/run-queue'
 import {
   kitVersions,
+  members,
+  missionMembers,
+  missions,
+  runnerWorkspaceAttachments,
   runs,
   runVerifications,
   stepAttempts,
+  teamMembers,
+  teams,
+  visionMembers,
+  visions,
   workUnits,
   type ProgramStepLaunch,
   type WorkUnitKind
 } from '@kitman/db'
-import { and, eq, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { readableMission, readableRun, readableTeam, readableVision, TeamReader } from '@kitman/db/team-reader'
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  not,
+  notExists,
+  notInArray,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
-import { unpausedRun } from '../runner-eligibility'
+import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
   claimantsOf,
   drainingForUpdate,
+  heldBackByHostPressure,
   pausedForDiskLow,
+  poolOf,
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
+  takesBesideSlots,
+  takesNeed,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
   type HeldRun,
+  type OnlineRunner,
   type WorkNeed
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
 import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
-import { claimHoursPerPriorityLevel, claimPriority, claimShips } from './shared'
+import {
+  claimHoursPerPriorityLevel,
+  claimLatestOverdue,
+  claimPriority,
+  claimQueued,
+  claimServed,
+  claimShips
+} from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
@@ -76,6 +126,8 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
+const needsOf = (row: { readonly toolless: boolean | null }): StepNeeds => (row.toolless === true ? JudgementNeeds : {})
+
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
@@ -90,7 +142,7 @@ const workNeed = (
     readonly compare: boolean
     readonly command: boolean
     readonly profile: boolean
-    readonly isolated: boolean
+    readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
   }
 ): WorkNeed => {
@@ -100,6 +152,7 @@ const workNeed = (
     case 'agent_step':
       return {
         kind: 'agent_step',
+        pool: resourcePool(row.resourceClass),
         harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
         sandbox: row.sandbox,
         ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
@@ -109,96 +162,169 @@ const workNeed = (
   }
 }
 
+/** The Workspaces each personal Runner of `online` is attached to. */
+const attachmentsOf = (db: KitmanDbValue, online: readonly OnlineRunner[]) =>
+  Effect.gen(function* () {
+    const personal = [
+      ...new Set(online.flatMap(runner => (runner.personalOwnerUserId === undefined ? [] : [runner.id])))
+    ]
+
+    const rows =
+      personal.length === 0
+        ? []
+        : yield* db
+            .select({
+              runnerId: runnerWorkspaceAttachments.runnerId,
+              workspaceId: runnerWorkspaceAttachments.workspaceId
+            })
+            .from(runnerWorkspaceAttachments)
+            .where(inArray(runnerWorkspaceAttachments.runnerId, personal))
+
+    const attached = new Map<string, ReadonlySet<string>>()
+
+    for (const row of rows)
+      attached.set(row.runnerId, new Set([...(attached.get(row.runnerId) ?? []), row.workspaceId]))
+
+    return attached
+  })
+
 /**
- * The Runs' work that waits for a Runner slot, each with its place among such work of its Team. A dev version's work
- * counts only for its author's own work, as only their personal Runner takes it. A place is the order claims follow
- * at `now`, not a promise of which Runner takes it.
+ * The Runs' work that waits for a Runner slot, each with its place among the work its Runners claim with it: its
+ * Team's, and any other an accepting Runner able to run it would also claim, in its Workspace or another one a personal
+ * Runner serves. A dev version's work counts only for its author's own work, as only their personal Runner takes it.
+ * Only work the TeamReader may read is counted; where a Runner also claims work they cannot, the reason says so. A
+ * place is the order claims follow at `now`, not a promise of which Runner takes it.
  */
 export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Date) =>
   Effect.gen(function* () {
+    const reader = yield* TeamReader
+
     const workspaces = db
       .select({ id: runs.workspaceId })
       .from(runs)
       .where(inArray(runs.id, [...runIds]))
 
-    const rows = yield* db
-      .select({
-        id: workUnits.id,
-        runId: workUnits.runId,
-        workspaceId: workUnits.workspaceId,
-        teamId: workUnits.teamId,
-        devFor: kitVersions.deployedForUserId,
-        devIn: kitVersions.workspaceId,
-        devStatus: kitVersions.status,
-        kind: workUnits.kind,
-        claimRank: workUnits.claimRank,
-        ships: claimShips,
-        priority: claimPriority,
-        hoursPerPriorityLevel: claimHoursPerPriorityLevel,
-        rootRunCreatedAt: workUnits.rootRunCreatedAt,
-        createdAt: workUnits.createdAt,
-        step: stepAttempts.stepKey,
-        check: runVerifications.step,
-        choices: launchable,
-        failedToStart: sql<NonNullable<
-          ProgramStepLaunch['failedToStart']
-        > | null>`${stepAttempts.launchJson}->'failedToStart'`,
-        cannotServe: sql<NonNullable<
-          ProgramStepLaunch['cannotServe']
-        > | null>`${stepAttempts.launchJson}->'cannotServe'`,
-        sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-        appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
-        openNetwork,
-        ...verificationNeedColumns
-      })
-      .from(workUnits)
-      .innerJoin(runs, eq(runs.id, workUnits.runId))
-      .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
-      .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
-      .leftJoin(runVerifications, eq(runVerifications.id, workUnits.id))
-      .where(
-        and(
-          inArray(workUnits.workspaceId, workspaces),
-          eq(workUnits.status, 'active'),
-          eq(runs.status, 'running'),
-          unpausedRun(workUnits.runId),
-          or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-          or(
-            ne(workUnits.kind, 'agent_step'),
-            and(
-              eq(stepAttempts.status, 'waiting'),
-              isNotNull(stepAttempts.deferredName),
-              notExists(parkedOnQuestion(db))
+    const readerIsMember =
+      reader === undefined
+        ? sql<boolean>`true`
+        : reader.person === undefined
+          ? sql<boolean>`false`
+          : sql<boolean>`EXISTS (SELECT 1 FROM ${members} WHERE ${members.organizationId} = ${workUnits.workspaceId} AND ${members.userId} = ${reader.person})`
+
+    const queuedIn = (inWorkspaces: SQL | undefined) =>
+      db
+        .select({
+          id: workUnits.id,
+          runId: workUnits.runId,
+          workspaceId: workUnits.workspaceId,
+          teamId: workUnits.teamId,
+          devFor: kitVersions.deployedForUserId,
+          devIn: kitVersions.workspaceId,
+          devStatus: kitVersions.status,
+          kind: workUnits.kind,
+          claimRank: workUnits.claimRank,
+          ships: claimShips,
+          priority: claimPriority,
+          hoursPerPriorityLevel: claimHoursPerPriorityLevel,
+          queuedInWorkspace: claimQueued(now),
+          servedInWorkspace: claimServed(now),
+          latestOverdue: claimLatestOverdue(now),
+          overdueSince: workUnits.overdueSince,
+          rootRunCreatedAt: workUnits.rootRunCreatedAt,
+          createdAt: workUnits.createdAt,
+          step: stepAttempts.stepKey,
+          check: runVerifications.step,
+          choices: launchable,
+          failedToStart: sql<NonNullable<
+            ProgramStepLaunch['failedToStart']
+          > | null>`${stepAttempts.launchJson}->'failedToStart'`,
+          cannotServe: sql<NonNullable<
+            ProgramStepLaunch['cannotServe']
+          > | null>`${stepAttempts.launchJson}->'cannotServe'`,
+          sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
+          openNetwork,
+          readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
+          readerIsMember,
+          ...verificationNeedColumns
+        })
+        .from(workUnits)
+        .innerJoin(runs, eq(runs.id, workUnits.runId))
+        .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+        .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+        .leftJoin(runVerifications, eq(runVerifications.id, workUnits.id))
+        .where(
+          and(
+            inWorkspaces,
+            sql`${workUnits.status} = 'active'`,
+            eq(runs.status, 'running'),
+            unpausedRun(workUnits.runId),
+            or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+            or(
+              ne(workUnits.kind, 'agent_step'),
+              and(
+                eq(stepAttempts.status, 'waiting'),
+                isNotNull(stepAttempts.deferredName),
+                notExists(parkedOnQuestion(db))
+              )
             )
           )
         )
-      )
 
-    const queued = rows.map(row => ({
-      ...row,
-      rank: claimRankOf(row.claimRank, row.ships),
-      heldFor: row.devStatus === 'dev' ? row.devFor : null,
-      heldIn: row.devStatus === 'dev' ? row.devIn : null
-    }))
+    const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
+      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, ...row }) => ({
+        ...row,
+        throughput: { queued: queuedInWorkspace, served: servedInWorkspace, latestOverdue },
+        rank: claimRankOf(row.claimRank, row.ships),
+        heldFor: row.devStatus === 'dev' ? row.devFor : null,
+        heldIn: row.devStatus === 'dev' ? row.devIn : null
+      }))
+
+    const wanted = new Set(runIds)
+    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaces)))
+    const ownOnline = yield* onlineRunnersIn(db, own, now)
+    const ownWorkspaces = [...ownOnline.keys()]
+
+    // A personal Runner claims, in one order, what it reaches at home and its owner's work where it is attached.
+    const personal = [...ownOnline.values()].flat().filter(runner => runner.personalOwnerUserId !== undefined)
+    const ownAttachments = yield* attachmentsOf(db, personal)
+
+    const homesElsewhere = [...new Set(personal.map(runner => runner.workspaceId))].filter(
+      id => !ownWorkspaces.includes(id)
+    )
+
+    const attachedElsewhere = [...new Map(personal.map(runner => [runner.id, runner])).values()].flatMap(runner =>
+      runner.personalOwnerUserId === undefined ||
+      [...(ownAttachments.get(runner.id) ?? [])].every(id => ownWorkspaces.includes(id))
+        ? []
+        : [attachedWork(runner.id, runner.personalOwnerUserId, workUnits)]
+    )
+
+    const elsewhere =
+      homesElsewhere.length === 0 && attachedElsewhere.length === 0
+        ? []
+        : toQueued(
+            yield* queuedIn(
+              and(
+                notInArray(workUnits.workspaceId, ownWorkspaces),
+                or(
+                  ...(homesElsewhere.length === 0 ? [] : [inArray(workUnits.workspaceId, homesElsewhere)]),
+                  ...attachedElsewhere
+                )
+              )
+            )
+          )
+
+    const queued = [...own, ...elsewhere]
 
     type Queued = (typeof queued)[number]
 
-    const laneOf = (row: Queued) => JSON.stringify([row.workspaceId, row.teamId, row.heldFor])
+    const onlineIn: ReadonlyMap<string, readonly OnlineRunner[]> =
+      elsewhere.length === 0 ? ownOnline : new Map([...ownOnline, ...(yield* onlineRunnersIn(db, elsewhere, now))])
 
-    const sharesRunners = (row: Queued, other: Queued) =>
-      row.workspaceId === other.workspaceId &&
-      row.teamId === other.teamId &&
-      (other.heldFor === null || other.heldFor === row.heldFor)
-
-    const wanted = new Set(runIds)
-
-    const onlineIn = yield* onlineRunnersIn(
-      db,
-      queued.filter(row => wanted.has(row.runId)),
-      now
-    )
-
-    const onlineIds = [...new Set([...onlineIn.values()].flatMap(online => online.map(runner => runner.id)))]
+    const allOnline = [...onlineIn.values()].flat()
+    const onlineIds = [...new Set(allOnline.map(runner => runner.id))]
 
     const holds =
       onlineIds.length > 0 && queued.some(row => row.kind === 'agent_step') ? yield* liveHolds(db, onlineIds, now) : []
@@ -216,11 +342,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...passedOver(launch, now)
       ]
 
-      if (claimants.some(runner => offeredChoice(runner.capabilities, choices, holdsOn(runner)) !== undefined))
+      const runnableOn = (runner: (typeof claimants)[number]) => harnessesThatCanRun(runner.capabilities, needsOf(row))
+
+      if (claimants.some(runner => offeredChoice(runnableOn(runner), choices, holdsOn(runner)) !== undefined))
         return undefined
 
       const first = claimants
-        .flatMap(runner => firstHoldToEnd(runner.capabilities, choices, holdsOn(runner)) ?? [])
+        .flatMap(runner => firstHoldToEnd(runnableOn(runner), choices, holdsOn(runner)) ?? [])
         .toSorted((a, b) => a.until.localeCompare(b.until))[0]
 
       return first?.reason === 'out_of_quota' ? first.until : quotaWait(launch, now)?.toISOString()
@@ -234,11 +362,192 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       return quotaUntilById.get(row.id)
     }
 
-    const placesOf = (row: Queued) =>
-      queuePlaces(
-        now,
-        queued.filter(other => sharesRunners(row, other) && (other.id === row.id || quotaUntilOf(other) === undefined))
+    const ableById = new Map<string, readonly OnlineRunner[]>()
+
+    const ableOf = (row: Queued) => {
+      const known = ableById.get(row.id)
+
+      if (known !== undefined) return known
+      const able = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, workNeed(row))
+
+      ableById.set(row.id, able)
+
+      return able
+    }
+
+    /** Whether `runner`, which reaches the work, would claim it now: it takes work, and a Harness Hold leaves a choice open. */
+    const claimsOn = (row: Queued, runner: OnlineRunner) => {
+      if (!runner.takesWork) return false
+      const need = workNeed(row)
+
+      if (need.kind !== 'agent_step') return true
+      const launch = stepLaunch(row)
+
+      return (
+        offeredChoice(harnessesThatCanRun(runner.capabilities, needsOf(row)), stepChoices(launch), [
+          ...holds.filter(hold => hold.runnerId === runner.id),
+          ...passedOver(launch, now)
+        ]) !== undefined
       )
+    }
+
+    /** Whether a Runner that takes work would claim `row` beside its slots, so it waits for none and holds none back. */
+    const needsNoSlot = (row: Queued) => {
+      const need = workNeed(row)
+
+      return ableOf(row).some(runner => runner.takesWork && takesBesideSlots(runner, need))
+    }
+
+    const sameLane = (row: Queued, other: Queued) =>
+      row.workspaceId === other.workspaceId &&
+      row.teamId === other.teamId &&
+      (other.heldFor === null || other.heldFor === row.heldFor)
+
+    /** Whether a Runner that would claim `row` would also claim `other` now. */
+    const sharesClaimingRunner = (row: Queued, other: Queued) => {
+      const others = ableOf(other)
+
+      return ableOf(row).some(runner => {
+        const same = others.find(each => each.id === runner.id)
+
+        return runner.takesWork && same !== undefined && claimsOn(other, same)
+      })
+    }
+
+    const competes = (row: Queued, other: Queued) =>
+      other.id === row.id ||
+      (resourcePool(row.resourceClass) === resourcePool(other.resourceClass) &&
+        needsNoSlot(row) === needsNoSlot(other) &&
+        ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
+
+    // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
+    const seenBy = (row: Queued, other: Queued) =>
+      other.id === row.id || (other.readable && (other.workspaceId === row.workspaceId || other.readerIsMember))
+
+    const competitorsOf = (row: Queued) => queued.filter(other => seenBy(row, other) && competes(row, other))
+
+    const servedWorkspaces = elsewhere.length === 0 ? ownAttachments : yield* attachmentsOf(db, allOnline)
+
+    const workspacesOf = (runner: OnlineRunner) => [runner.workspaceId, ...(servedWorkspaces.get(runner.id) ?? [])]
+
+    const everyServed = [...new Set(allOnline.flatMap(workspacesOf))]
+
+    const memberOf =
+      reader === undefined
+        ? undefined
+        : new Set(
+            reader.person === undefined || everyServed.length === 0
+              ? []
+              : (yield* db
+                  .select({ workspaceId: members.organizationId })
+                  .from(members)
+                  .where(and(eq(members.userId, reader.person), inArray(members.organizationId, everyServed)))).map(
+                  row => row.workspaceId
+                )
+          )
+
+    const unreadable =
+      reader === undefined || everyServed.length === 0
+        ? { teams: [], contexts: [] }
+        : {
+            teams: yield* db
+              .select({ id: teams.id, workspaceId: teams.organizationId })
+              .from(teams)
+              .where(
+                and(
+                  inArray(teams.organizationId, everyServed),
+                  eq(teams.visibility, 'private'),
+                  not(readableTeam(teams.id, reader) ?? sql`true`)
+                )
+              ),
+            // A Run with no Task is read only with its Run Context's Mission and Vision.
+            contexts: [
+              ...(yield* db
+                .select({ id: missions.id, workspaceId: missions.workspaceId })
+                .from(missions)
+                .where(
+                  and(
+                    inArray(missions.workspaceId, everyServed),
+                    eq(missions.visibility, 'private'),
+                    not(readableMission(missions.id, reader) ?? sql`true`)
+                  )
+                )),
+              ...(yield* db
+                .select({ id: visions.id, workspaceId: visions.workspaceId })
+                .from(visions)
+                .where(
+                  and(
+                    inArray(visions.workspaceId, everyServed),
+                    eq(visions.visibility, 'private'),
+                    not(readableVision(visions.id, reader) ?? sql`true`)
+                  )
+                ))
+            ]
+          }
+
+    const owners = [...new Set(allOnline.flatMap(runner => runner.personalOwnerUserId ?? []))]
+    const unreadableIds = [...unreadable.teams, ...unreadable.contexts].map(scope => scope.id)
+
+    const ownerMemberships =
+      owners.length === 0 || unreadableIds.length === 0
+        ? []
+        : [
+            ...(yield* db
+              .select({ scopeId: teamMembers.teamId, userId: teamMembers.userId })
+              .from(teamMembers)
+              .where(and(inArray(teamMembers.userId, owners), inArray(teamMembers.teamId, unreadableIds)))),
+            ...(yield* db
+              .select({ scopeId: missionMembers.missionId, userId: missionMembers.userId })
+              .from(missionMembers)
+              .where(and(inArray(missionMembers.userId, owners), inArray(missionMembers.missionId, unreadableIds)))),
+            ...(yield* db
+              .select({ scopeId: visionMembers.visionId, userId: visionMembers.userId })
+              .from(visionMembers)
+              .where(and(inArray(visionMembers.userId, owners), inArray(visionMembers.visionId, unreadableIds))))
+          ]
+
+    const ownerReads = (runner: OnlineRunner, scopeId: string) =>
+      ownerMemberships.some(each => each.scopeId === scopeId && each.userId === runner.personalOwnerUserId)
+
+    /**
+     * Whether `runner` serves work the reader of `row` cannot see. Read from what it serves and whom its owner may read,
+     * never from what waits there, so the caveat does not tell whether a private Team, Mission or Vision has work queued.
+     */
+    const servesUnseen = (row: Queued, runner: OnlineRunner) => {
+      if (memberOf === undefined) return false
+      const ownersOnly = runner.reach.ownRunsOnly
+
+      return workspacesOf(runner).some(workspaceId => {
+        if (workspaceId !== row.workspaceId)
+          return (
+            !memberOf.has(workspaceId) ||
+            [...unreadable.teams, ...unreadable.contexts].some(scope => scope.workspaceId === workspaceId)
+          )
+
+        const servesTeam = (teamId: string) =>
+          ownersOnly ? ownerReads(runner, teamId) : runner.reach.teams === 'every' || runner.reach.teams.has(teamId)
+
+        return (
+          unreadable.teams.some(
+            team => team.workspaceId === workspaceId && team.id !== row.teamId && servesTeam(team.id)
+          ) ||
+          unreadable.contexts.some(
+            context => context.workspaceId === workspaceId && (!ownersOnly || ownerReads(runner, context.id))
+          )
+        )
+      })
+    }
+
+    const unseenBy = (row: Queued) => [
+      ...new Set(
+        ableOf(row)
+          .filter(runner => runner.takesWork && servesUnseen(row, runner))
+          .map(runner => runner.name)
+      )
+    ]
+
+    const withUnseenWork = (reason: string, runners: readonly string[]) =>
+      runners.length === 0 ? reason : `${reason}; ${unseenWorkWords(runners)}`
 
     const placesByLane = new Map<string, ReturnType<typeof queuePlaces>>()
     const byRun = new Map<string, QueueEntry[]>()
@@ -256,33 +565,81 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const acceptingReplicas = yield* acceptingReplicasOf(db, onlineIds, now)
 
-    const fullRunnersOf = (row: Queued): readonly FullRunner[] => {
+    /** What the next claim of the Runners that would claim `row` takes first: overdue work, while any of them would. */
+    const turnFor = (row: Queued): ClaimTurn => {
+      const turns = ableOf(row).flatMap(runner =>
+        (acceptingReplicas.get(runner.id) ?? []).map(replica => replica.pools[resourcePool(row.resourceClass)].turn)
+      )
+
+      return turns.length > 0 && turns.every(turn => turn === 'in_progress') ? 'in_progress' : 'overdue'
+    }
+
+    const fullRunnersOf = (
+      row: Queued
+    ): readonly { readonly id: string; readonly name: string; readonly held: HeldSlots }[] => {
+      if (needsNoSlot(row)) return []
       const need = workNeed(row)
-      const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner => runner.takesWork)
+
+      const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner =>
+        takesNeed(runner, need)
+      )
 
       const full = taking.flatMap(runner => {
-        const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], need.kind === 'verification')
+        const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], poolOf(need))
 
-        return held === undefined ? [] : [{ name: runner.name, ...held }]
+        return held === undefined ? [] : [{ id: runner.id, name: runner.name, held }]
       })
 
       return full.length > 0 && full.length === taking.length ? full : []
     }
 
+    // As a claim names its holder: only in the waiting Run's Workspace, and in a private Team only its own.
+    const seenFrom = (work: Queued) => (run: HeldRun) =>
+      run.workspaceId === work.workspaceId && (run.teamId === null || run.teamId === work.teamId || !run.privateTeam)
+
+    const fullOfRow = new Map(
+      queued.flatMap(row => (wanted.has(row.runId) ? [[row.id, fullRunnersOf(row)] as const] : []))
+    )
+
+    const slotHolders = yield* runsHeldBy(
+      db,
+      [...new Set([...fullOfRow.values()].flat().map(runner => runner.id))],
+      now
+    )
+
+    const namedFullRunnersOf = (row: Queued): readonly FullRunner[] =>
+      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { pool, runIds, slots, runs } }) => ({
+        name,
+        pool,
+        slots,
+        runs,
+        heldBy: drainWaits(
+          (slotHolders.get(id) ?? []).filter(run => runIds.includes(run.runId)),
+          seenFrom(row)
+        ).waitingFor
+      }))
+
     for (const row of queued) {
       if (!wanted.has(row.runId)) continue
 
       const quotaUntil = quotaUntilOf(row)
-      const lane = laneOf(row)
-      const places = (quotaUntil === undefined ? placesByLane.get(lane) : undefined) ?? placesOf(row)
+      const competitors = competitorsOf(row)
 
-      if (quotaUntil === undefined) placesByLane.set(lane, places)
+      const turn = turnFor(row)
+
+      const lane = [turn, ...competitors.map(other => other.id).toSorted()].join(' ')
+
+      const places = placesByLane.get(lane) ?? queuePlaces(now, competitors, turn)
+
+      placesByLane.set(lane, places)
 
       const place = places.get(row.id)
 
       if (place === undefined) continue
 
-      const { movesUpAt, ...placed } = place
+      const { movesUpAt, slotByAgingAt, ...placed }: QueuePlace = needsNoSlot(row)
+        ? { position: place.position, reason: reasonBesideSlots(place.position) }
+        : place
 
       const entry: QueueEntry = {
         kind: 'queue',
@@ -290,8 +647,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         workUnitId: row.id,
         rank: row.rank,
         ...placed,
-        reason: reasonWithSlotsHeld(placed.reason, fullRunnersOf(row)),
+        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenBy(row)),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
+        ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),
         ...(quotaUntil === undefined ? undefined : { quotaUntil })
       }
@@ -300,8 +658,28 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const online = onlineIn.get(row.workspaceId) ?? []
       const diskLowRunners = entry.unrunnable === undefined ? pausedForDiskLow(online, row, need) : []
 
-      const withDiskLow: QueueEntry =
-        diskLowRunners.length > 0 ? { ...entry, diskLow: diskLowWords(diskLowRunners) } : entry
+      const cpuThrottled = new Set(
+        (fullOfRow.get(row.id) ?? []).flatMap(runner => (runner.held.cpuThrottled === true ? [runner.id] : []))
+      )
+
+      const pressuredRunners =
+        entry.unrunnable === undefined ? heldBackByHostPressure(online, row, need, cpuThrottled) : []
+
+      const withDiskLow: QueueEntry = {
+        ...entry,
+        ...(diskLowRunners.length > 0 ? { diskLow: diskLowWords(diskLowRunners) } : undefined),
+        ...(pressuredRunners.length > 0
+          ? {
+              hostPressure: hostPressureWords(
+                pressuredRunners.map(runner => ({
+                  name: runner.name,
+                  holds: runner.takesWork ? 'compute work' : 'new work',
+                  pressure: runner.hostPressure
+                }))
+              )
+            }
+          : undefined)
+      }
 
       const draining = entry.unrunnable === undefined ? drainingForUpdate(online, row, need) : []
 
@@ -325,9 +703,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
       const { work } = draining
 
-      // As a claim names its holder: only in the waiting Run's Workspace, and in a private Team only its own.
-      const seen = (run: HeldRun) =>
-        run.workspaceId === work.workspaceId && (run.teamId === null || run.teamId === work.teamId || !run.privateTeam)
+      const seen = seenFrom(work)
 
       return {
         ...entry,

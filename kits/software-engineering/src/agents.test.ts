@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'bun:test'
-import { agentChoices, type AgentListing, firstHoldToEnd, offeredChoice, resolveAgent } from '@kitman/core'
+import { agentChoices, type AgentListing, offeredChoice, resolveAgent, routeModelChoices } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import config from '../kitman.config'
 
 describe("the Kit's Agents", () => {
-  it('match the audit: each role its instructions, effort, fallbacks, tools and skills, with reviews on Pi', async () => {
+  it('match the audit: each Agent declares semantic role, inherent domain, effort, tools, skills, and no hardcoded models', async () => {
     const agents = await Promise.all(
       Object.entries(config.agents ?? {}).map(
-        async ([id, { extends: parent, harness, effort, model, fallbacks, tools, skills, instructions }]) => ({
+        async ([
+          id,
+          { extends: parent, role, domain, harness, effort, model, fallbacks, tools, skills, instructions }
+        ]) => ({
           id,
           extends: parent,
+          role,
+          domain,
           harness,
           effort,
           model,
@@ -30,30 +35,20 @@ describe("the Kit's Agents", () => {
 
     const own = (fields: Row) => ({
       extends: undefined,
+      role: undefined,
+      domain: undefined,
       harness: undefined,
       model: undefined,
-      fallbacks: [{ harness: 'pi' }],
+      fallbacks: undefined,
       tools: undefined,
       skills: undefined,
       ...fields
     })
 
-    const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
-
-    const antigravityOpus = { harness: 'antigravity', model: 'claude-opus-5-5' }
-
-    const reviewerFields = {
-      harness: 'pi',
-      model: 'openai-codex/gpt-6.2-sol',
-      fallbacks: [
-        { ...neon, effort: 'medium' as const },
-        { ...antigravityOpus, effort: 'medium' as const },
-        { harness: 'claude', model: 'opus', effort: 'medium' as const }
-      ]
-    }
-
     const extending = (parent: string, fields: Row) => ({
       extends: parent,
+      role: undefined,
+      domain: undefined,
       harness: undefined,
       effort: undefined,
       model: undefined,
@@ -65,20 +60,17 @@ describe("the Kit's Agents", () => {
     })
 
     expect<unknown[]>(agents).toEqual([
-      {
-        ...own({
-          id: 'implementer',
-          harness: 'claude',
-          effort: 'medium',
-          skills: ['tdd', 'diagnosing-bugs'],
-          fallbacks: [neon],
-          opens: expect.stringMatching(/^You are an implementer\./)
-        })
-      },
-      extending('implementer', { id: 'planned-implementer', effort: 'low' }),
+      own({
+        id: 'implementer',
+        role: 'implementer',
+        effort: 'medium',
+        skills: ['tdd', 'diagnosing-bugs'],
+        opens: expect.stringMatching(/^You are an implementer\./)
+      }),
+      extending('implementer', { id: 'planned-implementer', effort: 'medium' }),
       own({
         id: 'reviewer',
-        ...reviewerFields,
+        role: 'reviewer',
         effort: 'high',
         opens: expect.stringMatching(/^You are a reviewer\./)
       }),
@@ -89,56 +81,76 @@ describe("the Kit's Agents", () => {
       }),
       extending('reviewer', {
         id: 'plan-reviewer',
-        fallbacks: [
-          { ...neon, effort: 'medium' as const },
-          { ...antigravityOpus, effort: 'high' as const },
-          { harness: 'claude', model: 'opus', effort: 'high' as const }
-        ],
+        role: 'plan-reviewer',
         opens: expect.stringMatching(/^You are a plan reviewer\./)
       }),
       own({
         id: 'planner',
-        harness: 'claude',
-        model: 'opus',
+        role: 'planner',
         effort: 'high',
         skills: ['grilling', 'domain-modeling'],
         opens: expect.stringMatching(/^You are a planner\./)
       }),
       own({
         id: 'releaser',
+        role: 'releaser',
+        domain: 'devops',
         effort: 'medium',
         skills: ['git-workflow-and-versioning', 'shipping-and-launch'],
         opens: expect.stringMatching(/^You are a releaser\./)
       }),
       own({
         id: 'investigator',
+        role: 'investigator',
         effort: 'high',
         tools: ['web'],
         skills: ['diagnosing-bugs'],
         opens: expect.stringMatching(/^You are an investigator\./)
       }),
-      extending('investigator', { id: 'climber', skills: ['performance-optimization'] }),
-      extending('investigator', { id: 'surveyor', tools: ['subagents'], skills: ['codebase-design'] }),
+      extending('investigator', {
+        id: 'climber',
+        role: 'implementer',
+        domain: 'performance',
+        skills: ['performance-optimization']
+      }),
+      extending('investigator', {
+        id: 'surveyor',
+        role: 'researcher',
+        tools: ['subagents'],
+        skills: ['codebase-design']
+      }),
       own({
         id: 'researcher',
+        role: 'researcher',
         effort: 'high',
         tools: ['web'],
         skills: ['research'],
         opens: expect.stringMatching(/^You are a researcher\./)
       }),
-      own({ id: 'writer', effort: 'medium', opens: expect.stringMatching(/^You are a writer\./) }),
-      own({ id: 'pm', effort: 'high', opens: expect.stringMatching(/^You are a PM\./) })
+      own({ id: 'writer', role: 'writer', effort: 'medium', opens: expect.stringMatching(/^You are a writer\./) }),
+      own({
+        id: 'pm',
+        role: 'pm',
+        effort: 'high',
+        skills: ['pm', 'grilling'],
+        opens: expect.stringMatching(/^You are a PM\./)
+      })
     ])
   })
 
-  it('tell the implementer to run scoped checks with kitman verify run --changed and the reviewer to rely on verify Step evidence', async () => {
+  it('tell the implementer to run scoped checks with kitman verify run --changed, the reviewer to rely on verify Step evidence, and the planner/plan-reviewer to enforce single-domain slices', async () => {
     const implementerInstructions = await Bun.file(new URL('../agents/implementer.md', import.meta.url)).text()
     const reviewerInstructions = await Bun.file(new URL('../agents/reviewer.md', import.meta.url)).text()
+    const plannerInstructions = await Bun.file(new URL('../agents/planner.md', import.meta.url)).text()
+    const planReviewerInstructions = await Bun.file(new URL('../agents/plan-reviewer.md', import.meta.url)).text()
 
     expect(implementerInstructions).toMatch(/`kitman verify run --changed`/u)
-    expect(implementerInstructions).toMatch(/`verify` Step is the authoritative full gate/u)
+    expect(implementerInstructions).toMatch(/`verify` Step runs the repository's `inner` checks/u)
+    expect(implementerInstructions).toMatch(/long-term abstractions/u)
     expect(reviewerInstructions).toMatch(/Rely on Kitman's `verify` Step evidence/u)
     expect(reviewerInstructions).toMatch(/instead of re-running the repository's test suite/u)
+    expect(plannerInstructions).toMatch(/primary domain boundaries/u)
+    expect(planReviewerInstructions).toMatch(/domain cohesion/u)
   })
 
   it('assume no stack in any instructions', async () => {
@@ -151,180 +163,138 @@ describe("the Kit's Agents", () => {
       )
   })
 
-  it('launch on Pi, at their own effort, when Claude Code is out of quota on the Runner', () => {
-    const until = '2026-11-14T16:00:00.000Z'
-
-    for (const [id, agent] of Object.entries(config.agents ?? {})) {
-      // Reviews run on Pi first, implementers wait for Claude, and an Agent that extends another takes its choices when it
-      // resolves.
-      if (id === 'reviewer' || id === 'implementer' || agent.extends !== undefined) continue
-      const effort = agent.effort === undefined ? {} : { effort: agent.effort }
-      const model = agent.model === undefined ? {} : { model: agent.model }
-
-      const offer = offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(agent), [
-        { harness: 'claude', model: agent.model ?? '', reason: 'out_of_quota', until }
-      ])
-
-      expect(offer).toEqual({
-        choice: { harness: 'pi', ...effort },
-        skipped: [{ harness: 'claude', ...model, ...effort, reason: 'out_of_quota', until }]
-      })
-    }
-  })
-
-  it('implement on Claude Code, on Gemini 4 Neon when it is out of quota, and otherwise wait for its known reset', () => {
-    const choices = agentChoices(config.agents?.implementer)
-    const until = '2026-11-14T16:00:00.000Z'
-    const held = [{ harness: 'claude', model: '', reason: 'out_of_quota', until }] as const
-
-    expect(choices).toEqual([
-      { harness: 'claude', effort: 'medium' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
-    ])
-    expect(offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'pi' }, choices, [])).toEqual({
-      choice: { harness: 'claude', effort: 'medium' },
-      skipped: []
-    })
-    expect(
-      offeredChoice({ harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }, choices, held)
-    ).toMatchObject({ choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' } })
-    expect(offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, held)).toBeUndefined()
-    expect(firstHoldToEnd({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, held)).toEqual({
-      reason: 'out_of_quota',
-      until
-    })
-  })
-
-  it('implement a plan-reviewed Task on Claude Code at low effort, and fix it at medium', () => {
-    const agents = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
+  it('route every shipped Agent dynamically with no hardcoded harness pins', () => {
+    const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
       id,
       ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
+      ...(agent.role === undefined ? undefined : { role: agent.role }),
+      ...(agent.domain === undefined ? undefined : { domain: agent.domain }),
       ...(agent.effort === undefined ? undefined : { effort: agent.effort }),
-      ...(agent.fallbacks === undefined ? undefined : { fallbacks: agent.fallbacks }),
       ...(agent.skills === undefined ? undefined : { skills: agent.skills })
     }))
 
-    const launched = (id: string, team: readonly AgentListing[] = []) => {
-      const agent = resolveAgent(id, { team, workspace: agents })?.agent
+    for (const listing of listings) {
+      const resolved = resolveAgent(listing.id, { team: [], workspace: listings })?.agent
 
-      return offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(agent), [])?.choice
+      expect(resolved?.harness).toBeUndefined()
+      expect(resolved?.model).toBeUndefined()
+      expect(resolved?.fallbacks).toBeUndefined()
+      expect(resolved?.role).toBeDefined()
+
+      const routed = routeModelChoices({ agentId: listing.id, kitAgent: resolved })
+
+      expect(routed.provenance.source).toBe('auto')
+      expect(routed.choices.length).toBeGreaterThan(0)
     }
+  })
 
-    expect(launched('planned-implementer')).toEqual({ harness: 'claude', effort: 'low' })
-    expect(launched('implementer')).toEqual({ harness: 'claude', effort: 'medium' })
-    expect(resolveAgent('planned-implementer', { team: [], workspace: agents })?.agent.skills).toEqual([
-      'tdd',
-      'diagnosing-bugs'
+  it('route implementer and planned-implementer by domain and posture, and preserve Team overrides through extends', () => {
+    const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
+      id,
+      ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
+      ...(agent.role === undefined ? undefined : { role: agent.role }),
+      ...(agent.domain === undefined ? undefined : { domain: agent.domain }),
+      ...(agent.effort === undefined ? undefined : { effort: agent.effort }),
+      ...(agent.skills === undefined ? undefined : { skills: agent.skills })
+    }))
+
+    const resolve = (id: string, team: readonly AgentListing[] = []) =>
+      resolveAgent(id, { team, workspace: listings })?.agent
+
+    const planned = resolve('planned-implementer')
+    const impl = resolve('implementer')
+
+    expect(planned?.role).toBe('implementer')
+    expect(planned?.effort).toBe('medium')
+    expect(planned?.skills).toEqual(['tdd', 'diagnosing-bugs'])
+    expect(impl?.role).toBe('implementer')
+    expect(impl?.effort).toBe('medium')
+
+    expect(routeModelChoices({ agentId: 'implementer', kitAgent: impl, domain: 'frontend' }).choices[0]).toEqual({
+      harness: 'claude',
+      model: 'opus',
+      effort: 'medium'
+    })
+    expect(routeModelChoices({ agentId: 'implementer', kitAgent: impl, domain: 'backend' }).choices[0]).toEqual({
+      harness: 'claude',
+      model: 'opus',
+      effort: 'medium'
+    })
+    expect(
+      routeModelChoices({
+        agentId: 'planned-implementer',
+        kitAgent: planned,
+        domain: 'frontend',
+        policy: { posture: 'balanced' }
+      }).choices[0]
+    ).toEqual({
+      harness: 'claude',
+      model: 'opus',
+      effort: 'medium'
+    })
+
+    // A Team override on implementer still flows through extends to planned-implementer at medium effort.
+    const teamPinned = resolve('planned-implementer', [
+      { id: 'implementer', extends: 'implementer', harness: 'pi', model: 'sol' }
     ])
 
-    const team = [{ id: 'planned-implementer', extends: 'planned-implementer', effort: 'medium' as const }]
-
-    expect(launched('planned-implementer', team)).toEqual({ harness: 'claude', effort: 'medium' })
-
-    // It follows a Team's own implementer in everything but the effort.
     expect(
-      launched('planned-implementer', [{ id: 'implementer', extends: 'implementer', harness: 'pi', model: 'sol' }])
-    ).toEqual({ harness: 'pi', model: 'sol', effort: 'low' })
+      offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(teamPinned), [])?.choice
+    ).toEqual({ harness: 'pi', model: 'sol', effort: 'medium' })
   })
 
-  it('plan on Claude Code with Opus at high effort, whatever the Runner defaults to', () => {
-    expect(
-      offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'pi' }, agentChoices(config.agents?.planner), [])
-    ).toEqual({
-      choice: { harness: 'claude', model: 'opus', effort: 'high' },
-      skipped: []
-    })
+  it('declare the pm and plan-reviewer roles, so each routes apart from the planner and the reviewer', () => {
+    const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
+      id,
+      ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
+      ...(agent.role === undefined ? undefined : { role: agent.role })
+    }))
+
+    // An id that says nothing of the role, so only what the Agent declares can give it.
+    const roleOf = (id: string) =>
+      routeModelChoices({ agentId: 'agent', kitAgent: resolveAgent(id, { team: [], workspace: listings })?.agent })
+        .provenance.role
+
+    expect(roleOf('pm')).toBe('pm')
+    expect(roleOf('plan-reviewer')).toBe('plan-reviewer')
+    expect(roleOf('planner')).toBe('planner')
+    expect(roleOf('reviewer')).toBe('reviewer')
   })
 
-  it('review on Pi with GPT-6.1 Sol, and on Claude Code where the Runner has no Pi', () => {
-    const reviewer = config.agents?.reviewer
+  it('route climber for performance, releaser for devops, and reviewers with cross-vendor avoidance', () => {
+    const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
+      id,
+      ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
+      ...(agent.role === undefined ? undefined : { role: agent.role }),
+      ...(agent.domain === undefined ? undefined : { domain: agent.domain }),
+      ...(agent.effort === undefined ? undefined : { effort: agent.effort })
+    }))
 
-    expect(
-      offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(reviewer), [])
-    ).toEqual({
-      choice: { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-      skipped: []
+    const resolve = (id: string) => resolveAgent(id, { team: [], workspace: listings })?.agent
+
+    const climber = routeModelChoices({ agentId: 'climber', kitAgent: resolve('climber') })
+
+    expect(climber.provenance).toMatchObject({ role: 'implementer', domain: 'performance', domainSource: 'agent' })
+    expect(climber.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'high' })
+
+    const releaser = routeModelChoices({ agentId: 'releaser', kitAgent: resolve('releaser') })
+
+    expect(releaser.provenance).toMatchObject({ role: 'releaser', domain: 'devops', domainSource: 'agent' })
+    expect(releaser.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'medium' })
+
+    const reviewAfterAnthropic = routeModelChoices({
+      agentId: 'code-reviewer',
+      kitAgent: resolve('code-reviewer'),
+      domain: 'frontend',
+      avoidProvider: 'anthropic'
     })
-    expect(
-      offeredChoice({ harnesses: ['claude'], defaultHarness: 'claude' }, agentChoices(reviewer), [])
-    ).toMatchObject({
-      choice: { harness: 'claude', model: 'opus', effort: 'medium' }
+
+    expect(reviewAfterAnthropic.provenance).toMatchObject({
+      role: 'reviewer',
+      domain: 'frontend',
+      source: 'auto',
+      crossVendorAvoided: 'anthropic'
     })
-  })
-
-  it('review plans on Pi with Sol, and with Opus at high effort where Pi cannot run', () => {
-    const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
-    const choices = agentChoices({ ...reviewer, ...planReviewer })
-
-    expect(offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, [])).toEqual({
-      choice: { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-      skipped: []
-    })
-
-    expect(offeredChoice({ harnesses: ['claude'], defaultHarness: 'claude' }, choices, [])).toMatchObject({
-      choice: { harness: 'claude', model: 'opus', effort: 'high' }
-    })
-
-    expect(
-      offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, [
-        {
-          harness: 'pi',
-          model: 'openai-codex/gpt-6.2-sol',
-          reason: 'out_of_quota',
-          until: '2026-11-14T18:00:00.000Z'
-        }
-      ])
-    ).toMatchObject({ choice: { harness: 'claude', model: 'opus', effort: 'high' } })
-  })
-
-  it('review with Gemini 4 Neon at medium effort before Opus when Codex is out of quota on a Runner with Antigravity', () => {
-    const until = '2026-11-14T18:00:00.000Z'
-    const held = [{ harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until }] as const
-    const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
-    const runner = { harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }
-
-    expect(offeredChoice(runner, agentChoices(reviewer), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
-    })
-    expect(offeredChoice(runner, agentChoices({ ...reviewer, ...planReviewer }), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
-    })
-  })
-
-  it('review with Opus on Antigravity, under its own limits, when Codex and Neon are both out of quota', () => {
-    const until = '2026-11-14T18:00:00.000Z'
-
-    const held = [
-      { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until },
-      { harness: 'antigravity', model: 'gemini-4-neon', reason: 'out_of_quota', until }
-    ] as const
-
-    const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
-    const runner = { harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }
-
-    expect(offeredChoice(runner, agentChoices(reviewer), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'medium' }
-    })
-    expect(offeredChoice(runner, agentChoices({ ...reviewer, ...planReviewer }), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'high' }
-    })
-  })
-
-  it('review on Claude Code with Opus at medium effort when Codex is out of quota on the Runner', () => {
-    const until = '2026-11-14T18:00:00.000Z'
-    const reviewer = config.agents?.reviewer
-
-    expect(
-      offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(reviewer), [
-        { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until }
-      ])
-    ).toMatchObject({
-      choice: { harness: 'claude', model: 'opus', effort: 'medium' },
-      skipped: [
-        { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota' },
-        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'not_on_runner' },
-        { harness: 'antigravity', model: 'claude-opus-5-5', reason: 'not_on_runner' }
-      ]
-    })
+    expect(reviewAfterAnthropic.choices[0]?.harness).not.toBe('claude')
   })
 })

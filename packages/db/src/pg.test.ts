@@ -2,7 +2,39 @@ import * as PgTypes from '@effect/sql-pg/PgTypes'
 import * as DateTime from 'effect/DateTime'
 import * as Result from 'effect/Result'
 import { describe, expect, test } from 'vitest'
-import { kitmanPgTypes } from './pg'
+import {
+  defaultPgIdleInTransactionSessionTimeoutMs,
+  defaultPgLockTimeoutMs,
+  defaultPgStatementTimeoutMs,
+  kitmanPgStartupParameters,
+  kitmanPgTypes
+} from './pg'
+
+describe('kitmanPgStartupParameters', () => {
+  test('applies safe production timeout defaults with jit off and allows overrides', () => {
+    expect(kitmanPgStartupParameters()).toEqual({
+      jit: 'off',
+      statement_timeout: String(defaultPgStatementTimeoutMs),
+      lock_timeout: String(defaultPgLockTimeoutMs),
+      idle_in_transaction_session_timeout: String(defaultPgIdleInTransactionSessionTimeoutMs)
+    })
+
+    expect(
+      kitmanPgStartupParameters({
+        statementTimeoutMs: 60_000,
+        lockTimeoutMs: 0,
+        idleInTransactionSessionTimeoutMs: 45_000,
+        startupParameters: { application_name: 'custom' }
+      })
+    ).toEqual({
+      jit: 'off',
+      statement_timeout: '60000',
+      lock_timeout: '0',
+      idle_in_transaction_session_timeout: '45000',
+      application_name: 'custom'
+    })
+  })
+})
 
 describe('kitmanPgTypes', () => {
   test('decodes timestamps as ISO strings and accepts strings or dates when encoding', () => {

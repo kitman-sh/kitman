@@ -1,9 +1,18 @@
-import { Continuing, continuingBrief, LoopOutcome, step, verify, type VerifyResult } from '@kitman-sh/sdk/loop'
+import {
+  Continuing,
+  continuingBrief,
+  LoopOutcome,
+  step,
+  verify,
+  type VerifyResult,
+  WorkDomain
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
 import { caseOf, numberedCases } from './out-of-scope'
+import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck, setUpWith } from './reproducing-test'
 import { splitOffTo, TaskSplitEntry } from './task-split'
 import {
   clashingChecks,
@@ -27,8 +36,10 @@ const Change = Schema.Struct({
   rollback: Schema.optional(SuggestedCheck),
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
-  /** Checks to run when the repository has none approved, from its package scripts or CI config. */
+  /** Checks to run when the repository resolves none, from its package scripts or CI config. */
   checks: Schema.optional(Schema.Array(SuggestedCheck)),
+  /** The command that runs only a bug's reproducing test, when it was renamed or moved. */
+  reproducing: Schema.optional(Rebinding),
   /** Each entry of the split a person approved, which Kitman files as a new Task. */
   split: Schema.optional(
     Schema.Array(
@@ -44,15 +55,15 @@ const Change = Schema.Struct({
 
 type SuggestedCheckType = typeof SuggestedCheck.Type
 
-const Criteria = Schema.Struct({ criteria: Schema.Array(CriterionAnswer) })
+const Criteria = Schema.Struct({ criteria: Schema.Array(CriterionAnswer), reproducing: Schema.optional(Rebinding) })
 
 const proofGuidance =
-  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly an approved check's name, command and directory. Kitman runs them on every head; a narrower command than an approved check is its own check."
+  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check's name, command and directory. Kitman runs them on every head; a narrower command than a repository check is its own check."
 
 const outcomeGuidance = {
   feature: 'Deliver the whole scope; review checks it was met.',
   bug: 'Your failing test is already in place: make it pass.',
-  refactor: 'Keep behaviour exactly as it is; the approved verifications must pass before and after.',
+  refactor: "Keep behaviour exactly as it is; the repository's checks must pass before and after.",
   investigation: 'Investigate and report what you found, with its sources.',
   docs: `Name, in \`documented\`, a check for each command you documented that runs exactly it. ${proofGuidance}`,
   migration: `Name, in \`rollback\`, the check that rolls the migration back. ${proofGuidance}`,
@@ -74,7 +85,7 @@ const outOfScopeGuidance = (cases: readonly string[]) =>
       ]
 
 const checksGuidance =
-  'If your brief lists no approved verifications for this repository, name in `checks` the commands from its package scripts or CI config that test, lint and typecheck it, each with a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
+  'If this repository declares no checks, in a kitman.config.ts or as conventional tasks, name in `checks` the commands from its package scripts or CI config that test, lint and typecheck it, each with a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
 
 /** How Build and Errand adapt the implement skill to a Step. */
 export const implementAdaptation =
@@ -101,32 +112,41 @@ const implementPrompt = (
   outcome: LoopOutcome | undefined,
   continuing: Continuing | undefined,
   cases: readonly string[],
-  split: readonly string[]
+  split: readonly string[],
+  reproducing: SuggestedCheckType | undefined
 ) =>
   [
     ...(continuing === undefined ? [] : [continuingBrief(continuing), 'Fix forward from there.']),
     `Build ${task}`,
     implementAdaptation,
     ...(outcome === undefined ? [] : [outcomeGuidance[outcome]]),
+    ...(reproducing === undefined ? [] : [rebindPrompt(reproducing)]),
     'Commit nothing yourself: Kitman pushes what you leave in the workspace. Give the ChangeRequest a title and a summary, and list as claims what you believe but Kitman has not checked, such as "the tests pass".',
-    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step is the authoritative full gate.",
+    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step runs the repository's inner checks on what you leave, in every round, and its gate checks, such as its pipeline, run once before the change lands.",
     ...split,
     ...outOfScopeGuidance(cases),
     criteriaGuidance,
     checksGuidance
   ].join('\n\n')
 
-const criteriaPrompt = (unanswered: boolean, unmet: readonly CriterionAnswer[], cases: readonly string[]) =>
+const criteriaPrompt = (
+  unanswered: boolean,
+  unmet: readonly CriterionAnswer[],
+  cases: readonly string[],
+  reproducing: SuggestedCheckType | undefined
+) =>
   [
     unanswered
       ? "You did not answer the Task's acceptance criteria. Answer each one before anyone reviews the change."
       : 'These acceptance criteria are not met yet. Meet them, or say why they cannot be met here, such as an answer under Answers so far that put them out of scope; do not ask that Question again:',
     ...unmet.map(answer => `- ${answer.criterion}: ${answer.detail}`),
+    ...(reproducing === undefined ? [] : [rebindPrompt(reproducing)]),
     ...outOfScopeGuidance(cases),
     criteriaGuidance
   ].join('\n\n')
 
 type ProofLaunch = {
+  readonly tier: 'inner'
   readonly checks: readonly string[]
   readonly suggested?: readonly SuggestedCheckType[]
   readonly extra: readonly SuggestedCheckType[]
@@ -166,7 +186,12 @@ const runnableProofs = (
 
             return clash === undefined ? Effect.void : Effect.fail(clash)
           })
-        : verified({ checks: [], ...(checks.length === 0 ? undefined : { suggested: checks }), extra: proofs }).pipe(
+        : verified({
+            tier: 'inner',
+            checks: [],
+            ...(checks.length === 0 ? undefined : { suggested: checks }),
+            extra: proofs
+          }).pipe(
             Effect.flatMap(result => {
               const refusal = unstartedRefusal('implemented', result, proofs)
 
@@ -226,7 +251,9 @@ const oneAnswerEach = (criteria: readonly CriterionAnswer[]) => [
 /** The change is in the workspace, with the Task's acceptance criteria answered; none when it has none. */
 export class Implemented extends Schema.TaggedClass<Implemented>()('Implemented', {
   ...Change.fields,
-  criteria: Schema.Array(CriterionAnswer)
+  criteria: Schema.Array(CriterionAnswer),
+  /** The bug's reproducing check re-bound by the implementer, who renamed or moved its test. */
+  reproducing: Schema.optionalKey(SuggestedCheck)
 }) {}
 
 /**
@@ -240,6 +267,9 @@ export const implemented = step('implemented', {
       description: 'The Task whose acceptance criteria the change answers.'
     }),
     outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+    domain: Schema.optional(WorkDomain).annotate({
+      description: 'Primary work domain override for dynamic model routing.'
+    }),
     continuing: Schema.optional(Continuing).annotate({
       description: 'The earlier Run whose branch this one continues.'
     }),
@@ -247,7 +277,8 @@ export const implemented = step('implemented', {
       description: "The Task's Out of scope list, which the implementer does not build."
     }),
     reproducing: Schema.optional(SuggestedCheck).annotate({
-      description: "The bug's reproducing check, whose name the implementer's checks may not take for another command."
+      description:
+        "The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, a person is asked to set the checkout up when it lacks the test runner, and the implementer's checks may not take its name for another command."
     }),
     planReviewed: Schema.optional(Schema.Boolean).annotate({
       description:
@@ -265,6 +296,7 @@ export const implemented = step('implemented', {
     words,
     taskId,
     outcome,
+    domain,
     continuing,
     cases = [],
     reproducing,
@@ -275,13 +307,24 @@ export const implemented = step('implemented', {
     Effect.gen(function* () {
       const work = {
         skill: 'implement',
-        prompt: implementPrompt(taskOf(words), outcome, continuing, cases, splitGuidance(offersSplit, taskSplit)),
-        output: Change
+        prompt: implementPrompt(
+          taskOf(words),
+          outcome,
+          continuing,
+          cases,
+          splitGuidance(offersSplit, taskSplit),
+          reproducing
+        ),
+        output: Change,
+        ...(domain === undefined ? undefined : { domain })
       }
 
-      const change = yield* planReviewed === true
+      const { reproducing: rebinding, ...change } = yield* planReviewed === true
         ? plannedImplementer('implement', work)
         : implementer('implement', work)
+
+      const implementedWith =
+        reproducing === undefined || rebinding === undefined ? reproducing : rebound(reproducing, rebinding)
 
       // An empty list says the Task has none; only a missing one goes back.
       const unanswered = taskId !== undefined && change.criteria === undefined
@@ -291,15 +334,41 @@ export const implemented = step('implemented', {
         answer => answer.status === 'not_met' && caseOf(cases, answer) === undefined
       )
 
-      const { criteria } =
+      const { criteria, reproducing: rebindingAgain } =
         !unanswered && unmet.length === 0
-          ? { criteria: change.criteria ?? [] }
-          : yield* implementer('criteria', { prompt: criteriaPrompt(unanswered, unmet, cases), output: Criteria })
+          ? { criteria: change.criteria ?? [], reproducing: undefined }
+          : yield* implementer('criteria', {
+              prompt: criteriaPrompt(unanswered, unmet, cases, implementedWith),
+              output: Criteria,
+              ...(domain === undefined ? undefined : { domain })
+            })
+
+      const written =
+        implementedWith === undefined || rebindingAgain === undefined
+          ? implementedWith
+          : rebound(implementedWith, rebindingAgain)
+
+      // The workspace is final here, so its reproducing test is run once, before any head is reviewed.
+      const running =
+        written === undefined
+          ? undefined
+          : yield* runningCheck(
+              'implemented',
+              written,
+              (name, prompt) =>
+                implementer(name, { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) }),
+              (attempt, check) =>
+                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] }),
+              setUpWith({ checks: [] })
+            )
+
+      const reproducingNow = changedCheck(reproducing, running)
 
       return new Implemented({
         ...change,
-        ...(yield* runnableProofs(outcome, change, reproducing)),
-        criteria: oneAnswerEach(criteria)
+        ...(yield* runnableProofs(outcome, change, reproducingNow ?? reproducing)),
+        criteria: oneAnswerEach(criteria),
+        ...(reproducingNow === undefined ? undefined : { reproducing: reproducingNow })
       })
     })
 })

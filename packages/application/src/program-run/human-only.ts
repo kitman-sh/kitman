@@ -2,8 +2,6 @@
 export type HumanOnlySignals = {
   /** The asker declared it human-only. */
   readonly declared?: boolean | undefined
-  /** Answering it approves a verification. */
-  readonly verification?: unknown
   /** Answering it approves a split of the Run's Task. */
   readonly split?: unknown
   /** The operations Kitman refused the asking Step attempt as needing a person or a wider grant. */
@@ -20,11 +18,7 @@ export const humanOnlyClass = (signals: HumanOnlySignals) => {
   const refusedOperation = refused.length === 0 ? undefined : refused.join(', ')
 
   return {
-    humanOnly:
-      signals.declared === true ||
-      signals.verification !== undefined ||
-      signals.split !== undefined ||
-      refusedOperation !== undefined,
+    humanOnly: signals.declared === true || signals.split !== undefined || refusedOperation !== undefined,
     ...(refusedOperation === undefined ? undefined : { refusedOperation })
   }
 }

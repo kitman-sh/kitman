@@ -1,10 +1,10 @@
-import { VerificationEnvironment } from '@kitman/core/work-unit'
+import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
 import type { ScopeJudgement } from './review'
 
-/** One approved verification's result at a tree, as a Runner recorded it. */
+/** One check's result at a tree, as a Runner recorded it. */
 export const EvidenceCheck = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
@@ -19,10 +19,12 @@ export const EvidenceCheck = Schema.Struct({
   outputTail: Schema.optionalKey(Schema.String),
   /** The failed tests a failed check's reports and output name, the first 50; left out when they name none. */
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** An agent suggested it because the repository has none approved; a person should check it. */
+  /** An agent suggested it because the repository resolves no checks; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
-  /** An agent named it and its command could not start on this tree, such as a program that is not installed. */
+  /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
   notStarted: Schema.optionalKey(Schema.Boolean),
+  /** An agent named it and the program it runs is missing from the checkout, so it needs a setup, not another test. */
+  couldNotStart: Schema.optionalKey(Schema.Boolean),
   /** Tests its JUnit reports show ran on the baseline and were skipped on this tree. */
   skippedSinceBaseline: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Tests new on this tree that its JUnit reports show skipped, so they never ran. */
@@ -50,9 +52,11 @@ export const VerifyResult = Schema.Struct({
   /** The tree is the baseline's, so no baseline ran: a failure here is the baseline's, though not `preExisting`. */
   unchanged: Schema.optionalKey(Schema.Boolean),
   checks: Schema.Array(EvidenceCheck),
+  /** The pipeline that passed on this tree already, and the checks it covers, which did not run and `checks` leaves out. */
+  proof: Schema.optionalKey(GateProof),
   /** The Runner's load and other work while the checks ran; absent from older Runners. */
   environment: Schema.optionalKey(VerificationEnvironment),
-  /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
+  /** The repository's checks, when a check an agent named did not start: what it can run instead. */
   runnable: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -68,15 +72,15 @@ export type VerifyResult = typeof VerifyResult.Type
 
 /** What closes a Run, by its Outcome; `none` is a Run with no Outcome. */
 export const OutcomeTable = {
-  feature: 'Approved verifications pass on the head tree, and review says the scope was met',
+  feature: 'The checks pass on the head tree, and review says the scope was met',
   bug: 'A reproducing check fails on the base and passes on the head',
-  refactor: 'Approved verifications pass on both base and head',
+  refactor: 'The checks pass on both base and head',
   investigation: 'A conclusion Output with its sources; no patch needed',
   docs: 'The documented commands run',
   migration: 'A rollback check passes',
   performance:
-    'A kept final measurement against the merge base shows a gain, and approved verifications pass on the head',
-  none: 'Only the approved verifications'
+    "A kept final measurement against the merge base shows a gain, and the repository's checks pass on the head",
+  none: "Only the repository's checks"
 } as const satisfies { readonly [Outcome in LoopOutcome | 'none']: string }
 
 export type EvidenceGateInput = {
@@ -146,10 +150,18 @@ export const testsNotRunReasons = (result: VerifyResult) =>
         ])
   ])
 
+/** Those of `notRun` that `accepted` does not hold, naming the same tests on whatever tree. */
+export const notRunBeyond = (notRun: readonly string[], accepted: readonly string[]) => {
+  const onAnyTree = (reason: string) => reason.replace(/ on the tree [^\s,]+/u, '')
+  const known = new Set(accepted.map(onAnyTree))
+
+  return notRun.filter(reason => !known.has(onAnyTree(reason)))
+}
+
 const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {
   if (result === undefined) return [missing(side)]
 
-  if (result.checks.length === 0) return [`No approved verification ran on the ${side} tree ${result.tree}`]
+  if (result.checks.length === 0) return [`No check ran on the ${side} tree ${result.tree}`]
 
   return result.checks
     .filter(check => check.status === 'failed' && !check.preExisting)
@@ -180,14 +192,18 @@ const bugReasons = (input: EvidenceGateInput) => {
   return [
     ...(base.found === undefined
       ? [base.reason]
-      : base.found.status === 'failed'
-        ? []
-        : [`${base.found.name} does not fail on the base tree ${input.base?.tree}, so the bug is not reproduced`]),
+      : base.found.notStarted === true
+        ? [`${base.found.name} did not run a test on the base tree ${input.base?.tree}, so the bug is not reproduced`]
+        : base.found.status === 'failed'
+          ? []
+          : [`${base.found.name} does not fail on the base tree ${input.base?.tree}, so the bug is not reproduced`]),
     ...(head.found === undefined
       ? [head.reason]
-      : head.found.status === 'passed'
-        ? []
-        : [failsOn('head', head.found, input.head?.tree)])
+      : head.found.notStarted === true
+        ? [`${head.found.name} did not run a test on the head tree ${input.head?.tree}, so the fix is not shown`]
+        : head.found.status === 'passed'
+          ? []
+          : [failsOn('head', head.found, input.head?.tree)])
   ]
 }
 

@@ -409,6 +409,45 @@ contract('Projects through the application services on Postgres', () => {
       })
     )
 
+    it.effect('moves a batch of Tasks into a Mission, keeping a Milestone there, and out of it naming none', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first, task } = yield* workspace('Batch planning')
+        const commands = yield* MissionCommands
+        const tasks = yield* TaskCommands
+        const queries = yield* TaskQueries
+
+        const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
+        const withAlpha = yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })
+        const alpha = withAlpha.milestones[0]?.id ?? MilestoneId.make('')
+        const planned = yield* task(first, 'In Alpha')
+        const loose = yield* task(first, 'In none')
+        const taskIds = [planned.id, loose.id]
+
+        yield* tasks.plan({ workspaceId, taskId: planned.id, actor, projectId: launch.id, milestoneId: alpha })
+
+        const moved = yield* tasks.batch({
+          workspaceId,
+          taskIds,
+          actor,
+          command: { kind: 'setMission', missionId: launch.id }
+        })
+
+        expect(moved.map(each => [each.projectId, each.milestoneId])).toEqual([
+          [launch.id, alpha],
+          [launch.id, undefined]
+        ])
+
+        yield* tasks.batch({ workspaceId, taskIds, actor, command: { kind: 'setMission' } })
+
+        const after = yield* Effect.forEach(taskIds, taskId => queries.get({ workspaceId, ref: taskId }))
+
+        expect(after.map(each => [each.projectId, each.milestoneId])).toEqual([
+          [undefined, undefined],
+          [undefined, undefined]
+        ])
+      })
+    )
+
     it.effect("lists a Project's Tasks without waiting for an edit of one of them", () =>
       Effect.gen(function* () {
         const { workspaceId, actor, first, task } = yield* workspace('Reading')

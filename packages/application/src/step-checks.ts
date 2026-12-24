@@ -4,7 +4,8 @@ import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationNotFoundError } from './errors'
-import { failedTestsField, verificationChecks } from './program-run.store'
+import { failedTestsField, verificationChecksBatch } from './program-run.store'
+import { runFileNotKept, type UnkeptFile } from './run-file-not-kept'
 
 const failedChecksListed = 50
 
@@ -29,7 +30,7 @@ const lineageOnBranch = (runId: string, repoBindingId: string, branch: string) =
 )`
 
 const hasCheck = (marked: SQL) =>
-  sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${runVerifications.checksJson}) AS ran(entry) WHERE ran.entry->>'name' = ${verificationEvidence.name} AND ran.entry->>'command' = ${verificationEvidence.command} AND COALESCE(ran.entry->>'workingDirectory', '') = ${verificationEvidence.workingDirectory} AND ran.entry @> ${marked})`
+  sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${runVerifications.checksJson}) AS ran(entry) WHERE ran.entry->>'name' = ${verificationEvidence.name} AND ${verificationEvidence.command} IN (ran.entry->>'command', ran.entry->>'fullCommand') AND COALESCE(ran.entry->>'workingDirectory', '') = ${verificationEvidence.workingDirectory} AND ran.entry @> ${marked})`
 
 /** Whether the joined evidence is of a check `runVerifications` ran, as `verificationChecks` matches them. */
 const ofItsChecks = and(
@@ -77,6 +78,8 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
       .orderBy(desc(newest.completedAt))
       .limit(failedChecksListed)
 
+    if (listed.length === 0) return []
+
     const verifications = yield* db
       .select()
       .from(runVerifications)
@@ -88,24 +91,25 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
       )
       .orderBy(desc(runVerifications.completedAt), desc(runVerifications.id))
 
-    const found = yield* Effect.forEach(verifications, verification =>
-      Effect.map(
-        verificationChecks(
-          db,
-          verification,
-          verification.treeFingerprint ?? '',
-          verification.baselineTreeFingerprint ?? undefined
-        ),
-        checks =>
-          checks.flatMap(({ head, preExisting, baseline }) =>
-            head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting, baseline }] : []
-          )
+    const checksByVerification = yield* verificationChecksBatch(
+      db,
+      verifications.map(verification => ({
+        ...verification,
+        headTree: verification.treeFingerprint ?? '',
+        baselineTree: verification.baselineTreeFingerprint ?? undefined
+      })),
+      { includeOutputTail: false, includeTests: 'failedOnly' }
+    )
+
+    const found = verifications.flatMap(verification =>
+      (checksByVerification.get(verification.id) ?? []).flatMap(({ head, preExisting, baseline }) =>
+        head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting, baseline }] : []
       )
     )
 
     const read = new Set<string>()
 
-    return found.flat().filter(({ evidence }) => !read.has(evidence.id) && read.add(evidence.id))
+    return found.filter(({ evidence }) => !read.has(evidence.id) && read.add(evidence.id))
   })
 
 type FailedCheck = Effect.Success<ReturnType<typeof failedChecks>>[number]
@@ -125,16 +129,34 @@ const toStepFailedCheck = ({ evidence, step, preExisting, baseline }: FailedChec
 export const stepFailedChecks = (db: KitmanDbValue, runId: string) =>
   Effect.map(failedChecks(db, runId), found => found.map(toStepFailedCheck))
 
+const logNamesOf = (check: string) => [`${check}.log`, `rerun-${check}.log`, `baseline-${check}.log`]
+
 /** The log of the run a check's evidence shows: its first log among `fileIds`, which put that run's files first. */
 export const shownLog = <File extends { readonly id: string; readonly name: string }>(
   evidence: { readonly name: string; readonly fileIds: readonly string[] },
   files: readonly File[]
 ) => {
-  const logNames = [`${evidence.name}.log`, `rerun-${evidence.name}.log`, `baseline-${evidence.name}.log`]
+  const logNames = logNamesOf(evidence.name)
 
   return evidence.fileIds
     .map(id => files.find(file => file.id === id && logNames.includes(file.name)))
     .find(file => file !== undefined)
+}
+
+type LogFile = UnkeptFile & { readonly id: string; readonly name: string }
+
+/** Why a check's evidence has no log to read, from the verification's log files whatever their status, newest first. */
+export const missingLog = (
+  evidence: { readonly name: string; readonly fileIds: readonly string[] },
+  files: readonly LogFile[]
+) => {
+  const unkept =
+    shownLog(evidence, files) ??
+    logNamesOf(evidence.name)
+      .map(name => files.find(file => file.name === name && file.status !== 'available'))
+      .find(file => file !== undefined)
+
+  return (unkept === undefined ? undefined : runFileNotKept(unkept, 'its log')) ?? 'Kitman holds no log of it.'
 }
 
 /**
@@ -153,28 +175,54 @@ export const stepFailedCheck = (
     const { evidence } = found
 
     const files =
-      evidence.fileIds.length === 0 || evidence.verificationId === null
+      evidence.verificationId === null
         ? []
         : yield* db
-            .select({ id: runFiles.id, runId: runFiles.runId, name: runFiles.name, byteSize: runFiles.byteSize })
+            .select({
+              id: runFiles.id,
+              runId: runFiles.runId,
+              name: runFiles.name,
+              byteSize: runFiles.byteSize,
+              status: runFiles.status,
+              reason: runFiles.reason,
+              removedBy: runFiles.removedBy,
+              refusedLimit: runFiles.refusedLimit,
+              refusedActual: runFiles.refusedActual
+            })
             .from(runFiles)
             .where(
               and(
                 eq(runFiles.workspaceId, attempt.workspaceId),
                 attempt.teamId === null ? isNull(runFiles.teamId) : eq(runFiles.teamId, attempt.teamId),
                 eq(runFiles.verificationId, evidence.verificationId),
-                eq(runFiles.status, 'available'),
-                inArray(runFiles.id, evidence.fileIds)
+                or(
+                  evidence.fileIds.length === 0 ? undefined : inArray(runFiles.id, evidence.fileIds),
+                  inArray(runFiles.name, logNamesOf(evidence.name))
+                )
               )
             )
+            .orderBy(desc(runFiles.createdAt), desc(runFiles.id))
 
-    const log = shownLog(evidence, files)
+    const [tailRow] = yield* db
+      .select({ outputTail: verificationEvidence.outputTail })
+      .from(verificationEvidence)
+      .where(eq(verificationEvidence.id, evidence.id))
+      .limit(1)
 
-    return {
-      check: toStepFailedCheck(found),
-      outputTail: evidence.outputTail,
-      ...(log === undefined ? undefined : { log: { id: log.id, runId: log.runId, byteSize: log.byteSize } })
-    }
+    const log = shownLog(
+      evidence,
+      files.filter(file => file.status === 'available')
+    )
+
+    const kept: {
+      readonly log?: { readonly id: string; readonly runId: string; readonly byteSize: number }
+      readonly logMissing?: string
+    } =
+      log === undefined
+        ? { logMissing: missingLog(evidence, files) }
+        : { log: { id: log.id, runId: log.runId, byteSize: log.byteSize } }
+
+    return { check: toStepFailedCheck(found), outputTail: tailRow?.outputTail ?? '', ...kept }
   })
 
 export type StepFailedCheckOutput = Effect.Success<ReturnType<typeof stepFailedCheck>>

@@ -559,6 +559,10 @@
       "schema": {
         "type": "object",
         "properties": {
+          "resourceClass": {
+            "type": "string",
+            "enum": ["io", "compute", "exclusive"]
+          },
           "lease": {
             "type": "object",
             "properties": {
@@ -621,6 +625,10 @@
             },
             "required": ["changeRequestId"],
             "additionalProperties": true
+          },
+          "domain": {
+            "type": "string",
+            "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
           },
           "prompt": {
             "type": "string"
@@ -704,6 +712,10 @@
       "schema": {
         "type": "object",
         "properties": {
+          "resourceClass": {
+            "type": "string",
+            "enum": ["io", "compute", "exclusive"]
+          },
           "lease": {
             "type": "object",
             "properties": {
@@ -751,6 +763,9 @@
           "revision": {
             "type": "string"
           },
+          "repoBindingId": {
+            "type": "string"
+          },
           "checks": {
             "anyOf": [
               {
@@ -763,6 +778,10 @@
                 "type": "null"
               }
             ]
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["inner", "gate", "all"]
           },
           "suggested": {
             "type": "array",
@@ -823,6 +842,9 @@
             }
           },
           "rerunFailed": {
+            "type": "boolean"
+          },
+          "reuseProof": {
             "type": "boolean"
           },
           "isolated": {
@@ -1031,6 +1053,32 @@
               }
             },
             "required": ["run"],
+            "additionalProperties": true
+          },
+          "train": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string",
+                "maxLength": 240,
+                "pattern": "^kitman\\/train\\/(?!.*(?:\\.\\.|\\/\\/|@\\{|\\.lock(?:\\/|$)))[A-Za-z0-9][A-Za-z0-9._/-]*(?<![/.])$"
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "heads": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "minItems": 1,
+                "maxItems": 20
+              }
+            },
+            "required": ["branch", "target", "heads"],
             "additionalProperties": true
           }
         },
@@ -2733,6 +2781,29 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["zstd"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": ["lease", "step", "name", "contentType", "byteSize", "sha256"],
@@ -2777,6 +2848,19 @@
               },
               "sha256": {
                 "type": "string"
+              },
+              "encoding": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["zstd"]
+                  }
+                ]
+              },
+              "contentBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
               },
               "status": {
                 "type": "string",
@@ -3166,6 +3250,19 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["zstd"]
+              }
+            ]
+          },
+          "contentBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "status": {
             "type": "string",

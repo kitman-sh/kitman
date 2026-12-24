@@ -6,7 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as Terminal from 'effect/Terminal'
 import { readAuthStore, storeSession, writeAuthStore } from './auth'
 import { runEffect } from './commands'
-import { Login, ServiceManager, unitInSlice } from './init'
+import { Login, ServiceManager, setsStopTimeout, unitInSlice, unitWithStopTimeout } from './init'
 import { Git } from './repo-binding-setup'
 import {
   chdirScoped,
@@ -36,7 +36,6 @@ const fakeKitman = () => {
     teams: Array<JsonObject>(),
     bindings: Array<JsonObject>(),
     runners: Array<JsonObject>(),
-    verifications: Array<JsonObject>(),
     tasks: Array<JsonObject>()
   }
 
@@ -119,16 +118,6 @@ const fakeKitman = () => {
 
     if (route === 'GET /v1/workspaces/ws-1/kit-chain') return Response.json({ kits: [], skipped: [] })
 
-    if (route === 'GET /v1/workspaces/ws-1/repo-bindings/binding-1/verifications')
-      return Response.json({ items: state.verifications })
-
-    if (method === 'PUT' && path.startsWith('/v1/workspaces/ws-1/repo-bindings/binding-1/verifications/')) {
-      const check = { name: path.split('/').at(-1) ?? '', ...body }
-      state.verifications.push(check)
-
-      return Response.json(check)
-    }
-
     if (route === 'POST /v1/runs/start')
       return Response.json({
         run: { id: 'run-1', teamId: 'team-1', status: 'running', state: { stepStates: [] } },
@@ -141,16 +130,6 @@ const fakeKitman = () => {
 
   return { state, changes, started, fetch }
 }
-
-const approvedVerification = (name: string, command: string, fields: JsonObject = {}): JsonObject => ({
-  id: `verification-${name}`,
-  repoBindingId: 'binding-1',
-  name,
-  command,
-  approvedByUserId: 'user-1',
-  createdAt: at,
-  ...fields
-})
 
 /** A terminal answering prompts in order; it records each prompt. */
 const scriptedTerminal = (answers: readonly string[]) => {
@@ -222,6 +201,9 @@ const setup = (root: string, platform: 'linux' | 'darwin' = 'linux') =>
 
 const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
 
+const showService =
+  'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
+
 describe('kitman init', () => {
   it.live('sets up each piece once in a fresh clone, and a second run changes nothing', () =>
     cliTest(root =>
@@ -240,7 +222,6 @@ describe('kitman init', () => {
           'POST /v1/runners/runner-1/credential'
         ])
         expect(api.state.bindings[0]).toMatchObject({ provider: 'gitlab', owner: 'acme', name: 'platform' })
-        expect(api.state.verifications).toEqual([])
         expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
         expect(yield* readText(`${root}/.config/systemd/user/kitman-runner-runner-1.service`)).toContain(
           `ExecStart=${root}/.local/bin/kitman runner start --runner runner-1 --api-url ${apiUrl}\n`
@@ -257,7 +238,7 @@ describe('kitman init', () => {
         yield* kitman(['init'])
 
         expect(api.changes).toEqual(['POST /v1/runners/runner-1/heartbeat'])
-        expect(services.calls).toEqual(['systemctl --user is-active kitman-runner-runner-1.service'])
+        expect(services.calls).toEqual([showService])
         expect((yield* logged).slice(first.length)).toContain('Nothing to change: Kitman is already set up here.')
       }).pipe(
         Effect.provideService(
@@ -274,25 +255,114 @@ describe('kitman init', () => {
     )
   )
 
-  it.live('writes a systemd unit that restarts the Runner only after a failure, backing off to five minutes', () =>
-    cliTest(
-      root =>
-        Effect.gen(function* () {
-          const { kitman } = yield* setup(root)
+  const stopTimeoutLess = [
+    {
+      unit: 'written before it had a stop timeout',
+      upgrade: (unit: string) => unit.replace('TimeoutStopSec=infinity\n', '')
+    },
+    {
+      unit: 'whose stop timeout a Runner added first in its [Service] section',
+      upgrade: (unit: string) =>
+        unit.replace('TimeoutStopSec=infinity\n', '').replace('[Service]\n', '[Service]\nTimeoutStopSec=infinity\n')
+    }
+  ]
 
-          yield* kitman(['init'], ['Acme', 'y'])
+  for (const { unit, upgrade } of stopTimeoutLess)
+    it.live(
+      `run again over a running service ${unit}, it gives the unit the one it writes and reloads it without restarting`,
+      () =>
+        cliTest(
+          root =>
+            Effect.gen(function* () {
+              const { services, kitman } = yield* setup(root)
+              const file = `${root}/.config/systemd/user/kitman-runner-runner-1.service`
 
-          const unit = yield* readText(`${root}/.config/systemd/user/kitman-runner-runner-1.service`)
+              yield* kitman(['init'], ['Acme', 'y'])
 
-          expect(unit).toContain('Restart=on-failure\n')
-          expect(unit).toMatch(/^RestartSteps=\d+$/mu)
-          expect(unit).toContain('RestartMaxDelaySec=300\n')
-          expect(unit).toContain('SuccessExitStatus=130\n')
-          // systemd-escape's name, so the slice sits beside app.slice rather than in kitman.slice.
-          expect(unit).toContain('Slice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
-        }),
-      env
+              const written = yield* readText(file)
+              yield* writeText(file, upgrade(written))
+              services.calls.length = 0
+              yield* kitman(['init'])
+
+              expect(yield* readText(file)).toBe(written)
+              expect(services.calls).toEqual([showService, 'systemctl --user daemon-reload'])
+            }),
+          env
+        )
     )
+
+  const ownStopTimeouts = [
+    { timeout: 'TimeoutStopSec=2h', at: 'in place of the one Kitman writes' },
+    { timeout: 'TimeoutSec=2h', at: 'as TimeoutSec= in place of the one Kitman writes' }
+  ]
+
+  for (const { timeout, at } of ownStopTimeouts)
+    it.live(`run again over a running service that sets its own stop timeout ${at}, it leaves the unit as it is`, () =>
+      cliTest(
+        root =>
+          Effect.gen(function* () {
+            const { services, kitman } = yield* setup(root)
+            const file = `${root}/.config/systemd/user/kitman-runner-runner-1.service`
+
+            yield* kitman(['init'], ['Acme', 'y'])
+
+            const own = (yield* readText(file)).replace('TimeoutStopSec=infinity\n', `${timeout}\n`)
+            yield* writeText(file, own)
+            services.calls.length = 0
+            yield* kitman(['init'])
+
+            expect(yield* readText(file)).toBe(own)
+            expect(services.calls).toEqual([showService])
+          }),
+        env
+      )
+    )
+
+  it.live(
+    'run again over a running service whose unit systemd has not reloaded, it reloads it without restarting',
+    () =>
+      cliTest(
+        root =>
+          Effect.gen(function* () {
+            const { services, kitman } = yield* setup(root)
+            const file = `${root}/.config/systemd/user/kitman-runner-runner-1.service`
+
+            yield* kitman(['init'], ['Acme', 'y'])
+
+            const written = yield* readText(file)
+            services.shown.set('kitman-runner-runner-1.service', 'NeedDaemonReload=yes\n')
+            services.calls.length = 0
+            yield* kitman(['init'])
+
+            expect(yield* readText(file)).toBe(written)
+            expect(services.calls).toEqual([showService, 'systemctl --user daemon-reload'])
+          }),
+        env
+      )
+  )
+
+  it.live(
+    'writes a systemd unit that restarts the Runner only after a failure, backing off to five minutes, and never kills it mid-stop',
+    () =>
+      cliTest(
+        root =>
+          Effect.gen(function* () {
+            const { kitman } = yield* setup(root)
+
+            yield* kitman(['init'], ['Acme', 'y'])
+
+            const unit = yield* readText(`${root}/.config/systemd/user/kitman-runner-runner-1.service`)
+
+            expect(unit).toContain('Restart=on-failure\n')
+            expect(unit).toMatch(/^RestartSteps=\d+$/mu)
+            expect(unit).toContain('RestartMaxDelaySec=300\n')
+            expect(unit).toContain('SuccessExitStatus=130\n')
+            expect(unit).toContain('TimeoutStopSec=infinity\n')
+            // systemd-escape's name, so the slice sits beside app.slice rather than in kitman.slice.
+            expect(unit).toContain('Slice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
+          }),
+        env
+      )
   )
 
   it.live('writes a launchd plist that keeps the Runner alive only when it did not exit successfully', () =>
@@ -328,7 +398,6 @@ describe('kitman init', () => {
           const auth = yield* readAuthStore()
           yield* writeAuthStore({ sessions: auth.sessions ?? {} })
           api.state.bindings.length = 0
-          api.state.verifications.length = 0
           api.changes.length = 0
 
           const before = (yield* logged).length
@@ -353,12 +422,11 @@ describe('kitman init', () => {
     cliTest(
       root =>
         Effect.gen(function* () {
-          const { api, kitman } = yield* setup(root)
+          const { kitman } = yield* setup(root)
 
           const prompts = yield* kitman(['init'], ['Acme'])
 
           expect(prompts).not.toContainEqual(expect.stringContaining('Approve'))
-          expect(api.state.verifications).toEqual([])
           expect(yield* logged).toContain(
             'Verifications: already set up (typecheck from package.json, lint from package.json, test from package.json)'
           )
@@ -373,7 +441,7 @@ describe('kitman init', () => {
       cliTest(
         root =>
           Effect.gen(function* () {
-            const { api, kitman, repository } = yield* setup(root)
+            const { kitman, repository } = yield* setup(root)
             yield* writeText(
               `${repository}/package.json`,
               encodeJsonStringSync({ scripts: { build: 'tsc', 'test:unit': 'vitest run', 'test:watch': 'vitest' } })
@@ -382,7 +450,6 @@ describe('kitman init', () => {
             const prompts = yield* kitman(['init'], ['Acme', 'y'])
 
             expect(prompts).toContainEqual(expect.stringContaining('Write kitman.config.ts'))
-            expect(api.changes.filter(change => change.includes('verifications'))).toEqual([])
             expect(yield* logged).toContain('Verifications: set up (kitman.config.ts with test:unit; commit it)')
 
             yield* runEffect(['validate', repository]).pipe(
@@ -421,52 +488,16 @@ describe('kitman init', () => {
     )
   )
 
-  it.live('carries the checks and commands Kitman approved into the kitman.config.ts it writes', () =>
+  it.live('writes no kitman.config.ts when the person declines it', () =>
     cliTest(
       root =>
         Effect.gen(function* () {
-          const { api, kitman, repository } = yield* setup(root)
+          const { kitman, repository } = yield* setup(root)
           yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { 'format:check': 'oxfmt' } }))
-          api.state.verifications.push(
-            approvedVerification('typecheck:all', 'bun run typecheck:all', { workingDirectory: 'apps/web' }),
-            approvedVerification('migrate', 'bun run db:migrate', { kind: 'command' }),
-            approvedVerification('start', 'bun run dev', { kind: 'command' })
-          )
-
-          yield* kitman(['init', '--yes'])
-
-          expect(api.changes.filter(change => change.includes('verifications'))).toEqual([])
-          expect(yield* logged).toContain(
-            'Verifications: set up (kitman.config.ts with typecheck:all, format:check, migrate; commit it)'
-          )
-
-          yield* runEffect(['validate', repository]).pipe(Effect.provideService(Git, () => Effect.succeed(repository)))
-
-          const output = yield* logged
-
-          expect(output).toContain('kitman.config.ts is a valid repository config')
-          expect(output).toContain('typecheck:all  bun run typecheck:all')
-          expect(output).toContain('format:check  bun run format:check')
-          expect(yield* readText(`${repository}/kitman.config.ts`)).toContain("migrate: 'bun run db:migrate'")
-        }),
-      env
-    )
-  )
-
-  it.live('reports the checks Kitman approved when the person declines the kitman.config.ts', () =>
-    cliTest(
-      root =>
-        Effect.gen(function* () {
-          const { api, kitman, repository } = yield* setup(root)
-          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { 'format:check': 'oxfmt' } }))
-          api.state.verifications.push(approvedVerification('typecheck:all', 'bun run typecheck:all'))
-
           yield* kitman(['init'], ['Acme', 'n'])
 
           expect(yield* exists(`${repository}/kitman.config.ts`)).toBe(false)
-          expect(yield* logged).toContain(
-            'Verifications: already set up (kitman.config.ts not written; approved in Kitman: typecheck:all)'
-          )
+          expect(yield* logged).toContain('Verifications: skipped (kitman.config.ts not written)')
         }),
       env
     )
@@ -638,5 +669,37 @@ describe("a unit's Slice=", () => {
     expect(unitInSlice('[Unit]\nSlice=x.slice\n[Service]\nExecStart=/bin/kitman\n', slice)).toBe(
       `[Unit]\nSlice=x.slice\n[Service]\nSlice=${slice}\nExecStart=/bin/kitman\n`
     )
+  })
+})
+
+describe("a unit's stop timeout", () => {
+  it('counts TimeoutStopSec= and TimeoutSec= in [Service], but not a line that continues another directive', () => {
+    expect(setsStopTimeout('[Service]\nTimeoutStopSec = 30\n')).toBe(true)
+    expect(setsStopTimeout('[Service]\nTimeoutSec=2h\n')).toBe(true)
+    expect(setsStopTimeout('[Service]\nEnvironment=A=1 \\\nTimeoutStopSec=30\n')).toBe(false)
+    expect(setsStopTimeout('[Unit]\nTimeoutSec=2h\n[Service]\nExecStart=/bin/kitman\n')).toBe(false)
+  })
+
+  it('goes after the last directive of [Service]', () => {
+    expect(unitWithStopTimeout('[Service]\nExecStart=/bin/kitman\n\n[Install]\nWantedBy=default.target\n')).toBe(
+      '[Service]\nExecStart=/bin/kitman\nTimeoutStopSec=infinity\n\n[Install]\nWantedBy=default.target\n'
+    )
+  })
+
+  it('goes after the blank line that ends a continued last directive, not inside it', () => {
+    const definition = '[Service]\nEnvironment=A=1 \\\n\n[Install]\nWantedBy=default.target\n'
+    const written = unitWithStopTimeout(definition)
+
+    expect(written).toBe(
+      '[Service]\nEnvironment=A=1 \\\n\nTimeoutStopSec=infinity\n[Install]\nWantedBy=default.target\n'
+    )
+    expect(setsStopTimeout(written)).toBe(true)
+  })
+
+  it('ends a continued last directive at the end of the unit before it', () => {
+    const written = unitWithStopTimeout('[Service]\nEnvironment=A=1 \\')
+
+    expect(written).toBe('[Service]\nEnvironment=A=1 \\\n\nTimeoutStopSec=infinity')
+    expect(setsStopTimeout(written)).toBe(true)
   })
 })

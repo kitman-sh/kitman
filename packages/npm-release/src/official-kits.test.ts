@@ -24,7 +24,7 @@ type AppliesTo = { readonly dependencies?: readonly string[]; readonly files?: r
 const expected = {
   'software-engineering': {
     instructions: ['# Software Engineering'],
-    ownSkills: ['onboard-repository'],
+    ownSkills: ['onboard-repository', 'pm'],
     skills: {
       LICENSE: [
         'wayfinder',

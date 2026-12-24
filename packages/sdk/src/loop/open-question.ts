@@ -53,7 +53,7 @@ export const QuestionSettled = Schema.Union([
     name: Schema.String,
     status: Schema.Literals(['answered', 'defaulted']),
     answer: Schema.String,
-    by: Schema.Literals(['person', 'default', 'auto'])
+    by: Schema.Literals(['person', 'default', 'auto', 'pm'])
   }),
   Schema.Struct({
     questionId: Schema.String,
@@ -80,7 +80,10 @@ const recordSettled = (test: TestRunEvents, question: OpenedInTest, settled: Rec
     id: `${questionSettledEvent}:${testParentRunId}:${question.questionId}`,
     type: questionSettledEvent,
     occurredAt: '1970-01-01T00:00:00.000Z',
-    correlation: { runId: testParentRunId },
+    correlation: {
+      runId: testParentRunId,
+      ...(question.request.pm?.missionId === undefined ? undefined : { missionId: question.request.pm.missionId })
+    },
     data: { questionId: question.questionId, runId: testParentRunId, name: question.step, ...settled }
   })
 }

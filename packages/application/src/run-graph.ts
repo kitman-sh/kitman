@@ -37,7 +37,7 @@ import type { KitmanDb } from './db'
 import { manifestOutline, runManifest, runManifests } from './loop-catalog'
 import { stepNode } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
-import { launchedColumns, runDisplays, stepFallback } from './run-displays'
+import { launchedColumns, runDisplaysWithSlots, stepFallback } from './run-displays'
 import { runFromRow } from './run.service'
 
 export const succeeded = (exit: JsonValue) =>
@@ -295,7 +295,7 @@ export const runGraphsOf = (
     )
 
     const manifestOfRun = yield* runManifests(db, children)
-    const displayOf = yield* runDisplays(db, store, children.map(runFromRow), now)
+    const shownChildOf = yield* runDisplaysWithSlots(db, store, children.map(runFromRow), now)
 
     const graphOf = (run: typeof runs.$inferSelect) =>
       Effect.gen(function* () {
@@ -383,6 +383,9 @@ export const runGraphsOf = (
 
             const visit = visitAt.get(name)
 
+            const interrupted =
+              RuntimeType.isJsonObject(verified?.resultJson) && verified.resultJson.status === 'interrupted'
+
             if (launch === undefined)
               return {
                 kind: 'activity',
@@ -390,14 +393,19 @@ export const runGraphsOf = (
                 name,
                 recordedAt,
                 ok,
-                ...(visit === undefined ? undefined : { outcome: visit.outcome }),
+                ...(visit !== undefined
+                  ? { outcome: visit.outcome }
+                  : interrupted
+                    ? { outcome: 'interrupted' }
+                    : undefined),
                 ...(verified === undefined && !ends.has(name) && !isClaim(name)
                   ? undefined
                   : {
                       launched: {
                         ...verification,
                         ...stopped.get(name),
-                        ...(resolution === undefined ? undefined : { resolved: resolution })
+                        ...(resolution === undefined ? undefined : { resolved: resolution }),
+                        ...(interrupted ? { interrupted: true } : undefined)
                       }
                     })
               }
@@ -465,20 +473,22 @@ export const runGraphsOf = (
               case 'child': {
                 const child = childOf.get(name)
                 const manifest = child === undefined ? undefined : manifestOfRun(child)
+                const shownChild = child === undefined ? undefined : shownChildOf(runFromRow(child))
 
                 return {
                   ...reached,
                   kind: launch.kind,
-                  ...(child === undefined
+                  ...(child === undefined || shownChild === undefined
                     ? undefined
                     : {
+                        waitsOnlyForSlot: shownChild.waitsOnlyForSlot,
                         child: {
                           runId: child.id,
                           loopTitle:
                             RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title)
                               ? manifest.title
                               : child.loopId,
-                          display: displayOf(runFromRow(child)),
+                          display: shownChild.display,
                           ...taskFieldOf(child.taskId)
                         }
                       })

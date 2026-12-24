@@ -368,7 +368,7 @@ describe('Runner routes', () => {
         app.handle(
           new Request('http://localhost/v1/runners/runner-1/control-commands', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', ...runnerProtocol },
+            headers: { authorization: 'Bearer runner-token', 'content-type': 'application/json', ...runnerProtocol },
             body: encodeJsonStringSync({ runId: 'run-1', stepKey: 'review' })
           })
         )
@@ -626,7 +626,7 @@ describe('Runner routes', () => {
         app.handle(
           new Request('http://localhost/v1/runners/runner-1/work-units/claim', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', ...runnerProtocol },
+            headers: { authorization: 'Bearer runner-token', 'content-type': 'application/json', ...runnerProtocol },
             body: encodeJsonStringSync({
               teamId: 'team-1',
               runnerReplicaId: 'replica-1',
@@ -693,7 +693,7 @@ describe('Runner routes', () => {
           app.handle(
             new Request(`http://localhost/v1/runners/runner-1/work-units${path}`, {
               method: 'POST',
-              headers: { 'content-type': 'application/json', ...runnerProtocol },
+              headers: { authorization: 'Bearer runner-token', 'content-type': 'application/json', ...runnerProtocol },
               body: encodeJsonStringSync(body)
             })
           )

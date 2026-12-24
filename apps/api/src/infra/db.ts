@@ -3,6 +3,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import * as Cause from 'effect/Cause'
+import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -11,8 +12,9 @@ import { AppConfig } from './config'
 export const PgClientLive = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* AppConfig
+    const maxConnections = yield* Config.Int('KITMAN_PG_MAX_CONNECTIONS').pipe(Config.withDefault(10))
 
-    return kitmanPgClientLayer({ url: config.postgresUrl, applicationName: 'kitman-api' })
+    return kitmanPgClientLayer({ url: config.postgresUrl, applicationName: 'kitman-api', maxConnections })
   })
 )
 

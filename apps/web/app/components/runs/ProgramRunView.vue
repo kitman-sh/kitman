@@ -23,6 +23,7 @@ import {
 } from '~/utils/run-page'
 import { opensOnPlan, planReviewState, planRevisions } from '~/utils/plan-review'
 import { taskAtom } from '~/utils/task-atoms'
+import { reusedDescription } from '~/utils/task-runs'
 import { runQuestionView, type QuestionView } from '~/utils/questionnaire'
 import { graphLines, type GraphLines } from '~/utils/run-needs'
 import { runFinished, runStatus } from '~/utils/run-status'
@@ -257,7 +258,9 @@ const route = useRoute()
 const router = useRouter()
 
 const tab = computed<string>({
-  get: () => tabs.value.find(item => item.value === route.query.tab)?.value ?? (planFirst.value ? 'plan' : 'steps'),
+  get: () =>
+    tabs.value.find(item => item.value === route.query.tab)?.value ??
+    (RuntimeType.isString(route.query.file) ? 'files' : planFirst.value ? 'plan' : 'steps'),
   set: value =>
     router.replace({
       query: {
@@ -329,7 +332,8 @@ const pendingLabel = ref<string>()
 
 const actionError = ref('')
 
-const blockedOffer = ref<RunActionSummary>()
+/** The offer its Task's blockers refused, and what it asked. */
+const blockedOffer = ref<{ readonly action: RunActionSummary; readonly body: JsonObject }>()
 
 const stopConfirmationOpen = ref(false)
 
@@ -448,13 +452,25 @@ function take(action: RunActionSummary) {
   }
 }
 
+const toast = useToast()
+
 function takeOffer(action: RunActionSummary, body: JsonObject = {}) {
   return act(action.title, async () => {
     try {
       const taken = await post<RunActionTaken>('takeRunAction', `/actions/${encodeURIComponent(action.id)}`, body)
+
+      if (taken.reused === true)
+        toast.add({
+          title: 'Its Task already has a Build running',
+          description: reusedDescription(taken.run.id),
+          color: 'success',
+          icon: 'i-lucide-play',
+          actions: [{ label: 'Start a fresh one', onClick: () => void takeOffer(action, { ...body, fresh: true }) }]
+        })
+
       await navigateTo(`/runs/${encodeURIComponent(taken.run.id)}`)
     } catch (error) {
-      if (refusedForBlockers(error)) blockedOffer.value = action
+      if (refusedForBlockers(error)) blockedOffer.value = { action, body }
 
       throw error
     }
@@ -796,6 +812,7 @@ const statusColor = (status: string) => {
               <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
               <li v-if="facts.deliversTo"><UIcon name="i-lucide-git-merge" /><span>{{ facts.deliversTo }}</span></li>
               <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
+              <li v-for="integration in facts.integrationBranches" :key="integration.name"><UIcon name="i-lucide-git-branch-plus" /><span :title="integration.name">{{ integration.label }}</span></li>
               <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
               <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
               <li v-if="run.parentRunId">
@@ -847,7 +864,11 @@ const statusColor = (status: string) => {
                       label: 'Start anyway',
                       color: 'neutral',
                       variant: 'outline',
-                      onClick: () => takeOffer(blockedOffer as RunActionSummary, { overrideBlockers: true })
+                      onClick: () => {
+                        const blocked = blockedOffer as { action: RunActionSummary; body: JsonObject }
+
+                        return takeOffer(blocked.action, { ...blocked.body, overrideBlockers: true })
+                      }
                     }
                   ]
             "
@@ -1081,6 +1102,7 @@ const statusColor = (status: string) => {
                         </template>
                         <template v-else-if="entry.kind === 'question'">
                           <h3 class="kitman-resource-title">{{ entry.name }} asks</h3>
+                          <p v-if="entry.pm && !question?.pmHandedToPerson" data-question-pm-decision class="kitman-resource-description">{{ entry.pm }}</p>
                           <QuestionsQuestionForm
                             v-if="question"
                             :view="question"

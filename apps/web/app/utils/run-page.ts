@@ -11,10 +11,11 @@ import type {
   RunGraph,
   RunGraphNode,
   RunGraphTicket,
+  RunQueuePlace,
   RunShow,
-  RunWaiting,
   TokenUsage
 } from '@kitman/core'
+import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
 import { turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
@@ -58,7 +59,10 @@ const durationOf = (shown: RunShow, now: Date) => {
 
   switch (shown.display.state) {
     case 'queued':
-      return `Queued for ${between(since, until)}`
+      // A started Run that waits for its next claim has no queue start to time from.
+      return run.startedAt === undefined
+        ? `Queued for ${between(since, until)}`
+        : `${between(since, until)} since start, waiting for a Runner`
     case 'running':
       return `Running for ${between(since, until)}`
     case 'paused':
@@ -133,12 +137,20 @@ export const runHeaderFacts = (
     ...(header.baseBranch === undefined
       ? undefined
       : { baseBranch: `Base: ${header.baseBranch.branch}, from ${baseBranchLayerWords[header.baseBranch.layer]}` }),
+    ...(header.integrationBranches === undefined
+      ? undefined
+      : { integrationBranches: header.integrationBranches.map(integrationFact) }),
     ...(header.inputSources === undefined
       ? undefined
       : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
     ...tokenFacts(shown)
   }
 }
+
+const integrationFact = (integration: NonNullable<RunShow['header']['integrationBranches']>[number]) => ({
+  label: `Integration: ${shortBranch(integration.branch)} in ${integration.repository}, made from ${integration.baseBranch}${integration.baseRevision === undefined ? '' : ` at ${integration.baseRevision.slice(0, 9)}`}`,
+  name: integration.branch
+})
 
 const deliveryFact = (header: RunShow['header']) => {
   const resolved = header.deliversTo
@@ -212,7 +224,7 @@ const failedBanner = (title: string, raw: string | undefined): RunBanner => {
   }
 }
 
-const queueItem = (place: Extract<RunWaiting, { readonly kind: 'queue' }>) => `${place.name}: ${queueWords(place)}`
+const queueItem = (place: RunQueuePlace) => `${place.name}: ${queueWords(place)}`
 
 const nodesOf = (graph: RunGraph) => graph.columns.flat()
 
@@ -227,19 +239,18 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
   if (turns.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
     return { kind: 'turn', title: 'Waiting for its turn', items: turns.map(turnWords) }
 
-  const onQuota = shown.waiting.flatMap(entry =>
-    entry.kind === 'queue' && entry.quotaUntil !== undefined ? [entry] : []
-  )
+  const places = [
+    ...shown.waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : [])),
+    ...(shown.queuedBelow ?? [])
+  ].toSorted((a, b) => a.position - b.position)
+
+  const onQuota = places.filter(place => place.quotaUntil !== undefined)
 
   if (onQuota.length > 0 && shown.display.state === 'running')
     return { kind: 'queued', title: 'Waiting on quota', items: onQuota.map(queueItem) }
 
   switch (shown.display.state) {
-    case 'queued': {
-      const places = shown.waiting
-        .flatMap(entry => (entry.kind === 'queue' ? [entry] : []))
-        .toSorted((a, b) => a.position - b.position)
-
+    case 'queued':
       return places.length === 0
         ? undefined
         : {
@@ -252,10 +263,11 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
                   ? 'Waiting for a Runner to update'
                   : places.some(place => place.diskLow !== undefined)
                     ? 'Waiting for disk space on a Runner'
-                    : 'Waiting for a Runner slot',
+                    : places.some(place => place.hostPressure !== undefined)
+                      ? 'Waiting for host pressure on a Runner to subside'
+                      : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
-    }
 
     case 'needs_you': {
       const open = openQuestions(shown)
@@ -295,16 +307,21 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
       const failed = nodesOf(shown.graph).findLast(node => node.status === 'failed')
 
       const raw =
-        shown.run.failureSummary ?? failed?.attempts.findLast(attempt => attempt.failureSummary)?.failureSummary
+        shown.run.failureSummary ??
+        failed?.attempts.findLast(attempt => attempt.failureSummary)?.failureSummary ??
+        shown.display.summary
 
       return failedBanner(failed === undefined ? 'The Run failed' : `${stepLabel(failed.name)} failed`, raw)
     }
 
     case 'partial': {
+      const shortfall = isReleaseRun(shown.run) ? releaseShortfall(shown.run.output) : undefined
+
       return {
         kind: 'partial',
         title: 'Finished with parts missing',
         items: [
+          ...(shortfall === undefined ? [] : [shortfall.summary]),
           ...unsettledItems(shown),
           ...nodesOf(shown.graph)
             .filter(node => node.status === 'failed' || node.status === 'stopped')

@@ -34,9 +34,10 @@ export const withoutOutput = (head: VerifyResult): VerifyResult => ({
 export const brokenChecks = (head: VerifyResult) =>
   head.unchanged === true ? [] : head.checks.filter(check => check.status === 'failed' && !check.preExisting)
 
-/** Kitman's refusals of a verify that has no check of its own to run, such as one whose approved checks are all pipeline checks. */
+/** Kitman's refusals of a verify that has no check of its own to run, such as one whose kitman.config.ts declares none. */
 const nothingToVerify = (reason: string) =>
-  reason.includes('has no approved verifications') || reason.includes('approved verifications are all pipeline checks')
+  reason.includes('has no kitman.config.ts and no conventional checks') ||
+  reason.includes('declares no checks; add some to its checks')
 
 /**
  * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
@@ -182,7 +183,30 @@ const unsettledLines = (unsettled: readonly string[], head: VerifyResult) => {
   ]
 }
 
+/** The checks that failed on their first run and passed on recheck at the same tree, with the flaky test names. */
+export const flakySection = (head: VerifyResult) => {
+  const listed = head.checks.flatMap(entry => {
+    if (entry.status !== 'passed' || entry.environmentFailure === undefined) return []
+
+    const tests = [
+      ...(entry.environmentFailure.failedTests ?? []).map(test => `- ${entry.name}: \`${test}\``),
+      ...(entry.environmentFailure.retryFailedTests ?? []).map(
+        test => `- ${entry.name}: \`${test}\` (failed only on recheck)`
+      )
+    ]
+
+    return tests.length === 0 ? [`- ${entry.name}: failed on the first run and passed on recheck`] : tests
+  })
+
+  return listed.length === 0
+    ? undefined
+    : ['**Flaky.** These checks failed on the first run and passed on recheck at the same tree:', '', ...listed].join(
+        '\n'
+      )
+}
+
 export const evidenceTable = (head: VerifyResult) => {
+  const flaky = flakySection(head)
   const notVerified = notVerifiedSection(head)
 
   return [
@@ -192,13 +216,14 @@ export const evidenceTable = (head: VerifyResult) => {
     '| --- | --- | --- |',
     ...head.checks.map(
       entry =>
-        `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails on the base branch)' : ''} |`
+        `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails on the base branch)' : entry.status === 'passed' && entry.environmentFailure !== undefined ? ' (flaky, passed on recheck)' : ''} |`
     ),
+    ...(flaky === undefined ? [] : ['', flaky]),
     ...(notVerified === undefined ? [] : ['', notVerified]),
     ...(head.checks.some(entry => entry.suggested === true)
       ? [
           '',
-          "The repository has no approved verifications, so these are the agent's suggestions; check them, and approve the ones to keep with `kitman verify add`."
+          "The repository has no checks, so these are the agent's suggestions; check them, and add the ones to keep to its kitman.config.ts."
         ]
       : [])
   ].join('\n')

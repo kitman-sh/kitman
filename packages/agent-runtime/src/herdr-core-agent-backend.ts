@@ -1,6 +1,7 @@
 import type { RunnerExecutionBackend } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
-import { homedir } from 'node:os'
+import { resourcePool } from '@kitman/core/resource-class'
+import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -41,7 +42,8 @@ import {
   attemptTempDirectory,
   writeHarnessFiles
 } from './agent-step-attempt'
-import { providerKeyHosts, sandboxedLaunch } from './harness-adapters'
+import { claudeSubscriptionVariable, optionalEnv } from './env'
+import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -99,7 +101,8 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
-import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { reservedSecretRefusal } from './reserved-secrets'
+import { threadBudgetEnvironment } from './thread-budget'
 
 const launchTimeout = '120 seconds'
 
@@ -107,6 +110,22 @@ const launchTimeout = '120 seconds'
 const startupBlockedMs = 5_000
 
 const briefTries = 3
+
+/** How long a starting pane's output has to settle before its brief goes in, on a host with a core free for each task. */
+const paneSettleBaseMs = 120_000
+
+/** Two panes' settle windows and launches stay well within the 20 minutes a Step may show no progress. */
+const paneSettleMaxMs = 360_000
+
+const paneSettlePoll = '500 millis'
+
+/** The time a starting pane has to settle: panes start slower the more runnable tasks each core has. */
+export const paneSettleMs = (load1m: number, cores: number) =>
+  Math.min(paneSettleMaxMs, Math.round(paneSettleBaseMs * Math.max(1, load1m / Math.max(1, cores))))
+
+/** herdr-core refuses a send this way while the terminal is still starting and its output has not settled. */
+const paneStarting = (error: HerdrCoreConnectError) =>
+  Predicate.isTagged(error, 'HerdrCoreRpcError') && error.kind === 'unavailable'
 
 const reconnectWindowMs = 30_000
 
@@ -307,6 +326,7 @@ type EndSignal =
   | 'setup_prompt'
   | 'connection_lost'
   | 'prompt_failed'
+  | 'pane_unsettled'
 
 type Stop = { readonly seen: Seen; readonly signal: StopSignal }
 
@@ -618,6 +638,8 @@ type AttemptOptions = {
   readonly core: HerdrCoreValue
   readonly teardownDelayMs: number
   readonly briefAckMs: number
+  /** How long a starting pane may take to settle before its brief goes in, read as each pane starts. */
+  readonly paneSettleMs: Effect.Effect<number>
   readonly blockedGraceMs: number
   readonly idleGraceMs: number
   readonly outputPollMs: number
@@ -705,6 +727,24 @@ const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackend
     )
   })
 
+/**
+ * What signs `adapter` in from the Runner's environment: its provider `keys`, and its owner's subscription token where
+ * neither those nor the Step's `secrets` hold a key.
+ */
+const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const names = referencedLoginSecrets(adapter)
+    const keys = yield* inheritedEnvironment(names)
+    const accepted = names.some(name => name in keys || name in secrets) ? undefined : adapter.subscription
+    const token = accepted === undefined ? undefined : yield* optionalEnv(accepted.variable)
+
+    return {
+      keys,
+      takesSubscription: accepted !== undefined,
+      subscription: accepted === undefined || token === undefined ? undefined : { ...accepted, token }
+    }
+  })
+
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
   Effect.gen(function* () {
     if (!herdrAttemptLeased(request.runnerId, request.attempt))
@@ -720,7 +760,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (Result.isFailure(bound)) return failed(bound.failure.reason, bound.failure.summary)
 
-    const reservedSecrets = threadBudgetCollision('Secrets', Object.keys(secrets))
+    const reservedSecrets = reservedSecretRefusal(Object.keys(secrets), {
+      claudeSubscription: request.sandbox.backend === 'docker'
+    })
 
     if (reservedSecrets !== undefined) return failed('secret_name_reserved', reservedSecrets)
 
@@ -745,6 +787,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       referenced === undefined || request.launch.secrets === undefined
         ? request.launch
         : { ...request.launch, secrets: referenced.references }
+
+    const pool = resourcePool(request.resourceClass ?? 'io')
 
     const prepared = yield* Effect.result(
       prepareHarness({
@@ -839,16 +883,16 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             })
 
           const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
-          const loginValues = yield* inheritedEnvironment(adapter.loginSecrets ?? [])
+          const { keys, subscription } = yield* runnerLogin(adapter, secrets)
 
           const loginReferences = Object.fromEntries(
-            Object.keys(loginValues).map(name => [name, secretReference(runnerSecretOwner, name)])
+            Object.keys(keys).map(name => [name, secretReference(runnerSecretOwner, name)])
           )
 
           const initial: SecretRegistry = {
             ...referenced?.registry,
             ...Object.fromEntries(
-              Object.entries(loginValues).map(([name, value]) => [
+              Object.entries(keys).map(([name, value]) => [
                 secretReference(runnerSecretOwner, name),
                 { value, hosts: providerKeyHosts.get(name) ?? [] }
               ])
@@ -900,6 +944,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             // What srt sets as the agent's TMPDIR, so files its Step MCP saves there go with the attempt.
             CLAUDE_CODE_TMPDIR: attemptTemp,
             ...loginReferences,
+            ...(subscription === undefined ? undefined : { [subscription.variable]: subscription.token }),
             ...srtCacheEnvironment(`${configDir}/cache`),
             ...policy.environment,
             ...attemptEnvironment,
@@ -921,11 +966,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                     options.srtStepCommand ?? pinnedSrtStepCommand(),
                     settingsFile,
                     registry.file,
-                    harnessArgv
+                    harnessArgv,
+                    subscription?.hosts
                   )
             ),
             env,
-            registry
+            registry,
+            // The proxy cannot swap a stored key in TLS it does not open, so the Step gets the subscription alone.
+            holdsStoredLogins: subscription === undefined
           }
         }
 
@@ -969,6 +1017,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             runnerId: request.runnerId,
             attemptId: attempt.id,
             policy,
+            pool,
             workspace,
             configDir,
             ...(secretProxy === undefined ? undefined : { secretProxy }),
@@ -1047,9 +1096,15 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           const verifyQueue = yield* grantedQueue
 
-          // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
+          const { keys, subscription, takesSubscription } = yield* runnerLogin(adapter, secrets)
+
+          // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's
+          // agent and login, and may hold a subscription token this Step may not have.
           const env = {
             ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])),
+            ...(adapter.subscription === undefined ? undefined : keys),
+            ...(takesSubscription ? undefined : { [claudeSubscriptionVariable]: '' }),
+            ...(subscription === undefined ? undefined : { [subscription.variable]: subscription.token }),
             TMPDIR: attemptTemp,
             ...policy.environment,
             ...(yield* options.stepProcesses.dockerEnvironment(request.runnerId, attempt.id)),
@@ -1065,13 +1120,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     })
 
     const command = yield* Effect.result(
-      Effect.tap(sandboxed, ({ registry }) =>
+      Effect.tap(sandboxed, ({ registry, holdsStoredLogins }) =>
         Effect.andThen(
           writeHarnessFiles({
             launch,
             configDir,
             carryOperatorFiles: request.sandbox.backend !== 'docker',
-            ...(registry === undefined
+            ...(registry === undefined || holdsStoredLogins === false
               ? undefined
               : {
                   loginReference: {
@@ -1112,50 +1167,75 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     }
 
     const call = requester(options.core, yield* Effect.scope)
-    const argv = yield* options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv)
 
-    const run: Request<HerdrCoreTerminal> = connection =>
-      connection.run({
-        ...command.success,
-        argv,
-        cwd: workspace,
-        noParent: true,
-        labels: {
-          [RunnerLabel]: request.runnerId,
-          'kitman.run': attempt.runId,
-          'kitman.attempt': attempt.id,
-          ...(request.sharedRunner
-            ? undefined
-            : // herdr-app finds a tab by its id alone: one that two Runs share leaves an empty space behind when it closes.
-              { 'herdr.space': `kitman-${attempt.runId}`, 'herdr.tab': `${attempt.stepKey}-${attempt.id}` })
-        }
-      })
+    const run =
+      (argv: readonly string[]): Request<HerdrCoreTerminal> =>
+      connection =>
+        connection.run({
+          ...command.success,
+          argv,
+          cwd: workspace,
+          noParent: true,
+          labels: {
+            [RunnerLabel]: request.runnerId,
+            'kitman.run': attempt.runId,
+            'kitman.attempt': attempt.id,
+            ...(request.sharedRunner
+              ? undefined
+              : // herdr-app finds a tab by its id alone: one that two Runs share leaves an empty space behind when it closes.
+                { 'herdr.space': `kitman-${attempt.runId}`, 'herdr.tab': `${attempt.stepKey}-${attempt.id}` })
+          }
+        })
 
-    const terminal = yield* Effect.result(
-      call(run, connection =>
-        Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>
-          started === undefined ? run(connection) : Effect.succeed(started)
+    // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
+    const launchTerminal = Effect.flatMap(
+      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv, pool),
+      argv =>
+        call(run(argv), connection =>
+          Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>
+            started === undefined ? run(argv)(connection) : Effect.succeed(started)
+          )
         )
-      )
     )
 
-    if (Result.isFailure(terminal)) {
-      yield* Effect.logWarning('agent_launch_failed', { attempt: attempt.id, error: terminal.failure.message })
+    const launchFailed = (error: HerdrCoreConnectError, refused: (message: string) => AgentBackendOutcome) =>
+      Effect.as(
+        Effect.logWarning('agent_launch_failed', { attempt: attempt.id, error: error.message }),
+        Predicate.isTagged(error, 'HerdrCoreRpcError')
+          ? refused(error.message)
+          : ({ status: 'unreported', reason: 'herdr_unavailable' } as const)
+      )
 
-      return Predicate.isTagged(terminal.failure, 'HerdrCoreRpcError')
-        ? failed('harness_launch_failed', `herdr-core refused to start the Harness: ${terminal.failure.message}`)
-        : ({ status: 'unreported', reason: 'herdr_unavailable' } as const)
-    }
+    const terminal = yield* Effect.result(launchTerminal)
 
-    const { address } = terminal.success
-    const seen = yield* SubscriptionRef.make<Seen>({ status: null, turn: 0, end: undefined })
+    if (Result.isFailure(terminal))
+      return yield* launchFailed(terminal.failure, message =>
+        failed('harness_launch_failed', `herdr-core refused to start the Harness: ${message}`)
+      )
 
-    yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
+    const unseen: Seen = { status: null, turn: 0, end: undefined }
+    let address = terminal.success.address
+    const seen = yield* SubscriptionRef.make<Seen>(unseen)
+    let following = yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
+
+    // False between a removed pane and its replacement, so the removed one is not stopped twice.
+    let live = true
 
     const stop = Effect.gen(function* () {
-      if ((yield* SubscriptionRef.get(seen)).end === 'unreachable') return
+      if (!live || (yield* SubscriptionRef.get(seen)).end === 'unreachable') return
 
       yield* stopTerminal(call, address, options.teardownDelayMs)
+    })
+
+    // A pane whose output never settles is removed and the Harness started again in a fresh one.
+    const repane = Effect.gen(function* () {
+      yield* Fiber.interrupt(following)
+      yield* stop
+      live = false
+      yield* SubscriptionRef.set(seen, unseen)
+      address = (yield* launchTerminal).address
+      live = true
+      following = yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
     })
 
     // Once seen, acceptance holds: a later failing check must not lose it.
@@ -1246,7 +1326,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const ended = (signal: EndSignal) => (outcome: AgentBackendOutcome) => ({ signal, outcome })
 
-    const ending = Effect.gen(function* () {
+    const firstStatus = Effect.gen(function* () {
       // Antigravity shows "Sign in required" for under a second while it reads its login, so a blocked status counts
       // as the agent's first only once it lasts.
       const started = Effect.raceFirst(
@@ -1267,7 +1347,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
         yield* Effect.logWarning('agent_setup_prompt', { attempt: attempt.id, address, screen: shown })
 
-        return ended('setup_prompt')(setupPromptFailure(shown, setupPromptOn(shown, adapter.id) ?? 'setup prompt'))
+        return Result.fail(
+          ended('setup_prompt')(setupPromptFailure(shown, setupPromptOn(shown, adapter.id) ?? 'setup prompt'))
+        )
       }
 
       const ready = Option.flatMap(launchedOrPrompted, Result.getSuccess)
@@ -1279,48 +1361,70 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
         const prompt = setupPromptOn(shown, adapter.id)
 
-        if (prompt !== undefined) return ended('launch_timeout')(setupPromptFailure(shown, prompt))
+        if (prompt !== undefined) return Result.fail(ended('launch_timeout')(setupPromptFailure(shown, prompt)))
 
         const asked = promptAsked(shown)
 
         // A fresh start meets the same prompt, so the Run shows it rather than starting the Step again (KIT-487).
         if (asked !== undefined)
-          return ended('launch_timeout')(
-            failed(
-              'harness_interactive_prompt',
-              `The Harness stopped at a prompt before it started: ${asked.slice(-blockedScreenChars)} Kitman does not answer it, so set up the Runner's machine so that it is not asked.`
+          return Result.fail(
+            ended('launch_timeout')(
+              failed(
+                'harness_interactive_prompt',
+                `The Harness stopped at a prompt before it started: ${asked.slice(-blockedScreenChars)} Kitman does not answer it, so set up the Runner's machine so that it is not asked.`
+              )
             )
           )
 
-        return ended('launch_timeout')(
-          failed(
-            'harness_launch_timeout',
-            `The Harness reported no status within 120 s of its launch.${
-              shown === '' ? ' Its screen was empty.' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
-            }`
+        return Result.fail(
+          ended('launch_timeout')(
+            failed(
+              'harness_launch_timeout',
+              `The Harness reported no status within 120 s of its launch.${
+                shown === '' ? ' Its screen was empty.' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+              }`
+            )
           )
         )
       }
 
-      if (ready.value.end !== undefined) return ended('terminal_ended')(yield* judge(ready.value))
+      if (ready.value.end !== undefined) return Result.fail(ended('terminal_ended')(yield* judge(ready.value)))
+
+      return Result.succeed(ready.value)
+    })
+
+    const ending = Effect.gen(function* () {
+      const first = yield* firstStatus
+
+      if (Result.isFailure(first)) return first.failure
 
       // The Harness's first status, not its terminal, shows it started.
       if (request.launched !== undefined) yield* request.launched
 
       const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)
-      const readyTurn = ready.value.turn
+
+      // A pane still starting refuses the brief until its output settles, which takes longer on a loaded host.
+      const sendSettled = (readyTurn: number, settleMs: number) =>
+        call(
+          connection => Effect.map(connection.send(address, brief), reply => ({ turn: reply.turn, lost: false })),
+          () => Effect.succeed({ turn: readyTurn, lost: true })
+        ).pipe(
+          Effect.retry({
+            while: paneStarting,
+            schedule: Schedule.spaced(paneSettlePoll).pipe(Schedule.upTo({ duration: settleMs }))
+          })
+        )
 
       // A Harness can report idle while still drawing its startup screen and drop a paste made then, so a brief
       // the Harness shows no sign of taking is sent again. A lost reply may hide a brief that went in, so it is
       // taken as sent, never pasted twice.
-      const deliver = (tries: number): Effect.Effect<Result.Result<{ readonly turn: number }, HerdrCoreConnectError>> =>
+      const deliver = (
+        tries: number,
+        readyTurn: number,
+        settleMs: number
+      ): Effect.Effect<Result.Result<{ readonly turn: number }, HerdrCoreConnectError>> =>
         Effect.gen(function* () {
-          const sent = yield* Effect.result(
-            call(
-              connection => Effect.map(connection.send(address, brief), reply => ({ turn: reply.turn, lost: false })),
-              () => Effect.succeed({ turn: readyTurn, lost: true })
-            )
-          )
+          const sent = yield* Effect.result(sendSettled(readyTurn, settleMs))
 
           if (Result.isFailure(sent) || sent.success.lost || tries <= 1) return sent
 
@@ -1332,10 +1436,49 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           yield* Effect.logWarning('agent_brief_resent', { attempt: attempt.id, address })
 
-          return yield* deliver(tries - 1)
+          return yield* deliver(tries - 1, readyTurn, settleMs)
         })
 
-      const sent = yield* deliver(briefTries)
+      const firstSettleMs = yield* options.paneSettleMs
+      const sentFirst = yield* deliver(briefTries, first.success.turn, firstSettleMs)
+
+      const unsettled = (result: Result.Result<{ readonly turn: number }, HerdrCoreConnectError>) =>
+        Result.isFailure(result) && paneStarting(result.failure)
+
+      let sent = sentFirst
+
+      if (unsettled(sentFirst)) {
+        yield* Effect.logWarning('agent_pane_unsettled', { attempt: attempt.id, address, settleMs: firstSettleMs })
+
+        const repaned = yield* Effect.result(repane)
+
+        if (Result.isFailure(repaned))
+          return ended('pane_unsettled')(
+            yield* launchFailed(repaned.failure, message =>
+              failed(
+                'terminal_unsettled',
+                `The brief could not be sent: the Harness's pane never settled within ${Math.round(firstSettleMs / 1000)} s, and herdr-core refused to start it in a fresh one (${message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+              )
+            )
+          )
+        else {
+          const again = yield* firstStatus
+
+          if (Result.isFailure(again)) return again.failure
+
+          const settleMs = yield* options.paneSettleMs
+
+          sent = yield* deliver(briefTries, again.success.turn, settleMs)
+
+          if (Result.isFailure(sent) && unsettled(sent))
+            return ended('pane_unsettled')(
+              failed(
+                'terminal_unsettled',
+                `The brief could not be sent: the Harness's pane never settled, in the first pane within ${Math.round(firstSettleMs / 1000)} s nor in a fresh one within ${Math.round(settleMs / 1000)} s (${sent.failure.message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+              )
+            )
+        }
+      }
 
       if (Result.isFailure(sent)) {
         const last = yield* SubscriptionRef.get(seen)
@@ -1432,7 +1575,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const drive = Effect.gen(function* () {
       const { signal, outcome } = yield* ending
 
-      yield* Effect.logInfo('agent_step_ended', { attempt: attempt.id, address, signal, status: outcome.status })
+      yield* Effect.logInfo('agent_step_ended', {
+        attempt: attempt.id,
+        address: live ? address : undefined,
+        signal,
+        status: outcome.status
+      })
 
       return outcome
     })
@@ -1450,6 +1598,8 @@ export const herdrCoreAgentBackendLayer = (options: {
   readonly teardownDelayMs?: number
   /** How long a Harness has to show it took its brief before it is sent again (default 30s). */
   readonly briefAckMs?: number
+  /** How long a starting pane may take to settle before its brief goes in (default 2 minutes, longer under load). */
+  readonly paneSettleMs?: number
   /**
    * How long an agent may stay blocked before its Step fails (default 3 minutes). Claude Code refuses a prompt nobody
    * answers after about two, and its agent carries on; failing the Step sooner would lose the Run to one prompt.
@@ -1499,6 +1649,10 @@ export const herdrCoreAgentBackendLayer = (options: {
         core,
         teardownDelayMs: options.teardownDelayMs ?? 250,
         briefAckMs: options.briefAckMs ?? 30_000,
+        paneSettleMs:
+          options.paneSettleMs === undefined
+            ? Effect.sync(() => paneSettleMs(loadavg()[0] ?? 0, availableParallelism()))
+            : Effect.succeed(options.paneSettleMs),
         // Past the 60 s after which Claude Code refuses a prompt by itself and its agent carries on.
         blockedGraceMs: options.blockedGraceMs ?? 180_000,
         idleGraceMs: options.idleGraceMs ?? 60_000,

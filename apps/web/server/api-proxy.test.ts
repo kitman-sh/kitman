@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import { createServer, type Server } from 'node:http'
-import { gzipSync } from 'node:zlib'
 import { afterEach, vi } from 'vitest'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -10,23 +10,27 @@ afterEach(() => vi.unstubAllGlobals())
 const body = { items: Array.from({ length: 50 }, (_, index) => ({ index })) }
 
 /** An API that gzips its answer, as the Kitman API does for a large body the client accepts gzip for. */
-const gzippingApi = Effect.acquireRelease(
-  Effect.callback<Server>(resume => {
-    const server = createServer((request, response) => {
-      const gzip = /gzip/.test(request.headers['accept-encoding'] ?? '')
-      const payload = Buffer.from(JSON.stringify(body))
+const gzippingApi = Effect.gen(function* () {
+  const payload = new TextEncoder().encode(JSON.stringify(body))
+  const gzipped = yield* (yield* Compression).gzip.compress(payload)
 
-      response.writeHead(200, {
-        'content-type': 'application/json',
-        ...(gzip ? { 'content-encoding': 'gzip' } : undefined)
+  return yield* Effect.acquireRelease(
+    Effect.callback<Server>(resume => {
+      const server = createServer((request, response) => {
+        const gzip = /gzip/.test(request.headers['accept-encoding'] ?? '')
+
+        response.writeHead(200, {
+          'content-type': 'application/json',
+          ...(gzip ? { 'content-encoding': 'gzip' } : undefined)
+        })
+        response.end(gzip ? gzipped : payload)
       })
-      response.end(gzip ? gzipSync(payload) : payload)
-    })
 
-    server.listen(0, '127.0.0.1', () => resume(Effect.succeed(server)))
-  }),
-  server => Effect.callback<undefined>(resume => void server.close(() => resume(Effect.undefined)))
-)
+      server.listen(0, '127.0.0.1', () => resume(Effect.succeed(server)))
+    }),
+    server => Effect.callback<undefined>(resume => void server.close(() => resume(Effect.undefined)))
+  )
+}).pipe(Effect.provide(Compression.layer))
 
 describe('the /v1 API proxy', () => {
   it.effect('sends on the body fetch decoded without the encoding the API gave it', () =>

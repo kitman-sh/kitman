@@ -23,6 +23,7 @@ import {
   stateCategories,
   stateCanMatch,
   type StateCategory,
+  TaskDomain,
   TaskId,
   TaskListTab,
   TaskNotFound,
@@ -73,6 +74,8 @@ export const TaskView = Schema.Struct({
   promise: Schema.optionalKey(Schema.String),
   /** The cases the Task does not handle, when it names any. */
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Primary work domain for dynamic model selection. */
+  domain: Schema.optionalKey(TaskDomain),
   type: TaskTypeSummary,
   state: WorkflowStateView,
   priority: Priority,
@@ -388,6 +391,7 @@ export const taskView = (
     acceptanceCriteria: task.acceptanceCriteria,
     ...(task.promise === undefined ? undefined : { promise: task.promise }),
     ...(task.outOfScope.length === 0 ? undefined : { outOfScope: task.outOfScope }),
+    ...(task.domain === undefined ? undefined : { domain: task.domain }),
     type: typeOf(task, names.types),
     state: stateView(team, task),
     priority: task.priority,

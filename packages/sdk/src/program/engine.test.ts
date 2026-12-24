@@ -57,6 +57,7 @@ import {
   requested,
   rpcProgramPorts,
   runProgram as runOnRunner,
+  uploadRunFile,
   type ProgramCapabilities,
   type ProgramJournal,
   type ProgramPorts
@@ -1440,7 +1441,8 @@ describe('file', () => {
   it.effect('uploads each part of the file straight to storage once; a replay uploads nothing', () =>
     Effect.gen(function* () {
       const received: { part: string | null; body: string }[] = []
-      const loop = keeping(yield* written('build.log', '0123456789'))
+      // An archive is stored as made, so its parts are its own bytes.
+      const loop = keeping(yield* written('build.tar', '0123456789'))
       const plane = controlPlane()
 
       const port: ProgramPorts = {
@@ -1481,9 +1483,9 @@ describe('file', () => {
           name: 'log',
           detail: {
             step: 'log',
-            name: 'build.log',
+            name: 'build.tar',
             caption: 'The build',
-            contentType: 'text/x-log',
+            contentType: 'application/x-tar',
             byteSize: 10,
             sha256: digestSha256('0123456789', 'hex')
           }
@@ -1522,6 +1524,65 @@ describe('file', () => {
         kind: 'finish',
         detail: { status: 'completed', output: refused.message }
       })
+    }).pipe(Effect.scoped)
+  )
+})
+
+/** A turbo check log as Kitman's checks write it: coloured, column-padded prefixes and the same warnings again and again. */
+const turboCheckLog = (lines: number) => {
+  const tasks = ['@kitman/web:test', '@kitman/api:test', '@kitman/application:test', '@kitman/sdk:typecheck']
+
+  const messages = [
+    '[Vue warn]: Failed to resolve component: UButton',
+    'WARN runner_transcript_unsent {"attempt":"attempt-1","bytes":4096}',
+    ' ✓ src/run-files.test.ts (12 tests) 41ms',
+    ' ✓ src/storage-settings.test.ts (8 tests) 17ms'
+  ]
+
+  return Array.from({ length: lines }, (_, index) => {
+    const task = tasks[index % tasks.length] ?? ''
+
+    return `\u001b[36m${task.padEnd(48)} > ${'test'.padEnd(24)}|\u001b[0m ${messages[index % messages.length]} ${index % 48}`
+  }).join('\n')
+}
+
+describe('uploadRunFile', () => {
+  it.effect('stores a check log at least 10x smaller than its raw bytes', () =>
+    Effect.gen(function* () {
+      const log = turboCheckLog(20_000)
+      const path = yield* written('platform-quality.log', log)
+      const plane = controlPlane()
+      const stored: number[] = []
+
+      const storage = HttpClient.make(request =>
+        Effect.sync(() => {
+          stored.push(Predicate.isTagged(request.body, 'Uint8Array') ? request.body.body.byteLength : 0)
+
+          return HttpClientResponse.fromWeb(request, new Response(null, { headers: { etag: '"etag"' } }))
+        })
+      )
+
+      yield* uploadRunFile(
+        {
+          ...plane.port.capabilities,
+          createRunFile: created =>
+            Effect.map(plane.port.capabilities.createRunFile(created), ({ file: slotted }) => ({
+              file: { ...slotted, status: 'uploading' as const },
+              upload: {
+                kind: 'single' as const,
+                url: 'https://storage.test/upload',
+                expiresAt: '2999-01-01T00:00:00.000Z'
+              }
+            }))
+        },
+        { step: 'platform-quality', name: 'platform-quality.log', path }
+      ).pipe(Effect.provideService(HttpClient.HttpClient, storage), Effect.provide(BunServices.layer))
+
+      const rawBytes = new TextEncoder().encode(log).byteLength
+      const storedBytes = stored.reduce((total, bytes) => total + bytes, 0)
+
+      expect(storedBytes).toBeGreaterThan(0)
+      expect(storedBytes * 10).toBeLessThanOrEqual(rawBytes)
     }).pipe(Effect.scoped)
   )
 })
@@ -1567,6 +1628,117 @@ describe('waitFor', () => {
         { kind: 'finish', detail: { status: 'failed', failureSummary: expect.stringContaining('WaitTimedOut') } }
       ])
     })
+  )
+})
+
+const sideBySide = defineLoop({
+  id: 'side-by-side-test',
+  title: 'Side by side test',
+  input: Schema.Struct({}),
+  output: Schema.String,
+  agents: { drafter: 'implementer' },
+  checkout: 'write',
+  capabilities: ['agent_work', 'call'],
+  run: () =>
+    Effect.gen(function* () {
+      const [checked, reviewed] = yield* Effect.all(
+        [
+          Effect.result(
+            agent('drafter')('check', { prompt: 'Check it', output: Schema.Struct({ ok: Schema.Boolean }) })
+          ),
+          Effect.gen(function* () {
+            yield* note('told', { text: 'Reviewing' })
+
+            return yield* call('review', hello, { name: 'Ada' })
+          })
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      return `${checked._tag}, ${reviewed.greeting}`
+    })
+})
+
+describe('Steps side by side', () => {
+  it.effect('take every Step they can before the program suspends, though one waits from the start', () =>
+    Effect.gen(function* () {
+      const plane = controlPlane()
+      const granted = ['agent_work', 'call']
+      const launched = () => plane.writes.flatMap(({ kind }) => (kind === 'activity' ? [] : [kind]))
+
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('suspended')
+      expect(launched()).toEqual(['agent_step', 'note', 'child', 'suspend'])
+
+      plane.fail('agent_work/check', JournalStepFailed.make({ step: 'check', reason: 'It broke' }))
+      plane.writes.length = 0
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('suspended')
+      expect(launched()).toEqual(['suspend'])
+
+      plane.resolve('call/review', { greeting: 'Hello, Ada', proceed: 'yes' })
+      plane.writes.length = 0
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('completed')
+      expect(plane.writes).toEqual([{ kind: 'finish', detail: { status: 'completed', output: 'Failure, Hello, Ada' } }])
+    })
+  )
+})
+
+const ticketMerged = step('ticketMerged', {
+  payload: { ticket: Schema.String },
+  success: Schema.String,
+  key: ({ ticket }) => ticket,
+  run: ({ ticket }) => Effect.as(note('merged', { text: `Merged ${ticket}` }), ticket)
+})
+
+const ticketBuilt = step('ticketBuilt', {
+  payload: { ticket: Schema.String },
+  success: Schema.String,
+  key: ({ ticket }) => ticket,
+  run: ({ ticket }) =>
+    Effect.gen(function* () {
+      yield* call('build', hello, { name: ticket })
+
+      return yield* ticketMerged({ ticket })
+    })
+})
+
+const wave = defineLoop({
+  id: 'wave-test',
+  title: 'Wave test',
+  input: Schema.Struct({}),
+  output: Schema.Array(Schema.String),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['call'],
+  run: () => Effect.forEach(['a', 'b', 'c'], ticket => ticketBuilt({ ticket }), { concurrency: 'unbounded' })
+})
+
+describe('Child Runs side by side', () => {
+  it.effect.each(['a', 'b', 'c'])(
+    'let the parent go on with what follows %s as soon as it ends, while the others run',
+    ended =>
+      Effect.gen(function* () {
+        const plane = controlPlane()
+        const execute = () => runProgram(wave, work(plane.journal, {}), plane.port)
+        const notes = () => plane.writes.filter(write => write.kind === 'note').map(write => write.name)
+
+        expect(yield* execute()).toBe('suspended')
+        const calls = plane.writes.flatMap(write => (write.kind === 'child' ? [write.name ?? ''] : []))
+        expect(calls).toHaveLength(3)
+        expect(notes()).toEqual([])
+
+        const callOf = (ticket: string) => calls.find(name => name.includes(`[${ticket}]`)) ?? ''
+
+        plane.resolve(`call/${callOf(ended)}`, { greeting: `Hello, ${ended}`, proceed: 'yes' })
+        plane.writes.length = 0
+        expect(yield* execute()).toBe('suspended')
+        expect(notes()).toEqual([expect.stringContaining(`[${ended}]`)])
+
+        for (const ticket of ['a', 'b', 'c'])
+          plane.resolve(`call/${callOf(ticket)}`, { greeting: `Hello, ${ticket}`, proceed: 'yes' })
+        plane.writes.length = 0
+        expect(yield* execute()).toBe('completed')
+        expect(notes()).toHaveLength(2)
+      })
   )
 })
 

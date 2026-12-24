@@ -1,4 +1,4 @@
-import { splitAnswer, substantiveCriteria, type LaunchOutcome } from '@kitman/core'
+import { splitAnswer, substantiveCriteria, type LaunchOutcome, type QuestionSplit, type WorkDomain } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -10,6 +10,7 @@ import {
   taskTeams,
   taskThreadEntries,
   tasks,
+  taskTypes,
   teams,
   questions,
   workflowStates
@@ -21,7 +22,17 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { priorityValue, MilestoneId, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
+import {
+  priorityFromValue,
+  priorityValue,
+  type Priority,
+  MilestoneId,
+  MissionId,
+  TaskId,
+  TeamId,
+  UserId,
+  WorkflowStateId
+} from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
 import { splitKind, splitOffsOf } from '../split-offs'
 import { postRunNote } from './artifacts'
@@ -43,6 +54,7 @@ export interface PlanTasksStore {
       readonly acceptanceCriteria: readonly string[]
       readonly promise?: string | undefined
       readonly outOfScope?: readonly string[] | undefined
+      readonly domain?: WorkDomain | undefined
       readonly blockedBy: readonly string[]
       /** Gives the Task the first Type with this Outcome, else the default. */
       readonly outcome?: LaunchOutcome
@@ -50,6 +62,8 @@ export interface PlanTasksStore {
       readonly repoBindingId?: string
       /** Files the Task in Backlog, never picked up. */
       readonly hold?: boolean
+      /** The plan Task's priority when left out. */
+      readonly priority?: Priority | undefined
     }[],
     /** The Project the Tasks land in; the Project of the Run's Task when left out. */
     projectId?: string,
@@ -102,6 +116,7 @@ export interface PlanTasksStore {
       readonly acceptanceCriteria: readonly string[]
       readonly promise?: string | undefined
       readonly outOfScope?: readonly string[] | undefined
+      readonly domain?: WorkDomain | undefined
       readonly outcome?: LaunchOutcome | undefined
       readonly existing: 'keep' | 'add_criteria'
     }
@@ -119,6 +134,12 @@ export interface PlanTasksStore {
       readonly outcome?: LaunchOutcome | undefined
     }
   ) => Effect.Effect<SplitOff, Error>
+  /**
+   * Files the split-off Task of each entry of split Question `questionId` once a person answered it Split, whichever
+   * Step asked it, for a Run granted `create_tasks`; an entry Kitman refuses files nothing. A later `splitOff` of an
+   * entry in the same Run finds its Task and gives it its body.
+   */
+  readonly fileApprovedSplit: (questionId: string) => Effect.Effect<readonly SplitOff[], Error>
 }
 
 /** The split-off Task a `splitOff` call filed or found; one in a Team Kitman may not name has no id or key. */
@@ -158,6 +179,27 @@ const byCodePoint = (left: string, right: string) => {
 
   return a.length - b.length
 }
+
+/** Whether a person, not a default or full auto, answered a split Question Split. */
+const approvedByPerson = (answer: (typeof questions.$inferSelect)['answerJson']) =>
+  answer?.value === splitAnswer &&
+  answer.answeredByUserId !== undefined &&
+  answer.byDefault !== true &&
+  answer.byAuto !== true
+
+/** What a split-off Task filed on a person's Split answer says until the Run's own `splitOff` gives it its body. */
+const answeredSplitBody = (runId: string) => `A person approved splitting this off its Task in Run ${runId}.`
+
+/** The refusals of filing a split's entry, which file nothing. */
+const splitRefusalCodes: ReadonlySet<string> = new Set([
+  'split_not_approved',
+  'split_not_eligible',
+  'split_criteria_unknown',
+  'split_takes_all',
+  'split_overlaps',
+  'split_no_state',
+  'task_not_found'
+])
 
 const followUpKindPattern = /^[a-z0-9-]{1,40}$/
 
@@ -495,6 +537,209 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
       'The Task this Run follows up is in a Team this Run may not act on, or that not everyone who sees the Run may read'
     )
 
+  /** Gives a split-off Task this Run's Split answer filed the body the Run's own `splitOff` names, once. */
+  const bodyGiven = (tx: Transaction, run: typeof runs.$inferSelect, taskId: string, body: string) =>
+    Effect.gen(function* () {
+      const answered = answeredSplitBody(run.id)
+
+      if (body === answered) return
+
+      const [task] = yield* tx
+        .select({ description: tasks.description, revision: tasks.revision })
+        .from(tasks)
+        .where(eq(tasks.id, taskId))
+        .for('no key update')
+        .limit(1)
+
+      if (task?.description !== answered) return
+
+      yield* taskCommands.edit({
+        workspaceId: run.workspaceId,
+        taskId: TaskId.make(taskId),
+        actor: { type: 'agent', id: `run:${run.id}` },
+        cause: { kind: 'run', runId: run.id },
+        description: body,
+        expectedRevision: task.revision
+      })
+    })
+
+  /** Files or finds the split-off Task of the proposal's entry with exactly `request.criteria`, refusing before it writes. */
+  const splitEntryFiled = (
+    tx: Transaction,
+    run: typeof runs.$inferSelect,
+    {
+      lineage,
+      sourceTaskId
+    }: { readonly lineage: readonly { teamId: string | null }[]; readonly sourceTaskId: string | null },
+    proposal: QuestionSplit,
+    request: {
+      readonly criteria: readonly string[]
+      readonly body: string
+      readonly outcome?: LaunchOutcome | undefined
+    }
+  ) =>
+    Effect.gen(function* () {
+      if (sourceTaskId !== proposal.taskId)
+        return yield* new ApplicationError(
+          'split_not_approved',
+          "The split was approved for another Task than this Run's"
+        )
+
+      const authority = yield* authorityOf(tx, run, lineage)
+      const source = yield* lockedTask(tx, run, authority, proposal.taskId)
+
+      if (source === undefined)
+        return yield* new ApplicationError('split_not_approved', 'The Task the split was approved for no longer exists')
+
+      const [sourceTeam] = yield* tx
+        .select({ visibility: teams.visibility })
+        .from(teams)
+        .where(eq(teams.id, source.teamId))
+
+      if (sourceTeam?.visibility !== 'workspace')
+        return yield* new ApplicationError(
+          'split_not_eligible',
+          'The Task is in a private Team now, and a Task of a private Team is not split from a Run'
+        )
+
+      if (!source.authorized) return yield* sourceRefused()
+
+      const given = new Set(request.criteria.map(criterion => criterion.trim()))
+
+      const entry = proposal.entries.find(
+        candidate =>
+          candidate.criteria.length === given.size && candidate.criteria.every(criterion => given.has(criterion))
+      )
+
+      if (entry === undefined)
+        return yield* new ApplicationError(
+          'split_not_approved',
+          'These criteria are not those of an entry of the split the person approved: give one entry’s criteria exactly'
+        )
+
+      const listed = new Set(substantiveCriteria(source.acceptanceCriteria))
+      const kept = entry.criteria.filter(criterion => listed.has(criterion))
+      const dropped = entry.criteria.filter(criterion => !listed.has(criterion))
+
+      if (kept.length === 0)
+        return yield* new ApplicationError(
+          'split_criteria_unknown',
+          'The Task no longer lists any of the criteria this entry moves'
+        )
+
+      const splitOffs = yield* splitOffsOf(tx, run.workspaceId, source.id)
+      const moved = new Set([...kept, ...splitOffs.flatMap(splitOff => splitOff.holds)])
+
+      if ([...listed].every(criterion => moved.has(criterion)))
+        return yield* new ApplicationError(
+          'split_takes_all',
+          'This split would leave the Task no acceptance criterion of its own'
+        )
+
+      const subject = kept.toSorted(byCodePoint)
+      const digest = followUpDigest(splitKind, subject)
+      const keptSet = new Set(kept)
+      const named = (task: (typeof splitOffs)[number]) => task.visibility === 'workspace'
+
+      const same = splitOffs.find(
+        splitOff =>
+          splitOff.digest === digest &&
+          splitOff.holds.length === keptSet.size &&
+          splitOff.holds.every(criterion => keptSet.has(criterion))
+      )
+
+      const overlapping = splitOffs.find(splitOff => splitOff.holds.some(criterion => keptSet.has(criterion)))
+
+      if (same === undefined && overlapping !== undefined) {
+        const shared = overlapping.holds.filter(criterion => keptSet.has(criterion))
+        const holder = named(overlapping) ? overlapping.taskKey : 'Another split-off Task'
+
+        return yield* new ApplicationError(
+          'split_overlaps',
+          `${holder} already holds ${shared.map(criterion => encodeJsonStringSync(criterion)).join(', ')}: a criterion moves to one Task at most`
+        )
+      }
+
+      const result: SplitOff =
+        same !== undefined
+          ? yield* Effect.as(bodyGiven(tx, run, same.id, request.body), {
+              ...(named(same) ? { taskId: same.id, taskKey: same.taskKey } : undefined),
+              created: false,
+              pickup: same.pickup,
+              criteria: same.holds,
+              dropped
+            })
+          : yield* Effect.gen(function* () {
+              const state = yield* splitStateOf(tx, source.teamId)
+
+              if (state === undefined)
+                return yield* new ApplicationError(
+                  'split_no_state',
+                  'The Team has no backlog and no unstarted state for the split-off Task to wait in'
+                )
+
+              const actor = { type: 'agent', id: `run:${run.id}` } as const
+              const cause = { kind: 'run', runId: run.id } as const
+              const repoBindingId = run.repoBindingId ?? source.repoBindingId ?? undefined
+
+              const made = yield* taskCommands.create({
+                workspaceId: run.workspaceId,
+                teamId: TeamId.make(source.teamId),
+                stateId: WorkflowStateId.make(state.id),
+                title: entry.title,
+                promise: entry.promise,
+                description: request.body,
+                acceptanceCriteria: kept,
+                ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
+                ...(source.missionId === null ? undefined : { projectId: MissionId.make(source.missionId) }),
+                ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+                origin: {
+                  kind: 'follow_up',
+                  runId: run.id,
+                  sourceTaskId: source.id,
+                  followUpKind: splitKind,
+                  digest,
+                  split: { criteria: kept }
+                },
+                actor,
+                cause,
+                launching: true
+              })
+
+              if (source.missionId !== null && source.milestoneId !== null)
+                yield* taskCommands.plan({
+                  workspaceId: run.workspaceId,
+                  taskId: made.id,
+                  actor,
+                  cause,
+                  projectId: MissionId.make(source.missionId),
+                  milestoneId: MilestoneId.make(source.milestoneId)
+                })
+
+              yield* taskCommands.addRelation({
+                workspaceId: run.workspaceId,
+                taskId: TaskId.make(source.id),
+                relatedTaskId: made.id,
+                kind: 'blocks',
+                actor,
+                cause
+              })
+
+              if (state.pickup) yield* taskCommands.pickUpMade({ taskIds: [made.id], actor })
+
+              return {
+                taskId: made.id,
+                taskKey: made.key,
+                created: true,
+                pickup: state.pickup,
+                criteria: kept,
+                dropped
+              }
+            })
+
+      return result
+    })
+
   return {
     followUp: (lease, request) =>
       db.transaction(tx =>
@@ -591,6 +836,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                     acceptanceCriteria: request.acceptanceCriteria,
                     ...(request.promise === undefined ? undefined : { promise: request.promise }),
                     ...(request.outOfScope === undefined ? undefined : { outOfScope: request.outOfScope }),
+                    ...(request.domain === undefined ? undefined : { domain: request.domain }),
                     ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
                     ...(repoBindingId === undefined ? undefined : { repoBindingId }),
                     origin: {
@@ -647,182 +893,14 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           if (raced !== undefined) return raced
 
           const last = yield* lastSplitQuestionOf(tx, run.id)
-          const answer = last?.answer ?? undefined
 
-          const approved =
-            answer?.value === splitAnswer &&
-            answer.answeredByUserId !== undefined &&
-            answer.byDefault !== true &&
-            answer.byAuto !== true
-
-          if (last?.split == null || !approved)
+          if (last?.split == null || !approvedByPerson(last.answer))
             return yield* new ApplicationError(
               'split_not_approved',
               'No person approved a split in this Run: its last split Question is not answered "Split" by a person'
             )
 
-          const proposal = last.split
-
-          if (sourceTaskId !== proposal.taskId)
-            return yield* new ApplicationError(
-              'split_not_approved',
-              "The split was approved for another Task than this Run's"
-            )
-
-          const authority = yield* authorityOf(tx, run, lineage)
-          const source = yield* lockedTask(tx, run, authority, proposal.taskId)
-
-          if (source === undefined)
-            return yield* new ApplicationError(
-              'split_not_approved',
-              'The Task the split was approved for no longer exists'
-            )
-
-          const [sourceTeam] = yield* tx
-            .select({ visibility: teams.visibility })
-            .from(teams)
-            .where(eq(teams.id, source.teamId))
-
-          if (sourceTeam?.visibility !== 'workspace')
-            return yield* new ApplicationError(
-              'split_not_eligible',
-              'The Task is in a private Team now, and a Task of a private Team is not split from a Run'
-            )
-
-          if (!source.authorized) return yield* sourceRefused()
-
-          const given = new Set(request.criteria.map(criterion => criterion.trim()))
-
-          const entry = proposal.entries.find(
-            candidate =>
-              candidate.criteria.length === given.size && candidate.criteria.every(criterion => given.has(criterion))
-          )
-
-          if (entry === undefined)
-            return yield* new ApplicationError(
-              'split_not_approved',
-              'These criteria are not those of an entry of the split the person approved: give one entry’s criteria exactly'
-            )
-
-          const listed = new Set(substantiveCriteria(source.acceptanceCriteria))
-          const kept = entry.criteria.filter(criterion => listed.has(criterion))
-          const dropped = entry.criteria.filter(criterion => !listed.has(criterion))
-
-          if (kept.length === 0)
-            return yield* new ApplicationError(
-              'split_criteria_unknown',
-              'The Task no longer lists any of the criteria this entry moves'
-            )
-
-          const splitOffs = yield* splitOffsOf(tx, run.workspaceId, source.id)
-          const moved = new Set([...kept, ...splitOffs.flatMap(splitOff => splitOff.holds)])
-
-          if ([...listed].every(criterion => moved.has(criterion)))
-            return yield* new ApplicationError(
-              'split_takes_all',
-              'This split would leave the Task no acceptance criterion of its own'
-            )
-
-          const subject = kept.toSorted(byCodePoint)
-          const digest = followUpDigest(splitKind, subject)
-          const keptSet = new Set(kept)
-          const named = (task: (typeof splitOffs)[number]) => task.visibility === 'workspace'
-
-          const same = splitOffs.find(
-            splitOff =>
-              splitOff.digest === digest &&
-              splitOff.holds.length === keptSet.size &&
-              splitOff.holds.every(criterion => keptSet.has(criterion))
-          )
-
-          const overlapping = splitOffs.find(splitOff => splitOff.holds.some(criterion => keptSet.has(criterion)))
-
-          if (same === undefined && overlapping !== undefined) {
-            const shared = overlapping.holds.filter(criterion => keptSet.has(criterion))
-            const holder = named(overlapping) ? overlapping.taskKey : 'Another split-off Task'
-
-            return yield* new ApplicationError(
-              'split_overlaps',
-              `${holder} already holds ${shared.map(criterion => encodeJsonStringSync(criterion)).join(', ')}: a criterion moves to one Task at most`
-            )
-          }
-
-          const result: SplitOff =
-            same !== undefined
-              ? {
-                  ...(named(same) ? { taskId: same.id, taskKey: same.taskKey } : undefined),
-                  created: false,
-                  pickup: same.pickup,
-                  criteria: same.holds,
-                  dropped
-                }
-              : yield* Effect.gen(function* () {
-                  const state = yield* splitStateOf(tx, source.teamId)
-
-                  if (state === undefined)
-                    return yield* new ApplicationError(
-                      'split_no_state',
-                      'The Team has no backlog and no unstarted state for the split-off Task to wait in'
-                    )
-
-                  const actor = { type: 'agent', id: `run:${run.id}` } as const
-                  const cause = { kind: 'run', runId: run.id } as const
-                  const repoBindingId = run.repoBindingId ?? source.repoBindingId ?? undefined
-
-                  const made = yield* taskCommands.create({
-                    workspaceId: run.workspaceId,
-                    teamId: TeamId.make(source.teamId),
-                    stateId: WorkflowStateId.make(state.id),
-                    title: entry.title,
-                    promise: entry.promise,
-                    description: request.body,
-                    acceptanceCriteria: kept,
-                    ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
-                    ...(source.missionId === null ? undefined : { projectId: MissionId.make(source.missionId) }),
-                    ...(repoBindingId === undefined ? undefined : { repoBindingId }),
-                    origin: {
-                      kind: 'follow_up',
-                      runId: run.id,
-                      sourceTaskId: source.id,
-                      followUpKind: splitKind,
-                      digest,
-                      split: { criteria: kept }
-                    },
-                    actor,
-                    cause,
-                    launching: true
-                  })
-
-                  if (source.missionId !== null && source.milestoneId !== null)
-                    yield* taskCommands.plan({
-                      workspaceId: run.workspaceId,
-                      taskId: made.id,
-                      actor,
-                      cause,
-                      projectId: MissionId.make(source.missionId),
-                      milestoneId: MilestoneId.make(source.milestoneId)
-                    })
-
-                  yield* taskCommands.addRelation({
-                    workspaceId: run.workspaceId,
-                    taskId: TaskId.make(source.id),
-                    relatedTaskId: made.id,
-                    kind: 'blocks',
-                    actor,
-                    cause
-                  })
-
-                  if (state.pickup) yield* taskCommands.pickUpMade({ taskIds: [made.id], actor })
-
-                  return {
-                    taskId: made.id,
-                    taskKey: made.key,
-                    created: true,
-                    pickup: state.pickup,
-                    criteria: kept,
-                    dropped
-                  }
-                })
+          const result = yield* splitEntryFiled(tx, run, { lineage, sourceTaskId }, last.split, request)
 
           yield* tx.insert(followUpCalls).values({
             runId: run.id,
@@ -835,6 +913,55 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           })
 
           return result
+        })
+      ),
+    fileApprovedSplit: questionId =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const [question] = yield* tx
+            .select({ runId: questions.runId, split: questions.splitJson, answer: questions.answerJson })
+            .from(questions)
+            .where(eq(questions.id, questionId))
+            .limit(1)
+
+          if (question?.split == null || !approvedByPerson(question.answer)) return []
+
+          const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
+
+          // Kitman files Tasks for a Run only under its create_tasks grant.
+          if (run === undefined || !(run.grantedCapabilities ?? []).includes('create_tasks')) return []
+
+          const lineage = yield* lineageOf(tx, run)
+          const sourceTaskId = lineage.find(entry => entry.taskId !== null)?.taskId ?? null
+
+          if (sourceTaskId !== null)
+            yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`follow_up:${sourceTaskId}`}, 0))`)
+
+          const [source] = yield* tx
+            .select({ outcome: taskTypes.outcome })
+            .from(tasks)
+            .innerJoin(taskTypes, eq(taskTypes.id, tasks.typeId))
+            .where(eq(tasks.id, question.split.taskId))
+            .limit(1)
+
+          const proposal = question.split
+
+          const filed = yield* Effect.forEach(proposal.entries, entry =>
+            splitEntryFiled(tx, run, { lineage, sourceTaskId }, proposal, {
+              criteria: entry.criteria,
+              body: answeredSplitBody(run.id),
+              outcome: source?.outcome ?? undefined
+            }).pipe(
+              Effect.asSome,
+              // An entry Kitman refuses files nothing, and its criteria stay the Task's for Review to judge.
+              Effect.catchIf(
+                error => error instanceof ApplicationError && splitRefusalCodes.has(error.code),
+                () => Effect.succeedNone
+              )
+            )
+          )
+
+          return filed.flatMap(Option.toArray)
         })
       ),
     alertTask: (lease, request) =>
@@ -1053,7 +1180,16 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 `Team ${home.teamId} has no Backlog or Triage state to hold a held ticket in`
               )
 
-            for (const ticket of missing)
+            const [planTask] =
+              run.taskId === null
+                ? []
+                : yield* tx.select({ priority: tasks.priority }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1)
+
+            const planPriority = planTask === undefined ? 'none' : priorityFromValue(planTask.priority)
+
+            for (const ticket of missing) {
+              const priority = ticket.priority ?? planPriority
+
               yield* taskCommands.create({
                 workspaceId: run.workspaceId,
                 teamId: home.teamId,
@@ -1062,7 +1198,9 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 acceptanceCriteria: ticket.acceptanceCriteria,
                 ...(ticket.promise === undefined ? undefined : { promise: ticket.promise }),
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
+                ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
+                ...(priority === 'none' ? undefined : { priority }),
                 ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
                 ...(held(ticket) && holding !== undefined ? { stateId: WorkflowStateId.make(holding.id) } : undefined),
                 ...(ticket.repoBindingId !== undefined && repositories.has(ticket.repoBindingId)
@@ -1079,6 +1217,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 ...(RuntimeType.isString(launcher) ? { launchedBy: UserId.make(launcher) } : undefined),
                 launching: true
               })
+            }
           }
 
           const made = yield* madeFromTickets()

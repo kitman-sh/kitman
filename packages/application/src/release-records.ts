@@ -95,6 +95,11 @@ export type ReleaseFacts = {
   readonly notes: string
   readonly url?: string | undefined
   readonly runId?: string | undefined
+  /**
+   * When false, a Release a forge webhook already recorded stands and only missing facts are filled; defaults to true
+   * when `runId` is given so a Run's own publish takes over a racing webhook record.
+   */
+  readonly takeOver?: boolean | undefined
   readonly publishedAt: Date
 }
 
@@ -298,7 +303,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
         .for('update')
 
       if (existing === undefined) return undefined
-      const takesOver = fromRun && existing.runId === null
+      const takesOver = fromRun && facts.takeOver !== false && existing.runId === null
       const becomes = takesOver && facts.prerelease !== undefined ? facts.prerelease : existing.prerelease
       const previous = existing.previousKnown ? undefined : yield* previousFrom(tx, facts, becomes)
 
@@ -431,7 +436,7 @@ const readReleases = (which: (now: Date) => SQL | undefined) =>
       .select({ release: releases, binding: repoBindings })
       .from(releases)
       .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
-      .where(and(eq(releases.state, 'pending'), which(now)))
+      .where(and(sql`${releases.state} = 'pending'`, which(now)))
       .orderBy(sql`${releases.readAskedAt} asc nulls first`, asc(releases.id))
       .limit(25)
 
@@ -1469,8 +1474,21 @@ export const ReleaseRecordsLive = Layer.effect(
         })
       )
 
+    const milestoneCatchupIntervalMs = 15 * 60_000
+    let lastMilestoneScanMs = (yield* currentDate).getTime()
+
     return ReleaseRecords.of({
-      readPending: provided(Effect.tap(readPendingReleases, () => applyReleasedMilestones)),
+      readPending: provided(
+        Effect.tap(readPendingReleases, result =>
+          Effect.gen(function* () {
+            const nowMs = (yield* currentDate).getTime()
+
+            if (result.read === 0 && nowMs - lastMilestoneScanMs < milestoneCatchupIntervalMs) return
+            yield* applyReleasedMilestones
+            lastMilestoneScanMs = nowMs
+          })
+        )
+      ),
       record,
       recordPublished: (repository, facts) =>
         Effect.flatMap(repoBindingFor(db, repository), binding =>

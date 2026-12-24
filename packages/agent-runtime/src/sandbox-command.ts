@@ -1,8 +1,12 @@
 import type { AgentSandboxPolicy } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { ChildProcessSpawner } from 'effect/process'
 import { runProcess, type OutputSink } from './command'
+import { processTreeCpuTime, stallWatch, type StallBound } from './check-stall'
+import { preparing } from './checks-under-way'
 import { startDockerSandbox, type DockerSandbox, type DockerService } from './docker-sandbox'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -27,6 +31,8 @@ export type SandboxCommand = {
   readonly stdin?: string
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink
+  /** Ends the command once it makes no progress for this long. */
+  readonly stall?: StallBound
 }
 
 /**
@@ -39,6 +45,8 @@ export type SandboxCommandInput = {
   readonly policy: AgentSandboxPolicy
   readonly command: SandboxCommand
   readonly secretRegistry?: SandboxSecretRegistry
+  /** Wraps the command's own process, once its sandbox is ready. */
+  readonly process?: <A, E, R>(process: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 } & (
   | {
       readonly backend: 'srt'
@@ -54,6 +62,8 @@ export type SandboxCommandInput = {
       readonly runnerId: string
       /** Names and labels the container, as a StepAttempt's id does. */
       readonly id: string
+      /** The resource pool whose share of a contended CPU the container gets. */
+      readonly pool?: ResourcePool
       readonly readOnlyPaths?: readonly string[]
       readonly services?: readonly DockerService[]
     }
@@ -65,6 +75,8 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
     Effect.gen(function* () {
       const { command, secretRegistry } = input
       const env = { ...input.policy.environment, ...command.env }
+      const asProcess = input.process ?? (process => process)
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
       if (input.backend === 'srt') {
         const { settingsFile } = yield* writeSrtSettings(
@@ -84,14 +96,25 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
                 command.argv
               )
 
-        return yield* runProcess(argv, {
-          cwd: command.cwd,
-          env,
-          timeout: command.timeout,
-          ...(command.extendEnv === undefined ? undefined : { extendEnv: command.extendEnv }),
-          ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
-        })
+        return yield* asProcess(
+          runProcess(argv, {
+            cwd: command.cwd,
+            env,
+            timeout: command.timeout,
+            ...(command.extendEnv === undefined ? undefined : { extendEnv: command.extendEnv }),
+            ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
+            ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput }),
+            ...(command.stall === undefined
+              ? undefined
+              : {
+                  stall: stallWatch(command.stall, pid =>
+                    processTreeCpuTime(pid).pipe(
+                      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+                    )
+                  )
+                })
+          })
+        )
       }
 
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-sandbox-' })
@@ -105,26 +128,34 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
               network: input.policy.network
             })
 
-      const { container } = yield* startDockerSandbox({
-        docker: input.docker,
-        runnerId: input.runnerId,
-        attemptId: input.id,
-        policy: { ...input.policy, writablePaths: [...input.policy.writablePaths, configDir] },
-        workspace: command.cwd,
-        configDir,
-        ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
-        ...(input.services === undefined ? undefined : { services: input.services }),
-        ...(secretProxy === undefined ? undefined : { secretProxy })
-      })
+      const { container } = yield* preparing(
+        startDockerSandbox({
+          docker: input.docker,
+          runnerId: input.runnerId,
+          attemptId: input.id,
+          policy: { ...input.policy, writablePaths: [...input.policy.writablePaths, configDir] },
+          workspace: command.cwd,
+          configDir,
+          ...(input.pool === undefined ? undefined : { pool: input.pool }),
+          ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
+          ...(input.services === undefined ? undefined : { services: input.services }),
+          ...(secretProxy === undefined ? undefined : { secretProxy })
+        })
+      )
 
-      return yield* input.docker.containers.exec({
-        container,
-        workdir: command.cwd,
-        env,
-        command: command.argv,
-        timeout: command.timeout,
-        ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-        ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
-      })
+      return yield* asProcess(
+        input.docker.containers.exec({
+          container,
+          workdir: command.cwd,
+          env,
+          command: command.argv,
+          timeout: command.timeout,
+          ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
+          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput }),
+          ...(command.stall === undefined
+            ? undefined
+            : { stall: stallWatch(command.stall, () => input.docker.containers.cpuTime(container)) })
+        })
+      )
     })
   )

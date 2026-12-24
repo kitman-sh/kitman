@@ -8,13 +8,12 @@ import { join } from 'node:path'
 import {
   affinityCores,
   cgroupCpuQuota,
-  checkThreadBudget,
+  computeThreadBudget,
   cpuListSize,
   cpuQuota,
   effectiveCores,
   readAtBytePath,
   readBytes,
-  runnerVerificationCap,
   threadBudget,
   threadBudgetEnvironment
 } from './thread-budget'
@@ -44,25 +43,11 @@ describe('threadBudget', () => {
     expect(threadBudgetEnvironment(undefined)).toEqual({})
   })
 
-  it('caps Verifications at one per 3 effective cores with auto, and gives each check the cores split by that cap', () => {
-    const unset = { concurrency: 16, verificationConcurrency: 'auto' as const }
-
-    expect(runnerVerificationCap(unset, 24)).toBe(8)
-    expect(checkThreadBudget(unset, 24)).toBe(3)
-    expect(runnerVerificationCap(unset, 8)).toBe(3)
-    expect(runnerVerificationCap(unset, 4)).toBe(2)
-    expect(runnerVerificationCap(unset, 1)).toBe(1)
-    expect(runnerVerificationCap(unset, effectiveCores(24, 4))).toBe(2)
-    expect(runnerVerificationCap(unset, effectiveCores(24, 3.5))).toBe(2)
-    expect(runnerVerificationCap({ ...unset, concurrency: 1 }, 24)).toBe(1)
-  })
-
-  it('keeps a verification concurrency a person set, and gives no budget when nothing is capped below the concurrency', () => {
-    expect(runnerVerificationCap({ concurrency: 16, verificationConcurrency: 12 }, 24)).toBe(12)
-    expect(checkThreadBudget({ concurrency: 16, verificationConcurrency: 2 }, 24)).toBe(12)
-    expect(checkThreadBudget({ concurrency: 16, verificationConcurrency: 16 }, 24)).toBeUndefined()
-    expect(checkThreadBudget({ concurrency: 4, verificationConcurrency: 32 }, 64)).toBeUndefined()
-    expect(runnerVerificationCap({ concurrency: 40, verificationConcurrency: 32 }, 24)).toBe(32)
+  it('gives each check the cores split between the compute work running at once', () => {
+    expect(computeThreadBudget(8, 24)).toBe(3)
+    expect(computeThreadBudget(2, 24)).toBe(12)
+    expect(computeThreadBudget(32, 24)).toBe(2)
+    expect(computeThreadBudget(2, effectiveCores(24, 8))).toBe(4)
   })
 })
 
@@ -174,6 +159,6 @@ describe('effectiveCores', () => {
     expect(effectiveCores(64, 4)).toBe(4)
     expect(effectiveCores(24, 3.5)).toBe(3.5)
     expect(effectiveCores(8, 16)).toBe(8)
-    expect(effectiveCores(24, undefined)).toBe(24)
+    expect(effectiveCores(24, null)).toBe(24)
   })
 })

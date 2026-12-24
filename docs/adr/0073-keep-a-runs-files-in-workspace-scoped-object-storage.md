@@ -1,6 +1,6 @@
 # Keep a Run's files in Workspace-scoped object storage
 
-- Status: Accepted
+- Status: Accepted, superseded in part by [ADR-0115](0115-store-run-files-compressed-and-search-them-across-runs.md)
 - Date: 2026-10-25
 - Amends: [ADR-0011](0011-use-effect-workflows-for-customer-hosted-workflow-orchestration.md) (raw logs stay out of Kitman unless a storage policy allows them: Run Files are that policy), [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) (a StepAttempt's Harness session is kept as a Run File), and the not yet landed ADR "Split the Runner RPC into replica, journal and capability groups" (its capability group gains the Run File procedures, additively)
 
@@ -41,13 +41,13 @@ Every download is presigned with `Content-Disposition: attachment`. Nothing can 
   - text and logs are fetched and shown as text;
   - anything else is a download.
 - **Limits and quotas.** These are per deployment, with defaults:
-  - each Workspace stores 10 GiB in all: Run Files, Task assets and checkpoint sessions together;
+  - a deployment may set what each Workspace stores in all: Run Files, Task assets and checkpoint sessions together. Unset, there is no quota (KIT-1003, as KIT-599 has no fixed caps);
   - a file is at most 2 GiB;
   - a Run keeps at most 200 files.
 
-  A refused slot is recorded with its reason and no bytes, so the Run shows that a file was not kept and why. The maker gets a typed error with the numbers.
+  A Run File past the quota first frees the bytes of files retention already expired, then expires the oldest evidence files of settled Runs, the Run that settled first first, as long as that makes room; their bytes are freed when they are marked, so the new file is kept at once. Otherwise the slot is refused: it is recorded with its reason and no bytes, so the Run shows that a file was not kept and why, and the maker gets a typed error with the numbers. A Step reading a check's log is told why when it was not kept.
 - **Retention.** A Run File lasts as long as its Run, unless the Workspace keeps them for fewer days, counted from when the Run settles. An upload not completed when its Run settles is discarded. A person who can see a file's content may remove it, for example to remove a screenshot that shows a secret. A removed or expired file leaves a record of who removed it, or why it expired, and when.
-- **Deletion has one path.** Retention, removal, and data-lifecycle erasure of a Workspace, Team or Task mark files for disposal. The worker deletes the objects, then frees their bytes from the quota. A lifecycle case can't finish clean while any of its Run Files' objects remain. Erasing a Workspace also deletes everything under its key prefix.
+- **Deletion has one path.** Retention, removal, and data-lifecycle erasure of a Workspace, Team or Task mark files for disposal. The worker deletes the objects, then frees their bytes from the quota, except for files expired to make room, whose bytes are freed when they are marked, and files retention expired whose bytes a new file needed first. A lifecycle case can't finish clean while any of its Run Files' objects remain. Erasing a Workspace also deletes everything under its key prefix.
 - **Encryption at rest is the storage volume's, not a per-Workspace key.** Isolation comes from authorization and key scoping. An envelope key per Workspace under the keyring ([ADR-0061](0061-keep-secrets-in-kitman-under-an-envelope-keyring.md)) would cost the direct paths:
   - Kitman would have to decrypt every byte, so uploads and downloads would pass through the API and hit Cloudflare's 100 MB cap;
   - video seeking would break;

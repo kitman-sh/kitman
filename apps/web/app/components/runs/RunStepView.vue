@@ -11,6 +11,8 @@ import { evidenceByStep, neverRanLabel, outputClaims, testsNeverRan } from '~/ut
 import {
   briefView,
   firstAttempt,
+  routingProvenanceBadges,
+  routingProvenanceView,
   stepFacts,
   stepKindLine,
   stepSections,
@@ -109,6 +111,12 @@ const attemptsView = viewOf(attemptsQuery)
 const brief = computed(() => briefView(attemptsView.value, attempt.value?.id))
 
 const skippedChoices = computed(() => skippedChoiceLines(attemptsView.value, attempt.value?.id))
+
+const routingProvenance = computed(() => routingProvenanceView(attemptsView.value, attempt.value?.id))
+
+const routingBadges = computed(() =>
+  routingProvenance.value === undefined ? [] : routingProvenanceBadges(routingProvenance.value)
+)
 
 const checks = computed(() => evidenceByStep(shown.value?.evidence ?? []).findLast(group => group.step === node.value?.name))
 
@@ -230,6 +238,17 @@ const answered = computed(() => {
             <dd :class="{ 'font-mono': fact.label === 'Revision' }"><CommonTimestamp v-if="'at' in fact" :at="fact.at" /><template v-else>{{ fact.value }}</template></dd>
           </template>
         </dl>
+        <div v-if="routingBadges.length > 0" class="mt-2 flex flex-wrap gap-1.5" aria-label="Routing provenance">
+          <UBadge
+            v-for="badge in routingBadges"
+            :key="badge.label"
+            :color="badge.color"
+            variant="subtle"
+            size="xs"
+            :label="badge.label"
+            :title="badge.title"
+          />
+        </div>
       </header>
 
       <div v-if="node.attempts.length > 1">

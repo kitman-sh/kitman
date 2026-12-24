@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261128172743_inbox_state_category'
 
 contract('Inbox state category migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('gives each state_changed Notification the category of the state of its name in the Task’s Team', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

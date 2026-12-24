@@ -128,20 +128,22 @@ contract('Tasks through the application services on Postgres', () => {
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
         const { workspaceId, actor, first } = yield* workspace('Racing')
-        const locked = yield* Deferred.make<void>()
+        const locked = yield* Deferred.make<number>()
         const release = yield* Deferred.make<void>()
 
         const rekeying = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              const [{ pid } = { pid: 0 }] = yield* sql<{ readonly pid: number }>`SELECT pg_backend_pid() AS pid`
+
               yield* sql`UPDATE task_teams SET key = 'RCX' WHERE team_id = ${first.id}`
-              yield* Deferred.succeed(locked, undefined)
+              yield* Deferred.succeed(locked, pid)
               yield* Deferred.await(release)
             })
           )
           .pipe(Effect.forkChild)
 
-        yield* Deferred.await(locked)
+        const holderPid = yield* Deferred.await(locked)
 
         const creating = yield* (yield* TaskCommands)
           .create({ workspaceId, teamId: first.id, title: 'Racing', origin: { kind: 'manual' }, actor })
@@ -149,7 +151,7 @@ contract('Tasks through the application services on Postgres', () => {
 
         const waiting = sql<{ readonly waiting: number }>`
           SELECT count(*)::int AS waiting FROM pg_stat_activity
-          WHERE wait_event_type = 'Lock' AND query LIKE '%task_teams%' AND query NOT LIKE '%pg_stat_activity%'`
+          WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`
 
         while ((yield* waiting)[0]?.waiting === 0) yield* Effect.yieldNow
 

@@ -19,8 +19,9 @@ import {
   landEpic,
   review,
   revert,
-  shepherd,
+  conductor,
   sweep,
+  talkToPm,
   tidy
 } from './src/index'
 
@@ -73,6 +74,7 @@ export {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -85,6 +87,7 @@ export {
   StopHere,
   Stopped,
   ticketBuilt,
+  ticketCaughtUp,
   opened,
   Opened,
   rallied,
@@ -163,6 +166,9 @@ export {
 /** Build's Output: a ChangeRequest it made, or nothing to do. */
 export { ChangeBuilt, isNothingToDo, NothingToDo } from './src/index'
 
+/** What Conductor's ci-fix agent answers, for a Layer that replaces `ciFixed`. */
+export { CiFix } from './src/index'
+
 /** What Release's Steps end in, for a Layer that replaces one or a Loop of your own that calls them. */
 export {
   Cut,
@@ -184,31 +190,6 @@ export {
   VersionTaken
 } from './src/index'
 
-/** Where an Agent's Step goes when the Runner's default Harness cannot run, such as Claude Code out of quota. */
-const fallbacks = [{ harness: 'pi' }]
-
-/** Gemini 4 Neon on Antigravity, on a Google subscription; Antigravity takes the Agent's effort as its own. */
-const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
-
-/** Opus 5.5 on Antigravity, on the same Google subscription as Neon but under its own limits. */
-const antigravityOpus = { harness: 'antigravity', model: 'claude-opus-5-5' }
-
-/**
- * Reviews run on Pi, off the Claude subscription, with another model family checking Opus's work; pi's `--model` is a
- * fuzzy pattern with no alias for the latest Sol, so it is pinned and bumped here. When Codex is out of quota, Gemini 4
- * Neon reviews at medium effort, then Opus on Antigravity, both still off the Claude subscription, and then Opus on
- * Claude Code.
- */
-const reviewer = {
-  harness: 'pi',
-  model: 'openai-codex/gpt-6.2-sol',
-  fallbacks: [
-    { ...neon, effort: 'medium' as const },
-    { ...antigravityOpus, effort: 'medium' as const },
-    { harness: 'claude', model: 'opus', effort: 'medium' as const }
-  ]
-}
-
 /** Kitman's Kit for building software: its Loops, the Agents they run, and the skills those use. */
 export default defineKit({
   loops: [
@@ -223,6 +204,7 @@ export default defineKit({
     missionUpdate,
     pm,
     pmMission,
+    talkToPm,
     release,
     releaseSet,
     research,
@@ -231,24 +213,22 @@ export default defineKit({
     landEpic,
     review,
     revert,
-    shepherd,
+    conductor,
     sweep,
     tidy
   ],
-  // Each Agent lists the skills its role uses and opts into the tools it needs; the Run's other Kit skills it loads by
-  // name. A Step whose Kits lack a listed skill is told so, and the shipped prompts keep their fallbacks.
+  // Each Agent declares its semantic routing role (and inherent domain where applicable), effort, skills, and tools;
+  // dynamic model selection routes across the Workspace's enabled harnesses and models. A Step whose Kits lack a listed
+  // skill is told so, and the shipped prompts keep their fallbacks.
   agents: {
-    // Implementers run on Claude Code, and out of quota on Gemini 4 Neon rather than on Pi; where neither can run, the
-    // Step waits for the earliest known reset.
     implementer: {
-      harness: 'claude',
+      role: 'implementer',
       effort: 'medium',
-      fallbacks: [neon],
       skills: ['tdd', 'diagnosing-bugs'],
       instructions: { file: 'agents/implementer.md' }
     },
-    'planned-implementer': { extends: 'implementer', effort: 'low' },
-    reviewer: { ...reviewer, effort: 'high', instructions: { file: 'agents/reviewer.md' } },
+    'planned-implementer': { extends: 'implementer', effort: 'medium' },
+    reviewer: { role: 'reviewer', effort: 'high', instructions: { file: 'agents/reviewer.md' } },
     'code-reviewer': { extends: 'reviewer', skills: ['code-review'] },
     'quality-reviewer': {
       extends: 'reviewer',
@@ -256,45 +236,55 @@ export default defineKit({
     },
     'plan-reviewer': {
       extends: 'reviewer',
-      fallbacks: [
-        { ...neon, effort: 'medium' as const },
-        { ...antigravityOpus, effort: 'high' as const },
-        { harness: 'claude', model: 'opus', effort: 'high' as const }
-      ],
+      role: 'plan-reviewer',
       instructions: { file: 'agents/plan-reviewer.md' }
     },
     planner: {
-      harness: 'claude',
-      model: 'opus',
+      role: 'planner',
       effort: 'high',
-      fallbacks,
       skills: ['grilling', 'domain-modeling'],
       instructions: { file: 'agents/planner.md' }
     },
     releaser: {
+      role: 'releaser',
+      domain: 'devops',
       effort: 'medium',
-      fallbacks,
       skills: ['git-workflow-and-versioning', 'shipping-and-launch'],
       instructions: { file: 'agents/releaser.md' }
     },
     investigator: {
+      role: 'investigator',
       effort: 'high',
-      fallbacks,
       tools: ['web'],
       skills: ['diagnosing-bugs'],
       instructions: { file: 'agents/investigator.md' }
     },
-    climber: { extends: 'investigator', skills: ['performance-optimization'] },
-    surveyor: { extends: 'investigator', tools: ['subagents'], skills: ['codebase-design'] },
+    climber: {
+      extends: 'investigator',
+      role: 'implementer',
+      domain: 'performance',
+      skills: ['performance-optimization']
+    },
+    surveyor: {
+      extends: 'investigator',
+      role: 'researcher',
+      tools: ['subagents'],
+      skills: ['codebase-design']
+    },
     researcher: {
+      role: 'researcher',
       effort: 'high',
-      fallbacks,
       tools: ['web'],
       skills: ['research'],
       instructions: { file: 'agents/researcher.md' }
     },
-    writer: { effort: 'medium', fallbacks, instructions: { file: 'agents/writer.md' } },
-    pm: { effort: 'high', fallbacks, instructions: { file: 'agents/pm.md' } }
+    writer: { role: 'writer', effort: 'medium', instructions: { file: 'agents/writer.md' } },
+    pm: {
+      role: 'pm',
+      effort: 'high',
+      skills: ['pm', 'grilling'],
+      instructions: { file: 'agents/pm.md' }
+    }
   },
   setup: {
     instructions: 'INSTRUCTIONS.md',
@@ -306,6 +296,7 @@ export default defineKit({
         policy: 'recommended',
         source: { kind: 'local_path', path: 'skills/onboard-repository' }
       },
+      { name: 'pm', policy: 'recommended', source: { kind: 'local_path', path: 'skills/pm' } },
       {
         name: 'wayfinder',
         policy: 'recommended',

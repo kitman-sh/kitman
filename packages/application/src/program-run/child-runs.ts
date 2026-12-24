@@ -94,13 +94,15 @@ export const childRunsStore = ({ db, noticed }: StoreContext): ChildRunsStore =>
       )
       .pipe(noticed),
   pauseChild: (lease, { runId, reason }) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const { parent, child } = yield* leasedChild(tx, lease, runId)
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const { parent, child } = yield* leasedChild(tx, lease, runId)
 
-        return childRunOf(yield* pauseIn(tx, child.id, actorOf(parent.id), reason))
-      })
-    ),
+          return childRunOf(yield* pauseIn(tx, child.id, actorOf(parent.id), reason))
+        })
+      )
+      .pipe(noticed),
   resumeChild: (lease, { runId, reason }) =>
     db.transaction(tx =>
       Effect.gen(function* () {

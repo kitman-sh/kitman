@@ -1,6 +1,6 @@
 # Age queued work so no Run starves
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0113](0113-never-age-queued-work-past-a-more-urgent-task.md), which orders by Task priority before aged urgency, and [ADR-0124](0124-claim-overdue-runs-ahead-of-runs-in-progress-every-other-claim.md), which lets overdue work cross ranks
 - Date: 2026-11-14
 - Amends: [ADR-0089](0089-finish-what-is-started-then-the-most-urgent.md) (the priority a claim orders by)
 

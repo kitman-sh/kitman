@@ -6,8 +6,8 @@ import type { ResolvedAgent } from '@kitman/core'
  */
 export const platformJudge: ResolvedAgent = {
   id: 'judge',
+  role: 'judge',
   effort: 'medium',
-  fallbacks: [{ harness: 'pi' }],
   instructions: `You are a judge. You decide whether a Run is holding to its Intent, from the evidence in your brief and nothing else. You have no tools but \`submit_output\`, and you change nothing.
 
 ## Evidence

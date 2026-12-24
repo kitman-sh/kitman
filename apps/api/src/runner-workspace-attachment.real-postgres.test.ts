@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { ResourcePool } from '@kitman/core'
 import { agentWorkClaimable, eligibleRunnerOnline, KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { createId } from '@kitman/core'
@@ -8,6 +9,7 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
+  auditEvents,
   controlCommands,
   kitBundles,
   kits,
@@ -147,7 +149,7 @@ const runnerActor: ActorContext = {
 }
 
 /** A slot's claim; retried with the same `idempotencyKey`, it hands back the lease it already holds. */
-const claim = (capacitySlot: string, idempotencyKey: string = createId(), takesVerifications?: boolean) =>
+const claim = (capacitySlot: string, idempotencyKey: string = createId(), pool: ResourcePool = 'io') =>
   inApp(
     Effect.flatMap(RunnerService, service =>
       service.claimWorkUnit === undefined
@@ -155,8 +157,8 @@ const claim = (capacitySlot: string, idempotencyKey: string = createId(), takesV
         : service.claimWorkUnit(runnerActor, laptop, {
             runnerReplicaId: replica,
             capacitySlot,
-            idempotencyKey,
-            ...(takesVerifications === undefined ? undefined : { takesVerifications })
+            pool,
+            idempotencyKey
           })
     )
   ).pipe(Effect.map(claimed => claimed.workUnit))
@@ -328,6 +330,7 @@ const queueCheckAndStep = (verified: string, stepped: string, model: string) =>
         teamId: dookzTeam,
         runId: verified,
         kind: 'verification',
+        resourceClass: 'compute',
         createdAt: at,
         updatedAt: at
       })
@@ -458,7 +461,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { maxConcurrentRuns: 1 },
+      capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at
@@ -562,6 +565,20 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       expect(Exit.isSuccess(yield* heartbeat(held))).toBe(true)
       expect((yield* claim('slot-1', key))?.id).toBe(held.id)
 
+      // A replica under host pressure reports itself degraded and draining: it takes no new work, but keeps what it holds.
+      const pressured = (healthStatus: 'healthy' | 'degraded', drainState: 'accepting' | 'draining') =>
+        write(db =>
+          db
+            .update(runnerReplicas)
+            .set({ healthStatus, drainState, lastHeartbeatAt: now() })
+            .where(eq(runnerReplicas.id, replica))
+        )
+
+      yield* pressured('degraded', 'draining')
+      expect(Exit.isSuccess(yield* heartbeat(held))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(claim('slot-2')))).toBe(true)
+      yield* pressured('healthy', 'accepting')
+
       expect(yield* refusal(as(bob).detachRunnerWorkspace(laptop, dookz))).toMatchObject({ status: 403 })
       expect(yield* as(ada).detachRunnerWorkspace(laptop, dookz)).toEqual({ removed: true })
 
@@ -662,7 +679,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
           db.update(runners).set({ teamAccessMode: 'selected' }).where(eq(runners.id, laptop)),
           db
             .update(runnerReplicas)
-            .set({ capacityJson: { maxConcurrentRuns: 2 } })
+            .set({ capacityJson: { ioConcurrency: 2, computeConcurrency: 2 } })
             .where(eq(runnerReplicas.id, replica))
         )
       )
@@ -673,7 +690,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
 
       yield* queueCheckAndStep(verified, stepped, model)
 
-      expect(yield* claim('slot-1')).toMatchObject({ kind: 'verification', runId: verified })
+      expect(yield* claim('slot-1', createId(), 'compute')).toMatchObject({ kind: 'verification', runId: verified })
 
       const step = yield* withPrograms(store =>
         store.claimAgentStep({
@@ -684,6 +701,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
           runnerId: laptop,
           runnerReplicaId: replica,
           capacitySlot: 'slot-2',
+          pool: 'io',
           idempotencyKey: createId(),
           harnesses: ['claude'],
           defaultHarness: 'claude',
@@ -733,13 +751,13 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
     })
   )
 
-  it.effect('a claim that takes no Verifications is offered the Step behind a check, in the same reach', () =>
+  it.effect('a claim for an io slot is offered the Step behind a check, in the same reach', () =>
     Effect.gen(function* () {
       yield* settleDookz
       yield* write(db =>
         db
           .update(runnerReplicas)
-          .set({ capacityJson: { maxConcurrentRuns: 2 } })
+          .set({ capacityJson: { ioConcurrency: 2, computeConcurrency: 2 } })
           .where(eq(runnerReplicas.id, replica))
       )
 
@@ -747,8 +765,8 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       const stepped = yield* queuedDookzRun(dookzTeam, 'capped-stepped-run')
       yield* queueCheckAndStep(verified, stepped, `model-${createId()}`)
 
-      expect(yield* claim('slot-1', createId(), false)).toMatchObject({ kind: 'agent_step', runId: stepped })
-      expect(yield* claim('slot-2')).toMatchObject({ kind: 'verification', runId: verified })
+      expect(yield* claim('slot-1')).toMatchObject({ kind: 'agent_step', runId: stepped })
+      expect(yield* claim('slot-2', createId(), 'compute')).toMatchObject({ kind: 'verification', runId: verified })
     })
   )
 
@@ -1229,6 +1247,116 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
 
       yield* sweep
     })
+  )
+
+  it.live(
+    'shows the Harnesses held on it, why and until when, and its owner clears one once it is logged in again',
+    () =>
+      Effect.gen(function* () {
+        const at = now().getTime()
+        const resets = toDate(at + 7_200_000)
+        const backoff = toDate(at + 900_000)
+
+        yield* write(db =>
+          db.insert(runnerHarnessHolds).values([
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'antigravity',
+              model: '',
+              reason: 'login_refused',
+              until: backoff
+            },
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'antigravity',
+              model: 'gemini-pro',
+              reason: 'out_of_quota',
+              until: resets,
+              quotaResetsAt: resets
+            },
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'pi',
+              model: '',
+              reason: 'out_of_quota',
+              until: toDate(at - 1_000)
+            }
+          ])
+        )
+
+        const held = (yield* as(ada).listRunnerHarnessHolds(laptop)).items.filter(hold => hold.harness !== 'claude')
+
+        expect(held).toEqual([
+          {
+            harness: 'antigravity',
+            model: '',
+            reason: 'login_refused',
+            until: backoff.toISOString(),
+            since: expect.any(String)
+          },
+          {
+            harness: 'antigravity',
+            model: 'gemini-pro',
+            reason: 'out_of_quota',
+            until: resets.toISOString(),
+            quotaResetsAt: resets.toISOString(),
+            since: expect.any(String)
+          }
+        ])
+        expect(yield* refusal(as(eve).clearRunnerHarnessHold(laptop, 'antigravity'))).toMatchObject({ status: 403 })
+
+        const heard: { readonly workspaceId: string; readonly runId?: string }[] = []
+
+        const subscription = yield* inApp(
+          Effect.flatMap(RunnerService, service =>
+            service.subscribeWorkSignals === undefined
+              ? Effect.die('Work signals are unavailable')
+              : service.subscribeWorkSignals(runnerActor, laptop, notification =>
+                  Effect.sync(() => void heard.push(notification))
+                )
+          )
+        )
+
+        const heardAcme = (runId: string | undefined, send: Effect.Effect<unknown>) =>
+          Effect.andThen(
+            send,
+            Effect.sync(() => heard.some(signal => signal.workspaceId === acme && signal.runId === runId))
+          ).pipe(
+            Effect.repeat({ until: done => done, schedule: Schedule.spaced('50 millis') }),
+            Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => Effect.succeed(false) })
+          )
+
+        // Listening before the clear, as an idle slot is; the probe names a Run, so it is not taken for the wake.
+        expect(
+          yield* heardAcme(
+            'probe',
+            write(db =>
+              db.execute(
+                sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync({ workspaceId: acme, runId: 'probe' })})`
+              )
+            )
+          )
+        ).toBe(true)
+
+        expect(yield* as(ada).clearRunnerHarnessHold(laptop, 'antigravity')).toEqual({ cleared: 2 })
+        expect(yield* heardAcme(undefined, Effect.void)).toBe(true)
+        yield* inApp(subscription.dispose())
+
+        expect(
+          (yield* as(ada).listRunnerHarnessHolds(laptop)).items.filter(hold => hold.harness === 'antigravity')
+        ).toEqual([])
+        expect(
+          yield* write(db =>
+            db
+              .select({ actorId: auditEvents.actorId, metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(and(eq(auditEvents.entityId, laptop), eq(auditEvents.action, 'runner_harness_hold_cleared')))
+          )
+        ).toEqual([{ actorId: ada, metadata: { harness: 'antigravity', models: ['', 'gemini-pro'] } }])
+      })
   )
 
   it.effect('removing the Runner removes its attachments', () =>

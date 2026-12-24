@@ -20,6 +20,8 @@ export class CaughtUp extends Schema.TaggedClass<CaughtUp>()('CaughtUp', {
   from: Schema.optionalKey(Schema.String),
   /** The approval of `from` was carried to `head`. */
   carried: Schema.Boolean,
+  /** The Kitman review that carried the approval to `head`, when `carried`. */
+  approval: Schema.optionalKey(Schema.String),
   /**
    * The files a review must read before `head` is approved: those the merge settled or rewrote, and those an earlier
    * catch-up left. Empty and not `carried`: only a review of what changed since the last approved head approves it.
@@ -120,7 +122,7 @@ export const level = step('level', {
       )
 
       return carried.approved
-        ? new CaughtUp({ ...pushed, carried: true, unreviewed: [] })
+        ? new CaughtUp({ ...pushed, carried: true, approval: carried.reviewId, unreviewed: [] })
         : new CaughtUp({
             ...pushed,
             carried: false,

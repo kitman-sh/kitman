@@ -3,19 +3,24 @@ import * as Effect from 'effect/Effect'
 
 import {
   evaluateHostPressure,
+  externalCpuShare,
+  parseCgroupCpuUsage,
+  parseCpuPsi,
+  parseProcStat,
   hostPressureProblems,
+  hostThrottle,
   makeHostPressureMonitor,
+  throttleEased,
   parseMeminfo,
   parseMemoryPsi,
+  readHostPressureSample,
   type HostPressureSample
 } from './host-pressure'
+import { runnerSliceName } from './runner-slice'
 
 const gib = 1024 ** 3
 
 const sample = (overrides: Partial<HostPressureSample> = {}): HostPressureSample => ({
-  cores: 8,
-  load1m: 2,
-  load5m: 2,
   memory: {
     totalBytes: 32 * gib,
     availableBytes: 16 * gib,
@@ -151,39 +156,214 @@ describe('host-pressure', () => {
     expect(ok.memorySaturated).toBe(false)
   })
 
-  it('triggers host_overloaded on sustained CPU load relative to cores with hysteresis', () => {
-    // Brief 1m bump (1.6x) with low 5m (0.6x) does not trip sustained saturation
-    const briefBump = evaluateHostPressure(sample({ cores: 8, load1m: 12.8, load5m: 4.8 }))
+  it('reads CPU time from /proc/stat, the Runner slice from cpu.stat, and CPU PSI', () => {
+    expect(parseProcStat('cpu  100 5 50 800 40 3 2 0 7 0\ncpu0 1 2 3 4 5 6 7 8 9 10\n')).toEqual({
+      busyTicks: 160,
+      totalTicks: 1000
+    })
+    expect(parseProcStat(undefined)).toBeUndefined()
+    expect(parseCgroupCpuUsage('usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\n')).toBe(123456)
+    expect(parseCgroupCpuUsage(undefined)).toBeUndefined()
+    expect(
+      parseCpuPsi('some avg10=31.00 avg60=12.50 avg300=4.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+    ).toEqual({ avg10: 31, avg60: 12.5, avg300: 4 })
+  })
 
-    expect(briefBump.cpuSaturated).toBe(false)
+  it('counts as external only the CPU time outside the Runner slice, over the interval between samples', () => {
+    const before = { busyTicks: 1000, totalTicks: 4000, runnerUsec: 5_000_000 }
 
-    // Sustained load (1m >= 1.5x and 5m >= 1.25x) trips host_overloaded
-    const saturated = evaluateHostPressure(sample({ cores: 8, load1m: 13, load5m: 11 }), briefBump)
+    // 2400 of 2400 ticks busy, 1200 of them the slice's (12 s of CPU time).
+    expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 17_000_000 })).toBe(0.5)
+    expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 29_000_000 })).toBe(0)
+    expect(externalCpuShare(undefined, before)).toBeUndefined()
+    // A recreated slice starts its counter again: no reading rather than a negative one.
+    expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 0 })).toBeUndefined()
+  })
 
-    expect(saturated.paused).toBe(true)
-    expect(saturated.cpuSaturated).toBe(true)
-    expect(saturated.reasons).toEqual(['host_overloaded'])
-    expect(hostPressureProblems(saturated).map(p => p.code)).toEqual(['host_overloaded'])
+  it("counts the CPU time of the Runner's containers under a root Docker daemon as its own", () => {
+    const before = { busyTicks: 1000, totalTicks: 4000, runnerUsec: 5_000_000, containersUsec: 1_000_000 }
+    const after = { busyTicks: 3400, totalTicks: 6400, runnerUsec: 5_000_000 }
 
-    // Load eases slightly into hysteresis band (1.1x / 1.0x): stays paused
-    const band = evaluateHostPressure(sample({ cores: 8, load1m: 8.8, load5m: 8.0 }), saturated)
+    // 2400 of 2400 ticks busy, 1800 of them the containers' (18 s of CPU time).
+    expect(externalCpuShare(before, { ...after, containersUsec: 19_000_000 })).toBe(0.25)
+    // Its first container started since the last sample.
+    expect(externalCpuShare({ ...before, containersUsec: undefined }, { ...after, containersUsec: 18_000_000 })).toBe(
+      0.25
+    )
+    // Their slice went, or started its counter again: no reading rather than one that blames other processes.
+    expect(externalCpuShare(before, after)).toBeUndefined()
+    expect(externalCpuShare(before, { ...after, containersUsec: 0 })).toBeUndefined()
+  })
+
+  it('throttles compute work to one while other processes contend for the CPU, lifts when they ease, and never holds io work', () => {
+    const cpu = (busyTicks: number, totalTicks: number, runnerUsec: number) => ({ busyTicks, totalTicks, runnerUsec })
+    const contended = { avg10: 35, avg60: 20, avg300: 5 }
+    const quiet = { avg10: 2, avg60: 4, avg300: 5 }
+    const idle = evaluateHostPressure(sample({ cpu: cpu(0, 0, 0), cpuPsi: quiet }))
+
+    // Other processes use 60% of the host CPU and tasks wait for it.
+    const entered = evaluateHostPressure(sample({ cpu: cpu(900, 1000, 3_000_000), cpuPsi: contended }), idle)
+
+    expect(entered.cpuSaturated).toBe(true)
+    expect(entered.reasons).toEqual(['host_overloaded'])
+    expect(hostThrottle(entered, 2)).toEqual({
+      holdsWork: false,
+      computeConcurrency: 1
+    })
+    expect(hostPressureProblems(entered, 2)).toEqual([
+      {
+        code: 'host_overloaded',
+        message:
+          'Processes outside the Runner contend for the host CPU (other processes use 60% of the host CPU, CPU PSI some=35.0%); the Runner runs compute work 1 at a time instead of 2 until they ease, and still starts io work, such as agent Steps.',
+        fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
+        reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%'
+      }
+    ])
+
+    // 40% outside the slice: between exit and enter, so it stays.
+    const band = evaluateHostPressure(sample({ cpu: cpu(1800, 2000, 8_000_000), cpuPsi: contended }), entered)
 
     expect(band.cpuSaturated).toBe(true)
 
-    // Load subsides below exit thresholds (<= 1.0x / <= 0.9x): resumes
-    const recovered = evaluateHostPressure(sample({ cores: 8, load1m: 6.4, load5m: 6.4 }), band)
+    const eased = evaluateHostPressure(sample({ cpu: cpu(2500, 3000, 15_000_000), cpuPsi: contended }), band)
 
-    expect(recovered.paused).toBe(false)
-    expect(recovered.cpuSaturated).toBe(false)
+    expect(eased.cpuSaturated).toBe(false)
+    expect(hostThrottle(eased, 2)).toEqual({
+      holdsWork: false,
+      computeConcurrency: 2
+    })
+
+    // Busy other processes that make nothing wait hold nothing back.
+    expect(evaluateHostPressure(sample({ cpu: cpu(3500, 4000, 16_000_000), cpuPsi: quiet }), eased).cpuSaturated).toBe(
+      false
+    )
+  })
+
+  it('keeps a held CPU pressure on its last measured share when a sample measures none, and always names a reading', () => {
+    const cpu = (busyTicks: number, totalTicks: number, runnerUsec: number) => ({ busyTicks, totalTicks, runnerUsec })
+    const idle = evaluateHostPressure(sample({ cpu: cpu(0, 0, 0) }))
+
+    // A kernel without CPU PSI: the share alone enters.
+    const entered = evaluateHostPressure(sample({ cpu: cpu(900, 1000, 3_000_000) }), idle)
+
+    expect(entered.cpuSaturated).toBe(true)
+
+    // The Runner slice was recreated, so its usage went back and this interval measures no share.
+    const reset = evaluateHostPressure(sample({ cpu: cpu(1800, 2000, 0) }), entered)
+
+    expect(reset.cpuSaturated).toBe(true)
+    expect(hostPressureProblems(reset, 2).map(problem => problem.reading)).toEqual([
+      'other processes use 60% of the host CPU'
+    ])
+
+    // With nothing measured, carried or corroborated, it lets go rather than hold on no reading.
+    const unmeasured = evaluateHostPressure(sample({ cpu: cpu(1800, 2000, 0) }), {
+      ...reset,
+      externalCpuShare: undefined
+    })
+
+    expect(unmeasured.cpuSaturated).toBe(false)
+
+    // CPU PSI that has cleared lets go of it even while the share is unmeasured.
+    const cleared = evaluateHostPressure(
+      sample({ cpu: cpu(1800, 2000, 0), cpuPsi: { avg10: 1, avg60: 2, avg300: 5 } }),
+      entered
+    )
+
+    expect(cleared.cpuSaturated).toBe(false)
+  })
+
+  it('without the Runner slice it has no CPU gate, however busy the host and its CPU PSI', () => {
+    const files = new Map([
+      ['/proc/stat', 'cpu  1000 0 0 0 0 0 0 0 0 0\n'],
+      ['/proc/pressure/cpu', 'some avg10=90.00 avg60=90.00 avg300=90.00 total=0\n'],
+      ['/proc/self/cgroup', '0::/user.slice/user-1000.slice/session-2.scope\n']
+    ])
+
+    const read = (path: string) => files.get(path)
+    const first = readHostPressureSample({ platform: 'linux', read })
+
+    expect(first.cpu).toBeUndefined()
+    expect(first.cpuPsi?.avg10).toBe(90)
+    expect(evaluateHostPressure(first, evaluateHostPressure(first)).cpuSaturated).toBe(false)
+    expect(readHostPressureSample({ platform: 'darwin', read }).cpuPsi).toBeUndefined()
+  })
+
+  it("finds the Runner slice outside it from the user manager it runs under, and its containers' in the system slice", () => {
+    const slice = runnerSliceName('runner-1')
+
+    const read = (path: string) =>
+      path === '/proc/self/cgroup'
+        ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitman-runner.service\n'
+        : path === `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/${slice}/cpu.stat`
+          ? 'usage_usec 42\n'
+          : path === '/sys/fs/cgroup/system.slice/system-kitman\\x2drunner\\x2drunner\\x2d1.slice/cpu.stat'
+            ? 'usage_usec 7\n'
+            : path === '/proc/stat'
+              ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
+              : undefined
+
+    expect(readHostPressureSample({ platform: 'linux', read, runnerId: 'runner-1' }).cpu).toEqual({
+      busyTicks: 10,
+      totalTicks: 100,
+      runnerUsec: 42,
+      containersUsec: 7
+    })
+    expect(readHostPressureSample({ platform: 'linux', read }).cpu).toBeUndefined()
+  })
+
+  it('under memory and CPU pressure together holds every check and new claim, and says so without contradiction', () => {
+    const memory = { totalBytes: 100 * gib, availableBytes: 3 * gib, swapTotalBytes: 0, swapFreeBytes: 0 }
+    const before = evaluateHostPressure(sample({ cpu: { busyTicks: 0, totalTicks: 0, runnerUsec: 0 } }))
+
+    const both = evaluateHostPressure(
+      sample({
+        memory,
+        cpu: { busyTicks: 1000, totalTicks: 1000, runnerUsec: 0 },
+        cpuPsi: { avg10: 50, avg60: 30, avg300: 9 }
+      }),
+      before
+    )
+
+    expect(both.memorySaturated && both.cpuSaturated).toBe(true)
+    expect(hostThrottle(both, 2)).toEqual({
+      holdsWork: true,
+      computeConcurrency: 0
+    })
+    expect(hostPressureProblems(both, 2).map(problem => [problem.message, problem.reading])).toEqual([
+      [expect.stringContaining('paused claiming new Steps and starting queued verifications'), '3% RAM free'],
+      [
+        'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts io work, such as agent Steps, once memory recovers.',
+        'other processes use 100% of the host CPU, CPU PSI some=50.0%'
+      ]
+    ])
+  })
+
+  it('eases the throttle when memory recovers while the CPU stays contended, and when the CPU recovers', () => {
+    const memoryAndCpu = { holdsWork: true, computeConcurrency: 0 }
+    const cpuOnly = { holdsWork: false, computeConcurrency: 1 }
+    const healthy = { holdsWork: false, computeConcurrency: 2 }
+
+    expect(throttleEased(memoryAndCpu, cpuOnly)).toBe(true)
+    expect(throttleEased(cpuOnly, healthy)).toBe(true)
+    expect(throttleEased(cpuOnly, cpuOnly)).toBe(false)
+    expect(throttleEased(healthy, cpuOnly)).toBe(false)
   })
 
   it.effect('reports resumed=true exactly when monitor transitions from paused to normal', () =>
     Effect.gen(function* () {
+      const memory = (availableGib: number) => ({
+        totalBytes: 32 * gib,
+        availableBytes: availableGib * gib,
+        swapTotalBytes: 0,
+        swapFreeBytes: 0
+      })
+
       const readings: HostPressureSample[] = [
-        sample({ cores: 8, load1m: 2, load5m: 2 }),
-        sample({ cores: 8, load1m: 14, load5m: 12 }),
-        sample({ cores: 8, load1m: 9, load5m: 8 }),
-        sample({ cores: 8, load1m: 5, load5m: 5 })
+        sample({ memory: memory(16) }),
+        sample({ memory: memory(2) }),
+        sample({ memory: memory(5) }),
+        sample({ memory: memory(10) })
       ]
 
       let cursor = 0
@@ -206,6 +386,56 @@ describe('host-pressure', () => {
 
       expect(t3.current.paused).toBe(false)
       expect(t3.resumed).toBe(true)
+    })
+  )
+  it.effect('holds no agent Step and throttles no check while only the Runner slice keeps every core busy', () =>
+    Effect.gen(function* () {
+      const cores = 24
+      const slice = runnerSliceName('runner-1')
+      const ticksPerSecond = 100
+      let seconds = 0
+      // Every core busy for the whole interval, and all of that busy time is the Runner slice's own checks.
+      const busyTicks = () => cores * ticksPerSecond * seconds
+
+      const files = new Map([
+        ['/proc/stat', () => `cpu  ${busyTicks()} 0 0 0 0 0 0 0 0 0\n`],
+        [
+          '/proc/pressure/cpu',
+          () => 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+        ],
+        [
+          '/proc/pressure/memory',
+          () => 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+        ],
+        [
+          '/proc/meminfo',
+          () =>
+            'MemTotal:       33554432 kB\nMemAvailable:   16777216 kB\nSwapTotal:       0 kB\nSwapFree:        0 kB\n'
+        ],
+        [
+          '/proc/self/cgroup',
+          () => `0::/user.slice/user-1000.slice/user@1000.service/${slice}/kitman-runner-runner-1.service\n`
+        ]
+      ])
+
+      const read = (path: string) =>
+        path.endsWith('/cpu.stat') && path.includes(slice)
+          ? `usage_usec ${cores * 1_000_000 * seconds}\nuser_usec 0\nsystem_usec 0\n`
+          : files.get(path)?.()
+
+      const monitor = makeHostPressureMonitor({
+        readSample: () => readHostPressureSample({ platform: 'linux', read })
+      })
+
+      for (let tick = 0; tick < 12; tick++) {
+        seconds += 5
+        yield* monitor.refresh
+      }
+
+      expect(hostThrottle(monitor.current(), 2)).toEqual({
+        holdsWork: false,
+        computeConcurrency: 2
+      })
     })
   )
 })

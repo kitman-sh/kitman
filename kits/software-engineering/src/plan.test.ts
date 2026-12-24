@@ -20,8 +20,11 @@ import {
   PlanApproval,
   planDecisionAnswer,
   planReviewAnswer,
+  retriedChildStep,
+  testCalledRunId,
   type TestLoopScript
 } from '@kitman-sh/sdk/loop'
+import { JournalChildFailed, journalFailure, journalSuccess, retriesFollowed } from '@kitman/core/run-journal'
 import { planQuotePlace } from '@kitman/core/plan-review'
 import { runGraph } from '@kitman/core/run-graph'
 import { isRunTicketsPart, runTickets, RunVisitRecord, withRunTickets } from '@kitman/core/run-tickets'
@@ -584,6 +587,31 @@ describe('plan', () => {
       })
     ))
 
+  it('merges a ticket the forge holds back again three times when nobody answers, then keeps the Question open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
+          answers: { 'chosen/next': 'Implement now' },
+          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+          activities: {
+            ...activities,
+            mergeChangeRequest: {
+              run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'not_ready' })
+            }
+          }
+        })
+
+        expect(
+          run.questions.filter(question => question.step.endsWith('/conflict')).map(question => question.default)
+        ).toEqual(['Merge again', 'Merge again', 'Merge again', undefined])
+        expect(Exit.isSuccess(run.result)).toBe(false)
+      })
+    ))
+
   it('rebuilds a ticket the forge held back when told to', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -608,6 +636,293 @@ describe('plan', () => {
           'ticketBuilt[api]/buildTried#2/build'
         ])
         expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+      })
+    ))
+
+  /** Two parallel tickets, where api's merge leaves web's ChangeRequest behind the integration branch. */
+  const webLeftBehind = (script: Partial<TestLoopScript> = {}) => {
+    const { merging, activities } = host(
+      [],
+      [],
+      new Map(),
+      new Map([['cr-web', { status: 'conflict', reason: 'behind' }]])
+    )
+
+    return Effect.map(
+      planLoop({
+        input: { words: 'add SSO' },
+        outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web'), ticket('e2e', ['web'])]) },
+        activities,
+        ...script,
+        answers: { 'chosen/next': 'Implement now', ...script.answers },
+        children: {
+          'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+          'ticketBuilt[web]/buildTried/build': buildOutput('web'),
+          'ticketBuilt[web]/buildTried#2/build': buildOutput('web'),
+          'ticketBuilt[e2e]/buildTried/build': buildOutput('e2e'),
+          ...script.children
+        }
+      }),
+      run => ({ run, merging })
+    )
+  }
+
+  const conductorOfWeb = 'ticketBuilt[web]/mergeTried/ticketCaughtUp/conductor'
+
+  const conducted = (status: 'merged' | 'needs_you' | 'handed_back', reason: string) => ({
+    status,
+    reason,
+    fixRounds: 0,
+    replies: 0
+  })
+
+  const ticketStatuses = (run: Effect.Success<ReturnType<typeof planLoop>>) =>
+    Exit.isSuccess(run.result) ? run.result.value.tickets.map(entry => [entry.key, entry.status]) : run.result
+
+  const allMerged = [
+    ['api', 'merged'],
+    ['web', 'merged'],
+    ['e2e', 'merged']
+  ]
+
+  it("has Conductor catch up, verify and merge a ticket a sibling's merge left behind, with no Question and no rebuild", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, merging } = yield* webLeftBehind({
+          children: { [conductorOfWeb]: conducted('merged', 'Merged at head-2') }
+        })
+
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(run.childLaunches.map(launch => [launch.step, launch.loop])).toEqual([
+          ['ticketBuilt[api]/buildTried/build', 'build'],
+          ['ticketBuilt[web]/buildTried/build', 'build'],
+          [conductorOfWeb, 'conductor'],
+          ['ticketBuilt[e2e]/buildTried/build', 'build']
+        ])
+        expect(run.childLaunches.find(launch => launch.loop === 'conductor')?.input).toEqual({
+          changeRequestId: 'cr-web',
+          taskId: 'task-web',
+          branch: 'kitman/PLAN-1/integration',
+          merge: true,
+          level: true,
+          unattended: true,
+          offersBackports: false
+        })
+        expect(merging.map(request => request.changeRequestId)).toEqual(['cr-api', 'cr-web', 'cr-e2e'])
+        expect(run.questions.map(question => question.step)).not.toContain('ticketBuilt[web]/mergeTried/conflict')
+      })
+    ))
+
+  describe('verifying what merged together', () => {
+    const checkedAt = (revision: string, status: 'passed' | 'failed') => ({
+      revision,
+      tree: revision,
+      passed: status === 'passed',
+      checks: [
+        {
+          name: 'test',
+          command: 'bun run test',
+          status,
+          preExisting: false,
+          durationMs: 1,
+          evidenceId: `test-${revision}`,
+          ...(status === 'failed' ? { failedTests: ['sso.test.ts > signs in'] } : undefined)
+        }
+      ]
+    })
+
+    /** Three tickets that merge as one batch, then one that builds on them. */
+    const batch = (script: Partial<TestLoopScript> = {}) => {
+      const { merging, activities } = host()
+
+      return Effect.map(
+        planLoop({
+          input: { words: 'add SSO' },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted([ticket('api'), ticket('cli'), ticket('web'), ticket('e2e', ['web'])])
+          },
+          activities,
+          ...script,
+          answers: { 'chosen/next': 'Implement now', ...script.answers },
+          children: {
+            ...Object.fromEntries(
+              ['api', 'cli', 'web', 'e2e'].map(key => [`ticketBuilt[${key}]/buildTried/build`, buildOutput(key)])
+            ),
+            ...script.children
+          }
+        }),
+        run => ({ run, merged: merging.map(request => request.changeRequestId) })
+      )
+    }
+
+    it('verifies the integration branch once for three tickets that merged, and no head twice', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, merged } = yield* batch()
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-e2e'])
+          // The last ticket merged alone, onto the verified head its Build started from, so its own checks cover it.
+          expect(run.verifyLaunches).toEqual([
+            {
+              step: 'branchVerified[repo-a]/branchChecked/verify',
+              revision: 'head-3',
+              repoBindingId: 'repo-a',
+              tier: 'inner'
+            }
+          ])
+        })
+      ))
+
+    it('names the tickets that broke the branch and has it repaired before a later ticket is built', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const repair = 'branchVerified[repo-a]/branchRepaired/ticketBuilt[repair]/buildTried/build'
+
+          const { run, merged } = yield* batch({
+            verifications: {
+              'branchVerified[repo-a]/branchChecked/verify': checkedAt('head-3', 'failed'),
+              'branchVerified[repo-a]/branchChecked#2/verify': checkedAt('head-4', 'passed')
+            },
+            children: { [repair]: buildOutput('repair') }
+          })
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-repair', 'cr-e2e'])
+          const words = JSON.stringify(run.childLaunches.find(launch => launch.step === repair)?.input)
+
+          expect(words).toContain('api, cli, web')
+          expect(words).toContain('sso.test.ts > signs in')
+          expect(run.verifyLaunches.map(({ revision, rerunFailed }) => [revision, rerunFailed])).toEqual([
+            ['head-3', undefined],
+            ['head-4', true]
+          ])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.key)).toEqual([
+            'api',
+            'cli',
+            'web',
+            'e2e'
+          ])
+        })
+      ))
+
+    it('asks after two repairs that did not mend the branch, and builds nothing more when told to stop', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const failed = checkedAt('head', 'failed')
+
+          const { run, merged } = yield* batch({
+            verifications: Object.fromEntries(
+              ['', '#2', '#3'].map(visit => [`branchVerified[repo-a]/branchChecked${visit}/verify`, failed])
+            ),
+            children: Object.fromEntries(
+              ['', '#2'].map(visit => [
+                `branchVerified[repo-a]/branchRepaired${visit}/ticketBuilt[repair]/buildTried/build`,
+                buildOutput(`repair${visit}`)
+              ])
+            ),
+            answers: { 'branchVerified[repo-a]/branchRepaired#3/broken': 'Stop here' }
+          })
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-repair', 'cr-repair#2'])
+          expect(Exit.isSuccess(run.result) && run.result.value.stopped).toBe(
+            'Stopped because kitman/PLAN-1/integration fails test since api, cli, web merged'
+          )
+          expect(ticketStatuses(run)).toContainEqual(['e2e', 'skipped'])
+        })
+      ))
+
+    it('goes on when the checks cannot run, and verifies those tickets with the next that merges', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* batch({
+            verifications: {
+              'branchVerified[repo-a]/branchChecked/verify': scriptedFailure('No Runner could check it out')
+            }
+          })
+
+          expect(run.verifyLaunches.map(launch => launch.revision)).toEqual(['head-3', 'head-4'])
+          expect(ticketStatuses(run)).toContainEqual(['e2e', 'merged'])
+        })
+      ))
+  })
+
+  it('tells Conductor which unrun tests a person said to merge without, so the catch-up does not ask again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
+
+        const { run } = yield* webLeftBehind({
+          answers: { 'ticketBuilt[web]/buildTried/unverified': 'Merge' },
+          children: {
+            'ticketBuilt[web]/buildTried/build': { ...buildOutput('web'), notRun },
+            [conductorOfWeb]: conducted('merged', 'Merged at head-2')
+          }
+        })
+
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(run.childLaunches.find(launch => launch.loop === 'conductor')?.input).toMatchObject({
+          unattended: true,
+          notRun,
+          notRunAccepted: true
+        })
+      })
+    ))
+
+  it.each<[string, Partial<TestLoopScript>]>([
+    [
+      'stopped short of merging',
+      { children: { [conductorOfWeb]: conducted('handed_back', 'Merging it in conflicts on src/sso.ts') } }
+    ],
+    ['failed', { children: { [conductorOfWeb]: scriptedFailure('Merging it in conflicts on src/sso.ts') } }],
+    ['was refused', { refusedChildren: { [conductorOfWeb]: 'Merging it in conflicts on src/sso.ts' } }]
+  ])('rebuilds a ticket left behind, saying why, when its catch-up %s and nobody answers', (_ended, script) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* webLeftBehind(script)
+
+        const asked = run.questions.find(question => question.step === 'ticketBuilt[web]/mergeTried/conflict')
+
+        expect(asked?.prompt).toContain('could not be caught up: Merging it in conflicts on src/sso.ts')
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(builds(run).map(([step]) => step)).toContain('ticketBuilt[web]/buildTried#2/build')
+      })
+    )
+  )
+
+  it('rebuilds a conflicting ticket once when nobody answers, then keeps the Question open rather than skip it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
+          answers: { 'chosen/next': 'Implement now' },
+          children: {
+            'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+            'ticketBuilt[api]/buildTried#2/build': buildOutput('api')
+          },
+          activities: {
+            ...activities,
+            mergeChangeRequest: {
+              run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'conflicts' })
+            }
+          }
+        })
+
+        expect(builds(run).map(([step]) => step)).toEqual([
+          'ticketBuilt[api]/buildTried/build',
+          'ticketBuilt[api]/buildTried#2/build'
+        ])
+        expect(
+          run.questions
+            .filter(question => question.step.endsWith('/conflict'))
+            .map(question => [question.step, question.default])
+        ).toEqual([
+          ['ticketBuilt[api]/mergeTried/conflict', 'Rebuild on the integration branch'],
+          ['ticketBuilt[api]/mergeTried#2/conflict', undefined]
+        ])
+        expect(Exit.isSuccess(run.result)).toBe(false)
       })
     ))
 
@@ -1168,8 +1483,162 @@ describe('plan', () => {
           words: expect.stringContaining('An earlier Build of this failed. Use the v2 endpoint'),
           taskId: 'task-api'
         })
+        // A retry a person started is canceled, so the steered Build may take the ticket's Task.
+        expect(run.stopped.map(stopped => stopped.deferredName)).toContain(
+          `call/${retriedChildStep('ticketBuilt[api]/buildTried/build', testCalledRunId('build', 'ticketBuilt[api]/buildTried/build'))}`
+        )
       })
     ))
+
+  describe('a retry a person starts of a failed ticket Build', () => {
+    const apiBuild = 'ticketBuilt[api]/buildTried/build'
+    const workspaceDeleted = 'the Runner deleted its workspace'
+
+    /** The journal entry Kitman writes when the retry it admitted under the Plan Run settles. */
+    const retrySettled = (failed: { readonly step: string; readonly runId: string }, exit: Schema.Json) => ({
+      activities: {},
+      deferreds: { [`call/${retriedChildStep(failed.step, failed.runId)}`]: exit }
+    })
+
+    const firstBuild = { step: apiBuild, runId: testCalledRunId('build', apiBuild) }
+
+    it('lands a retry of a Build that failed on an infrastructure error, then builds its dependents', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { merging, activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('docs'), ticket('web', ['api'])]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: {
+              [apiBuild]: scriptedFailure(workspaceDeleted),
+              'ticketBuilt[docs]/buildTried/build': buildOutput('docs'),
+              'ticketBuilt[web]/buildTried/build': buildOutput('web')
+            },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'retried' },
+            journal: retrySettled(firstBuild, journalSuccess(buildOutput('api'))),
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'merged', changeRequest: built('api') },
+            { key: 'docs', status: 'merged', changeRequest: built('docs') },
+            { key: 'web', status: 'merged', changeRequest: built('web') }
+          ])
+          expect(merging.map(merge => [merge.changeRequestId, merge.head])).toEqual([
+            ['cr-docs', 'r-docs'],
+            ['cr-api', 'r-api'],
+            ['cr-web', 'r-web']
+          ])
+          expect(builds(run).map(([step]) => step)).toEqual([
+            apiBuild,
+            'ticketBuilt[docs]/buildTried/build',
+            'ticketBuilt[web]/buildTried/build'
+          ])
+          // Each ticket's Build follows retries from its start, so one a person starts while its wave builds is the plan's.
+          expect(run.activities).toEqual(
+            expect.arrayContaining([retriesFollowed(apiBuild), retriesFollowed('ticketBuilt[docs]/buildTried/build')])
+          )
+          expect(run.stopped).toContainEqual({
+            step: 'retried[api]/failureAnswered/failed',
+            deferredName: 'ask/retried[api]/failureAnswered/failed'
+          })
+        })
+      ))
+
+    it('asks again when the retry fails too, naming why', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const retry = { step: retriedChildStep(apiBuild, firstBuild.runId), runId: 'retry-1' }
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: {
+              'chosen/next': 'Implement now',
+              'retried[api]/failureAnswered#2/failed': 'Skip it and its dependents'
+            },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: {
+              'retried[api]/failureAnswered/answeredOrRetried': 'retried',
+              'retried[api]/failureAnswered#2/answeredOrRetried': 'answered'
+            },
+            journal: retrySettled(
+              firstBuild,
+              journalFailure(JournalChildFailed.make({ ...retry, loop: 'build', reason: 'the tests never passed' }))
+            ),
+            activities
+          })
+
+          expect(
+            run.questions.find(question => question.step === 'retried[api]/failureAnswered#2/failed')?.prompt
+          ).toContain('the tests never passed')
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: 'the tests never passed' }
+          ])
+        })
+      ))
+
+    it('follows a retry still building when its Question skips the ticket by default', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
+            hostSteps: {
+              'retried[api]/failureAnswered/children': {
+                children: [
+                  {
+                    runId: 'retry-1',
+                    loop: 'build',
+                    step: retriedChildStep(apiBuild, firstBuild.runId),
+                    status: 'running',
+                    paused: false
+                  }
+                ]
+              }
+            },
+            journal: retrySettled(firstBuild, journalSuccess(buildOutput('api'))),
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'merged', changeRequest: built('api') }
+          ])
+        })
+      ))
+
+    it('skips the ticket when told to and nobody retried it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: workspaceDeleted }
+          ])
+          expect(run.stopped).toContainEqual({
+            step: retriedChildStep(apiBuild, firstBuild.runId),
+            deferredName: `call/${retriedChildStep(apiBuild, firstBuild.runId)}`
+          })
+        })
+      ))
+  })
 
   it('stops building when told to after a failed ticket, and says so for the rest', () =>
     Effect.runPromise(
@@ -1974,12 +2443,17 @@ describe('plan', () => {
     it('waits for a person, with no default and no unattended answer, and files and builds nothing meanwhile', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          for (const fullAuto of [false, true]) {
+          for (const [outputs, fullAuto] of [
+            [otherPromise, false],
+            [otherPromise, true],
+            [otherConcern, false],
+            [otherConcern, true]
+          ] as const) {
             const { created, activities } = host()
 
             const run = yield* testLoop(plan, {
               input: { words: 'add SSO', implement: true },
-              outputs: otherPromise,
+              outputs,
               children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
               fullAuto,
               activities
@@ -1991,7 +2465,9 @@ describe('plan', () => {
             expect(run.questions[0]).not.toHaveProperty('default')
             expect(run.questions[0]).not.toHaveProperty('unattendedAuto')
             expect(run.questions[0]?.prompt).toContain(
-              "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
+              outputs === otherPromise
+                ? "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
+                : "Nobody's silence approves a revision the reviewer disputes."
             )
             expect(run.answers).toEqual([])
             expect(created).toEqual([])
@@ -2046,10 +2522,31 @@ describe('plan', () => {
         })
       ))
 
-    it('asks as before when the dispute names no criterion, or nothing is disputed', () =>
+    it('offers Implement now but does not default to it once a person approves a disputed revision', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          for (const outputs of [otherConcern, { ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
+          const { created, activities } = host()
+
+          const run = yield* testLoop(plan, {
+            input: { words: 'add SSO', implement: true },
+            outputs: otherConcern,
+            answers: { 'planReviewed[1]/review': approved },
+            activities
+          })
+
+          const next = run.questions.find(question => question.step === 'chosen/next')
+
+          expect(next?.default).toBe('File as Tasks')
+          expect(run.answers).toContainEqual({ step: 'chosen/next', value: 'File as Tasks' })
+          expect(created.length).toBeGreaterThan(0)
+          expect(run.childLaunches).toEqual([])
+        })
+      ))
+
+    it('approves a revision nobody answers when nothing is disputed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const outputs of [{ ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
             const run = yield* testLoop(plan, {
               input: { words: 'add SSO', implement: true },
               outputs,
@@ -2067,6 +2564,39 @@ describe('plan', () => {
         })
       ))
   })
+
+  it('neither approves nor builds a plan the reviewer still disputes when nobody answers past its default time', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { created, activities } = host()
+
+        const run = yield* testLoop(plan, {
+          input: { words: 'add SSO', implement: true },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted([ticket('api')]),
+            'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }] },
+            'drafted/plan-review:revise': { ...drafted([ticket('api')]), declined: [] },
+            'drafted/plan-review:recheck': {
+              concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }]
+            }
+          },
+          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+          activities
+        })
+
+        const review = run.questions.find(question => question.step === 'planReviewed[1]/review')
+
+        expect(review?.prompt).toContain('The plan reviewer still disputes 1 point')
+        expect(review?.default).not.toEqual(approved)
+        expect(run.answers.map(answer => answer.value)).not.toContainEqual(approved)
+        expect(
+          run.questions.filter(question => question.step.startsWith('chosen')).map(question => question.default)
+        ).not.toContain('Implement now')
+        expect(created).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
 
   describe('what it records on the Tasks about the plan review', () => {
     const disputing = {
@@ -2111,7 +2641,7 @@ describe('plan', () => {
         ))
 
     for (const choice of ['File as Tasks', 'Implement now'])
-      it(`records a disputed plan as passed only when a person approved it: ${choice}`, () =>
+      it(`records a disputed plan as passed once a person approved it, and files nothing until then: ${choice}`, () =>
         Effect.runPromise(
           Effect.gen(function* () {
             const answers = { 'chosen/next': choice, 'chosen#2/next': 'Finish' }
@@ -2124,13 +2654,17 @@ describe('plan', () => {
               })
             ).toEqual([true])
 
-            // Nobody answered within the hour, or full auto answered for nobody.
-            expect(
-              yield* recorded({ input: { words: 'add SSO', implement: true }, outputs: disputing, answers })
-            ).toEqual([false])
-            expect(
-              yield* recorded({ input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true })
-            ).toEqual([false])
+            // Neither the hour passing nor full auto approves it for nobody.
+            for (const script of [
+              { input: { words: 'add SSO', implement: true }, outputs: disputing, answers },
+              { input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true }
+            ]) {
+              const { planReviewed, activities } = host()
+              const run = yield* testLoop(plan, { ...script, activities })
+
+              expect(Exit.isFailure(run.result)).toBe(true)
+              expect(planReviewed).toEqual([])
+            }
           })
         ))
 
@@ -2147,6 +2681,7 @@ describe('plan', () => {
                 'refined/criteria-check': noneMet
               },
               answers: {
+                'planReviewed[1]/review': approved,
                 'chosen/next': 'Refine',
                 'refined/refine': 'Build web instead',
                 'chosen#2/next': 'File as Tasks',

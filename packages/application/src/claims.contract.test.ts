@@ -18,7 +18,7 @@ import {
   teams,
   users
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
@@ -27,7 +27,6 @@ import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -130,7 +129,7 @@ const seed = Effect.gen(function* () {
 })
 
 contract('Claims against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('claims')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
   const runtime = ManagedRuntime.make(
@@ -282,6 +281,74 @@ contract('Claims against Postgres', () => {
         expect.objectContaining({ kind: 'claim' })
       )
       expect(yield* run(leaseFor(second.runId))).toBeDefined()
+    })
+  )
+
+  it.live('shows the holder what each waiting Run offers, and gives the next one what it hands over', () =>
+    Effect.gen(function* () {
+      const resource = `merge-${createId().slice(-8)}`.toLowerCase()
+
+      const [holding, second, third] = [
+        yield* run(orchestrate(loopSlug, 'cr-1')),
+        yield* run(orchestrate(loopSlug, 'cr-2')),
+        yield* run(orchestrate(loopSlug, 'cr-3'))
+      ]
+
+      yield* claimAs(holding.lease, 'turn', resource, false, 'cr-1')
+      yield* store(programs =>
+        programs.claimResource(second.lease, {
+          step: 'turn',
+          deferredName: 'claim/turn',
+          resource,
+          takeOver: false,
+          changeRequestId: 'cr-2',
+          offer: { head: 'two' }
+        })
+      )
+      yield* claimAs(third.lease, 'turn', resource, false, 'cr-3')
+
+      expect(yield* store(programs => programs.claimOffers(holding.lease, resource))).toEqual([
+        { runId: second.runId, changeRequestId: 'cr-2', offer: { head: 'two' } },
+        { runId: third.runId, changeRequestId: 'cr-3' }
+      ])
+      expect(
+        yield* failure(Effect.flatMap(ProgramRunStore, programs => programs.claimOffers(second.lease, resource)))
+      ).toBe('step_refused')
+
+      yield* store(programs =>
+        programs.releaseResource(holding.lease, {
+          step: 'pass',
+          deferredName: 'let_go/pass',
+          resource,
+          hand: { riders: ['cr-2'] }
+        })
+      )
+      expect(yield* settled(second.runId, 'claim/turn')).toEqual(
+        Exit.succeed({ status: 'granted', resource, handed: { riders: ['cr-2'] } })
+      )
+
+      // One that ends without handing anything over leaves the next nothing, not what it was given.
+      yield* store(programs => programs.finish(second.lease, { status: 'completed', output: {} }))
+      expect(yield* settled(third.runId, 'claim/turn')).toEqual(Exit.succeed({ status: 'granted', resource }))
+    })
+  )
+
+  it.live("leaves a Run a person's hold keeps waiting out of what the holder reads", () =>
+    Effect.gen(function* () {
+      const resource = `merge-${createId().slice(-8)}`.toLowerCase()
+      const holding = yield* run(orchestrate(loopSlug, 'cr-1'))
+      const kept = yield* run(orchestrate(loopSlug, 'cr-2'))
+      const through = yield* run(orchestrate(loopSlug, 'cr-3'))
+
+      yield* claimAs(holding.lease, 'turn', resource, false, 'cr-1')
+      yield* store(programs => programs.holdClaim({ workspaceId, resource, reason: 'freeze', actor: holder }))
+      yield* store(programs => programs.letThrough({ workspaceId, resource, changeRequestId: 'cr-3', actor: holder }))
+      yield* claimAs(kept.lease, 'turn', resource, false, 'cr-2')
+      yield* claimAs(through.lease, 'turn', resource, false, 'cr-3')
+
+      expect(yield* store(programs => programs.claimOffers(holding.lease, resource))).toEqual([
+        { runId: through.runId, changeRequestId: 'cr-3' }
+      ])
     })
   )
 
@@ -1484,7 +1551,7 @@ contract('Claims against Postgres', () => {
 
       expect(yield* settled(other.runId, 'claim/turn:1')).toBeUndefined()
 
-      // Let through, it takes the turn again at once, as Shepherd does after passing it before a long Step.
+      // Let through, it takes the turn again at once, as Conductor does after passing it before a long Step.
       yield* claimAs(resumed, 'turn:2', resource, false, changeRequestId)
       expect(yield* settled(fix.runId, 'claim/turn:2')).toEqual(Exit.succeed({ status: 'granted', resource }))
 

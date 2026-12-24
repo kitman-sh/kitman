@@ -7,6 +7,7 @@ import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
   agentStepRunOutcome,
+  deferredStalledVerification,
   herdrRunnerRootDir,
   loopRunnerCapabilities,
   parseCommand,
@@ -1380,6 +1381,40 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release sets a Team to release once its line drains, with the longest a merge waits', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const updates: unknown[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          if (input.toString().endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          updates.push(withBody(init)?.body)
+
+          return Response.json({
+            trigger: 'drain',
+            resolved: { trigger: 'drain', layer: 'team' },
+            maxWaitMinutes: 45
+          })
+        })
+
+        const release = (...args: readonly string[]) =>
+          run(['release', 'team', 'plt', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* release('drain', '--max-wait', '45')
+
+        const refused = yield* Effect.flip(release('merge', '--max-wait', '45'))
+
+        expect(updates).toEqual([{ trigger: 'drain', maxWaitMinutes: 45 }])
+        expect(yield* logged).toContain('PLT releases once its line of merges drains; a merge waits 45 minutes at most')
+        expect(refused).toMatchObject({ message: '--max-wait is for the drain trigger' })
+      })
+    )
+  )
+
   it.live('release sets a Team to release only when a person, a Schedule or a Loop starts it', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2581,13 +2616,91 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show reports when a Runner started draining to update, and the Runs it waits on', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const updateDrain = {
+          version: '0.126.12',
+          since: '2026-12-17T09:20:00.000Z',
+          until: '2026-12-17T09:25:00.000Z',
+          waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-756' }],
+          othersWaitingFor: 1
+        }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json(runner({ updateDrain }))
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              drainingTo: '0.126.12',
+              drainingSince: '2026-12-17T09:20:00.000Z',
+              drainingUntil: '2026-12-17T09:25:00.000Z',
+              drainWaitingOn: 'KIT-756 build, 1 other Run'
+            }
+          ]
+        })
+      })
+    )
+  )
+
+  it.live('runner show reports what host pressure makes the Runner hold back, and the throttle it applies', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const message =
+          'The host CPU is saturated (load 46.00 / 40.00 on 24 cores); the Runner holds new agent Steps until load subsides and runs checks 1 at a time instead of 2; a check held 10 minutes runs next.'
+
+        const state = {
+          kind: 'needs_attention',
+          problems: [
+            { code: 'host_overloaded', message, fix: 'Wait.', startedAt: '2026-12-17T18:00:00.000Z' },
+            { code: 'disk_low', message: 'The disk is low.', fix: 'Free space.', startedAt: '2026-12-17T18:00:00.000Z' }
+          ],
+          online: true
+        }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json(runner({ state }))
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-1', state: 'needs_attention', hostThrottle: message }]
+        })
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const requests: Array<{ route: string; body?: unknown }> = []
 
         const settings = {
-          concurrency: 1,
+          ioConcurrency: 1,
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -2607,13 +2720,13 @@ describe('CLI commands', () => {
             return Response.json({
               ...runner(),
               settings,
-              appliedSettings: { ...settings, concurrency: 2, fullAccessAllowed: false }
+              appliedSettings: { ...settings, ioConcurrency: 2, fullAccessAllowed: false }
             })
 
           if (pathname === '/v1/runners/runner-1/settings' && method === 'PATCH')
             return Response.json({
               ...runner(),
-              settings: { ...settings, concurrency: 3, checkHosts: ['registry.npmjs.org'] }
+              settings: { ...settings, ioConcurrency: 3, checkHosts: ['registry.npmjs.org'] }
             })
 
           if (pathname === '/v1/runners/runner-1/settings/history')
@@ -2621,7 +2734,7 @@ describe('CLI commands', () => {
               items: [
                 {
                   id: 'change-1',
-                  setting: 'concurrency',
+                  setting: 'ioConcurrency',
                   from: 1,
                   to: 3,
                   actorType: 'human',
@@ -2646,7 +2759,7 @@ describe('CLI commands', () => {
             'runner',
             'settings',
             'runner-1',
-            '--concurrency',
+            '--io-concurrency',
             '3',
             '--priority',
             'background',
@@ -2659,7 +2772,7 @@ describe('CLI commands', () => {
         yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
 
         expect(requests.find(request => request.route === 'PATCH /v1/runners/runner-1/settings')?.body).toEqual({
-          concurrency: 3,
+          ioConcurrency: 3,
           priority: 'background',
           checkHosts: ['registry.npmjs.org']
         })
@@ -2667,23 +2780,102 @@ describe('CLI commands', () => {
         const [shown, changed, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
 
         expect(shown).toMatchObject({
-          items: expect.arrayContaining([{ setting: 'concurrency', value: '1', applied: '2' }])
+          items: expect.arrayContaining([{ setting: 'ioConcurrency', value: '1', applied: '2' }])
         })
         expect(changed).toMatchObject({
           items: expect.arrayContaining([
-            { setting: 'concurrency', value: '3' },
+            { setting: 'ioConcurrency', value: '3' },
             { setting: 'checkHosts', value: 'registry.npmjs.org' }
           ])
         })
         expect(history).toEqual({
           items: [
-            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'concurrency', from: '1', to: '3', by: 'human:user-1' }
+            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'ioConcurrency', from: '1', to: '3', by: 'human:user-1' }
           ]
         })
 
         expect(
-          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '0', ...api], fetch))
-        ).toContain('--concurrency takes a whole number from 1 up')
+          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--io-concurrency', '0', ...api], fetch))
+        ).toContain('--io-concurrency takes auto or a whole number from 1 up')
+      })
+    )
+  )
+
+  it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(input.toString()).pathname
+          requests.push(`${method} ${pathname}`)
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/harness-holds')
+            return Response.json({
+              items: [
+                {
+                  harness: 'antigravity',
+                  model: '',
+                  reason: 'out_of_quota',
+                  until: '2026-12-15T21:59:17.000Z',
+                  quotaResetsAt: '2026-12-15T21:59:17.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                },
+                {
+                  harness: 'codex',
+                  model: 'gpt-5',
+                  reason: 'login_refused',
+                  until: '2026-12-15T20:30:00.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                }
+              ]
+            })
+
+          if (pathname === '/v1/runners/runner-1/harness-holds/antigravity' && method === 'DELETE')
+            return Response.json({ cleared: 1 })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--json', '--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'holds', 'runner-1', ...api], fetch)
+        yield* run(['runner', 'holds', 'clear', 'runner-1', '--harness', 'antigravity', ...api], fetch)
+
+        const [held, cleared] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        expect(held).toEqual({
+          items: [
+            {
+              harness: 'antigravity',
+              model: 'default',
+              reason: 'out_of_quota',
+              until: '2026-12-15T21:59:17.000Z',
+              resets: 'as its provider said',
+              since: '2026-12-15T20:00:00.000Z'
+            },
+            {
+              harness: 'codex',
+              model: 'gpt-5',
+              reason: 'login_refused',
+              until: '2026-12-15T20:30:00.000Z',
+              resets: 'backoff',
+              since: '2026-12-15T20:00:00.000Z'
+            }
+          ]
+        })
+        expect(cleared).toEqual({ cleared: 1 })
+        expect(requests).toContain('DELETE /v1/runners/runner-1/harness-holds/antigravity')
+
+        expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
+          'runner holds clear requires --harness <harness>'
+        )
       })
     )
   )
@@ -3281,21 +3473,23 @@ describe('CLI commands', () => {
           if (url.endsWith('/v1/workspaces/ws-2/kit-installs') && method === 'GET') return Response.json({ items: [] })
 
           if (url.includes('/v1/teams/team-1/tasks') && method === 'GET')
-            return Response.json({ items: [task('task-1', 'Fix auth callback', 'Backlog')] })
+            return Response.json({
+              items: [task('01a00000-0000-7000-8000-000000000001', 'Fix auth callback', 'Backlog')]
+            })
 
-          if (url.endsWith('/v1/tasks/task-1') && method === 'GET')
-            return Response.json(task('task-1', 'Fix auth callback', 'Backlog'))
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001') && method === 'GET')
+            return Response.json(task('01a00000-0000-7000-8000-000000000001', 'Fix auth callback', 'Backlog'))
 
-          if (url.endsWith('/v1/workspaces/ws-2/tasks/task-1') && method === 'GET')
+          if (url.endsWith('/v1/workspaces/ws-2/tasks/01a00000-0000-7000-8000-000000000001') && method === 'GET')
             return Response.json({ waitingOn: { keys: ['KIT-158'], hidden: 0 } })
 
-          if (pathname === '/v1/tasks/task-1/thread-entries' && method === 'GET')
+          if (pathname === '/v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries' && method === 'GET')
             return Response.json({ items: [taskThreadEntry('thread-1')] })
 
-          if (url.endsWith('/v1/tasks/task-1/thread-entries') && method === 'POST')
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries') && method === 'POST')
             return Response.json(taskThreadEntry('thread-2', jsonBody(init) ?? {}))
 
-          if (url.endsWith('/v1/tasks/task-1/sessions') && method === 'GET')
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/sessions') && method === 'GET')
             return Response.json({ items: [session('session-1')] })
 
           if (url.endsWith('/v1/sessions/session-1/updates') && method === 'GET')
@@ -3313,13 +3507,27 @@ describe('CLI commands', () => {
 
         yield* run(['kit', 'list', '--api-url', 'https://api.kitman.test'], fetch)
         yield* run(['task', 'list', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['task', 'show', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['task', 'thread', 'task-1', '--limit', '10', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          ['task', 'show', '01a00000-0000-7000-8000-000000000001', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(
+          [
+            'task',
+            'thread',
+            '01a00000-0000-7000-8000-000000000001',
+            '--limit',
+            '10',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
         yield* run(
           [
             'task',
             'note',
-            'task-1',
+            '01a00000-0000-7000-8000-000000000001',
             'Started',
             'investigation',
             '--session',
@@ -3330,22 +3538,33 @@ describe('CLI commands', () => {
           fetch
         )
         yield* run(
-          ['task', 'decision', 'task-1', '--content', 'Use the existing route', '--api-url', 'https://api.kitman.test'],
+          [
+            'task',
+            'decision',
+            '01a00000-0000-7000-8000-000000000001',
+            '--content',
+            'Use the existing route',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
           fetch
         )
-        yield* run(['task', 'sessions', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          ['task', 'sessions', '01a00000-0000-7000-8000-000000000001', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
         yield* run(['task', 'session-updates', 'session-1', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
           'GET /v1/workspaces/ws-2/kits',
           'GET /v1/workspaces/ws-2/kit-installs',
           'GET /v1/teams/team-1/tasks',
-          'GET /v1/tasks/task-1',
-          'GET /v1/workspaces/ws-2/tasks/task-1',
-          'GET /v1/tasks/task-1/thread-entries',
-          'POST /v1/tasks/task-1/thread-entries',
-          'POST /v1/tasks/task-1/thread-entries',
-          'GET /v1/tasks/task-1/sessions',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001',
+          'GET /v1/workspaces/ws-2/tasks/01a00000-0000-7000-8000-000000000001',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/sessions',
           'GET /v1/sessions/session-1/updates'
         ])
         expect(new URL(requests[5]?.url ?? '').searchParams.toString()).toBe('limit=10')
@@ -3483,9 +3702,10 @@ describe('CLI commands', () => {
           })
           const pathname = new URL(url).pathname
 
-          if (url.endsWith('/v1/tasks/task-1/assets?limit=25')) return Response.json({ items: [taskAsset()] })
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/assets?limit=25'))
+            return Response.json({ items: [taskAsset()] })
 
-          if (pathname === '/v1/tasks/task-1/assets' && method === 'POST')
+          if (pathname === '/v1/tasks/01a00000-0000-7000-8000-000000000001/assets' && method === 'POST')
             return Response.json({
               asset: taskAsset({ status: 'pending' }),
               upload: {
@@ -3522,12 +3742,23 @@ describe('CLI commands', () => {
           activeTeamId: 'team-1'
         })
 
-        yield* run(['task', 'assets', 'task-1', '--limit', '25', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          [
+            'task',
+            'assets',
+            '01a00000-0000-7000-8000-000000000001',
+            '--limit',
+            '25',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
         yield* run(
           [
             'task',
             'upload-asset',
-            'task-1',
+            '01a00000-0000-7000-8000-000000000001',
             sourcePath,
             '--content-type',
             'text/plain',
@@ -3545,8 +3776,8 @@ describe('CLI commands', () => {
         yield* run(['task', 'delete-asset', 'asset-1', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
-          'GET /v1/tasks/task-1/assets',
-          'POST /v1/tasks/task-1/assets',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/assets',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/assets',
           'POST /v1/task-assets/asset-1/complete',
           'POST /v1/task-assets/asset-1/download-url',
           'DELETE /v1/task-assets/asset-1'
@@ -3733,7 +3964,7 @@ function runner(overrides: CliFixtureOverrides = {}) {
       configWriters: ['codex'],
       sandboxBackends: [],
       deliveryTools: [],
-      resourceLimits: { maxConcurrentRuns: 1 },
+      resourceLimits: { ioConcurrency: 1, computeConcurrency: 1 },
       bun: { available: true },
       secretProviderTypes: ['env'],
       runs: {
@@ -3964,6 +4195,15 @@ describe('agentStepRunOutcome', () => {
     ).toEqual({ status: 'failed', summary: 'No terminal.', harnessHold: { reason: 'failed_to_start' } })
   })
 
+  test("fails a Step whose pane never settled with herdr-core's error class, as its infrastructure", () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'terminal_unsettled', summary: 'The pane never settled.' },
+        unsandboxed
+      )
+    ).toEqual({ status: 'failed', summary: 'The pane never settled.', failureClass: 'HerdrCoreRpcError' })
+  })
+
   test('starts the Step again when the Harness lost its login', () => {
     expect(
       agentStepRunOutcome(
@@ -4023,4 +4263,18 @@ describe('agentStepRunOutcome', () => {
       ).toEqual({ status: 'failed', summary: 'It failed.' })
     }
   )
+})
+
+describe('deferredStalledVerification', () => {
+  test('gives the verification back unrun with the CheckStalled failure class and bounded reason', () => {
+    const longMessage = `check stalled: ${'x'.repeat(600)}`
+
+    expect(deferredStalledVerification({ message: longMessage })).toEqual({
+      status: 'deferred',
+      crashed: {
+        reason: longMessage.slice(0, 500),
+        failureClass: 'CheckStalled'
+      }
+    })
+  })
 })

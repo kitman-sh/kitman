@@ -1,10 +1,12 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { wallClockMillis } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
-import * as Stream from 'effect/Stream'
 import { Elysia } from 'elysia'
 import { HttpError } from '../http-error'
+import { fixedWindowLimit } from '../infra/fixed-window-limit'
+import { clientOf } from './pairing'
 
 const RunnerPlatforms = [
   { os: 'linux', architecture: 'amd64' },
@@ -25,14 +27,15 @@ export type RunnerReleaseManifest = {
 
 const binaryName = (platform: string) => `kitman-${platform.replace('/', '-')}`
 
+const parseChecksums = (sums: string) =>
+  new Map(Array.from(sums.matchAll(/^([0-9a-f]{64}) [ *](\S+)$/gm), ([, digest, name]) => [name, digest]))
+
 /**
  * The install script reads this with `tr` and `sed`, so each platform keeps its keys in this order on one object.
  * `sums` is `sha256sum` output for the binaries.
  */
 export const runnerReleaseManifest = (apiUrl: string, version: string, sums: string): RunnerReleaseManifest => {
-  const digests = new Map(
-    Array.from(sums.matchAll(/^([0-9a-f]{64}) [ *](\S+)$/gm), ([, digest, name]) => [name, digest])
-  )
+  const digests = parseChecksums(sums)
 
   return {
     version: version.trim(),
@@ -51,8 +54,41 @@ const unavailable = () =>
 const runWithFiles = <A>(effect: Effect.Effect<A, HttpError, FileSystem.FileSystem | Path.Path>) =>
   Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)))
 
+const ReleaseCacheControl = 'public, max-age=300'
+
+const DefaultReleaseWindowMs = 60_000
+
+const DefaultBinaryDownloadsPerWindow = 30
+
+const DefaultManifestReadsPerWindow = 120
+
+function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (header === null) return false
+
+  return header
+    .split(',')
+    .map(part => part.trim())
+    .some(candidate => candidate === '*' || candidate === etag || candidate === `W/${etag}`)
+}
+
+type RunnerReleaseRouteOptions = {
+  readonly windowMs?: number
+  readonly binaryLimit?: number
+  readonly manifestLimit?: number
+}
+
 /** The Runner binaries this API image was built with, from the same commit. */
-export const createRunnerReleaseRoutes = (apiUrl: string, directory: string | undefined) => {
+export const createRunnerReleaseRoutes = (
+  apiUrl: string,
+  directory: string | undefined,
+  options: RunnerReleaseRouteOptions = {}
+) => {
+  const windowMs = options.windowMs ?? DefaultReleaseWindowMs
+  const binaryLimit = options.binaryLimit ?? DefaultBinaryDownloadsPerWindow
+  const manifestLimit = options.manifestLimit ?? DefaultManifestReadsPerWindow
+  const binaryLimiter = fixedWindowLimit(windowMs)
+  const manifestLimiter = fixedWindowLimit(windowMs)
+
   const file = (name: string) =>
     directory === undefined ? Effect.fail(unavailable()) : Effect.map(Path.Path, path => path.join(directory, name))
 
@@ -66,18 +102,31 @@ export const createRunnerReleaseRoutes = (apiUrl: string, directory: string | un
   return new Elysia()
     .get(
       '/runner-release',
-      () =>
-        runWithFiles(
+      ({ request, server, set }) => {
+        if (!manifestLimiter(clientOf(request, server), wallClockMillis(), manifestLimit))
+          return Promise.reject(
+            new HttpError(429, 'rate_limited', 'Too many Runner release manifest requests; wait a minute')
+          )
+
+        set.headers['cache-control'] = ReleaseCacheControl
+
+        return runWithFiles(
           Effect.gen(function* () {
             return runnerReleaseManifest(apiUrl, yield* readFile('VERSION'), yield* readFile('SHA256SUMS'))
           })
-        ),
+        )
+      },
       { detail: { hide: true } }
     )
     .get(
       '/runner-release/:os/:architecture',
-      ({ params }) =>
-        runWithFiles(
+      ({ params, request, server }) => {
+        if (!binaryLimiter(clientOf(request, server), wallClockMillis(), binaryLimit))
+          return Promise.reject(
+            new HttpError(429, 'rate_limited', 'Too many Runner binary download requests; wait a minute')
+          )
+
+        return runWithFiles(
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem
             const platform = `${params.os}/${params.architecture}`
@@ -89,14 +138,35 @@ export const createRunnerReleaseRoutes = (apiUrl: string, directory: string | un
                 `Runner binaries exist for ${RunnerPlatforms.map(each => each.platform).join(', ')}, not ${platform}`
               )
 
-            const binary = yield* file(binaryName(platform))
+            const name = binaryName(platform)
+            const binary = yield* file(name)
             const { size } = yield* fs.stat(binary).pipe(Effect.mapError(unavailable))
 
-            return new Response(Stream.toReadableStream(fs.stream(binary)), {
-              headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) }
+            const sha256 = yield* readFile('SHA256SUMS').pipe(
+              Effect.map(sums => parseChecksums(sums).get(name)),
+              Effect.orElseSucceed(() => undefined)
+            )
+
+            const etag = sha256 ? `"${sha256}"` : undefined
+
+            if (etag !== undefined && matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
+              return new Response(null, {
+                status: 304,
+                headers: { etag, 'cache-control': ReleaseCacheControl }
+              })
+            }
+
+            return new Response(Bun.file(binary), {
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-length': String(size),
+                'cache-control': ReleaseCacheControl,
+                ...(etag === undefined ? undefined : { etag })
+              }
             })
           })
-        ),
+        )
+      },
       { detail: { hide: true } }
     )
 }

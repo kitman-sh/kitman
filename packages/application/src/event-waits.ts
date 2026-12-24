@@ -17,6 +17,7 @@ import { eventSeenIn } from './event-audience'
 import { visibleEvents } from './event-visibility'
 import { deliveryOwnerOf } from './notifications'
 import { settleDeferred, type Transaction } from './program-journal'
+import { restartOnLatestPmLoopIn } from './program-run/pm-loop-upgrade'
 
 export const valueAt = (data: JsonValue, path: string) =>
   path
@@ -63,7 +64,7 @@ export const waitedChangeRequest = (filter: JsonValue | null | undefined) => {
 
 /**
  * Whether a wait asks a person to approve a ChangeRequest. A wait narrowed to `source: 'kitman'` is a short look for an
- * approval already on its way, as Shepherd's before it asks, so it asks no one.
+ * approval already on its way, as Conductor's before it asks, so it asks no one.
  */
 export const awaitsPersonApproval = (wait: { readonly eventType: string; readonly filterJson: JsonValue | null }) =>
   wait.eventType === 'change_request.approval' &&
@@ -211,7 +212,9 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
       )
         matched.push(waiting)
 
-    for (const { wait } of matched) {
+    for (const { wait, run } of matched) {
+      if (yield* restartOnLatestPmLoopIn(tx, run, wait, now)) continue
+
       // A `nextEvents` read reads the Event itself, so its wake carries none of it.
       const woken =
         wait.kind === 'next_events' ? { type: nextEventsWait, payload: {} } : { type: event.eventType, payload }

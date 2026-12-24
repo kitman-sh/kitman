@@ -20,7 +20,10 @@ import {
 import type { Telemetry } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
 import { Elysia, type AnyElysia } from 'elysia'
 import { BunAdapter } from 'elysia/adapter/bun'
 import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
@@ -70,6 +73,14 @@ type RequestTelemetry = {
   readonly operation: string
   readonly startedAt: number
 }
+
+type RequestTiming = {
+  readonly requestId: string
+  readonly operation: string
+  readonly startedAt: number
+}
+
+const SlowRequestThresholdMs = 1_500
 
 type BetterAuthOpenApiOperation = { tags?: string[] }
 
@@ -180,23 +191,57 @@ export const maxRequestBodySize = (storage: { readonly provider: 's3' | 'local';
   storage.provider === 'local' ? Math.max(maxJsonBodyBytes, storage.maxBytes) : maxJsonBodyBytes
 
 export function createApp<R>(options: CreateAppOptions<R>) {
-  return getBetterAuthOpenApi(options.auth).pipe(Effect.map(betterAuthOpenApi => buildApp(options, betterAuthOpenApi)))
+  const betterAuthOpenApi =
+    options.config.enableOpenApi === false ? Effect.undefined : getBetterAuthOpenApi(options.auth)
+
+  return Effect.gen(function* () {
+    const scope = Option.getOrUndefined(yield* Effect.serviceOption(Scope.Scope))
+    const schema = yield* betterAuthOpenApi
+
+    return buildApp(options, schema, scope)
+  })
 }
 
 // Callers only listen and handle requests. Inferred, the whole route chain's type is rebuilt by every type checker
 // that reads a caller (index.ts and each route test), about 1.6 s apiece.
 function buildApp<R>(
   { context, config, auth, telemetry: telemetryInput }: CreateAppOptions<R>,
-  betterAuthOpenApi: Effect.Success<ReturnType<typeof getBetterAuthOpenApi>>
+  betterAuthOpenApi: Effect.Success<ReturnType<typeof getBetterAuthOpenApi>>,
+  scope?: Scope.Scope
 ): AnyElysia {
   const telemetry = registerProcessTelemetry(telemetryInput ?? getProcessTelemetry('kitman-api'))
   const requestTelemetry = new WeakMap<Request, RequestTelemetry>()
+  const requestTiming = new WeakMap<Request, RequestTiming>()
+  const appContext = Context.add(context, BetterAuthService, { auth })
+  // SAFETY: Effect logging only depends on default/context references carried by appContext.
+  const runLog = Effect.runSyncWith(appContext as Context.Context<never>)
 
   const finishRequest = (
     request: Request,
     set: { status?: unknown; headers: Record<string, string | number> },
     status: number
   ) => {
+    const timing = requestTiming.get(request)
+
+    if (timing !== undefined) {
+      requestTiming.delete(request)
+      const durationMs = Math.max(0, telemetry.now() - timing.startedAt)
+
+      if (durationMs > SlowRequestThresholdMs) {
+        runLog(
+          Effect.logWarning('http.request.slow').pipe(
+            Effect.annotateLogs({
+              'request.id': timing.requestId,
+              method: request.method,
+              operation: timing.operation,
+              status,
+              duration_ms: durationMs
+            })
+          )
+        )
+      }
+    }
+
     const state = requestTelemetry.get(request)
 
     if (state === undefined) return
@@ -237,7 +282,6 @@ function buildApp<R>(
     }
   }
 
-  const appContext = Context.add(context, BetterAuthService, { auth })
   // SAFETY: the app context is built from layers that provide these services.
   const run = Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings>)
 
@@ -270,12 +314,14 @@ function buildApp<R>(
 
   const liveWebSocketHandlers = createLiveWebSocketHandlers(runLive, {
     telemetry,
-    parentForRequest: request => requestTelemetry.get(request)?.span.context
+    parentForRequest: request => requestTelemetry.get(request)?.span.context,
+    ...(scope === undefined ? undefined : { scope })
   })
 
   const runnerWebSocketHandlers = createRunnerWebSocketHandlers(
     // SAFETY: the app context is built from layers that provide these services.
-    Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings | RunnerService>)
+    Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings | RunnerService>),
+    ...(scope === undefined ? [] : [{ scope }])
   )
 
   const documentation = {
@@ -287,12 +333,19 @@ function buildApp<R>(
     ...(betterAuthOpenApi?.paths ? { paths: betterAuthOpenApi.paths } : undefined)
   }
 
-  return new Elysia({ adapter: BunAdapter })
+  return new Elysia({ adapter: BunAdapter, websocket: { sendPings: true, idleTimeout: 120 } })
     .onTransform({ as: 'global' }, decodePathSlashes)
-    .onRequest(({ request }) => {
-      if (!telemetry.isTracePropagationEnabled()) return
+    .onRequest(({ request, set }) => {
+      set.headers['x-content-type-options'] = 'nosniff'
+      set.headers['referrer-policy'] = 'strict-origin-when-cross-origin'
+      set.headers['x-frame-options'] = 'DENY'
+
       const requestId = normalizeRequestId(request.headers.get(RequestIdHeader))
       const operation = templateRoute(new URL(request.url).pathname)
+      const startedAt = telemetry.now()
+      requestTiming.set(request, { requestId, operation, startedAt })
+
+      if (!telemetry.isTracePropagationEnabled()) return
       const parent = parseTraceparent(request.headers.get(TraceparentHeader))
 
       const span = telemetry.startSpan('http.request', {
@@ -306,7 +359,7 @@ function buildApp<R>(
       })
 
       attachRequestTraceContext(request, span.context)
-      requestTelemetry.set(request, { span, requestId, operation, startedAt: telemetry.now() })
+      requestTelemetry.set(request, { span, requestId, operation, startedAt })
     })
     .onAfterHandle(({ request, set, response }) => {
       const status = response instanceof Response ? response.status : Number(set.status ?? 200)
@@ -322,7 +375,11 @@ function buildApp<R>(
       })
     )
     .use(
-      new Elysia().onAfterHandle(({ response }) => withResolvableDefinitions(response)).use(openapi({ documentation }))
+      config.enableOpenApi === false
+        ? new Elysia()
+        : new Elysia()
+            .onAfterHandle(({ response }) => withResolvableDefinitions(response))
+            .use(openapi({ documentation }))
     )
     .use(effectPlugin(appContext))
     .use(compressionPlugin)
@@ -336,9 +393,14 @@ function buildApp<R>(
       const error = raised instanceof InternalError && raised.cause instanceof Error ? raised.cause : raised
       const status = errorStatus(error)
 
-      const safeRequestId =
-        requestTelemetry.get(request)?.requestId ?? normalizeRequestId(request.headers.get(RequestIdHeader))
+      const timing = requestTiming.get(request)
 
+      const safeRequestId =
+        requestTelemetry.get(request)?.requestId ??
+        timing?.requestId ??
+        normalizeRequestId(request.headers.get(RequestIdHeader))
+
+      const operation = timing?.operation ?? templateRoute(new URL(request.url).pathname)
       const requestState = requestTelemetry.get(request)
       finishRequest(request, set, status)
       telemetry.log(
@@ -352,6 +414,21 @@ function buildApp<R>(
         },
         requestState?.span
       )
+
+      if (status >= 500) {
+        runLog(
+          Effect.logError('http.request.5xx').pipe(
+            Effect.annotateLogs({
+              'request.id': safeRequestId,
+              method: request.method,
+              operation,
+              status,
+              error_type: error instanceof Error ? error.name : 'unknown',
+              ...(error instanceof Error ? { error_message: error.message } : undefined)
+            })
+          )
+        )
+      }
 
       if (error instanceof OperationalHttpError) {
         set.status = error.status
@@ -490,7 +567,12 @@ function buildApp<R>(
     .group('/v1', app =>
       app
         .use(healthRoutes(config.build))
-        .use(createMetricsRoutes(telemetry, { aggregateProcessTelemetry: true }))
+        .use(
+          createMetricsRoutes(telemetry, {
+            aggregateProcessTelemetry: true,
+            ...(config.metricsToken ? { token: Redacted.value(config.metricsToken) } : undefined)
+          })
+        )
         .use(ProviderWebhookRoutes)
         .use(StepAttemptRoutes)
         .use(PairingPublicRoutes)

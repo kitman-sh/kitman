@@ -6,6 +6,7 @@ import { StepFailed, type AnyHostStep, type HostStepDefinition } from '../loop'
 
 /** The host Steps Kitman serves, here for the control plane, which may not import `@kitman-sh/sdk/loop`. */
 export {
+  ClaimOffersStep,
   DeployTargetStep,
   hostSteps,
   LiveBranchesStep,
@@ -17,13 +18,19 @@ export {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RecoverRunStep,
   RetryRunStep,
+  PmAnswerStep,
+  HandOnStep,
+  PassTurnStep,
+  PmQuestionGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,
   RecordProposalRoundStep,
   WithdrawMissionProposalStep,
   GateStarted,
+  MissionConversation,
   type KitmanHostStep
 } from '../loop/activities'
 

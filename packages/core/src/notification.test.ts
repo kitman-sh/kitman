@@ -111,6 +111,18 @@ describe('renderNotification', () => {
     })
   })
 
+  test("says why a Mission's PM passed a Question on", () => {
+    expect(
+      renderNotification({
+        kind: 'question_waiting',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', cause: 'scope', reason: 'Passed: Kitman refused its answer: Expected a number' }
+      }).body
+    ).toBe(
+      'The Question "scope" is open. The PM passed it to you: Passed: Kitman refused its answer: Expected a number'
+    )
+  })
+
   test('links the ChangeRequest a Run left ready for review', () => {
     expect(
       renderNotification({
@@ -130,10 +142,10 @@ describe('renderNotification', () => {
       renderNotification({
         kind: 'review_ready',
         subject: { kind: 'run', id: 'run-1' },
-        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'approval', changeRequestUrl: 'https://code/1' }
+        payload: { loopTitle: 'Conductor', taskKey: 'KIT-1', cause: 'approval', changeRequestUrl: 'https://code/1' }
       })
     ).toEqual({
-      title: 'Shepherd is waiting on your approval',
+      title: 'Conductor is waiting on your approval',
       body: 'KIT-1: the ChangeRequest waits on a person to approve its head.',
       link: '/runs/run-1'
     })
@@ -144,10 +156,10 @@ describe('renderNotification', () => {
       renderNotification({
         kind: 'review_ready',
         subject: { kind: 'run', id: 'run-1' },
-        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'partial', changeRequestUrl: 'https://code/1' }
+        payload: { loopTitle: 'Conductor', taskKey: 'KIT-1', cause: 'partial', changeRequestUrl: 'https://code/1' }
       })
     ).toEqual({
-      title: 'Shepherd stopped with work left',
+      title: 'Conductor stopped with work left',
       body: 'KIT-1: its ChangeRequest is still open and waits on you to take it on.',
       link: '/runs/run-1'
     })

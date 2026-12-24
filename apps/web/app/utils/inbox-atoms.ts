@@ -176,25 +176,25 @@ export const answerRunAtom = kitmanRuntime.fn(
     ).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }), Effect.asVoid)
 )
 
-/** Retries a Run: resumes it, or takes the action it offers. */
+/** Retries a Run: resumes it, or takes the action it offers and gives what that started or reused. */
 export const takeRunActionAtom = kitmanRuntime.fn(
   (input: {
     readonly userId: string
     readonly runId: string
     readonly action: Pick<RunActionSummary, 'id' | 'kind'>
     readonly overrideBlockers?: boolean
+    readonly fresh?: boolean
   }) =>
-    withApi(api =>
-      input.action.kind === 'resume'
-        ? Effect.asVoid(api.resumeRun(input.runId))
-        : Effect.asVoid(
-            api.takeRunAction(
-              input.runId,
-              input.action.id,
-              input.overrideBlockers === true ? { overrideBlockers: true } : undefined
-            )
-          )
-    ).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }))
+    withApi(api => {
+      if (input.action.kind === 'resume') return Effect.as(api.resumeRun(input.runId), undefined)
+
+      const take = {
+        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
+        ...(input.fresh === true ? { fresh: true } : undefined)
+      }
+
+      return api.takeRunAction(input.runId, input.action.id, Object.keys(take).length === 0 ? undefined : take)
+    }).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }))
 )
 
 /** Approves or rejects a Proposal's latest revision, as the approval queue does. */
@@ -210,7 +210,10 @@ export const decideProposalAtom = kitmanRuntime.fn(
     withApi(api =>
       input.decision === 'approve'
         ? Effect.asVoid(
-            api.approveProposal(input.proposalId, input.teamId === undefined ? {} : { teamId: input.teamId })
+            api.approveProposal(input.proposalId, {
+              revisionId: input.revisionId,
+              ...(input.teamId === undefined ? undefined : { teamId: input.teamId })
+            })
           )
         : Effect.asVoid(api.rejectProposal(input.proposalId, { revisionId: input.revisionId }))
     ).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposalId}`] }))

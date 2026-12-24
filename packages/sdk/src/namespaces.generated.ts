@@ -26,6 +26,7 @@ export interface KitmanSdkNamespaces {
       readonly get: ClientMethod<'getTranscriptRetention'>
       readonly set: ClientMethod<'setTranscriptRetention'>
     }
+    readonly modelRouting: ClientMethod<'getWorkspaceModelRouting'>
     readonly setup: ClientMethod<'getWorkspaceSetup'>
     readonly storage: ClientMethod<'getWorkspaceStorage'>
     readonly setStorage: ClientMethod<'setWorkspaceStorage'>
@@ -243,16 +244,6 @@ export interface KitmanSdkNamespaces {
     readonly delete: ClientMethod<'deleteSecret'>
     readonly move: ClientMethod<'moveSecret'>
   }
-  readonly verifications: {
-    readonly list: ClientMethod<'listApprovedVerifications'>
-    readonly approve: ClientMethod<'approveVerification'>
-    readonly remove: ClientMethod<'removeVerification'>
-  }
-  readonly constraints: {
-    readonly list: ClientMethod<'listStandingConstraints'>
-    readonly add: ClientMethod<'addStandingConstraint'>
-    readonly remove: ClientMethod<'removeStandingConstraint'>
-  }
   readonly repoBindings: {
     readonly list: ClientMethod<'listRepoBindings'>
     readonly create: ClientMethod<'createRepoBinding'>
@@ -333,6 +324,8 @@ export interface KitmanSdkNamespaces {
     readonly fileUrls: ClientMethod<'runFileUrls'>
     readonly readFile: ClientMethod<'readRunFile'>
     readonly removeFile: ClientMethod<'removeRunFile'>
+    readonly searchFiles: ClientMethod<'searchRunFiles'>
+    readonly testFailures: ClientMethod<'listCheckTestFailures'>
   }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
@@ -349,6 +342,8 @@ export interface KitmanSdkNamespaces {
     readonly addTeamGrant: ClientMethod<'addRunnerTeamGrant'>
     readonly listTeamGrants: ClientMethod<'listRunnerTeamGrants'>
     readonly removeTeamGrant: ClientMethod<'removeRunnerTeamGrant'>
+    readonly listHarnessHolds: ClientMethod<'listRunnerHarnessHolds'>
+    readonly clearHarnessHold: ClientMethod<'clearRunnerHarnessHold'>
     readonly attachWorkspace: ClientMethod<'attachRunnerWorkspace'>
     readonly listWorkspaceAttachments: ClientMethod<'listRunnerWorkspaceAttachments'>
     readonly detachWorkspace: ClientMethod<'detachRunnerWorkspace'>

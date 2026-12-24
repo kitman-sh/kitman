@@ -51,6 +51,8 @@ import {
   type RunWaitOptions,
   type TranscriptReadOptions,
   type TranscriptSearchOptions,
+  type RunFileSearchOptions,
+  type CheckTestFailuresOptions,
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
@@ -185,6 +187,8 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -229,6 +233,7 @@ import type {
   OwnerChange,
   OwnerMoved,
   Proposal,
+  ProposalRevision,
   RepoBinding,
   RepoBindingCreate,
   RepositoryReadiness,
@@ -263,6 +268,8 @@ import type {
   RunDrift,
   RunFileList,
   RunFileRemoveRequest,
+  CheckTestFailuresResult,
+  RunFileSearchResult,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
@@ -270,8 +277,6 @@ import type {
   RunFileView,
   RunDriftDismiss,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -307,9 +312,6 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -374,6 +376,8 @@ import type {
   ForgeTokenConnect,
   GitlabConnectStart,
   Workspace,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
   WorkspaceSetup,
   WorkspaceStorageSaved,
   WorkspaceStorageSettings,
@@ -652,6 +656,10 @@ export class KitmanClient {
 
   resolveFeedback(taskId: string, input: FeedbackResolve): Promise<FeedbackResolution> {
     return this.run(this.effectClient.resolveFeedback(taskId, input))
+  }
+
+  getWorkspaceModelRouting(workspaceId: string, options?: WorkspaceModelRoutingQuery): Promise<WorkspaceModelRouting> {
+    return this.run(this.effectClient.getWorkspaceModelRouting(workspaceId, options))
   }
 
   getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {
@@ -1384,38 +1392,6 @@ export class KitmanClient {
     return this.run(this.effectClient.deleteDeployBinding(workspaceId, bindingId))
   }
 
-  listApprovedVerifications(workspaceId: string, repoBindingId: string): Promise<ApprovedVerificationList> {
-    return this.run(this.effectClient.listApprovedVerifications(workspaceId, repoBindingId))
-  }
-
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Promise<ApprovedVerification> {
-    return this.run(this.effectClient.approveVerification(workspaceId, repoBindingId, check))
-  }
-
-  removeVerification(workspaceId: string, repoBindingId: string, name: string): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeVerification(workspaceId, repoBindingId, name))
-  }
-
-  listStandingConstraints(workspaceId: string, repoBindingId: string): Promise<StandingConstraintList> {
-    return this.run(this.effectClient.listStandingConstraints(workspaceId, repoBindingId))
-  }
-
-  addStandingConstraint(workspaceId: string, repoBindingId: string, text: string): Promise<StandingConstraint> {
-    return this.run(this.effectClient.addStandingConstraint(workspaceId, repoBindingId, text))
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeStandingConstraint(workspaceId, repoBindingId, constraintId))
-  }
-
   listRepoBindings(workspaceId: string): Promise<RepoBindingList> {
     return this.run(this.effectClient.listRepoBindings(workspaceId))
   }
@@ -1575,6 +1551,10 @@ export class KitmanClient {
 
   proposeMission(visionId: string, input: MissionProposalDiff): Promise<Proposal> {
     return this.run(this.effectClient.proposeMission(visionId, input))
+  }
+
+  reviseMissionProposal(visionId: string, proposalId: string, input: MissionProposalDiff): Promise<ProposalRevision> {
+    return this.run(this.effectClient.reviseMissionProposal(visionId, proposalId, input))
   }
 
   approveProposal(proposalId: string, input: ProposalApproval = {}): Promise<Proposal> {
@@ -1743,6 +1723,14 @@ export class KitmanClient {
 
   removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
     return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  listRunnerHarnessHolds(runnerId: string): Promise<RunnerHarnessHoldList> {
+    return this.run(this.effectClient.listRunnerHarnessHolds(runnerId))
+  }
+
+  clearRunnerHarnessHold(runnerId: string, harness: string): Promise<RunnerHarnessHoldClearResult> {
+    return this.run(this.effectClient.clearRunnerHarnessHold(runnerId, harness))
   }
 
   attachRunnerWorkspace(runnerId: string, input: RunnerWorkspaceAttachmentCreate): Promise<RunnerWorkspaceAttachment> {
@@ -1943,6 +1931,14 @@ export class KitmanClient {
 
   searchTranscripts(workspaceId: string, search: TranscriptSearchOptions): Promise<TranscriptSearchResult> {
     return this.run(this.effectClient.searchTranscripts(workspaceId, search))
+  }
+
+  searchRunFiles(workspaceId: string, search: RunFileSearchOptions): Promise<RunFileSearchResult> {
+    return this.run(this.effectClient.searchRunFiles(workspaceId, search))
+  }
+
+  listCheckTestFailures(workspaceId: string, options: CheckTestFailuresOptions = {}): Promise<CheckTestFailuresResult> {
+    return this.run(this.effectClient.listCheckTestFailures(workspaceId, options))
   }
 
   listMarketplace(workspaceId: string, options: MarketplaceListOptions = {}): Promise<MarketplaceList> {

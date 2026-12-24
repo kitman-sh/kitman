@@ -3,6 +3,8 @@ import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import type { RunnerStatePaths } from '@kitman/agent-runtime/herdr-executor'
 import {
   defaultVerifyWaitTimeoutMs,
+  localCheckStatus,
+  maxListedSkippedTests,
   localVerificationQueueClient,
   verifyQueueProxiedVariable,
   verifyQueueSocketVariable,
@@ -20,6 +22,7 @@ import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import { CliError } from './errors'
@@ -63,6 +66,8 @@ const checkLine = (check: LocalCheck) => {
     ...(check.workingDirectory === undefined ? [] : [`in ${check.workingDirectory}`]),
     ...(check.pipeline === true ? ['the pipeline'] : []),
     ...(check.readsTarget === true ? ['reads its target'] : []),
+    ...(check.tier === undefined ? [] : [`${check.tier} tier`]),
+    ...(check.affected === undefined ? [] : [`affected: ${check.affected}`]),
     ...(check.secrets === undefined || check.secrets.length === 0 ? [] : [`secrets ${check.secrets.join(', ')}`])
   ]
 
@@ -204,6 +209,37 @@ const resumeHandleMessage = (snapshot: LocalVerificationJobSnapshot) => {
   ].join('\n')
 }
 
+const checkResultLine = (result: {
+  readonly name: string
+  readonly status: 'passed' | 'failed' | 'skipped'
+  readonly exitCode?: number | undefined
+  readonly durationMs: number
+  readonly skippedTestCount: number
+}) => {
+  const took = seconds(result.durationMs)
+  const skippedTests = `${result.skippedTestCount} ${result.skippedTestCount === 1 ? 'test' : 'tests'} skipped`
+
+  if (result.status === 'skipped') return `skipped ${result.name} (all ${skippedTests}, ${took})`
+
+  const skipped = result.skippedTestCount === 0 ? '' : `, ${skippedTests}`
+
+  if (result.status === 'passed') return `passed ${result.name} (${took}${skipped})`
+
+  return `failed ${result.name} (${result.exitCode === undefined ? '' : `exit ${result.exitCode}, `}${took}${skipped})`
+}
+
+const printSkippedTests = (result: { readonly skippedTestCount: number; readonly skippedTests: readonly string[] }) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(
+      result.skippedTests.slice(0, maxListedSkippedTests),
+      test => Console.log(`  skipped test ${test}`),
+      { discard: true }
+    )
+
+    if (result.skippedTestCount > maxListedSkippedTests)
+      yield* Console.log(`  and ${result.skippedTestCount - maxListedSkippedTests} more`)
+  })
+
 const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean, streamed: boolean) =>
   Effect.gen(function* () {
     if (snapshot.status === 'canceled')
@@ -246,13 +282,10 @@ const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean,
       snapshot.results,
       result =>
         Effect.gen(function* () {
-          const exit = result.exitCode === undefined ? '' : `exit ${result.exitCode}, `
+          const skipped = { skippedTestCount: result.skippedTestCount ?? 0, skippedTests: result.skippedTests ?? [] }
 
-          yield* Console.log(
-            result.status === 'passed'
-              ? `passed ${result.name} (${seconds(result.durationMs)})`
-              : `failed ${result.name} (${exit}${seconds(result.durationMs)})`
-          )
+          yield* Console.log(checkResultLine({ ...result, ...skipped }))
+          yield* printSkippedTests({ ...result, ...skipped })
 
           if (result.status !== 'failed') return
 
@@ -318,7 +351,8 @@ const waitForQueuedJob = (
 /**
  * `kitman verify run [names…] [--changed] [--sandbox] [--async] [--wait-timeout <seconds>] [--json]`:
  * runs the checks the working tree resolves, or the ones named. Inside a Runner Step, routes through the Runner's
- * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution.
+ * local verification queue (respecting `computeConcurrency`) with non-blocking/resumable execution. Logs go to
+ * stderr: stdout holds only the results.
  */
 export const verifyRunCommand = <
   E1 extends { readonly message: string },
@@ -471,6 +505,7 @@ export const verifyRunCommand = <
 
     const results = ran.map(evidence => ({
       ...evidence,
+      status: localCheckStatus(evidence),
       source: checks.find(check => check.name === evidence.name)?.source
     }))
 
@@ -488,13 +523,10 @@ export const verifyRunCommand = <
         results,
         result =>
           Effect.gen(function* () {
-            const exit = result.exitCode === undefined ? '' : `exit ${result.exitCode}, `
+            const skipped = { skippedTestCount: result.tests.skipped, skippedTests: result.tests.skippedTests }
 
-            yield* Console.log(
-              result.status === 'passed'
-                ? `passed ${result.name} (${seconds(result.durationMs)})`
-                : `failed ${result.name} (${exit}${seconds(result.durationMs)})`
-            )
+            yield* Console.log(checkResultLine({ ...result, ...skipped }))
+            yield* printSkippedTests({ ...result, ...skipped })
 
             if (result.status !== 'failed') return
 
@@ -512,7 +544,7 @@ export const verifyRunCommand = <
         message: `${failed.length} of ${results.length} checks failed: ${failed.map(result => result.name).join(', ')}`,
         details: { checks: results, ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames }) }
       })
-  })
+  }).pipe(Effect.provideService(Logger.LogToStderr, true))
 
 const requireRunnerQueue = Effect.gen(function* () {
   const queue = yield* runnerQueueConfig

@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261019185658_personal_runner_project_access'
 
 contract('Personal Runner project access migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('keeps every personal Runner reaching all its owner’s Projects, and requires a mode from then on', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

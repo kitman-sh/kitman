@@ -37,6 +37,31 @@ describe('AppConfig', () => {
     })
   )
 
+  it.effect(
+    'disables OpenAPI by default in production unless KITMAN_ENABLE_OPENAPI=true, and reads optional metrics token',
+    () =>
+      Effect.gen(function* () {
+        const dev = yield* Effect.promise(() => loadConfig(baseConfig))
+        expect(dev.enableOpenApi).toBe(true)
+        expect(dev.metricsToken).toBeUndefined()
+
+        const prod = yield* Effect.promise(() => loadConfig({ ...baseConfig, NODE_ENV: 'production' }))
+        expect(prod.enableOpenApi).toBe(false)
+
+        const prodEnabled = yield* Effect.promise(() =>
+          loadConfig({
+            ...baseConfig,
+            NODE_ENV: 'production',
+            KITMAN_ENABLE_OPENAPI: 'true',
+            KITMAN_METRICS_TOKEN: '  metrics-secret  '
+          })
+        )
+
+        expect(prodEnabled.enableOpenApi).toBe(true)
+        expect(prodEnabled.metricsToken && Redacted.value(prodEnabled.metricsToken)).toBe('metrics-secret')
+      })
+  )
+
   it.effect('fails when only GitHub client ID is configured', () =>
     Effect.asVoid(
       Effect.promise(() =>

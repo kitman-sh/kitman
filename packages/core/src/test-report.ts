@@ -360,6 +360,248 @@ export const checkTests = (reports: readonly string[], printed: readonly string[
   }
 }
 
+/** What vitest, bun, jest, pytest, go and cargo print when a run collected no test or none ran. */
+const noTestsRan = [
+  /^\s*Tests\s+no tests\b/mu,
+  /No test files found/u,
+  /^Ran 0 tests\b/mu,
+  /^# Unhandled error between tests$/mu,
+  /did not match any test files/u,
+  /^Test filter .* had no matches/mu,
+  /\bmatched 0 tests\b/u,
+  /No tests found/u,
+  /\bno tests ran\b/u,
+  /errors? during collection/u,
+  /no tests to run/u,
+  /^running 0 tests$/mu
+]
+
+/** What bun, vitest, jest, pytest, cargo and go print for tests that passed. */
+const testsPassed = [
+  /^\s*[1-9]\d* pass$/mu,
+  /\b[1-9]\d* passed\b/u,
+  /^--- PASS/mu,
+  /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/mu
+]
+
+/** vitest names a test file that failed to load by its path alone. */
+const isFileName = (name: string) => /^\S+\.\w+$/u.test(name)
+
+/**
+ * A run that ran no test: its reports hold none that ran, or its output says none ran, shows no test passing and names no
+ * failed test but a file that failed to load. Its outcome shows nothing of what the tests check.
+ */
+export const ranNoTests = (run: { readonly outputTail: string; readonly tests: CheckTests | null | undefined }) => {
+  const tests = run.tests ?? undefined
+
+  if (tests !== undefined && tests.reports > 0) return tests.passed + tests.failed === 0
+  const output = run.outputTail.replaceAll(ansiColours, '')
+
+  return (
+    noTestsRan.some(pattern => pattern.test(output)) &&
+    !testsPassed.some(pattern => pattern.test(output)) &&
+    (tests?.failedTests ?? []).every(isFileName)
+  )
+}
+
+/** What the Runner records, with exit 127, of a check whose directory a checkout does not have. */
+export const missingDirectoryOutput = (directory: string) => `No directory ${directory} in this checkout`
+
+const missingDirectoryLine = /^No directory .+ in this checkout$/u
+
+/** What shells, package runners and runtimes print, each on a line of its own, for a program that is not installed. */
+const missingProgramLines = [
+  // sh, bash and zsh
+  /^(?:\S+: )?(?:(?:line )?\d+: )?\S+: command not found$/u,
+  /^\S+: (?:line )?\d+: \S+: (?:not found|Permission denied)$/u,
+  /^\S+: \S+: Permission denied$/u,
+  /^(?:\S+: )?command not found: \S+$/iu,
+  /^'[^']+' is not recognized as an internal or external command,?/u,
+  // pnpm and yarn
+  /^(?:ERR_PNPM_\w+\s+|error )?Command "[^"]+" not found\b/u,
+  /^Usage Error: The project in .+ doesn't seem to have been installed\b/u,
+  /^Internal Error: .+: This package doesn't seem to be present in your lockfile\b/u,
+  // yarn and bun; a name with a colon is a script's, which no install brings
+  /^Usage Error: Couldn't find a script named "[^":]+"\.$/u,
+  /^error: Script not found "[^":]+"$/u,
+  /^error: Module not found "(?:[^"]*[\\/])?node_modules[\\/][^"]*"$/u,
+  // npm and bunx
+  /^npm (?:error|ERR!) (?:npx )?canceled due to missing packages\b/u,
+  /^(?:npm (?:error|ERR!)|error:) could not determine executable to run\b/u,
+  // python -m, uv and cargo
+  /^\S*python[\d.]*(?:\.exe)?: No module named [\w-]+$/u,
+  /^error: Failed to spawn: \S+$/u,
+  /^error: no such command: \S+$/u,
+  /^Error: spawn \S+ ENOENT$/u
+]
+
+/** What node prints when the program it is given, such as `node_modules/vitest/vitest.mjs`, is not installed. */
+const missingNodeProgram =
+  /^Error: Cannot find module '[^'\n]*[\\/]node_modules[\\/][^'\n]*'$[\s\S]*^\s*requireStack: \[\]/mu
+
+/** What make prints for a program it runs without a shell; without the failed target, the line may name a makefile. */
+const missingMakeProgram =
+  /^\S*make(?:\[\d+\])?: \S+: (?:No such file or directory|Command not found|Permission denied)\n\S*make(?:\[\d+\])?: \*\*\* \[.+\] Error \d+$/mu
+
+/**
+ * How mise ends a failure of its own, such as a tool it cannot install or a config it does not trust, but not a task's.
+ * A task the repository does not define, or one that ran out of time, is not a missing program.
+ */
+const miseFailure =
+  /(?<!^mise ERROR (?:no tasks? |task not found: |unknown command: |mise run timed out )[\s\S]*)^mise ERROR Version: /mu
+
+const missingPrograms = [missingNodeProgram, missingMakeProgram, miseFailure]
+
+/** The start of a package's name, which a path, an alias or jest's `<rootDir>` does not have. */
+const packageStart = String.raw`(?![./\\<#~]|@/|[A-Za-z]:)`
+
+/** An error's first words, with what vitest, mocha or a script's own prefix puts before them. */
+const errorStart = String.raw`^[^\w\n]*(?:ERROR: |Caused by: )?(?:Type)?Error(?: \[ERR_MODULE_NOT_FOUND\])?: `
+
+const configFile = String.raw`[\\/](?:vite|vitest|jest|playwright)\.(?:[\w-]+\.)*config\.(?:[\w-]+\.)*[cm]?[jt]s`
+
+const runnerFile = String.raw`[\\/]node_modules[\\/](?:vitest|@vitest[\\/][\w-]+|mocha|jest-[\w-]+|@jest[\\/][\w-]+)[\\/].*`
+
+/** A repository's own setup file, which its config may name without its extension, is called one; a package seldom is. */
+const unlessSetup = String.raw`(?![^\s'./\\]*[sS]etup)`
+
+const linesPattern = (...parts: readonly string[]) => new RegExp(parts.join(''), 'mu')
+
+/** What node and the test runners print when a package they load before any test, by a flag or their config, is not installed. */
+const missingPreloads = [
+  // node --import names the directory it started in, and an import in a file names that file.
+  linesPattern(
+    errorStart,
+    String.raw`Cannot find package '[^'\n]+' imported from .*(?:[\\/]|${configFile}|${runnerFile})$`
+  ),
+  linesPattern(
+    errorStart,
+    String.raw`Cannot find module '${packageStart}[^'\n]+'\nRequire stack:\n- internal\/preload$(?!\n- )`
+  ),
+  linesPattern(errorStart, String.raw`Cannot find module '${packageStart}[^'\n]+'\nRequire stack:\n- .*${runnerFile}$`),
+  linesPattern(
+    errorStart,
+    String.raw`Cannot find module '${packageStart}[^'\n]+'\nRequire stack:\n(?:- .*\n)*?- .*${configFile}$`
+  ),
+  // bun
+  linesPattern(String.raw`^error: preload not found: "${packageStart}[^"\n]+"$`),
+  // vitest; it names a setup file's package as a path below its root, which only a file's extension or name tells from a file
+  linesPattern(
+    String.raw`^\W*Startup Error\W*\n`,
+    String.raw`Error(?: \[ERR_MODULE_NOT_FOUND\])?: (?:Cannot find (?:package|module) '|Failed to load custom Reporter from )${packageStart}`
+  ),
+  /^\W*MISSING DEPENDENCY\s+Cannot find dependency '[^'\n]+'/mu,
+  linesPattern(
+    String.raw`^\W*(?:FAIL\s.+|Unhandled Error\W*)\n`,
+    String.raw`Error: (?:Cannot find module '(?!\.)[^'\n]*[\\/]${unlessSetup}[^'\n./\\]+'(?!\nRequire stack:)|Failed to load url \S*[\\/]${unlessSetup}[^\s./\\]+ \(resolved id: [^\n)]+\)\. Does the file exist\?)$`
+  ),
+  // jest
+  linesPattern(
+    String.raw`^\W*Validation Error:\s+`,
+    String.raw`(?:(?:Preset|Module) ${packageStart}\S+ (?:in the \w+ option was )?not found\b|(?:Test environment|Jest Runner|Jest Sequencer|Watch plugin) ${packageStart}\S+ cannot be found\b)`
+  ),
+  linesPattern(
+    errorStart,
+    String.raw`Could not resolve a module for a custom reporter\.\n\s*Module name: ${packageStart}`
+  ),
+  // mocha
+  linesPattern(
+    String.raw`^Error: Unable to read\/parse .+: Error: Cannot find module '${packageStart}[^'\n]+'\n`,
+    String.raw`Require stack:\n- .*[\\/]\.mocharc\.c?js$`
+  ),
+  linesPattern(errorStart, String.raw`Could not load (?:reporter|ui) "${packageStart}`)
+]
+
+/** What a runner prints of a test file that failed to load, or of finding none, where no test ran. */
+const ranNoTestReport = [
+  // node --test
+  /^(?:\W*(?:tests|fail) 1|\W*pass 0|\s*✖ \S+\.\w+ \([\d.]+ms\))$/gmu,
+  // vitest
+  /^\s*❯ \S+ \(0 tests?\)(?: [\d.]+m?s)?$/gmu,
+  /^\s*Test Files\s.*$/gmu,
+  /^\s*Tests\s+no tests$/gmu,
+  /^No test files found.*$/gmu,
+  // jest
+  /^Test Suites: .*$/gmu,
+  /^Ran all test suites.*$/gmu
+]
+
+const tapComment = /^# /gmu
+
+/** What a test runner prints only once it started: that no test ran, a count of its tests, or a test's outcome. */
+const runnerStarted = [
+  ...noTestsRan,
+  /\b\d+ (?:tests?|examples?|pass(?:ed|ing)?|fail(?:ed|ing|ures?)?)\b/iu,
+  /\b(?:tests(?: run)?|passed|failed|failures): \d+\b/iu,
+  // node --test
+  /^\W*(?:tests|pass|fail) \d+$/mu,
+  /^\s*[✔✖] .+ \([\d.]+ms\)$/mu
+]
+
+/** What mise prints of its own, whose count of tools that failed to install is not one of tests. */
+const miseLine = /^mise (?:ERROR|WARN|[^\w\s])/u
+
+const showsRunnerStarted = (text: string) => {
+  const output = text
+    .split('\n')
+    .filter(line => !miseLine.test(line.replace(scriptPrefix, '')))
+    .join('\n')
+
+  return runnerStarted.some(pattern => pattern.test(output))
+}
+
+const lackedPreload = (text: string) => {
+  const output = text.replaceAll(tapComment, '')
+
+  return (
+    missingPreloads.some(pattern => pattern.test(output)) &&
+    !showsRunnerStarted(ranNoTestReport.reduce((rest, line) => rest.replaceAll(line, ''), output))
+  )
+}
+
+/** The command a package runner echoes before it runs it, whose test title may hold any words. */
+const echoedCommand = /^[$>] /u
+
+/**
+ * Whether a failed run never started its program, because the checkout lacks it: its shell exited 126 or 127, or it
+ * printed so and nothing shows a test runner started. A directory the checkout lacks is not a missing program.
+ */
+export const lackedProgram = (run: {
+  readonly exitCode?: number | null | undefined
+  readonly outputTail: string
+  readonly tests: CheckTests | null | undefined
+}) => {
+  const output = run.outputTail.replaceAll(ansiColours, '').replaceAll('\r\n', '\n')
+
+  if (missingDirectoryLine.test(output.trim())) return false
+
+  // A shell exits 126 for a command it cannot execute and 127 for one it cannot find.
+  if (run.exitCode === 126 || run.exitCode === 127) return true
+
+  const tests = run.tests ?? undefined
+
+  const failedTests = tests?.failedTests ?? []
+
+  if (run.exitCode === 0 || (tests?.passed ?? 0) > 0 || !failedTests.every(isFileName)) return false
+
+  const printed = output
+    .split('\n')
+    .map(line => [line, line.replace(scriptPrefix, '')])
+    .filter(forms => !forms.some(text => echoedCommand.test(text)))
+
+  const lines = printed.flat().map(line => line.trim())
+  const texts = [0, 1].map(form => printed.map(forms => forms[form]).join('\n'))
+
+  if (texts.some(lackedPreload)) return true
+
+  if ((tests?.reports ?? 0) > 0 || failedTests.length > 0 || texts.some(showsRunnerStarted)) return false
+
+  return (
+    texts.some(text => missingPrograms.some(pattern => pattern.test(text))) ||
+    lines.some(line => missingProgramLines.some(pattern => pattern.test(line)))
+  )
+}
+
 /** The head's tests verify never ran: skipped there, while the baseline ran them or did not have them. */
 export type TestsNotRun = {
   /** Skipped on the head, and ran on the baseline. */

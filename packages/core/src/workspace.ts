@@ -1,7 +1,8 @@
 import * as Schema from 'effect/Schema'
 import { Id, Slug, Timestamp } from './common'
+import { CatalogModel, RoutingPreviewMatrix, WorkDomain, WorkspaceModelRoutingPolicy } from './model-routing'
 import { ReleaseChannel } from './release-channel'
-import { RunnerCreate, RunnerCredentialProvisionInput, RunnerOwnership } from './runner'
+import { RunnerCreate, RunnerCredentialProvisionInput, RunnerHarnessHoldEntry, RunnerOwnership } from './runner'
 
 const WorkspacePlan = Schema.Union([Schema.Literal('free'), Schema.Literal('solo_pro'), Schema.Literal('team_starter')])
 
@@ -28,6 +29,8 @@ export const Workspace = Schema.Struct({
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   /** The releases its Runners and unpinned npm Kits follow; `stable` until an admin chooses `next`. */
   releaseChannel: Schema.optionalKey(ReleaseChannel),
+  /** Workspace-level dynamic model routing policy; defaults apply when unset. */
+  modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy),
   /** Where its control plane runs; the API always sends it, and one that leaves it out is self-hosted. */
   hosting: Schema.optionalKey(KitmanHosting),
   /** An owner's or admin's choice whether its agents send Kitman Feedback bugs; left out while unset. */
@@ -48,7 +51,8 @@ export const WorkspaceUpdate = Schema.Struct({
   /** null removes the logo. */
   logo: Schema.optionalKey(Schema.NullOr(ImageUrl)),
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
-  releaseChannel: Schema.optionalKey(ReleaseChannel)
+  releaseChannel: Schema.optionalKey(ReleaseChannel),
+  modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy)
 })
 
 /** Whether a Workspace's agents send Kitman Feedback bugs: `stored` is what an owner or admin chose, null while unset. */
@@ -91,12 +95,37 @@ export const WorkspaceList = Schema.Struct({
   items: Schema.Array(Workspace)
 })
 
+export const WorkspaceModelRoutingFleetRunner = Schema.Struct({
+  id: Id,
+  name: Schema.String,
+  harnesses: Schema.Array(Schema.String),
+  disabledHarnesses: Schema.Array(Schema.String),
+  disabledModels: Schema.Array(Schema.String),
+  holds: Schema.Array(RunnerHarnessHoldEntry)
+})
+
+export const WorkspaceModelRoutingFleet = Schema.Struct({
+  onlineRunnerCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  harnesses: Schema.Array(Schema.String),
+  runners: Schema.Array(WorkspaceModelRoutingFleetRunner)
+})
+
+export const WorkspaceModelRouting = Schema.Struct({
+  policy: WorkspaceModelRoutingPolicy,
+  catalogue: Schema.Array(CatalogModel),
+  fleet: WorkspaceModelRoutingFleet,
+  preview: RoutingPreviewMatrix
+})
+
+export const WorkspaceModelRoutingQuery = Schema.Struct({
+  domain: Schema.optionalKey(WorkDomain)
+})
+
 /** What a Workspace has set up, each part read from the rows that exist; onboarding stores only when it was seen. */
 export const WorkspaceSetup = Schema.Struct({
   forgeConnected: Schema.Boolean,
   /** The first repository bound in the Workspace; a first Research Run reads it. */
   firstRepoBinding: Schema.NullOr(Schema.Struct({ id: Id, owner: Schema.String, name: Schema.String })),
-  verificationsApproved: Schema.Boolean,
   /** The caller's own Runner heartbeating now, the Harnesses it offers, and what each other Harness lacks. */
   machine: Schema.Struct({
     ready: Schema.Boolean,
@@ -195,6 +224,14 @@ export type WorkspaceCreate = (typeof WorkspaceCreate)['Type']
 export type WorkspaceUpdate = (typeof WorkspaceUpdate)['Type']
 
 export type WorkspaceList = (typeof WorkspaceList)['Type']
+
+export type WorkspaceModelRoutingFleetRunner = (typeof WorkspaceModelRoutingFleetRunner)['Type']
+
+export type WorkspaceModelRoutingFleet = (typeof WorkspaceModelRoutingFleet)['Type']
+
+export type WorkspaceModelRouting = (typeof WorkspaceModelRouting)['Type']
+
+export type WorkspaceModelRoutingQuery = (typeof WorkspaceModelRoutingQuery)['Type']
 
 export type WorkspaceDelete = (typeof WorkspaceDelete)['Type']
 

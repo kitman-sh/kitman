@@ -107,11 +107,18 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
-import { occupiedIn } from './run-idle'
+import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
-import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
+import {
+  ancestryOf,
+  manifestOf as declarationsOf,
+  lockBuildTask,
+  refuseSecondBuild,
+  repoBindingFor,
+  usualRepoBinding
+} from './program-run/admission'
 import { repoBindingUnreachable } from './runner-eligibility'
 import { defaultedFields } from './input-defaults'
 import {
@@ -120,7 +127,7 @@ import {
   ProgramRunStore,
   failedTestsField,
   notRunFields,
-  verificationChecks,
+  verificationChecksBatch,
   worksOnRepository
 } from './program-run.store'
 import {
@@ -131,13 +138,16 @@ import {
   readableQuestions,
   runDisplays,
   runsBelow,
+  slotWaitsOf,
   stepFallback,
   stepsOf,
-  unsettledBelow
+  unsettledBelow,
+  unstartedJudgeColumns,
+  unstartedJudgesOf
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
-import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
+import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
 import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
@@ -145,7 +155,7 @@ import { questionFromRow, runFromRow } from './run.service'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
 import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
-import { TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
+import { buildLoopId, TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
 import { notifyIfNoRunner, resolveRun } from './notifications'
 
 type RunStatus = (typeof RunStatuses)[number]
@@ -290,7 +300,9 @@ export interface RunOperationsValue {
     readonly actor: Actor
     readonly requestedByUserId: string
     readonly overrideBlockers?: boolean | undefined
-  }) => Effect.Effect<{ readonly action: string; readonly run: Run }, Error>
+    /** Starts an offered Build though its Task has an unsettled Build, which the offer returns as `reused` otherwise. */
+    readonly fresh?: boolean | undefined
+  }) => Effect.Effect<{ readonly action: string; readonly run: Run; readonly reused?: boolean }, Error>
   /** The Runs of the Task an id or any key names, newest first. */
   readonly forTask: (input: { readonly workspaceId: string; readonly task: string }) => Effect.Effect<TaskRuns, Error>
   readonly latestForTasks: (input: {
@@ -462,13 +474,10 @@ const familyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
     return family
   })
 
-/**
- * Refuses to resume a Run onto a branch another Run now owns: one working on it, or one that took it over since. Its
- * retried write Steps would otherwise push over the newer Run's commits.
- */
-const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+/** The Run outside its family that owns the Run's branch now: one working on it, or one that took it over since. */
+const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
-    if (run.branch === null) return
+    if (run.branch === null) return undefined
 
     // Admission locks the same ChangeRequest row, so a resume and a continuing admission take turns.
     yield* tx
@@ -484,8 +493,10 @@ const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
 
     const family = yield* familyOf(tx, run)
 
+    const reader = yield* TeamReader
+
     const [owner] = yield* tx
-      .select({ id: runs.id })
+      .select({ id: runs.id, readable: sql<boolean>`${readableRun(reader) ?? sql`true`}` })
       .from(runs)
       .where(
         and(
@@ -498,10 +509,31 @@ const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
       .orderBy(desc(runs.createdAt))
       .limit(1)
 
+    return owner
+  })
+
+/** Whether the Run's Loop, as its Kit version declares it, writes its Task's branch. */
+const writesTaskBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.map(runManifests(tx, [run]), manifestOfRun => {
+    const declared = manifestOfRun(run)
+
+    return declared !== undefined && declarationsOf(declared).checkout === 'write'
+  })
+
+/**
+ * Refuses to resume a Run onto a branch another Run now owns. Its retried write Steps would otherwise push over the
+ * newer Run's commits.
+ */
+const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const owner = yield* branchTakenBy(tx, run)
+
     if (owner !== undefined)
       return yield* new ApplicationError(
         'task_branch_busy',
-        `Run ${owner.id} has worked on the branch ${run.branch} since; continue from it instead of resuming this Run`
+        !owner.readable
+          ? 'Another Run has taken this branch'
+          : `Run ${owner.id} has worked on the branch ${run.branch} since; continue from it instead of resuming this Run`
       )
   })
 
@@ -567,50 +599,6 @@ export const renewEffectWindows = (
       )
     )
 
-/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
-const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
-
-    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
-
-    if (programDigest(run) === null)
-      return yield* new ApplicationError('not_a_program_run', 'Only a program Run can be recovered')
-    yield* refuseClosed(run)
-
-    if (run.status !== 'running')
-      return yield* new ApplicationError(
-        'run_not_recoverable',
-        `A ${run.status} Run is not idle; resume it to retry its unfinished Steps`
-      )
-
-    if (run.pausedAt !== null)
-      return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle; resume it instead')
-
-    const now = yield* currentDate
-
-    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
-
-    yield* tx
-      .update(workUnits)
-      .set({ status: 'canceled', settledAt: now, updatedAt: now })
-      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
-    yield* insertOrchestration(tx, run, now)
-
-    const [recovered] = yield* tx
-      .update(runs)
-      .set({ idleReportedAt: null, resumeRequested: false, updatedAt: now })
-      .where(eq(runs.id, runId))
-      .returning()
-
-    yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
-    yield* tx.execute(
-      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
-    )
-
-    return { outcome: 'recovered' as const, run: recovered ?? run }
-  })
-
 /** The journal Activity a defined Step's visit records its outcome in. */
 const visitOutcome = 'step/'
 
@@ -633,10 +621,13 @@ export type RunRetry = {
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
  * Runs resume, and a failed forge write looks its result up again. Finished Steps keep their journal.
  */
-export const resumeIn = (
+export const resumeIn = (tx: Transaction, runId: string, retry?: RunRetry) => resumeRunIn(tx, runId, { retry })
+
+/** Resumes a Run; one resumed as `below` another is a Child Run that Run's resume continues. */
+const resumeRunIn = (
   tx: Transaction,
   runId: string,
-  retry?: RunRetry
+  { retry, below = false }: { readonly retry?: RunRetry | undefined; readonly below?: boolean }
 ): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
@@ -658,6 +649,9 @@ export const resumeIn = (
         `Its attempt ${retry.failedAttempt} is no longer the one that failed: the Run is ${run.status} on attempt ${run.attempt}`
       )
     yield* refuseTakenBranch(tx, run)
+
+    if (!below && run.loopId === buildLoopId && run.taskId !== null && (yield* writesTaskBranch(tx, run)))
+      yield* refuseSecondBuild(tx, yield* lockBuildTask(tx, run.taskId), yield* ancestryOf(tx, run))
     yield* retakePmIn(tx, run)
     const now = yield* currentDate
 
@@ -891,15 +885,21 @@ export const resumeIn = (
     retried.push(...reopened.flatMap(question => (question.deferredName === null ? [] : [question.deferredName])))
 
     const children = yield* tx
-      .select({ id: runs.id, deferredName: runs.parentDeferredName, status: runs.status })
+      .select()
       .from(runs)
       .where(and(eq(runs.parentRunId, runId), inArray(runs.status, resumable)))
 
     for (const child of children) {
+      const deferredName = child.parentDeferredName
+
       // A started child that settled told its parent so with `run.settled`; the parent starts another if it wants one.
-      if (!unfinished(child.deferredName) || child.deferredName.startsWith(startedChildPrefix)) continue
-      yield* resumeIn(tx, child.id)
-      retried.push(child.deferredName)
+      if (!unfinished(deferredName) || deferredName.startsWith(startedChildPrefix)) continue
+
+      // A child whose branch another Run took over, such as a retry of a failed Build, stays as it ended: the parent
+      // replays its outcome rather than refusing to resume.
+      if ((yield* branchTakenBy(tx, child)) !== undefined) continue
+      yield* resumeRunIn(tx, child.id, { below: true })
+      retried.push(deferredName)
     }
 
     if (retried.length > 0)
@@ -1132,7 +1132,9 @@ const taskWithType = (db: Reader, resolveKey: KeyResolver, workspaceId: string, 
       })
       .from(tasks)
       .innerJoin(taskTypes, eq(taskTypes.id, tasks.typeId))
-      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .where(
+        and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId), readableTeam(tasks.teamId, yield* TeamReader))
+      )
       .limit(1)
 
     return task
@@ -1288,10 +1290,13 @@ export const planLaunch = (
     const given = input.input === undefined ? undefined : { given: input.input as JsonObject }
     const where = inferLaunch({ context, loop: { input: {} }, candidates: found, ...given })
 
+    const inputTask = given?.given.taskId
+    const ref = input.task ?? (input.loop === buildLoopId && RuntimeType.isString(inputTask) ? inputTask : undefined)
+
     const named =
-      input.task === undefined
+      ref === undefined
         ? undefined
-        : yield* taskWithType(db, resolveKey, input.workspaceId, input.task).pipe(
+        : yield* taskWithType(db, resolveKey, input.workspaceId, ref).pipe(
             Effect.filterOrFail(
               task => task !== undefined,
               () => new ApplicationNotFoundError('Task not found')
@@ -1304,8 +1309,13 @@ export const planLaunch = (
         ? yield* taskWithType(db, resolveKey, input.workspaceId, where.task.key)
         : undefined)
 
-    const teamId = where.teamId ?? keyed?.teamId ?? undefined
     const loop = input.loop ?? named?.defaultLoop ?? undefined
+
+    const teamId =
+      loop === buildLoopId && keyed !== undefined
+        ? (keyed.teamId ?? undefined)
+        : (where.teamId ?? keyed?.teamId ?? undefined)
+
     const scope = { workspaceId: input.workspaceId, teamId }
 
     const resolved =
@@ -1413,7 +1423,10 @@ export const planLaunch = (
             workspaceId: input.workspaceId,
             teamId: defaultsTeamId,
             taskId: worksOn?.id,
-            loop
+            loop,
+            schema: manifest.input,
+            input: launch.input,
+            requestedByUserId: input.requestedByUserId
           })
 
     const missing = [
@@ -1619,6 +1632,8 @@ export const RunOperationsLive = Layer.effect(
       readonly subject?: RunResourceRef
       readonly fresh?: boolean
       readonly overrideBlockers?: boolean | undefined
+      readonly retries?: string
+      readonly buildExcept?: readonly string[]
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1637,25 +1652,13 @@ export const RunOperationsLive = Layer.effect(
         ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
         ...(input.subject === undefined ? undefined : { subject: input.subject }),
         ...(input.fresh === true ? { fresh: true } : undefined),
-        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined)
+        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
+        ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
+        ...(input.retries === undefined ? undefined : { retries: input.retries })
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
     const findTask = (workspaceId: string, ref: string) => taskWithType(db, taskKeys.resolve, workspaceId, ref)
-
-    /** Whether the reader may read the Task's current Team. */
-    const taskReadable = (taskId: string) =>
-      Effect.gen(function* () {
-        const reader = yield* TeamReader
-
-        const [task] = yield* db
-          .select({ id: tasks.id })
-          .from(tasks)
-          .where(and(eq(tasks.id, taskId), readableTeam(tasks.teamId, reader)))
-          .limit(1)
-
-        return task !== undefined
-      })
 
     const namedTask = (workspaceId: string, ref: string) =>
       findTask(workspaceId, ref).pipe(
@@ -1680,7 +1683,7 @@ export const RunOperationsLive = Layer.effect(
     }
 
     const pause: RunOperationsValue['pause'] = (runId, actor) =>
-      db.transaction(tx => pauseIn(tx, runId, actor)).pipe(Effect.map(runFromRow))
+      db.transaction(tx => pauseIn(tx, runId, actor)).pipe(noticed, Effect.map(runFromRow))
 
     const resume: RunOperationsValue['resume'] = (runId, steer, actor) =>
       db
@@ -1745,23 +1748,85 @@ export const RunOperationsLive = Layer.effect(
         ]
       })
 
-    /** Refuses a Task's second agent; the Task's row lock keeps two assignments from both passing. */
-    const refuseSecondAgent = (task: { readonly id: string; readonly taskKey: string }) =>
+    const newestUnsettledOn = (taskId: string, loop?: string) =>
+      db
+        .select()
+        .from(runs)
+        .where(
+          and(
+            eq(runs.taskId, taskId),
+            isNull(runs.parentRunId),
+            inArray(runs.status, unsettled),
+            loop === undefined ? undefined : eq(runs.loopId, loop)
+          )
+        )
+        .orderBy(desc(runs.createdAt), desc(runs.id))
+        .limit(1)
+        .pipe(Effect.map(([found]) => found))
+
+    /** Takes the Task's row lock, so two starts on it cannot both miss the other's Run. */
+    const lockTask = (taskId: string) =>
+      db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
+
+    /** Whether the requester may read the Run: a Task moved out of a private Team leaves its Runs there. */
+    const readableBy = (runId: string, requestedByUserId: string) =>
+      db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.id, runId), readableRun({ person: requestedByUserId })))
+        .limit(1)
+        .pipe(Effect.map(([readable]) => readable !== undefined))
+
+    /**
+     * The Task's unsettled Build a manual Build start returns instead of a second, unless the start asks `fresh`; it
+     * refuses a requester who cannot read that Build, saying what `instead` that route can do.
+     */
+    const reusedBuild = (taskId: string, requested: { readonly requestedByUserId: string; readonly instead: string }) =>
       Effect.gen(function* () {
-        yield* db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id)).for('no key update')
+        const going = yield* newestUnsettledOn(taskId, buildLoopId)
 
-        const [working] = yield* db
-          .select({ id: runs.id, loopId: runs.loopId, status: runs.status })
-          .from(runs)
-          .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), inArray(runs.status, unsettled)))
-          .orderBy(desc(runs.createdAt), desc(runs.id))
-          .limit(1)
+        if (going === undefined) return undefined
 
-        if (working !== undefined)
+        if (!(yield* readableBy(going.id, requested.requestedByUserId)))
           return yield* new ApplicationError(
             'task_agent_active',
-            `${task.taskKey} already has an agent: Run ${working.id} of ${working.loopId} is ${working.status}. Stop it before assigning another Loop.`
+            `This Task already has a Build going in a Team you cannot see. ${requested.instead}`
           )
+
+        return going
+      })
+
+    /** What the reused Run started with, not what the start that found it asked for. */
+    const inferredOfRun = (run: typeof runs.$inferSelect, task: { readonly taskKey: string }) => {
+      const changeRequestId = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson['changeRequestId'] : undefined
+
+      return {
+        ...(run.repoBindingId === null ? undefined : { repoBindingId: run.repoBindingId }),
+        ...(run.branch === null ? undefined : { branch: run.branch }),
+        ...(RuntimeType.isString(changeRequestId) ? { changeRequestId } : undefined),
+        trackerKeys: [task.taskKey]
+      }
+    }
+
+    /** Refuses a Task's second agent, naming it only to a requester who may read it. */
+    const refuseSecondAgent = (
+      task: { readonly taskKey: string },
+      working: { readonly id: string; readonly loopId: string; readonly status: string } | undefined,
+      requestedByUserId: string
+    ) =>
+      Effect.gen(function* () {
+        if (working === undefined) return
+
+        if (!(yield* readableBy(working.id, requestedByUserId)))
+          return yield* new ApplicationError(
+            'task_agent_active',
+            `${task.taskKey} already has an agent in a Team you cannot see. It must stop before another Loop is assigned.`
+          )
+
+        return yield* new ApplicationError(
+          'task_agent_active',
+          `${task.taskKey} already has an agent: Run ${working.id} of ${working.loopId} is ${working.status}. Stop it before assigning another Loop.`
+        )
       })
 
     /**
@@ -1832,7 +1897,10 @@ export const RunOperationsLive = Layer.effect(
         ? Effect.void
         : Effect.fail(new ApplicationError('forbidden', 'Only a person or their delegated agent can override blockers'))
 
-    /** Starts a Run; `alone` refuses it while the Task has an unsettled top-level Run. */
+    /**
+     * Starts a Run. A Build returns the Task's unsettled top-level Build as `reused` instead, unless `fresh` asks for a
+     * new one or a review asks for its changes; `alone` refuses it while the Task has any other unsettled top-level Run.
+     */
     const start = (
       input: RunStart & {
         readonly actor: Actor
@@ -1894,13 +1962,38 @@ export const RunOperationsLive = Layer.effect(
             if (schema.required.includes('taskId') && task === undefined && !('taskId' in launch.input))
               return yield* inputMissing(loop, ['taskId'])
 
-            if (alone && task !== undefined) yield* refuseSecondAgent(task)
+            if (task !== undefined) yield* lockTask(task.id)
+
+            // A review's requested changes need a Run started for that review.
+            const reused =
+              task !== undefined &&
+              loop === buildLoopId &&
+              input.fresh !== true &&
+              input.devVersionId === undefined &&
+              input.review === undefined
+                ? yield* reusedBuild(task.id, {
+                    requestedByUserId: input.requestedByUserId,
+                    instead: alone ? 'It must stop before another starts.' : 'Ask fresh to start another.'
+                  })
+                : undefined
+
+            if (task !== undefined && reused !== undefined)
+              return { run: runFromRow(reused), reused: true, task, inferred: inferredOfRun(reused, task) }
+
+            if (alone && task !== undefined)
+              yield* refuseSecondAgent(task, yield* newestUnsettledOn(task.id), input.requestedByUserId)
 
             const run = yield* admit({
               workspaceId: input.workspaceId,
               teamId,
               loop,
-              input: wantsTask && task !== undefined ? { taskId: task.id, ...launch.input } : launch.input,
+              ...(!alone && loop === buildLoopId ? { buildExcept: [] } : undefined),
+              input:
+                wantsTask && task !== undefined
+                  ? loop === buildLoopId
+                    ? { ...launch.input, taskId: task.id }
+                    : { taskId: task.id, ...launch.input }
+                  : launch.input,
               ...(task === undefined ? undefined : { taskId: task.id }),
               ...subject,
               purpose: input.purpose,
@@ -1939,15 +2032,7 @@ export const RunOperationsLive = Layer.effect(
       forTask: input =>
         Effect.gen(function* () {
           const reader = yield* TeamReader
-          const named = yield* namedTask(input.workspaceId, input.task)
-
-          const [task] = yield* db
-            .select({ id: tasks.id })
-            .from(tasks)
-            .where(and(eq(tasks.id, named.id), readableTeam(tasks.teamId, reader)))
-            .limit(1)
-
-          if (task === undefined) return yield* new ApplicationNotFoundError('Task not found')
+          const task = yield* namedTask(input.workspaceId, input.task)
 
           const rows = yield* db
             .select()
@@ -2236,12 +2321,13 @@ export const RunOperationsLive = Layer.effect(
             waiting,
             claimed,
             runnerOnline,
+            slotWaitOf,
             graph,
             header
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns })
+                .select({ ...launchedColumns, ...launchedAttemptColumns, ...unstartedJudgeColumns })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2301,6 +2387,7 @@ export const RunOperationsLive = Layer.effect(
                 .limit(1)
                 .pipe(Effect.map(leased => leased.length > 0)),
               runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
+              slotWaitOf: Effect.flatMap(currentDate, now => slotWaitsOf(db, store, [runId], now)),
               graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
               header: runHeaderOf(db, run)
             },
@@ -2318,41 +2405,45 @@ export const RunOperationsLive = Layer.effect(
               }))
           )
 
-          const evidence = yield* Effect.forEach(verified, verification =>
+          const withTrees = verified.filter(
+            (v): v is typeof v & { readonly treeFingerprint: string } => v.treeFingerprint !== null
+          )
+
+          const checksByVerification = yield* verificationChecksBatch(
+            db,
+            withTrees.map(verification => ({
+              ...verification,
+              headTree: verification.treeFingerprint,
+              baselineTree: verification.baselineTreeFingerprint ?? undefined
+            }))
+          )
+
+          const evidence = verified.map(verification =>
             verification.treeFingerprint === null
-              ? Effect.succeed([])
-              : Effect.map(
-                  verificationChecks(
-                    db,
-                    verification,
-                    verification.treeFingerprint,
-                    verification.baselineTreeFingerprint ?? undefined
-                  ),
-                  checks =>
-                    checks.flatMap(({ head, preExisting, notRun }) =>
-                      head === undefined
-                        ? []
-                        : [
-                            {
-                              id: head.id,
-                              step: verification.step,
-                              name: head.name,
-                              command: head.command,
-                              status: head.status,
-                              preExisting,
-                              revision: head.revision,
-                              tree: head.treeFingerprint,
-                              durationMs: head.durationMs,
-                              outputTail: head.outputTail,
-                              ...(head.fileIds.length === 0 || !verified.some(ofRun => ofRun.id === head.verificationId)
-                                ? undefined
-                                : { fileIds: head.fileIds }),
-                              ...failedTestsField(head),
-                              ...notRunFields(notRun),
-                              recordedAt: head.createdAt.toISOString()
-                            }
-                          ]
-                    )
+              ? []
+              : (checksByVerification.get(verification.id) ?? []).flatMap(({ head, preExisting, notRun }) =>
+                  head === undefined
+                    ? []
+                    : [
+                        {
+                          id: head.id,
+                          step: verification.step,
+                          name: head.name,
+                          command: head.command,
+                          status: head.status,
+                          preExisting,
+                          revision: head.revision,
+                          tree: head.treeFingerprint,
+                          durationMs: head.durationMs,
+                          outputTail: head.outputTail,
+                          ...(head.fileIds.length === 0 || !verified.some(ofRun => ofRun.id === head.verificationId)
+                            ? undefined
+                            : { fileIds: head.fileIds }),
+                          ...failedTestsField(head),
+                          ...notRunFields(notRun),
+                          recordedAt: head.createdAt.toISOString()
+                        }
+                      ]
                 )
           )
 
@@ -2374,17 +2465,21 @@ export const RunOperationsLive = Layer.effect(
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
           const asksBelow = below.get(runId) ?? []
+          const slotWait = slotWaitOf(runId)
 
           return {
             ...shown,
             questionsBelow: asksBelow,
+            queuedBelow: [...slotWait.queuedChildren.values()].flat(),
             runsBelow: descendants.runs,
             header,
             display: runDisplay({
               ...shown,
+              ...slotWait,
               claimed,
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),
+              unstartedJudges: unstartedJudgesOf(attempts),
               questionsBelow: asksBelow
             }),
             graph,
@@ -2454,8 +2549,7 @@ export const RunOperationsLive = Layer.effect(
         }),
       list: ({ task: ref, ...input }) =>
         Effect.gen(function* () {
-          const found = ref === undefined ? undefined : yield* findTask(input.workspaceId, ref)
-          const task = found === undefined || !(yield* taskReadable(found.id)) ? undefined : found
+          const task = ref === undefined ? undefined : yield* findTask(input.workspaceId, ref)
 
           if (ref !== undefined && task === undefined) return { items: [] }
 
@@ -2599,11 +2693,9 @@ export const RunOperationsLive = Layer.effect(
               const from = yield* runRow(input.runId)
 
               // The offered Run starts in its Task's current Team, which may no longer be this Run's.
-              if (from.taskId !== null && !(yield* taskReadable(from.taskId)))
-                return yield* new ApplicationNotFoundError('Task not found')
-
+              const task = from.taskId === null ? undefined : yield* namedTask(from.workspaceId, from.taskId)
               const loop = action.loop ?? action.id
-              const teamId = from.teamId ?? undefined
+              const teamId = (loop === buildLoopId && task !== undefined ? task.teamId : from.teamId) ?? undefined
               const manifest = yield* manifestFor({ loop, workspaceId: from.workspaceId, teamId })
               const declared = launchInputSchema(manifest.input).properties
 
@@ -2656,7 +2748,10 @@ export const RunOperationsLive = Layer.effect(
                 workspaceId: from.workspaceId,
                 teamId,
                 taskId: from.taskId ?? undefined,
-                loop
+                loop,
+                schema: manifest.input,
+                input: launch.input,
+                requestedByUserId: input.requestedByUserId
               })
 
               const missing = launch.missing.filter(
@@ -2665,19 +2760,44 @@ export const RunOperationsLive = Layer.effect(
 
               if (missing.length > 0) return yield* inputMissing(loop, missing)
 
-              return {
-                action: action.id,
-                run: yield* admit({
-                  workspaceId: from.workspaceId,
-                  teamId,
-                  loop,
-                  input: launch.input,
-                  ...(from.taskId === null ? undefined : { taskId: from.taskId }),
-                  actor: input.actor,
-                  requestedByUserId: input.requestedByUserId,
-                  overrideBlockers: input.overrideBlockers
+              const taskId = from.taskId
+              const rerun = loop === from.loopId
+
+              // A Child Run's rerun is its parent's to take, not a second top-level Build.
+              const reuses =
+                taskId !== null && loop === buildLoopId && from.parentRunId === null && input.fresh !== true
+
+              return yield* db.transaction(() =>
+                Effect.gen(function* () {
+                  if (taskId !== null) yield* lockTask(taskId)
+
+                  const reused = reuses
+                    ? yield* reusedBuild(taskId, {
+                        requestedByUserId: input.requestedByUserId,
+                        instead: 'Take it fresh to start another.'
+                      })
+                    : undefined
+
+                  if (reused !== undefined) return { action: action.id, run: runFromRow(reused), reused: true }
+
+                  return {
+                    action: action.id,
+                    run: yield* admit({
+                      ...(loop === buildLoopId ? { buildExcept: rerun ? yield* ancestryOf(db, from) : [] } : undefined),
+                      workspaceId: from.workspaceId,
+                      teamId,
+                      loop,
+                      input: launch.input,
+                      ...(taskId === null ? undefined : { taskId }),
+                      actor: input.actor,
+                      requestedByUserId: input.requestedByUserId,
+                      overrideBlockers: input.overrideBlockers,
+                      // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
+                      ...(rerun ? { retries: from.id } : undefined)
+                    })
+                  }
                 })
-              }
+              )
             }
           }
         })

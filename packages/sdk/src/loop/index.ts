@@ -13,6 +13,8 @@ export {
   ChangeRequestClosed,
   type ChangeToApply,
   ChildFailed,
+  childRetried,
+  childRetryDropped,
   DuplicateStep,
   type FirstBranch,
   InputInvalid,
@@ -27,7 +29,6 @@ export {
   type StepRecord,
   stepName,
   type SuggestedVerification,
-  suggestVerification,
   verify,
   type VisitRecord,
   waitFor,
@@ -46,6 +47,8 @@ export {
 } from './step'
 
 export { first, type FirstEntries, type FirstSettled } from './first'
+
+export { retriedChildStep } from '@kitman/core/run-journal'
 
 export { action, ActionEntry, type ActionRequest, actionsOfJournal, ActionSubjectType } from './action'
 
@@ -95,6 +98,10 @@ export {
 export { converse, type Conversation, ConversationSettled, type Ended, type Submitted } from './converse'
 
 export { ConversationGrant, ConversationGrantSubject } from '@kitman/core/conversation'
+
+export { WorkDomain, WorkDomains } from '@kitman/core'
+
+export { ResourceClass, ResourceClasses } from '@kitman/core/resource-class'
 
 export * from './green'
 
@@ -171,6 +178,21 @@ export {
   IntegrationBranchStep,
   type KitmanHostStep,
   LiveBranch,
+  claimOffers,
+  branchPipeline,
+  BranchPipeline,
+  BranchPipelineRequest,
+  BranchPipelineStep,
+  mergeQueue,
+  MergeQueue,
+  MergeQueueStep,
+  enqueueChangeRequest,
+  Enqueued,
+  EnqueueChangeRequestRequest,
+  EnqueueChangeRequestStep,
+  ClaimOffers,
+  ClaimOffersRequest,
+  ClaimOffersStep,
   liveBranches,
   LiveBranches,
   LiveBranchesRequest,
@@ -224,6 +246,10 @@ export {
   ReleaseRequest,
   ReleaseResult,
   ReleaseStep,
+  recordRelease,
+  RecordReleaseRequest,
+  RecordReleaseResult,
+  RecordReleaseStep,
   reportPipeline,
   ReportPipelineRequest,
   ReportPipelineResult,
@@ -243,6 +269,9 @@ export {
   taskCriteria,
   TaskCriteria,
   TaskCriteriaStep,
+  taskSplit,
+  TaskSplit,
+  TaskSplitStep,
   listMissions,
   ListMissionsRequest,
   ListMissionsStep,
@@ -251,6 +280,11 @@ export {
   getMission,
   GetMissionStep,
   MissionWithPermissions,
+  recoverRun,
+  RecoverRunRequest,
+  RecoverRunResult,
+  RecoverRunStep,
+  RunRecoveryOutcome,
   claimMissionPm,
   ClaimMissionPmStep,
   MissionPmClaim,
@@ -268,12 +302,30 @@ export {
   PmRunOfStep,
   PmRunOfRequest,
   PmRunOf,
+  pmAnswer,
+  PmAnswerStep,
+  PmAnswerRequest,
+  handOn,
+  HandOnStep,
+  HandOnRequest,
+  passTurn,
+  PassTurnStep,
+  PassTurnRequest,
+  pmQuestionGrounds,
+  PmQuestionGroundsStep,
+  PmQuestionGrounds,
+  PmTurnDecided,
   missionCatchUp,
   MissionCatchUpStep,
   MissionCatchUpRequest,
   MissionCatchUp,
   CaughtUpFailure,
   CaughtUpQuestion,
+  failureStanding,
+  FailureStandingStep,
+  FailureStandingRequest,
+  FailureStanding,
+  FailureSettled,
   ProposedMission,
   proposeMission,
   ProposeMissionStep,
@@ -289,12 +341,28 @@ export {
   RecordProposalRoundStep,
   withdrawMissionProposal,
   WithdrawMissionProposalStep,
+  ConversationMemory,
+  ConversationPm,
+  MissionConversation,
+  PmConversationGrounds,
+  pmConversationGrounds,
+  PmConversationGroundsStep,
+  PmConversationSubject,
+  VisionConversation,
   startGate,
   StartGateStep,
   StartGateRequest,
   GateStart,
   GateStarted,
   GateLeft,
+  parkTask,
+  ParkTaskStep,
+  ParkTaskRequest,
+  TaskParked,
+  releaseBacklog,
+  ReleaseBacklogStep,
+  ReleaseBacklogRequest,
+  BacklogReleased,
   TranscriptPoint,
   transcripts,
   TranscriptsRequest,
@@ -316,6 +384,7 @@ export {
   ScriptedFailure,
   scriptedAsk,
   scriptedFailure,
+  testCalledRunId,
   testLoop,
   type HostActivities,
   type HostStepImplementations,
@@ -373,6 +442,8 @@ export {
 
 export { ResolvedRevisions, resolveRevisions } from './resolve'
 
+export { buildTrain, Train, trainBranchPrefix, trainHeadMax } from './train'
+
 export { defaultDeployTarget, DeployOutcome, deployStatusOf, DeployTargetName, runDeploy } from './deploy'
 
 export { TagVersions, versions } from './versions'
@@ -386,7 +457,7 @@ export * from './version-scheme'
 export { claim, type Claim, type ClaimKeep, ClaimResult, letGo, mergeTurnResource } from './claims'
 
 /** What a verification is called, as a Loop's Output names one. */
-export { ApprovedCheck, CheckName } from '@kitman/core/work-unit'
+export { ApprovedCheck, CheckName, GateProof, VerifyTier } from '@kitman/core/work-unit'
 
 export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/question-answer'
 

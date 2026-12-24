@@ -2,6 +2,7 @@ import type { RunFileView } from '@kitman/core'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
+import type { RunFileLinks } from '~/utils/run-file-links'
 import { stepFilesView, type ShownFile } from '~/utils/run-files'
 import RunFileViewer from './RunFileViewer.vue'
 
@@ -48,11 +49,18 @@ const linksFor = () => {
 
   return {
     view,
-    download: vi.fn<(id: string) => Promise<string>>(async (id: string) => `https://storage.test/${id}?download`)
+    download: vi.fn<(id: string) => Promise<string>>(async (id: string) => `https://storage.test/${id}?download`),
+    text: vi.fn<RunFileLinks['text']>(async () => Promise.reject(new Error('no text read expected'))),
+    content: vi.fn<(id: string) => string>((id: string) => `https://api.test/v1/runs/run_142/files/${id}/content`)
   }
 }
 
-const mountViewer = async (files: readonly RunFileView[], startId: string, links = linksFor()) => {
+const mountViewer = async (
+  files: readonly RunFileView[],
+  startId: string,
+  links = linksFor(),
+  extra: { readonly startOffset?: number; readonly startLine?: number } = {}
+) => {
   const Harness = defineComponent({
     setup() {
       const open = ref(false)
@@ -64,6 +72,8 @@ const mountViewer = async (files: readonly RunFileView[], startId: string, links
           'onUpdate:open': (value: boolean) => (open.value = value),
           files: shown(files),
           startId,
+          startOffset: extra.startOffset,
+          startLine: extra.startLine,
           runId: 'run_142',
           links,
           remove: async () => undefined
@@ -159,6 +169,80 @@ describe('the Run File viewer', () => {
     )
   })
 
+  test('reads a compressed log through Kitman page by page, never from storage', async () => {
+    const lines = Array.from({ length: 3000 }, (_, at) => `line ${at + 1} ${'x'.repeat(90)}`)
+    const body = new TextEncoder().encode(`${lines.join('\n')}\n`)
+
+    const log = file('platform-quality.log', {
+      kind: 'text',
+      contentType: 'text/x-log',
+      byteSize: 4096,
+      encoding: 'zstd',
+      contentBytes: body.byteLength
+    })
+
+    const fetched = vi.fn<() => Promise<Response>>(async () => new Response('compressed', { status: 200 }))
+    vi.stubGlobal('fetch', fetched)
+    const links = linksFor()
+
+    links.text.mockImplementation(async (_id, { offset, length }) => {
+      const end = Math.min(body.byteLength, offset + length)
+
+      return { file: log, offset, end, text: new TextDecoder().decode(body.subarray(offset, end)) }
+    })
+
+    await mountViewer([log], log.id, links)
+
+    const loadMore = () =>
+      [...(dialog()?.querySelectorAll('button') ?? [])].find(button => button.textContent?.includes('Load the next'))
+
+    await vi.waitFor(() => expect(loadMore()).toBeDefined())
+    loadMore()?.click()
+
+    await vi.waitFor(() => expect(dialog()?.querySelectorAll('.kitman-viewer-log-line').length ?? 0).toBe(lines.length))
+    expect(links.text.mock.calls.map(([, range]) => range.offset)).toEqual([0, expect.any(Number)])
+    expect(links.text.mock.calls[1]?.[1].offset).toBeGreaterThan(0)
+    expect(fetched).not.toHaveBeenCalled()
+  })
+
+  test('goes on from the content offset Kitman read to when redaction shortened the text it answered', async () => {
+    const lines = Array.from({ length: 3000 }, (_, at) => `line ${at + 1} token=${'s'.repeat(90)}`)
+    const body = new TextEncoder().encode(`${lines.join('\n')}\n`)
+
+    const log = file('agent.log', {
+      kind: 'text',
+      contentType: 'text/plain',
+      byteSize: 4096,
+      encoding: 'zstd',
+      contentBytes: body.byteLength
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<() => Promise<Response>>(async () => new Response('compressed', { status: 200 }))
+    )
+    const links = linksFor()
+
+    links.text.mockImplementation(async (_id, { offset, length }) => {
+      const end = Math.min(body.byteLength, offset + length)
+      const text = new TextDecoder().decode(body.subarray(offset, end)).replaceAll(/s{2,}/gu, '[redacted]')
+
+      return { file: log, offset, end, text }
+    })
+
+    await mountViewer([log], log.id, links)
+
+    const loadMore = () =>
+      [...(dialog()?.querySelectorAll('button') ?? [])].find(button => button.textContent?.includes('Load the next'))
+
+    await vi.waitFor(() => expect(loadMore()).toBeDefined())
+    loadMore()?.click()
+
+    await vi.waitFor(() => expect(links.text).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(loadMore()).toBeUndefined())
+    expect(links.text.mock.calls.map(([, range]) => range.offset)).toEqual([0, 256 * 1024])
+  })
+
   test('closes on Esc and returns focus to the file that opened it', async () => {
     const { opener } = await mountViewer([before, after], before.id)
 
@@ -233,5 +317,63 @@ describe('the Run File viewer', () => {
     await vi.waitFor(() =>
       expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load timeline-before.png')
     )
+  })
+
+  test('opens a compressed log at a linked offset and line, highlights it, and downloads decompressed content', async () => {
+    const log = file('platform-quality.log', {
+      kind: 'text',
+      contentType: 'text/x-log',
+      byteSize: 512,
+      encoding: 'zstd',
+      contentBytes: 100_000
+    })
+
+    const links = linksFor()
+
+    links.text.mockImplementation(async (_id, { offset }) => ({
+      file: log,
+      offset,
+      end: offset + 80,
+      text:
+        offset === 0
+          ? 'bun run a      | first\nbun run test:b | second\nbun run a | third\nbun run test:b | fourth\n'
+          : 'bun run a | boom on line 420\nbun run test:b | next\nbun run a | after\nbun run test:b | last\n'
+    }))
+
+    await mountViewer([log], log.id, links, { startOffset: 50_000, startLine: 420 })
+
+    await vi.waitFor(() =>
+      expect(dialog()?.querySelector('.kitman-viewer-log-line.is-target')?.textContent).toContain('420')
+    )
+    expect(links.text).toHaveBeenCalledWith(log.id, { offset: 50_000, length: 256 * 1024 })
+
+    const alignBtn = [...(dialog()?.querySelectorAll('button') ?? [])].find(
+      button => button.textContent?.trim() === 'Align'
+    )
+
+    alignBtn?.click()
+    await vi.waitFor(() =>
+      expect(dialog()?.querySelector('.kitman-viewer-log-line.is-target')?.textContent).toContain(
+        'bun run a      | boom on line 420'
+      )
+    )
+
+    const clickedHrefs: string[] = []
+
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      clickedHrefs.push(this.href)
+    })
+
+    try {
+      const downloadBtn = dialog()?.querySelector<HTMLButtonElement>(`button[aria-label="Download ${log.name}"]`)
+
+      downloadBtn?.click()
+      await vi.waitFor(() => expect(clickedHrefs).toEqual([`https://api.test/v1/runs/run_142/files/${log.id}/content`]))
+      expect(links.download).not.toHaveBeenCalled()
+    } finally {
+      clickSpy.mockRestore()
+    }
   })
 })

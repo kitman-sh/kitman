@@ -221,7 +221,7 @@ const seedWorkspace = (label: string) =>
             deliveryTools: [],
             bun: { available: true },
             secretProviderTypes: [],
-            resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 3_600 }
+            resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
           },
           lastHeartbeatAt: now,
           credentialProvisionedAt: now,
@@ -875,6 +875,229 @@ contract('Failed checks to a Step’s agent', () => {
           outputTail: 'error: script "test:suites" exited with code 1'
         })
         expect(json<{ log?: { url: string } }>(read.text).log).toBeUndefined()
+      }),
+    30_000
+  )
+})
+
+/** A Run File of `runId`, available unless `set` says otherwise. */
+const seedFile = (of: Seeded, runId: string, set: Partial<typeof runFiles.$inferInsert> = {}) =>
+  inApp(
+    Effect.gen(function* () {
+      const fileId = createId()
+      const objectKey = `workspaces/${of.workspaceId}/runs/${runId}/files/${fileId}`
+      objectKeys.push(objectKey)
+
+      yield* (yield* KitmanDb).insert(runFiles).values({
+        id: fileId,
+        workspaceId: of.workspaceId,
+        teamId: `${of.workspaceId}-team`,
+        runId,
+        step: `design:${fileId}`,
+        madeBy: 'agent',
+        purpose: 'evidence',
+        name: 'design.html',
+        caption: 'The settings page',
+        contentType: 'text/html',
+        kind: 'html',
+        byteSize: 2_048,
+        sha256: 'd'.repeat(64),
+        status: 'available',
+        objectKey,
+        slotExpiresAt: toDate(wallClockMillis()),
+        ...set
+      })
+
+      return fileId
+    })
+  )
+
+const setRun = (runId: string, set: Partial<typeof runs.$inferInsert>) =>
+  inApp(Effect.flatMap(KitmanDb, db => db.update(runs).set(set).where(eq(runs.id, runId))))
+
+const readFile = (of: Seeded, fileId: string, headers: Seeded['headers'] = of.headers) =>
+  call(`/v1/step-attempts/${of.attemptId}/files/${fileId}`, { headers })
+
+type ReadFile = { readonly file: { readonly id: string; readonly runId: string }; readonly url: string }
+
+type Refusal = { readonly error: { readonly code: string; readonly message: string } }
+
+const refusalOf = (read: { readonly status: number; readonly text: string }) => {
+  const { code, message } = json<Refusal>(read.text).error
+
+  return { status: read.status, code, message }
+}
+
+const expectRead = (of: Seeded, runId: string) =>
+  Effect.gen(function* () {
+    const fileId = yield* seedFile(of, runId)
+    const read = yield* readFile(of, fileId)
+
+    expect(read.status).toBe(200)
+    const { file, url } = json<ReadFile>(read.text)
+
+    expect(file).toMatchObject({
+      id: fileId,
+      runId,
+      name: 'design.html',
+      caption: 'The settings page',
+      contentType: 'text/html',
+      byteSize: 2_048
+    })
+    expect(new URL(url).host).toBe(storageHost)
+
+    return fileId
+  })
+
+contract('Run Files to a Step’s agent', () => {
+  it.live(
+    'gives a Child Run’s agent a file of its parent Run, auditing the Step and the file',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-parent')
+        const parent = yield* seedRun(of, 'parent', branch)
+        yield* onBranchUnder(of, parent)
+
+        const fileId = yield* expectRead(of, parent)
+
+        expect(
+          yield* inApp(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({
+                  actorType: auditEvents.actorType,
+                  action: auditEvents.action,
+                  metadata: auditEvents.metadataJson
+                })
+                .from(auditEvents)
+                .where(and(eq(auditEvents.entityId, parent), eq(auditEvents.workspaceId, of.workspaceId)))
+            )
+          )
+        ).toEqual([
+          {
+            actorType: 'agent',
+            action: 'run_file_urls_issued',
+            metadata: expect.objectContaining({ fileIds: [fileId], stepAttemptId: of.attemptId })
+          }
+        ])
+      }),
+    30_000
+  )
+
+  it.live(
+    'gives a parent Run’s agent a file of its Child Run, and of its own Run',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-child')
+
+        yield* expectRead(of, yield* seedRun(of, 'child', branch, of.runId))
+        yield* expectRead(of, of.runId)
+      }),
+    30_000
+  )
+
+  it.live(
+    'gives a Child Run’s agent a file of an earlier Child Run of its parent that has settled, and of that one’s Child Run',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-sibling')
+        const parent = yield* seedRun(of, 'parent', branch, yield* seedRun(of, 'root', branch))
+        const sibling = yield* seedRun(of, 'sibling', branch, parent)
+        const nephew = yield* seedRun(of, 'nephew', branch, sibling)
+        yield* onBranchUnder(of, parent)
+        yield* setRun(sibling, { status: 'completed' })
+
+        yield* expectRead(of, sibling)
+        yield* expectRead(of, nephew)
+      }),
+    30_000
+  )
+
+  it.live(
+    'refuses a file under another root, of a private Team, of a session or of another Workspace as an unknown id',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-hidden')
+        const other = yield* seedWorkspace('file-foreign')
+        const parent = yield* seedRun(of, 'parent', branch)
+        const veiled = yield* seedRun(of, 'veiled', branch, parent)
+        const privateTeam = `${of.workspaceId}-private`
+        yield* onBranchUnder(of, parent)
+        yield* inApp(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(teams).values({
+              id: privateTeam,
+              organizationId: of.workspaceId,
+              name: privateTeam,
+              visibility: 'private',
+              createdAt: toDate(wallClockMillis()),
+              updatedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+        yield* setRun(veiled, { teamId: privateTeam })
+
+        const unknown = refusalOf(yield* readFile(of, createId()))
+
+        expect(unknown).toMatchObject({ status: 404, message: 'Run File not found' })
+
+        const hidden = [
+          yield* seedFile(of, yield* seedRun(of, 'unrelated', branch)),
+          yield* seedFile(of, veiled, { teamId: privateTeam }),
+          yield* seedFile(of, veiled, { teamId: privateTeam, status: 'expired', reason: 'retention' }),
+          yield* seedFile(of, of.runId, { purpose: 'checkpoint', name: 'session.zst' }),
+          other.keptId
+        ]
+
+        for (const fileId of hidden) expect(refusalOf(yield* readFile(of, fileId))).toEqual(unknown)
+
+        // Every reader of a Run in the private Team may read that Team's Runs.
+        yield* setRun(of.runId, { teamId: privateTeam })
+        yield* expectRead(of, of.runId)
+        yield* expectRead(of, veiled)
+      }),
+    30_000
+  )
+
+  it.live(
+    'refuses a file no longer kept with its reason',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-gone')
+
+        const gone = [
+          [
+            { status: 'expired', reason: 'retention' },
+            "The file expired with the Workspace's retention for Run Files."
+          ],
+          [
+            { status: 'expired', reason: 'pruned' },
+            'Kitman expired the file to make room for newer Run Files once Workspace storage was full.'
+          ],
+          [{ status: 'removed', reason: 'It shows a secret' }, 'The file was removed.'],
+          [{ status: 'uploading' }, 'The upload of the file has not finished.']
+        ] as const
+
+        for (const [set, message] of gone)
+          expect(refusalOf(yield* readFile(of, yield* seedFile(of, of.runId, set)))).toEqual({
+            status: 409,
+            code: 'run_file_unavailable',
+            message
+          })
+      }),
+    30_000
+  )
+
+  it.live(
+    'takes only the credential of the attempt, while its lease is live',
+    () =>
+      Effect.gen(function* () {
+        const of = yield* seedWorkspace('file-credential')
+        const other = yield* seedWorkspace('file-crossed')
+
+        expect((yield* readFile(of, of.keptId, other.headers)).status).toBe(403)
+        yield* leaseOf(of.attemptId, { leaseExpiresAt: toDate(wallClockMillis() - 1_000) })
+        expect((yield* readFile(of, of.keptId)).status).toBe(409)
       }),
     30_000
   )

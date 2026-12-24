@@ -1,5 +1,5 @@
 import { TestFailure } from '@kitman/core/test-failure'
-import type { WorkUnit } from '@kitman/core'
+import type { ResourcePool, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -12,15 +12,21 @@ import {
   controlFailureKind,
   failedWhenUnrun,
   makeReplicaSignals,
-  verificationPermits,
+  computePermits,
   RunnerReplicaCancellation,
   runReplica,
+  runInClass,
   superviseReplica,
   type ClaimOptions,
   type HarnessSpend,
-  type RunnerReplicaControl
+  type ReplicaSignals,
+  type RunnerReplicaControl,
+  type ComputePermit,
+  type ComputePermits
 } from './runner-replica'
 import { AgentStepFailure } from './agent-step-attempt'
+import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
+import { claimWatch } from './claim-watch'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -61,6 +67,7 @@ describe('runReplica', () => {
           }),
         heartbeatWork: () => Effect.sync(() => void calls.push('work')),
         complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release')),
         finished: () => Effect.sync(() => void calls.push('finished'))
       }
@@ -79,6 +86,28 @@ describe('runReplica', () => {
     })
   )
 
+  it.effect('reaps the processes of work that completed before it reports the outcome', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
+        release: () => Effect.sync(() => void calls.push('release'))
+      }
+
+      yield* runReplica(control, {
+        execute: () => Effect.sync(() => (calls.push('execute'), { status: 'completed' as const })),
+        reap: unit => Effect.sync(() => void calls.push(`reap ${unit.id}`))
+      })
+
+      expect(calls).toEqual(['execute', 'reap work-1', 'complete'])
+    })
+  )
+
   it.effect('is idle when the server has no work', () =>
     Effect.gen(function* () {
       const control: RunnerReplicaControl = {
@@ -86,6 +115,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({}),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -102,6 +132,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.die('must not complete deferred work'),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release'))
       }
 
@@ -125,6 +156,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: ({ outcome }) => Effect.sync(() => void completed.push(outcome)),
+        releaseUnstarted: () => Effect.void,
         release: id => Effect.sync(() => void released.push(id))
       }
 
@@ -144,6 +176,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: ({ outcome }) => Effect.sync(() => void completed.push(outcome)),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -164,6 +197,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release'))
       }
 
@@ -185,6 +219,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.die('must not complete interrupted work'),
+        releaseUnstarted: () => Effect.void,
         release: workUnitId => Effect.sync(() => void released.push(workUnitId))
       }
 
@@ -204,6 +239,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.die('must not complete interrupted work'),
+        releaseUnstarted: () => Effect.void,
         // An RPC call waits for its connection to come back.
         release: () => Effect.never
       }
@@ -231,6 +267,7 @@ describe('runReplica', () => {
 
           return completions < 3 ? Effect.fail(new TestFailure({ message: 'temporary' })) : Effect.void
         },
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -257,6 +294,7 @@ describe('runReplica', () => {
         },
         heartbeatWork: () => Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -282,6 +320,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.sync(() => void calls.push('work')),
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -314,6 +353,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.fail(new TestFailure({ message: 'lease lost' })),
         complete: () => Effect.die('must not complete after lease loss'),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void releases++)
       }
 
@@ -349,6 +389,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.fail(new RunnerReplicaCancellation()),
         complete: completion => Effect.sync(() => void completions.push(completion)),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.die('must not release a requested cancellation')
       }
 
@@ -386,6 +427,7 @@ describe('runReplica', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.sync(() => void calls.push('work')).pipe(Effect.andThen(Effect.fail(staleLease()))),
         complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release')),
         finished: () => Effect.sync(() => void calls.push('finished'))
       }
@@ -422,6 +464,7 @@ describe('runReplica', () => {
         heartbeatWork: () =>
           ++heartbeats === 1 ? Effect.fail(new ControlFault({ message: 'unavailable', status: 503 })) : Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.die('must not release a held lease')
       }
 
@@ -457,6 +500,7 @@ describe('runReplica', () => {
         },
         heartbeatWork: () => Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.void
       }
 
@@ -481,6 +525,7 @@ describe('runReplica', () => {
 
           return keys.length === 1 ? Effect.fail(new ControlFault({ message: 'connection reset' })) : Effect.void
         },
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.die('must not release completed work')
       }
 
@@ -510,6 +555,7 @@ describe('runReplica settlement', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.sync(() => (calls.push('work'), { settled: true })),
         complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release'))
       }
 
@@ -542,6 +588,7 @@ describe('runReplica settlement', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release')),
         finished: () => Effect.sync(() => void calls.push('finished'))
       }
@@ -585,6 +632,7 @@ describe('runReplica settlement', () => {
           claim: () => Effect.succeed({ workUnit: work }),
           heartbeatWork: () => Effect.succeed({ settled: true }),
           complete: () => Effect.die('a settled Work Unit is not completed'),
+          releaseUnstarted: () => Effect.void,
           release: (_id, _lease, crashed, tokens, ranModel) =>
             Effect.sync(() => void releases.push({ crashed, tokens, ranModel }))
         }
@@ -614,6 +662,7 @@ describe('runReplica settlement', () => {
           claim: () => Effect.succeed({ workUnit: work }),
           heartbeatWork: () => Effect.void,
           complete: () => Effect.die('a settled Work Unit is not completed'),
+          releaseUnstarted: () => Effect.void,
           release: (_id, _lease, _crashed, tokens, ranModel) =>
             Effect.sync(() => void releases.push([tokens, ranModel]))
         }
@@ -634,6 +683,7 @@ describe('runReplica settlement', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.die('an interrupted Work Unit is released, not completed'),
+        releaseUnstarted: () => Effect.void,
         release: (_id, _lease, crashed, tokens, ranModel) =>
           Effect.sync(() => void releases.push({ crashed, tokens, ranModel }))
       }
@@ -656,6 +706,7 @@ describe('runReplica settlement', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: completion => Effect.sync(() => void outcomes.push(completion.outcome)),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.die('a canceled Work Unit is completed, not released')
       }
 
@@ -682,6 +733,7 @@ describe('runReplica settlement', () => {
           claim: () => Effect.succeed({ workUnit: work }),
           heartbeatWork: () => Effect.void,
           complete: () => Effect.andThen(Deferred.succeed(completing, undefined), Effect.never),
+          releaseUnstarted: () => Effect.void,
           release: (_id, _lease, crashed, tokens, ranModel) =>
             Effect.sync(() => void releases.push({ crashed, tokens, ranModel }))
         }
@@ -710,6 +762,7 @@ describe('runReplica settlement', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.andThen(Deferred.succeed(completing, undefined), Effect.never),
+        releaseUnstarted: () => Effect.void,
         release: (_id, _lease, crashed, tokens, ranModel) =>
           Effect.sync(() => void releases.push({ crashed, tokens, ranModel }))
       }
@@ -760,6 +813,20 @@ describe('controlFailureKind', () => {
   })
 })
 
+/** A permit a claim takes, failing the test when none is free. */
+/** Slots of the io pool alone. */
+const ioSlots = (io: number): Record<ResourcePool, number> => ({ io, compute: 0 })
+
+/** Slots of the compute pool alone. */
+const computeSlots = (compute: number): Record<ResourcePool, number> => ({ io: 0, compute })
+
+const takePermit = (permits: ComputePermits) =>
+  Effect.filterOrElse(
+    permits.take,
+    (permit): permit is ComputePermit => permit !== undefined,
+    () => Effect.die('no permit was free')
+  )
+
 describe('superviseReplica', () => {
   const idleControl = (claims: string[]) => (slot: string) =>
     ({
@@ -767,6 +834,7 @@ describe('superviseReplica', () => {
       claim: () => Effect.sync(() => (claims.push(slot), {})),
       heartbeatWork: () => Effect.void,
       complete: () => Effect.void,
+      releaseUnstarted: () => Effect.void,
       release: () => Effect.void
     }) satisfies RunnerReplicaControl
 
@@ -805,7 +873,7 @@ describe('superviseReplica', () => {
         Effect.gen(function* () {
           yield* Effect.forkScoped(
             superviseReplica({
-              concurrency: Effect.succeed(4_294_967_296),
+              concurrency: Effect.succeed(ioSlots(4_294_967_296)),
               control: idleControl(claims),
               executor: { execute: () => Effect.die('idle') }
             })
@@ -813,7 +881,7 @@ describe('superviseReplica', () => {
           yield* Effect.yieldNow
           yield* TestClock.testClockWith(clock => clock.adjust(600_000))
 
-          expect(new Set(claims)).toEqual(new Set(['slot-1']))
+          expect(new Set(claims)).toEqual(new Set(['io-1']))
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })
@@ -845,7 +913,7 @@ describe('superviseReplica', () => {
         Effect.gen(function* () {
           yield* Effect.forkScoped(
             superviseReplica({
-              concurrency: Effect.sync(() => concurrency),
+              concurrency: Effect.sync(() => ioSlots(concurrency)),
               control,
               executor: {
                 execute: () =>
@@ -908,7 +976,7 @@ describe('superviseReplica', () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+            superviseReplica({ concurrency: Effect.sync(() => ioSlots(concurrency)), control, executor: { execute } })
           )
           yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
@@ -922,7 +990,7 @@ describe('superviseReplica', () => {
           claims.length = 0
           yield* TestClock.testClockWith(clock => clock.adjust(600_000))
 
-          expect(new Set(claims)).toEqual(new Set(['slot-1']))
+          expect(new Set(claims)).toEqual(new Set(['io-1']))
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })
@@ -973,24 +1041,24 @@ describe('superviseReplica', () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+            superviseReplica({ concurrency: Effect.sync(() => ioSlots(concurrency)), control, executor: { execute } })
           )
           yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
-          expect(new Set(claims)).toEqual(new Set(['slot-1', 'slot-2', 'slot-3']))
+          expect(new Set(claims)).toEqual(new Set(['io-1', 'io-2', 'io-3']))
 
           concurrency = 1
           claims.length = 0
-          yield* finish('slot-1')
+          yield* finish('io-1')
           yield* TestClock.testClockWith(clock => clock.adjust(120_000))
 
           expect(claims).toEqual([])
 
-          yield* finish('slot-2')
-          yield* finish('slot-3')
+          yield* finish('io-2')
+          yield* finish('io-3')
           yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
-          expect(claims).toEqual(['slot-1'])
+          expect(claims).toEqual(['io-1'])
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })
@@ -1007,7 +1075,7 @@ describe('superviseReplica', () => {
             let peak = 0
             let failed = false
             const granted = new Map<string, WorkUnit>()
-            const asked: (ClaimOptions | undefined)[] = []
+            const asked: ClaimOptions[] = []
             const released: string[] = []
             const finishing: Deferred.Deferred<void>[] = []
 
@@ -1020,7 +1088,7 @@ describe('superviseReplica', () => {
 
                   if (known !== undefined) return Effect.succeed({ workUnit: known })
 
-                  if (options?.heldOnly === true) return Effect.succeed({})
+                  if (options.heldOnly === true) return Effect.succeed({})
 
                   // SAFETY: a partial WorkUnit fixture, as above.
                   const unit = { ...work, id: `work-${granted.size + 1}`, kind: 'agent_step' } as WorkUnit
@@ -1057,7 +1125,11 @@ describe('superviseReplica', () => {
             return yield* Effect.scoped(
               Effect.gen(function* () {
                 yield* Effect.forkScoped(
-                  superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+                  superviseReplica({
+                    concurrency: Effect.sync(() => ioSlots(concurrency)),
+                    control,
+                    executor: { execute }
+                  })
                 )
                 yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
@@ -1094,7 +1166,7 @@ describe('superviseReplica', () => {
         ...idleControl([])(slot),
         claim: (idempotencyKey, options) =>
           Effect.gen(function* () {
-            if (options?.heldOnly === true) return {}
+            if (options.heldOnly === true) return {}
 
             // SAFETY: a partial WorkUnit fixture, as above.
             const unit = { ...work, id: `work-${idempotencyKey}`, kind: 'agent_step' } as WorkUnit
@@ -1132,7 +1204,7 @@ describe('superviseReplica', () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+            superviseReplica({ concurrency: Effect.sync(() => ioSlots(concurrency)), control, executor: { execute } })
           )
           yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
@@ -1172,18 +1244,18 @@ describe('superviseReplica', () => {
 
               if (known !== undefined) return { workUnit: known }
 
-              if (options?.heldOnly === true) return {}
+              if (options.heldOnly === true) return {}
               const call = (calls.get(slot) ?? 0) + 1
               calls.set(slot, call)
 
-              if (slot === 'slot-1') return { workUnit: unit('work-a') }
+              if (slot === 'io-1') return { workUnit: unit('work-a') }
 
-              if (slot === 'slot-2' && call === 1) return { workUnit: unit('work-b') }
+              if (slot === 'io-2' && call === 1) return { workUnit: unit('work-b') }
 
               // Slot 3's woken claim fails late, then slot 2's is granted but its reply is lost, and the concurrency drops.
-              if (slot === 'slot-3' && call === 2) return yield* Effect.fail(unavailable()).pipe(Effect.delay(1_010))
+              if (slot === 'io-3' && call === 2) return yield* Effect.fail(unavailable()).pipe(Effect.delay(1_010))
 
-              if (slot === 'slot-2' && call === 2) {
+              if (slot === 'io-2' && call === 2) {
                 yield* Effect.sleep(50)
                 granted.set(idempotencyKey, unit('work-c'))
                 concurrency = 1
@@ -1208,7 +1280,12 @@ describe('superviseReplica', () => {
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* Effect.forkScoped(
-              superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute }, signals })
+              superviseReplica({
+                concurrency: Effect.sync(() => ioSlots(concurrency)),
+                control,
+                executor: { execute },
+                signals
+              })
             )
             yield* TestClock.testClockWith(clock => clock.adjust(2_000))
 
@@ -1221,6 +1298,246 @@ describe('superviseReplica', () => {
           })
         ).pipe(Effect.provide(TestClock.layer()))
       })
+  )
+
+  it.effect('a claim the control plane never answers does not keep its free slots from claiming queued work', () =>
+    Effect.gen(function* () {
+      const started: string[] = []
+      let claims = 0
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.suspend(() => {
+            claims += 1
+
+            // The spare started once two Steps run asks, and no reply comes.
+            if (claims === 3) return Effect.never
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            return Effect.succeed({ workUnit: { ...work, id: `work-${claims}`, kind: 'agent_step' } as WorkUnit })
+          })
+      })
+
+      const execute = (unit: WorkUnit) =>
+        Effect.andThen(
+          Effect.sync(() => started.push(unit.id)),
+          Effect.never
+        )
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({ concurrency: Effect.succeed(ioSlots(4)), control, executor: { execute } })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(started.toSorted()).toEqual(['work-1', 'work-2'])
+
+          yield* TestClock.testClockWith(clock => clock.adjust(58_000))
+
+          expect(started.toSorted()).toEqual(['work-1', 'work-2', 'work-4', 'work-5'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  /** A replica whose `answer` decides each claim, counted from 1, and what it was sent, started and gave back. */
+  const claimingReplica = (
+    answer: (claim: number, options: ClaimOptions) => Effect.Effect<WorkUnitClaimResult, Error>
+  ) => {
+    const keys: string[] = []
+    const started: string[] = []
+    const released: string[] = []
+    const unstarted: string[] = []
+    const renewed: string[] = []
+    const finished: string[] = []
+
+    const control = (slot: string): RunnerReplicaControl => ({
+      ...idleControl([])(slot),
+      claim: (idempotencyKey, options) =>
+        Effect.suspend(() => {
+          keys.push(idempotencyKey)
+
+          return answer(keys.length, options)
+        }),
+      heartbeatWork: workUnitId => Effect.sync(() => void renewed.push(workUnitId)),
+      release: workUnitId => Effect.sync(() => void released.push(workUnitId)),
+      releaseUnstarted: workUnitId => Effect.sync(() => void unstarted.push(workUnitId)),
+      finished: (workUnitId, leaseId) => Effect.sync(() => void finished.push(`${workUnitId} ${leaseId}`))
+    })
+
+    const execute = (unit: WorkUnit) =>
+      Effect.andThen(
+        Effect.sync(() => started.push(unit.id)),
+        Effect.never
+      )
+
+    return { keys, started, released, unstarted, renewed, finished, control, executor: { execute } }
+  }
+
+  const leased = (id: string, kind: WorkUnit['kind'] = 'agent_step'): WorkUnitClaimResult => ({
+    // SAFETY: a partial WorkUnit fixture, as above.
+    workUnit: { ...work, id, kind, lease: { ...work.lease, leaseId: `lease-${id}` } } as WorkUnit
+  })
+
+  const after = (millis: number) => TestClock.testClockWith(clock => clock.adjust(millis))
+
+  it.effect('claims for its only free slot within an idle recheck, though two requests go unanswered', () =>
+    Effect.gen(function* () {
+      const replica = claimingReplica(claim => (claim <= 2 ? Effect.never : Effect.succeed(leased('work-a'))))
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.succeed(ioSlots(1)), ...replica }))
+        yield* after(59_000)
+
+        expect(replica.started).toEqual(['work-a'])
+        expect(new Set(replica.keys).size).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('claims compute work within an idle recheck, though an unanswered claim holds the only permit', () =>
+    Effect.gen(function* () {
+      const replica = claimingReplica((claim, options) => {
+        if (claim === 1) return Effect.never
+
+        return Effect.succeed(options.pool === 'compute' ? leased('check', 'verification') : {})
+      })
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(
+          superviseReplica({
+            concurrency: Effect.succeed({ io: 4, compute: 4 }),
+            permits: computePermits(Effect.succeed(1)),
+            ...replica
+          })
+        )
+        yield* after(59_000)
+
+        expect(replica.started).toEqual(['check'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('claims for every woken slot, though the first of their claims is unanswered', () =>
+    Effect.gen(function* () {
+      const signals = yield* makeReplicaSignals
+      const replica = claimingReplica(claim => (claim === 1 ? Effect.never : Effect.succeed(leased(`work-${claim}`))))
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ slots: ['slot-1', 'slot-2'], signals, ...replica }))
+        yield* after(59_000)
+
+        expect(replica.started).toEqual(['work-2', 'work-3'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('takes the answer of a claim that is always slow, and runs its work once', () =>
+    Effect.gen(function* () {
+      const replica = claimingReplica(() => Effect.as(Effect.sleep('4 minutes'), leased('work-a')))
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.succeed(ioSlots(1)), ...replica }))
+        yield* after(241_000)
+
+        expect(replica.started).toEqual(['work-a'])
+
+        yield* after(300_000)
+
+        expect(replica.started).toEqual(['work-a'])
+        expect(replica.released).toEqual([])
+        expect(replica.finished).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('gives back other work granted to a request whose answer came too late, as never started', () =>
+    Effect.gen(function* () {
+      const replica = claimingReplica(claim =>
+        claim === 1 ? Effect.as(Effect.sleep(30_000), leased('late')) : Effect.succeed(leased('taken'))
+      )
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.succeed(ioSlots(1)), ...replica }))
+        yield* after(31_000)
+
+        expect(replica.started).toEqual(['taken'])
+        expect(replica.unstarted).toEqual(['late'])
+        expect(replica.released).toEqual([])
+        expect(replica.finished).toEqual(['late lease-late'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('renews at once a lease that may have been granted as its claim was first asked', () =>
+    Effect.gen(function* () {
+      const replica = claimingReplica(claim => (claim <= 2 ? Effect.never : Effect.succeed(leased('work-a'))))
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.succeed(ioSlots(1)), ...replica }))
+        yield* after(41_000)
+
+        expect(replica.started).toEqual(['work-a'])
+        expect(replica.renewed).toEqual(['work-a'])
+
+        yield* after(28_000)
+
+        expect(replica.renewed).toEqual(['work-a'])
+
+        yield* after(2_000)
+
+        expect(replica.renewed).toEqual(['work-a', 'work-a'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('takes back only what it was granted when it asks again after the concurrency dropped', () =>
+    Effect.gen(function* () {
+      let concurrency = 2
+      const asked: (boolean | undefined)[] = []
+
+      const replica = claimingReplica((claim, options) => {
+        if (claim === 1) return Effect.succeed(leased('work-a'))
+        asked.push(options.heldOnly)
+
+        return claim === 2 ? Effect.never : Effect.succeed({})
+      })
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.sync(() => ioSlots(concurrency)), ...replica }))
+        yield* after(5_000)
+        concurrency = 1
+        yield* after(20_000)
+
+        expect(asked).toEqual([undefined, true])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('reports stalled claims when some of a backlog is granted and every later claim is unanswered', () =>
+    Effect.gen(function* () {
+      const signals = yield* makeReplicaSignals
+      const claims = claimWatch(signals.generation)
+
+      const replica = claimingReplica((claim, options) =>
+        claims.watch(options, claim <= 2 ? Effect.succeed(leased(`work-${claim}`)) : Effect.never)
+      )
+
+      yield* signals.push(WorkAvailable.make({}))
+
+      yield* Effect.gen(function* () {
+        yield* Effect.forkScoped(superviseReplica({ concurrency: Effect.succeed(ioSlots(4)), signals, ...replica }))
+        yield* after(170_000)
+
+        expect(yield* claims.problems).toEqual([])
+
+        yield* after(30_000)
+
+        expect((yield* claims.problems).map(problem => problem.code)).toEqual(['claims_stalled'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    })
   )
 
   it.effect('releases the leases of all its busy slots at once when it stops', () =>
@@ -1243,7 +1560,11 @@ describe('superviseReplica', () => {
 
       yield* Effect.gen(function* () {
         const supervised = yield* Effect.forkChild(
-          superviseReplica({ concurrency: Effect.succeed(3), control, executor: { execute: () => Effect.never } })
+          superviseReplica({
+            concurrency: Effect.succeed(ioSlots(3)),
+            control,
+            executor: { execute: () => Effect.never }
+          })
         )
 
         yield* TestClock.testClockWith(clock => clock.adjust(2_000))
@@ -1258,81 +1579,105 @@ describe('superviseReplica', () => {
     })
   )
 
-  it.effect(
-    'runs at most its verification concurrency of Verifications at once and gives its other slots other work',
-    () =>
-      Effect.gen(function* () {
-        const asked: (boolean | undefined)[] = []
-        const running = new Map<string, WorkUnit['kind']>()
-        const finishing = new Map<string, Deferred.Deferred<void>>()
-        let verificationsStarted = 0
-        let claimed = 0
+  it.effect('runs each pool up to its own concurrency, neither taking the slots of the other', () =>
+    Effect.gen(function* () {
+      const running = new Map<string, ResourcePool>()
+      const finishing = new Map<string, Deferred.Deferred<void>>()
+      let claimed = 0
 
-        const control = (slot: string): RunnerReplicaControl => ({
-          ...idleControl([])(slot),
-          claim: (_idempotencyKey, options) =>
-            Effect.sync(() => {
-              asked.push(options?.takesVerifications)
-              const kind = options?.takesVerifications === false ? 'agent_step' : 'verification'
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        // More of each pool is queued than it has slots for.
+        claim: (_idempotencyKey, options) =>
+          Effect.sync(() => {
+            const kind = options.pool === 'io' ? 'agent_step' : 'verification'
 
-              // SAFETY: a partial WorkUnit fixture, as above, of the kind the claim may take.
-              return { workUnit: { ...work, id: `work-${++claimed}`, kind } as WorkUnit }
-            })
-        })
-
-        const execute = (unit: WorkUnit) =>
-          Effect.gen(function* () {
-            running.set(unit.id, unit.kind)
-
-            if (unit.kind !== 'verification') return yield* Effect.never
-            verificationsStarted += 1
-            const finished = yield* Deferred.make<void>()
-            finishing.set(unit.id, finished)
-            yield* Deferred.await(finished)
-
-            return { status: 'completed' as const }
-          }).pipe(Effect.ensuring(Effect.sync(() => running.delete(unit.id))))
-
-        const verificationsRunning = () => [...running.values()].filter(kind => kind === 'verification').length
-
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            yield* Effect.forkScoped(
-              superviseReplica({
-                slots: ['slot-1', 'slot-2', 'slot-3', 'slot-4'],
-                verifications: verificationPermits(Effect.succeed(2)),
-                control,
-                executor: { execute }
-              })
-            )
-            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
-
-            expect(verificationsRunning()).toBe(2)
-            expect(running.size).toBe(4)
-            // Below the cap a claim is unchanged; at it, the claim takes no Verifications.
-            expect(asked.filter(takes => takes === undefined)).toHaveLength(2)
-            expect(asked.filter(takes => takes === false)).toHaveLength(2)
-
-            const [first] = finishing.values()
-
-            if (first !== undefined) yield* Deferred.succeed(first, undefined)
-            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
-
-            expect(verificationsStarted).toBe(3)
-            expect(verificationsRunning()).toBe(2)
-            expect(running.size).toBe(4)
+            // SAFETY: a partial WorkUnit fixture, as above, of the pool that claims.
+            return { workUnit: { ...work, id: `${options.pool}-${++claimed}`, kind } as WorkUnit }
           })
-        ).pipe(Effect.provide(TestClock.layer()))
       })
+
+      const execute = (unit: WorkUnit) =>
+        Effect.gen(function* () {
+          running.set(unit.id, unit.kind === 'verification' ? 'compute' : 'io')
+          const finished = yield* Deferred.make<void>()
+          finishing.set(unit.id, finished)
+          yield* Deferred.await(finished)
+
+          return { status: 'completed' as const }
+        }).pipe(Effect.ensuring(Effect.sync(() => running.delete(unit.id))))
+
+      const runningIn = (pool: ResourcePool) => [...running].flatMap(([id, of]) => (of === pool ? [id] : []))
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({
+              concurrency: Effect.succeed({ io: 5, compute: 2 }),
+              permits: computePermits(Effect.succeed(2)),
+              control,
+              executor: { execute }
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+          expect(runningIn('io')).toHaveLength(5)
+          expect(runningIn('compute')).toHaveLength(2)
+
+          const [ended = ''] = runningIn('compute')
+          const finished = finishing.get(ended)
+
+          if (finished !== undefined) yield* Deferred.succeed(finished, undefined)
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+          expect(runningIn('compute')).toHaveLength(2)
+          expect(runningIn('compute')).not.toContain(ended)
+          expect(runningIn('io')).toHaveLength(5)
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('claims compute work as soon as other compute work gives its permit back, with no new signal', () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(1))
+      const signals = yield* makeReplicaSignals
+      const claims: string[] = []
+      // A `kitman verify` an agent runs holds the only permit.
+      const local = yield* takePermit(permits)
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({
+              slots: ['compute-1'],
+              pool: 'compute',
+              permits,
+              signals,
+              control: idleControl(claims),
+              executor: { execute: () => Effect.never }
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+          expect(claims).toEqual([])
+
+          yield* local.give
+          yield* TestClock.testClockWith(clock => clock.adjust(1))
+
+          expect(claims).toEqual(['compute-1'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
   )
 
   it.effect(
-    'runs an isolated Verification alone: it waits for those running, and none starts or is claimed beside it',
+    'runs exclusive work alone in the compute pool: it waits for what is running, and none starts or is claimed beside it',
     () =>
       Effect.gen(function* () {
-        const permits = verificationPermits(Effect.succeed(3))
+        const permits = computePermits(Effect.succeed(3))
         const started: string[] = []
-        const ends = { shared: yield* Deferred.make<void>(), isolated: yield* Deferred.make<void>() }
+        const ends = { shared: yield* Deferred.make<void>(), exclusive: yield* Deferred.make<void>() }
 
         const verification = (name: string, end: Deferred.Deferred<void>) =>
           Effect.andThen(
@@ -1340,77 +1685,118 @@ describe('superviseReplica', () => {
             Deferred.await(end)
           )
 
-        expect(yield* permits.take).toBe(true)
+        const shared = yield* takePermit(permits)
         yield* Effect.forkChild(permits.shared(verification('shared', ends.shared)))
         yield* Effect.yieldNow
-        expect(yield* permits.take).toBe(true)
-        yield* Effect.forkChild(permits.isolated(verification('isolated', ends.isolated)))
+        const exclusive = yield* takePermit(permits)
+        yield* Effect.forkChild(permits.exclusive(verification('exclusive', ends.exclusive)))
         yield* Effect.yieldNow
 
-        // It waits for the running one, and meanwhile this process takes no other Verification.
+        // It waits for the running one, and meanwhile this process takes no other compute work.
         expect(started).toEqual(['shared'])
         expect(yield* permits.full).toBe(true)
-        expect(yield* permits.take).toBe(false)
+        expect(yield* permits.take).toBeUndefined()
 
         const later = yield* Effect.forkChild(permits.shared(verification('later', ends.shared)))
         yield* Deferred.succeed(ends.shared, undefined)
-        yield* permits.give
+        yield* shared.give
         yield* Effect.yieldNow
 
-        expect(started).toEqual(['shared', 'isolated'])
+        expect(started).toEqual(['shared', 'exclusive'])
 
-        yield* Deferred.succeed(ends.isolated, undefined)
-        yield* permits.give
+        yield* Deferred.succeed(ends.exclusive, undefined)
+        yield* exclusive.give
         yield* Fiber.join(later)
 
-        expect(started).toEqual(['shared', 'isolated', 'later'])
+        expect(started).toEqual(['shared', 'exclusive', 'later'])
         expect(yield* permits.full).toBe(false)
       })
   )
 
-  it.effect(
-    'interrupts a Work Unit waiting behind an isolated Verification, and an isolated one waiting for others',
-    () =>
-      Effect.gen(function* () {
-        const permits = verificationPermits(Effect.succeed(3))
-        const started: string[] = []
-        const end = yield* Deferred.make<void>()
-
-        const running = (name: string) =>
-          Effect.andThen(
-            Effect.sync(() => started.push(name)),
-            Deferred.await(end)
-          )
-
-        const agentStep = yield* Effect.forkChild(permits.shared(running('agent step')))
-        yield* Effect.yieldNow
-        const isolated = yield* Effect.forkChild(permits.isolated(running('isolated')))
-        yield* Effect.yieldNow
-        const waiting = yield* Effect.forkChild(permits.shared(running('waiting')))
-        yield* Effect.yieldNow
-
-        // Neither waits out the agent Step: a revoked lease or a stopping Runner ends them at once.
-        yield* Fiber.interrupt(waiting)
-        yield* Fiber.interrupt(isolated)
-
-        expect(started).toEqual(['agent step'])
-        expect(yield* permits.isolating).toBe(false)
-        expect(yield* permits.full).toBe(false)
-
-        // Nothing they held is left behind: a later isolated one starts once the agent Step ends.
-        const later = yield* Effect.forkChild(permits.isolated(Effect.sync(() => started.push('later'))))
-        yield* Deferred.succeed(end, undefined)
-        yield* Fiber.join(agentStep)
-        yield* Fiber.join(later)
-
-        expect(started).toEqual(['agent step', 'later'])
-      })
-  )
-
-  it.effect('claims no new work of any kind while an isolated Verification waits or runs', () =>
+  it.effect('interrupts compute work waiting behind exclusive work, and exclusive work waiting for others', () =>
     Effect.gen(function* () {
-      const permits = verificationPermits(Effect.succeed(3))
-      const asked: (ClaimOptions | undefined)[] = []
+      const permits = computePermits(Effect.succeed(3))
+      const started: string[] = []
+      const end = yield* Deferred.make<void>()
+
+      const running = (name: string) =>
+        Effect.andThen(
+          Effect.sync(() => started.push(name)),
+          Deferred.await(end)
+        )
+
+      const agentStep = yield* Effect.forkChild(permits.shared(running('compute agent step')))
+      yield* Effect.yieldNow
+      const exclusive = yield* Effect.forkChild(permits.exclusive(running('exclusive')))
+      yield* Effect.yieldNow
+      const waiting = yield* Effect.forkChild(permits.shared(running('waiting')))
+      yield* Effect.yieldNow
+
+      // Neither waits out the compute agent Step: a revoked lease or a stopping Runner ends them at once.
+      yield* Fiber.interrupt(waiting)
+      yield* Fiber.interrupt(exclusive)
+
+      expect(started).toEqual(['compute agent step'])
+      expect(yield* permits.isolating).toBe(false)
+      expect(yield* permits.full).toBe(false)
+
+      // Nothing they held is left behind: later exclusive work starts once that Step ends.
+      const later = yield* Effect.forkChild(permits.exclusive(Effect.sync(() => started.push('later'))))
+      yield* Deferred.succeed(end, undefined)
+      yield* Fiber.join(agentStep)
+      yield* Fiber.join(later)
+
+      expect(started).toEqual(['compute agent step', 'later'])
+    })
+  )
+
+  it.effect('under host pressure starts less compute work at once, and held work starts when the throttle lifts', () =>
+    Effect.gen(function* () {
+      let throttle = 1
+      const permits = computePermits(Effect.succeed(2), { throttle: Effect.sync(() => throttle) })
+      const started: string[] = []
+
+      expect(yield* permits.take).toBeDefined()
+      expect(yield* permits.take).toBeUndefined()
+      expect(yield* permits.full).toBe(true)
+
+      const held = yield* Effect.forkChild(permits.withPermit(Effect.sync(() => started.push('held'))))
+      yield* TestClock.adjust('1 hour')
+      expect(started).toEqual([])
+
+      throttle = 2
+      yield* permits.notify
+      yield* Fiber.join(held)
+      expect(started).toEqual(['held'])
+    }).pipe(Effect.provide(TestClock.layer()))
+  )
+
+  it.effect('memory pressure holds all compute work back with no bound, until it eases', () =>
+    Effect.gen(function* () {
+      let paused = true
+
+      const permits = computePermits(Effect.succeed(2), {
+        paused: Effect.sync(() => paused)
+      })
+
+      const started: string[] = []
+      const held = yield* Effect.forkChild(permits.withPermit(Effect.sync(() => started.push('held'))))
+
+      yield* TestClock.adjust('1 hour')
+      expect(started).toEqual([])
+      expect(yield* permits.take).toBeUndefined()
+
+      paused = false
+      yield* permits.notify
+      yield* Fiber.join(held)
+      expect(started).toEqual(['held'])
+    }).pipe(Effect.provide(TestClock.layer()))
+  )
+
+  it.effect('claims no compute work while exclusive work waits or runs, and io work all the while', () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(3))
+      const asked: ClaimOptions[] = []
       const end = yield* Deferred.make<void>()
 
       const control = (slot: string): RunnerReplicaControl => ({
@@ -1420,67 +1806,422 @@ describe('superviseReplica', () => {
 
       yield* Effect.scoped(
         Effect.gen(function* () {
-          const isolated = yield* Effect.forkScoped(permits.isolated(Deferred.await(end)))
+          const exclusive = yield* Effect.forkScoped(permits.exclusive(Deferred.await(end)))
           yield* Effect.yieldNow
           yield* Effect.forkScoped(
             superviseReplica({
-              slots: ['slot-1'],
-              verifications: permits,
+              concurrency: Effect.succeed({ io: 1, compute: 1 }),
+              permits,
               control,
               executor: { execute: () => Effect.never }
             })
           )
-          yield* Effect.yieldNow
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
 
-          expect(asked).toEqual([{ takesVerifications: false, heldOnly: true }])
+          expect(new Set(asked.map(options => options.pool))).toEqual(new Set(['io']))
 
           yield* Deferred.succeed(end, undefined)
-          yield* Fiber.join(isolated)
+          yield* Fiber.join(exclusive)
           yield* TestClock.testClockWith(clock => clock.adjust(60_000))
 
-          expect(asked.at(-1)).toBeUndefined()
+          expect(new Set(asked.map(options => options.pool))).toEqual(new Set(['io', 'compute']))
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })
   )
 
-  it.effect('gives a permit back when a claim that may take a Verification gets other work', () =>
-    Effect.gen(function* () {
-      const asked: (boolean | undefined)[] = []
-      const queued: WorkUnit['kind'][] = ['agent_step', 'verification']
+  it.effect(
+    'frees the compute slots of checks that ended while the API connection dropped, and starts a queued check',
+    () =>
+      Effect.gen(function* () {
+        const claimed: string[] = []
+        const checks = makeChecksUnderWay({ idleLimit: '5 minutes' })
+        const processes = new Set<string>()
+        const checksEnd = yield* Deferred.make<void>()
+        const signals = yield* makeReplicaSignals
+        // The renewal of each check's lease sent while the connection is down fails once, then goes through on a retry.
+        let failedRenewals = 0
 
-      const control = (slot: string): RunnerReplicaControl => ({
-        ...idleControl([])(slot),
-        claim: (_idempotencyKey, options) =>
-          Effect.sync(() => {
-            asked.push(options?.takesVerifications)
-            const kind = queued.find(next => options?.takesVerifications !== false || next !== 'verification')
+        // SAFETY: partial WorkUnit fixtures, as above.
+        const queued = ['check-1', 'check-2', 'check-3', 'check-4'].map(
+          id => ({ ...work, id, kind: 'verification' }) as WorkUnit
+        )
 
-            if (kind === undefined) return {}
-            queued.splice(queued.indexOf(kind), 1)
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed({ io: 6, compute: 3 }),
+                permits: computePermits(Effect.succeed(3)),
+                control: slot => ({
+                  ...idleControl([])(slot),
+                  claim: (_idempotencyKey, options) =>
+                    Effect.sync(() => {
+                      const workUnit = options.pool === 'compute' ? queued.shift() : undefined
 
-            // SAFETY: a partial WorkUnit fixture, as above, of the kind queued.
-            return { workUnit: { ...work, id: `work-${asked.length}`, kind } as WorkUnit }
+                      if (workUnit !== undefined) claimed.push(workUnit.id)
+
+                      return workUnit === undefined ? {} : { workUnit }
+                    }),
+                  heartbeatWork: () =>
+                    failedRenewals > 0
+                      ? Effect.fail(new ControlFault({ message: 'socket closed' })).pipe(
+                          Effect.ensuring(Effect.sync(() => (failedRenewals -= 1)))
+                        )
+                      : Effect.void
+                }),
+                executor: {
+                  // Each check ends; what its Work Unit sent after it went out on the dropped socket and is never answered.
+                  execute: unit =>
+                    checks.watching(unit.id)(
+                      Effect.andThen(
+                        checks.running(
+                          Effect.acquireUseRelease(
+                            Effect.sync(() => processes.add(unit.id)),
+                            () => Deferred.await(checksEnd),
+                            () => Effect.sync(() => processes.delete(unit.id))
+                          )
+                        ),
+                        Effect.never
+                      )
+                    ),
+                  checksRunning: unit =>
+                    checksRunningOf(checks, workUnitId => Effect.succeed(processes.has(workUnitId)))(unit.id)
+                },
+                signals
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(claimed).toEqual(['check-1', 'check-2', 'check-3'])
+
+            // The connection drops while the checks run, and the Runner reconnects at the next renewals.
+            failedRenewals = 3
+            yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+            yield* signals.reconnected
+            yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+            // The checks end later; what each Work Unit sends then is never answered.
+            yield* Deferred.succeed(checksEnd, undefined)
+            yield* TestClock.testClockWith(clock => clock.adjust(240_000))
+            yield* signals.push(WorkAvailable.make({}))
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(processes.size).toBe(0)
+            expect(claimed).not.toContain('check-4')
+
+            // Past the idle limit and the grace, with no restart.
+            yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+            yield* signals.push(WorkAvailable.make({}))
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(claimed).toContain('check-4')
           })
+        ).pipe(Effect.provide(TestClock.layer()))
       })
+  )
+
+  /** One verification slot over `queued`, whose Work Units never return and run checks while `checking` says so. */
+  const hangingChecksReplica = (input: {
+    readonly queued: string[]
+    readonly claimed: string[]
+    readonly released: string[]
+    readonly checking: () => boolean
+    readonly failRenewal: () => boolean
+    readonly signals: ReplicaSignals
+  }) =>
+    superviseReplica({
+      slots: ['slot-1'],
+      control: slot => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            const id = input.queued.shift()
+
+            if (id === undefined) return {}
+            input.claimed.push(id)
+
+            // SAFETY: partial WorkUnit fixtures, as above.
+            return { workUnit: { ...work, id, kind: 'verification' } as WorkUnit }
+          }),
+        heartbeatWork: () =>
+          input.failRenewal() ? Effect.fail(new ControlFault({ message: 'socket closed' })) : Effect.void,
+        release: workUnitId => Effect.sync(() => input.released.push(workUnitId))
+      }),
+      // Read when called, so the replica must ask again at each probe.
+      executor: { execute: () => Effect.never, checksRunning: () => Effect.succeed(input.checking()) },
+      signals: input.signals
+    })
+
+  it.effect('keeps the slot of work whose checks still run, or run again soon, after a reconnection', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+      let checking = true
+      let failures = 0
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            superviseReplica({
-              slots: ['slot-1', 'slot-2'],
-              verifications: verificationPermits(Effect.succeed(1)),
-              control,
-              executor: { execute: () => Effect.never }
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => checking,
+              failRenewal: () => failures-- > 0,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+          // Its checks still run when the renewal goes through again.
+          failures = 1
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // Gone between two checks at the next reconnection, then back within the grace.
+          checking = false
+          yield* signals.reconnected
+          yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+          checking = true
+          yield* TestClock.testClockWith(clock => clock.adjust(300_000))
+
+          expect(released).toEqual([])
+          expect(claimed).toEqual(['check-1'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('gives back work whose checks are gone though the Runner never lost the API, and claims the next', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+      let checking = true
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => checking,
+              failRenewal: () => false,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+          expect(released).toEqual([])
+
+          checking = false
+          yield* TestClock.testClockWith(clock => clock.adjust(65_000))
+          yield* signals.push(WorkAvailable.make({}))
+          yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+          expect(released).toEqual(['check-1'])
+          expect(claimed).toEqual(['check-1', 'check-2'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('gives back work whose checks are gone once the signal socket reconnects, and claims the next', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => false,
+              failRenewal: () => false,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+          yield* signals.reconnected
+          yield* TestClock.testClockWith(clock => clock.adjust(29_000))
+
+          expect(released).toEqual([])
+
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+          yield* signals.push(WorkAvailable.make({}))
+          yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+          expect(released).toEqual(['check-1'])
+          expect(claimed).toEqual(['check-1', 'check-2'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  /** One slot over `queued`, whose claims go to `claimed` and whose work-a's lease renewal is refused when `refused`. */
+  const leaseLosingReplica = (input: {
+    readonly claimed: string[]
+    readonly refused: boolean
+    readonly execute: (unit: WorkUnit) => Effect.Effect<never>
+    readonly reap: (unit: WorkUnit) => Effect.Effect<void>
+    readonly signals?: ReplicaSignals
+  }) => {
+    const queued: WorkUnit[] = [
+      { ...work, id: 'work-a' },
+      { ...work, id: 'work-b' }
+    ]
+
+    return superviseReplica({
+      concurrency: Effect.succeed(ioSlots(1)),
+      control: slot => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            const workUnit = queued.shift()
+
+            if (workUnit !== undefined) input.claimed.push(workUnit.id)
+
+            return workUnit === undefined ? {} : { workUnit }
+          }),
+        heartbeatWork: workUnitId =>
+          input.refused && workUnitId === 'work-a' ? Effect.fail(staleLease()) : Effect.void
+      }),
+      executor: { execute: input.execute, reap: input.reap },
+      ...(input.signals === undefined ? undefined : { signals: input.signals })
+    })
+  }
+
+  it.effect('ends the work of a refused lease by reaping its processes, frees the slot and claims the queue head', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+      const ended: string[] = []
+      // The work's processes ignore its interruption until they are reaped.
+      const processesEnded = yield* Deferred.make<void>()
+
+      const claimedInTime = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: true,
+              execute: unit =>
+                Effect.never.pipe(
+                  Effect.onInterrupt(() => (unit.id === 'work-a' ? Deferred.await(processesEnded) : Effect.void)),
+                  Effect.ensuring(Effect.sync(() => ended.push(unit.id)))
+                ),
+              reap: unit =>
+                Effect.andThen(
+                  Effect.sync(() => reaped.push(unit.id)),
+                  unit.id === 'work-a' ? Deferred.succeed(processesEnded, undefined) : Effect.void
+                )
             })
           )
           yield* Effect.yieldNow
+          // The lease of work-a is refused at its first renewal, half its 60-second lease in.
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // One claim interval: an idle slot claims within a minute even without a signal.
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
 
-          // The agent Step holds no permit, so the next claim still takes the Verification.
-          expect(asked.slice(0, 2)).toEqual([undefined, undefined])
-          expect(queued).toEqual([])
+          return [...claimed]
         })
       ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimedInTime).toEqual(['work-a', 'work-b'])
+      expect(reaped[0]).toBe('work-a')
+      expect(ended[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('frees the slot of work whose lease was refused even when reaping its processes does not end it', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+
+      const claimedInTime = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: true,
+              execute: unit =>
+                unit.id === 'work-a' ? Effect.never.pipe(Effect.onInterrupt(() => Effect.never)) : Effect.never,
+              reap: unit => Effect.sync(() => void reaped.push(unit.id))
+            })
+          )
+          yield* Effect.yieldNow
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // Two graces of 30 seconds, then one claim interval.
+          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+
+          return [...claimed]
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimedInTime).toEqual(['work-a', 'work-b'])
+      expect(reaped[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('ends work whose lease was revoked by a push and reaps its processes', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+      const ended: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: false,
+              execute: unit => Effect.never.pipe(Effect.ensuring(Effect.sync(() => ended.push(unit.id)))),
+              reap: unit => Effect.sync(() => void reaped.push(unit.id)),
+              signals
+            })
+          )
+          yield* Effect.yieldNow
+          yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-a' }))
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimed).toEqual(['work-a', 'work-b'])
+      expect(ended[0]).toBe('work-a')
+      expect(reaped[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('waits without bound for its work to stop when the Runner stops, then reaps it', () =>
+    Effect.gen(function* () {
+      const reaped: string[] = []
+      const stopping = yield* Deferred.make<void>()
+
+      yield* Effect.gen(function* () {
+        const replica = yield* Effect.forkChild(
+          leaseLosingReplica({
+            claimed: [],
+            refused: false,
+            execute: () => Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(stopping))),
+            reap: unit => Effect.sync(() => void reaped.push(unit.id))
+          })
+        )
+
+        yield* Effect.yieldNow
+        const stopped = yield* Effect.forkChild(Fiber.interrupt(replica))
+        yield* TestClock.testClockWith(clock => clock.adjust(600_000))
+
+        expect(stopped.pollUnsafe()).toBeUndefined()
+        expect(reaped).toEqual([])
+
+        yield* Deferred.succeed(stopping, undefined)
+        yield* Fiber.join(stopped)
+
+        expect(reaped).toEqual(['work-a'])
+      }).pipe(Effect.provide(TestClock.layer()))
     })
   )
 
@@ -1536,6 +2277,7 @@ describe('replica signals', () => {
       claim: () => Effect.sync(() => (claims.push(slot), {})),
       heartbeatWork: () => Effect.void,
       complete: () => Effect.void,
+      releaseUnstarted: () => Effect.void,
       release: () => Effect.void
     }) satisfies RunnerReplicaControl
 
@@ -1608,6 +2350,7 @@ describe('replica signals', () => {
                 claim: () => Effect.sync(() => (claims++, { workUnit: work })),
                 heartbeatWork: () => Effect.never,
                 complete: () => Effect.die('must not complete deferred work'),
+                releaseUnstarted: () => Effect.void,
                 release: () => signals.push(WorkAvailable.make({}))
               }),
               executor: { execute: () => Effect.succeed({ status: 'deferred' as const }) },
@@ -1660,36 +2403,247 @@ describe('replica signals', () => {
     })
   )
 
-  it.effect('claims a signalled Verification once below the cap, though a claim at the cap found nothing', () =>
+  describe('resolving revisions beside its slots', () => {
+    /** Kitman's claims over `queued`: a slot is never offered a resolve, and the claim beside the slots nothing else. */
+    const kitman =
+      (queued: WorkUnit[], claims: string[] = [], completed: string[] = []) =>
+      (slot: string) =>
+        ({
+          ...idleControl([])(slot),
+          claim: (_idempotencyKey, options) =>
+            Effect.sync(() => {
+              const index = queued.findIndex(unit => {
+                const resolves = unit.kind === 'verification' && unit.resolve !== undefined
+
+                return options.resolveOnly === true
+                  ? resolves
+                  : !resolves && options.heldOnly !== true && options.pool === 'compute'
+              })
+
+              const [workUnit] = index === -1 ? [] : queued.splice(index, 1)
+
+              if (workUnit !== undefined) claims.push(`${slot}:${workUnit.id}`)
+
+              return workUnit === undefined ? {} : { workUnit }
+            }),
+          complete: ({ workUnitId }) => Effect.sync(() => void completed.push(workUnitId))
+        }) satisfies RunnerReplicaControl
+
+    // SAFETY: partial WorkUnit fixtures, as above.
+    const check = (id: string) => ({ ...work, id, kind: 'verification' }) as WorkUnit
+
+    // SAFETY: as above.
+    const resolve = (id: string) => ({ ...check(id), resolve: { revisions: ['origin/main'] } }) as WorkUnit
+
+    /** Checks never end; a resolve does at once. */
+    const execute = (unit: WorkUnit) =>
+      unit.kind === 'verification' && unit.resolve !== undefined
+        ? Effect.succeed({ status: 'completed' as const })
+        : Effect.never
+
+    it.effect('claims and finishes a resolve while checks hold every slot and more are queued', () =>
+      Effect.gen(function* () {
+        const claims: string[] = []
+        const completed: string[] = []
+        const queued = [check('check-a'), check('check-b'), check('check-c')]
+        const signals = yield* makeReplicaSignals
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(computeSlots(1)),
+                permits: computePermits(Effect.succeed(1)),
+                resolvesBesideSlots: true,
+                control: kitman(queued, claims, completed),
+                executor: { execute },
+                signals
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(claims).toEqual(['compute-1:check-a'])
+
+            queued.push(resolve('pin-a'), resolve('pin-b'))
+            yield* signals.push(WorkAvailable.make({}))
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(completed.toSorted()).toEqual(['pin-a', 'pin-b'])
+            expect(claims).toEqual(['compute-1:check-a', 'resolve-1:pin-a', 'resolve-2:pin-b'])
+            expect(queued.map(unit => unit.id)).toEqual(['check-b', 'check-c'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it.effect.each([
+      { concurrency: 1, atOnce: 4 },
+      { concurrency: 6, atOnce: 6 }
+    ])(
+      'runs $atOnce resolves at once with $concurrency slots, so a slow one holds back no other',
+      ({ concurrency, atOnce }) =>
+        Effect.gen(function* () {
+          const completed: string[] = []
+          const slow = Array.from({ length: atOnce - 1 }, (_, index) => resolve(`slow-${index + 1}`))
+          const queued = [...slow, resolve('pin-a'), resolve('pin-b')]
+          let running = 0
+          let peak = 0
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Effect.forkScoped(
+                superviseReplica({
+                  concurrency: Effect.succeed(computeSlots(concurrency)),
+                  permits: computePermits(Effect.succeed(1)),
+                  resolvesBesideSlots: true,
+                  control: kitman(queued, [], completed),
+                  executor: {
+                    execute: unit =>
+                      Effect.acquireUseRelease(
+                        Effect.sync(() => {
+                          running += 1
+                          peak = Math.max(peak, running)
+                        }),
+                        () =>
+                          unit.id.startsWith('slow-')
+                            ? Effect.never
+                            : Effect.as(Effect.sleep(100), { status: 'completed' as const }),
+                        () => Effect.sync(() => void (running -= 1))
+                      )
+                  }
+                })
+              )
+              yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+
+              expect(completed).toEqual(['pin-a', 'pin-b'])
+              expect(peak).toBe(atOnce)
+            })
+          ).pipe(Effect.provide(TestClock.layer()))
+        })
+    )
+
+    it.effect('resolves while the CPU gate holds checks back', () =>
+      Effect.gen(function* () {
+        const completed: string[] = []
+        const queued = [check('check-a'), resolve('pin')]
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(computeSlots(4)),
+                permits: computePermits(Effect.succeed(2), { throttle: Effect.succeed(0) }),
+                resolvesBesideSlots: true,
+                control: kitman(queued, [], completed),
+                executor: { execute }
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(completed).toEqual(['pin'])
+            expect(queued.map(unit => unit.id)).toEqual(['check-a'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it.effect('leaves the slots their checks, in order, while a resolve runs', () =>
+      Effect.gen(function* () {
+        const claims: string[] = []
+        const queued = [resolve('pin'), check('check-a'), check('check-b'), check('check-c')]
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(computeSlots(2)),
+                permits: computePermits(Effect.succeed(2)),
+                resolvesBesideSlots: true,
+                control: kitman(queued, claims),
+                executor: { execute: () => Effect.never }
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(claims.filter(claim => !claim.startsWith('resolve-'))).toEqual([
+              'compute-1:check-a',
+              'compute-2:check-b'
+            ])
+            expect(claims).toContain('resolve-1:pin')
+            expect(queued.map(unit => unit.id)).toEqual(['check-c'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it.effect('runs io work beside exclusive work, which does not wait for it', () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(1))
+        const end = yield* Deferred.make<void>()
+        const started: string[] = []
+
+        const running = (name: string) =>
+          Effect.andThen(
+            Effect.sync(() => started.push(name)),
+            Deferred.await(end)
+          )
+
+        const fibers = [
+          yield* Effect.forkChild(runInClass(permits, 'io')(running('first resolve'))),
+          yield* Effect.forkChild(runInClass(permits, 'exclusive')(running('exclusive'))),
+          yield* Effect.forkChild(runInClass(permits, 'io')(running('second resolve'))),
+          yield* Effect.forkChild(runInClass(permits, 'compute')(running('check')))
+        ]
+
+        yield* Effect.yieldNow
+
+        expect(started).toEqual(['first resolve', 'exclusive', 'second resolve'])
+
+        yield* Deferred.succeed(end, undefined)
+        yield* Effect.forEach(fibers, Fiber.join)
+
+        expect(started.at(-1)).toBe('check')
+      })
+    )
+  })
+
+  it.effect('starts io work and one compute Work Unit at a time while other processes contend for the host CPU', () =>
     Effect.gen(function* () {
       const claims: string[] = []
+      const started: string[] = []
       const queued: WorkUnit[] = []
       const signals = yield* makeReplicaSignals
-      const deferFirst = yield* Deferred.make<void>()
+      let cpuContended = true
+
+      const permits = computePermits(Effect.succeed(2), { throttle: Effect.sync(() => (cpuContended ? 1 : 2)) })
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
             superviseReplica({
-              slots: ['slot-1', 'slot-2'],
-              verifications: verificationPermits(Effect.succeed(1)),
+              concurrency: Effect.succeed({ io: 2, compute: 2 }),
+              permits,
               control: slot => ({
                 ...idleControl([])(slot),
+                // Kitman's claim: the oldest work of the pool that claims.
                 claim: (_idempotencyKey, options) =>
                   Effect.sync(() => {
-                    const takes = options?.takesVerifications !== false
-                    const index = queued.findIndex(unit => takes || unit.kind !== 'verification')
+                    const index = queued.findIndex(
+                      unit => (unit.kind === 'verification' ? 'compute' : 'io') === options.pool
+                    )
+
                     const [workUnit] = index === -1 ? [] : queued.splice(index, 1)
-                    claims.push(`${slot}:${takes ? 'any' : 'no-verification'}:${workUnit?.id ?? 'none'}`)
+                    claims.push(`${slot}:${workUnit?.id ?? 'none'}`)
 
                     return workUnit === undefined ? {} : { workUnit }
                   })
               }),
               executor: {
                 execute: unit =>
-                  unit.id === 'verification-a'
-                    ? Effect.as(Deferred.await(deferFirst), { status: 'deferred' as const })
-                    : Effect.never
+                  Effect.andThen(
+                    Effect.sync(() => started.push(unit.id)),
+                    Effect.never
+                  )
               },
               signals
             })
@@ -1698,18 +2652,20 @@ describe('replica signals', () => {
           claims.length = 0
           // SAFETY: partial WorkUnit fixtures, as above.
           queued.push(
+            { ...work, id: 'step-a', kind: 'agent_step' } as WorkUnit,
             { ...work, id: 'verification-a', kind: 'verification' } as WorkUnit,
             { ...work, id: 'verification-b', kind: 'verification' } as WorkUnit
           )
           yield* signals.push(WorkAvailable.make({}))
-          yield* Effect.yieldNow
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
 
-          expect(claims).toEqual(['slot-1:any:verification-a', 'slot-2:no-verification:none'])
+          expect(started).toEqual(['step-a', 'verification-a'])
 
-          yield* Deferred.succeed(deferFirst, undefined)
-          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+          cpuContended = false
+          yield* permits.notify
+          yield* TestClock.testClockWith(clock => clock.adjust(1))
 
-          expect(claims).toContain('slot-1:any:verification-b')
+          expect(started).toEqual(['step-a', 'verification-a', 'verification-b'])
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })
@@ -1797,6 +2753,7 @@ describe('replica signals', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: completion => Effect.sync(() => void completions.push(completion.outcome.status)),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.die('a canceled Work Unit is completed, not released')
       }
 
@@ -1819,6 +2776,7 @@ describe('replica signals', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.sync(() => void calls.push('complete')),
+        releaseUnstarted: () => Effect.void,
         release: () => Effect.sync(() => void calls.push('release')),
         finished: () => Effect.sync(() => void calls.push('finished'))
       }

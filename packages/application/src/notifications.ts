@@ -72,6 +72,8 @@ export const notify = (
     readonly changeRequestId?: string
     /** The one person a Question is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
+    /** Why a Mission's PM passed the Question on. */
+    readonly reason?: string
   }
 ) =>
   Effect.gen(function* () {
@@ -113,6 +115,7 @@ export const notify = (
       loopTitle: yield* loopTitleOf(tx, run),
       ...(task === undefined ? undefined : { taskKey: task.taskKey, taskTitle: task.title }),
       cause: input.shown ?? input.cause,
+      ...(input.reason === undefined ? undefined : { reason: input.reason }),
       ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url })
     }
 
@@ -364,7 +367,7 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
   })
 
 /** Whether the completed Run reads partial, as its Run page shows it. */
-const readsPartial = (tx: Transaction, run: RunRow) =>
+export const readsPartial = (tx: Transaction, run: RunRow) =>
   Effect.map(
     tx
       .select({ id: runs.id })
@@ -377,7 +380,7 @@ const readsPartial = (tx: Transaction, run: RunRow) =>
 const leftOpenCause = (changeRequestId: string) => `${workLeftOpen}:${changeRequestId}`
 
 /** The newest open ChangeRequest the Run opened, works on through its Input, or delivers its Task. */
-const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
+export const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     const named = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.changeRequestId : undefined
 

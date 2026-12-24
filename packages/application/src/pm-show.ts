@@ -1,10 +1,12 @@
 import { tokenTotal, type TokenTotal } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
   events,
   missions,
   pmRuns,
+  questions,
   releases,
   repoBindings,
   runJournalActivities,
@@ -29,6 +31,8 @@ import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
+import { latestLoopOf, moveHeldBackIn, onDevVersion } from './program-run/pm-loop-upgrade'
+import { unsettledStatuses } from './program-run/shared'
 
 /** The Loop each PM Child Run runs. */
 const pmMissionLoop = 'pm-mission'
@@ -47,10 +51,37 @@ export type PmSpend = {
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
 }
 
+/** A Run of the PM on now, with the Loop version it runs. */
+export type PmRunVersion = {
+  readonly runId: string
+  readonly loop: string
+  /** The Mission a Child Run drives. */
+  readonly missionId?: string
+  readonly version?: string
+  /** The version its Loop resolves to now. */
+  readonly latestVersion?: string
+  /** It runs another version than its Loop resolves to now; it moves to it at its next turn unless `heldBack`. */
+  readonly behind: boolean
+  /** Why a Run behind does not move at its next turn. */
+  readonly heldBack?: string
+}
+
+/** A Question whose PM turn passed its limit unanswered, went to people; its age is how long the turn waited. */
+export type PmLapsedTurn = {
+  readonly questionId: string
+  readonly runId: string
+  readonly askedAt: string
+  readonly lapsedAt: string
+  readonly ageSeconds: number
+}
+
 export type PmShow = {
   readonly state: PmState
   readonly runId: string | null
+  /** The PM Run and its Child Runs driving Missions the reader can see, while a PM is on. */
+  readonly runs: readonly PmRunVersion[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
 }
 
@@ -62,6 +93,8 @@ export type PmShowRequest = {
 }
 
 const defaultLimit = 50
+
+const lapsedTurnLimit = 50
 
 const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
 
@@ -309,13 +342,109 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const state: PmState = found.pmRunId === null ? 'off' : current?.pausedAt != null ? 'paused' : 'running'
 
+    const live =
+      found.pmRunId === null
+        ? []
+        : yield* tx
+            .select()
+            .from(runs)
+            .where(
+              or(
+                eq(runs.id, found.pmRunId),
+                missionIds.length === 0
+                  ? sql`false`
+                  : and(
+                      eq(runs.parentRunId, found.pmRunId),
+                      eq(runs.loopId, pmMissionLoop),
+                      inArray(runs.status, [...unsettledStatuses]),
+                      inArray(sql<string>`${runs.inputJson}->>'missionId'`, missionIds)
+                    )
+              )
+            )
+            .orderBy(runs.createdAt, runs.id)
+
+    const versions = yield* Effect.forEach(
+      live.toSorted((left, right) => Number(right.id === found.pmRunId) - Number(left.id === found.pmRunId)),
+      run =>
+        Effect.gen(function* () {
+          const latest = yield* latestLoopOf(tx, run)
+
+          const latestVersion =
+            latest !== undefined && RuntimeType.isJsonObject(latest.entry.manifest)
+              ? latest.entry.manifest.version
+              : undefined
+
+          const missionId =
+            run.id !== found.pmRunId && RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.missionId : undefined
+
+          const behind =
+            latest !== undefined &&
+            latest.entry.digest !== run.kitBundleDigest &&
+            !(yield* onDevVersion(tx, run.kitVersionId))
+
+          const heldBack = behind && latest !== undefined ? yield* moveHeldBackIn(tx, run, latest.entry) : undefined
+
+          const shown: PmRunVersion = {
+            runId: run.id,
+            loop: run.loopId,
+            ...(RuntimeType.isString(missionId) ? { missionId } : undefined),
+            ...(run.loopVersion === null ? undefined : { version: run.loopVersion }),
+            ...(RuntimeType.isString(latestVersion) ? { latestVersion } : undefined),
+            behind,
+            ...(heldBack === undefined ? undefined : { heldBack })
+          }
+
+          return shown
+        })
+    )
+
+    const lapsed =
+      children.length === 0
+        ? []
+        : yield* tx
+            .select({
+              questionId: questions.id,
+              runId: questions.runId,
+              askedAt: questions.createdAt,
+              lapsedAt: questions.pmTurnLapsedAt
+            })
+            .from(questions)
+            .innerJoin(runs, eq(runs.id, questions.runId))
+            .where(
+              and(
+                inArray(
+                  questions.pmTurnRunId,
+                  children.map(row => row.id)
+                ),
+                isNotNull(questions.pmTurnLapsedAt),
+                reader === undefined ? undefined : readableRunAs('runs', reader)
+              )
+            )
+            .orderBy(desc(questions.pmTurnLapsedAt), desc(questions.id))
+            .limit(lapsedTurnLimit)
+
+    const lapsedTurns = lapsed.flatMap(({ lapsedAt, askedAt, ...turn }) =>
+      lapsedAt === null
+        ? []
+        : [
+            {
+              ...turn,
+              askedAt: askedAt.toISOString(),
+              lapsedAt: lapsedAt.toISOString(),
+              ageSeconds: Math.round((lapsedAt.getTime() - askedAt.getTime()) / 1000)
+            }
+          ]
+    )
+
     return {
       state,
       runId: found.pmRunId,
+      runs: versions,
       actions: {
         items: actions,
         ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })
       },
+      lapsedTurns,
       spend: {
         tokens,
         unreportedAttempts,

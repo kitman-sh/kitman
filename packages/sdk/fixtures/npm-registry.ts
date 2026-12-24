@@ -7,8 +7,12 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
+import { launchUntilStdinCloses } from './until-stdin-closes'
 
-/** An npm registry serving the tarball at argv[2] as <argv[3]>@1.0.0. Prints `{"port":…}` once listening. */
+/**
+ * An npm registry serving the tarball at argv[2] as <argv[3]>@1.0.0. Prints `{"port":…}` once listening, and exits when
+ * its stdin closes.
+ */
 const tarballPath = process.argv[2] ?? ''
 
 const name = process.argv[3] ?? 'npm-skills'
@@ -61,6 +65,7 @@ HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
   Layer.merge(listening),
   Layer.provide(BunHttpServer.layer({ port: 0 })),
   Layer.provide(BunServices.layer),
-  Layer.launch,
+  launchUntilStdinCloses,
+  Effect.provide(BunServices.layer),
   BunRuntime.runMain
 )

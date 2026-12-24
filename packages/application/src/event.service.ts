@@ -8,6 +8,7 @@ import {
   measureMovedEvent,
   questionSettledEvent,
   runFailedEvent,
+  runPartialEvent,
   runQuestionAskedEvent,
   runIdleEvent,
   runSettledEvent,
@@ -202,6 +203,7 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
 
   const runEventType = [
     runFailedEvent,
+    runPartialEvent,
     runQuestionAskedEvent,
     runIdleEvent,
     runSettledEvent,

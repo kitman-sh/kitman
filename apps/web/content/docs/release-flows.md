@@ -8,8 +8,8 @@ description: Common release flows built from Kitman's pieces, as settings and as
 Kitman picks no release flow for you. A Team composes its own from three settings and the Release Loop's Inputs:
 
 - **Where work merges**: the repository's default branch, or the [target branch](/docs/missions-and-views#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into) a Mission, a Milestone or a Task names.
-- **When Release runs**: the [Release Trigger](/docs/missions-and-views#when-a-mission-releases): on each merge (`merge`), when a Milestone is done (`milestone`), when the Mission is done (`mission`), or only when a person, a Schedule or a Loop starts it (`manual`). It holds no work back and picks no branch or version.
-- **What a Release does**: its Inputs, which a Workspace, Team or Mission sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Mission, `mission` for the Mission's close. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `mission-version`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
+- **When Release runs**: the [Release Trigger](/docs/missions-and-views#when-a-mission-releases): on each merge (`merge`), when a Milestone is done (`milestone`), when the Mission is done (`mission`), once the line of merges drains (`drain`), or only when a person, a Schedule or a Loop starts it (`manual`). It holds no work back and picks no branch or version.
+- **What a Release does**: its Inputs, which a Workspace, Team or Mission sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Mission, `mission` for the Mission's close, `drain` for a line of merges that drained. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `mission-version`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
 
 Each flow below shows the settings first, then the Kit code that does the same. The trigger and target branches are settings in both: Kit code replaces the Input Defaults, with a fork of Release whose When Clauses carry `values`, a Layer, or a Schedule. A When Clause's `values` sit below every Input Default, so a Mission's own default still wins. Deploy a Team's Kit with `kitman deploy --team <team>`: its Release replaces the Workspace's for that Team, and its Agents and every other Loop still come from the Workspace's Kits. `kitman loop show release` lists every Input with its description and default.
 
@@ -75,11 +75,11 @@ const release = defineLoop({
 export default defineKit({ loops: [release] })
 ```
 
-**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Shepherd merges it there. Each Milestone that does not finish the Mission gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Mission planned for `0.15.0`, or the next version from the tags with `-rc.N` for one with no planned version, and deploys nothing. The Mission's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Mission's work before that.
+**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Conductor merges it there. Each Milestone that does not finish the Mission gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Mission planned for `0.15.0`, or the next version from the tags with `-rc.N` for one with no planned version, and deploys nothing. The Mission's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Mission's work before that.
 
 The shipped Kit keeps the branch's ChangeRequest open and mergeable: the first merge into `release/checkout` opens its ChangeRequest into the default branch, and when that ChangeRequest conflicts, Land merges the default branch in and settles it, held, so it merges only at the close. A conflict Land cannot settle reaches the Mission lead's Inbox.
 
-**A hotfix** is a Task in no Mission: its ChangeRequest targets the default branch, and it releases on merge. Shepherd then offers a Backport to `release/checkout`, the open Mission's target branch, so the Mission ships the fix too; `kitman loop input shepherd --team KIT 'backportTo=["release/checkout"]'` backports there without asking.
+**A hotfix** is a Task in no Mission: its ChangeRequest targets the default branch, and it releases on merge. Conductor then offers a Backport to `release/checkout`, the open Mission's target branch, so the Mission ships the fix too; `kitman loop input conductor --team KIT 'backportTo=["release/checkout"]'` backports there without asking.
 
 **Several repositories.** The target branch is one name, used in each repository the Mission's Tasks work in. Each repository's Milestone Release tags its own `release/checkout`, and the close lands and tags each repository's branch by itself.
 
@@ -119,7 +119,7 @@ export default defineKit({
 
 **What ships when.** Merges into `develop` start no Release. A Release gates the head of `develop`, reads the previous version on `main`, asks once, lands `develop` into `main`, with a merge commit where the forge allows one, and tags what landed.
 
-**A hotfix** is a Task whose own target branch is `main`: `kitman release task KIT-12 branch main`. Its Build starts from `main`, and its ChangeRequest merges there. Release it with `kitman run start release --input branch=main`, which tags the head of `main`, then apply it to `develop` with `kitman run start backport !123 --input branch=develop`. Shepherd does not offer that Backport itself, because `develop` is the default branch.
+**A hotfix** is a Task whose own target branch is `main`: `kitman release task KIT-12 branch main`. Its Build starts from `main`, and its ChangeRequest merges there. Release it with `kitman run start release --input branch=main`, which tags the head of `main`, then apply it to `develop` with `kitman run start backport !123 --input branch=develop`. Conductor does not offer that Backport itself, because `develop` is the default branch.
 
 **Several repositories.** Each is released by its own start: a Release started without `repoBindingId` releases its Task's repository, else its Team's default one, so give each repository a Schedule of its own with its `repoBindingId` in the Input.
 
@@ -195,9 +195,17 @@ const release = defineLoop({
 export default defineKit({ loops: [release] })
 ```
 
-**What ships when.** After each merge Shepherd starts Release, which tags the next version, `feat` a minor, `fix` a patch and `!` or `BREAKING CHANGE` a major, and deploys it to production. A gated Team approves each Release's notes; a full-auto Team does not.
+**What ships when.** After each merge Conductor starts Release, which tags the next version, `feat` a minor, `fix` a patch and `!` or `BREAKING CHANGE` a major, and deploys it to production. A gated Team approves each Release's notes; a full-auto Team does not.
 
-**A hotfix** is any other merge.
+**In batches.** Where merges come in bursts, as when Conductor lands a train, release them together:
+
+```sh
+kitman release team KIT drain --max-wait 60
+```
+
+Release then runs once, when no Run is landing work on the default branch any more, and an hour after the first waiting merge at the latest.
+
+**A hotfix** is any other merge. Under `drain`, a Conductor started with `releaseTrigger=merge` releases its own at once.
 
 **Several repositories.** Each merge releases the repository it merged in, with that repository's next version.
 
@@ -291,7 +299,7 @@ Name it in the Input, `kitman loop input release --team KIT scheme=zerover`. A s
 
 ### A fork that replaces one Step
 
-Each of Release's Steps, `gate`, `cut`, `notes`, `approve`, `land`, `publish` and `deploy`, is replaced by a Layer of the same payload, result and error. This fork's `cut` asks the repository's own approved `next-version` command for the tag, and keeps every other Step:
+Each of Release's Steps, `gate`, `cut`, `notes`, `approve`, `land`, `publish` and `deploy`, is replaced by a Layer of the same payload, result and error. This fork's `cut` asks the repository's own `next-version` command for the tag, and keeps every other Step:
 
 ```ts
 import * as Effect from 'effect/Effect'
@@ -324,7 +332,7 @@ export const release = defineLoop({
 })
 ```
 
-The fork adds `run_command`, since its `cut` runs a command the shipped one does not, and the repository approves `next-version` as a command. Release still holds the repository's release claim around `cut`, so two Releases never pick a version at once.
+The fork adds `run_command`, since its `cut` runs a command the shipped one does not, and the repository declares `next-version` as a command in its `kitman.config.ts`. Release still holds the repository's release claim around `cut`, so two Releases never pick a version at once.
 
 ### A Loop of your own
 
@@ -387,4 +395,4 @@ export const smokeTestedRelease = defineLoop({
 })
 ```
 
-A Loop of your own starts only as you start it: by hand, from a Schedule, from its own When Clauses, or from another Loop. Shepherd's Release after a merge and the `release.due` starts stay the shipped Release's, or your fork's. Test each with `testLoop` before you deploy it.
+A Loop of your own starts only as you start it: by hand, from a Schedule, from its own When Clauses, or from another Loop. Conductor's Release after a merge and the `release.due` starts stay the shipped Release's, or your fork's. Test each with `testLoop` before you deploy it.

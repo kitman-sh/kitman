@@ -13,17 +13,18 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequestReviews,
   changeRequests,
   repoBindings,
+  runIntegrationBranches,
   runs,
   runVerifications,
   stepAttempts,
   tasks,
   teams
 } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { inRunsBelow } from '@kitman/db/runs-below'
+import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -36,7 +37,8 @@ import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, 
 import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
 import { announceDelivery } from '../task-delivery'
-import { verificationChecks } from './verifications'
+import { requireVerificationLease, verificationChecks } from './verifications'
+import { repositoryProfileChecksOn } from '../repository-profile-checks'
 import { revertLandedIn } from './reverts'
 import {
   inheritApproval,
@@ -65,6 +67,17 @@ export type RunChangeRequestTarget = {
    * from its Project's and that from the default branch.
    */
   readonly madeFirst?: readonly { readonly branch: string; readonly from: string }[]
+}
+
+/**
+ * The Run's integration branch on a repository and how the Run holds its name: `recorded` as its own; `kept` when it
+ * made it before Kitman recorded integration branches, as its Child Runs start from it; `taken` when another Run
+ * recorded it; `free` when no Run did, though the forge may still have a branch of that name.
+ */
+export type IntegrationTarget = RunChangeRequestTarget & {
+  readonly held: 'recorded' | 'kept' | 'taken' | 'free'
+  /** The name the Run makes its own under when `sourceBranch` is another Run's. */
+  readonly ownBranch: string
 }
 
 /** The open ChangeRequest Kitman records between two branches, with the Team it is in. */
@@ -196,7 +209,20 @@ export interface ForgeEffectsStore {
     lease: ProgramLease,
     repoBindingId?: string,
     base?: boolean
-  ) => Effect.Effect<RunChangeRequestTarget, Error>
+  ) => Effect.Effect<RunChangeRequestTarget | IntegrationTarget, Error>
+  /**
+   * Checks the lease as `integrationTarget` does, and records `branch` as the Run's integration branch on the repository
+   * once; gives the branch recorded, which an earlier call may have recorded first.
+   */
+  readonly recordIntegrationBranch: (
+    lease: ProgramLease,
+    made: {
+      readonly repoBindingId: string
+      readonly branch: string
+      readonly baseBranch: string
+      readonly baseRevision: string | null
+    }
+  ) => Effect.Effect<string, Error>
   /**
    * Checks the lease and `read_change_request`, and lists the open ChangeRequests that Runs of this Run's Loop in its
    * Team opened on its repository, newest first; a scheduled Loop finds the one its last Run left open.
@@ -278,10 +304,18 @@ export interface ForgeEffectsStore {
     readonly changeRequestId: string
     readonly head: string
   }) => Effect.Effect<ReportedPipeline | undefined, Error>
-  /** The names of the checks approved as a repository's pipeline, which a Runner runs where its forge runs none. */
-  readonly runnerPipeline: (repoBindingId: string) => Effect.Effect<readonly string[], Error>
-  /** The names of a repository's approved checks that read its target branch. */
-  readonly targetChecks: (repoBindingId: string) => Effect.Effect<readonly string[], Error>
+  /** Checks a verification's lease and gives the repository it verifies as a forge target; none on a plain git remote. */
+  readonly verifiedRepository: (lease: ProgramLease) => Effect.Effect<ChangeRequestRepository | undefined, Error>
+  /**
+   * The names of a repository's pipeline checks, which a Runner runs where its forge runs none, as the Repository Profile
+   * a Runner last read for it at the head of `branch` gives them.
+   */
+  readonly runnerPipeline: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
+  /**
+   * The names of a repository's checks that read its target branch, as the Repository Profile a Runner last read at the
+   * head of `branch` gives.
+   */
+  readonly targetChecks: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
   /**
    * Checks the lease and `verify`, and reads the Run's completed `verify` Step `step` on `repoBindingId` as a pipeline
    * at the commit it checked: one job per check, with the end of its output.
@@ -310,7 +344,8 @@ export interface ForgeEffectsStore {
     release: {
       readonly tag: string
       readonly revision: string
-      readonly url: string
+      /** Absent for a tag the forge has no release of. */
+      readonly url?: string
       readonly title: string
       readonly notes: string
       readonly prerelease: boolean
@@ -318,6 +353,8 @@ export interface ForgeEffectsStore {
       /** The branch it was cut on, as the branch a Release landed on; the Run's base branch when left out. */
       readonly branch?: string
       readonly squashed?: boolean
+      /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
+      readonly takeOver?: boolean
     }
   ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
@@ -326,6 +363,8 @@ export interface ForgeEffectsStore {
     milestone: RunWriteBackMilestone | undefined
   ) => Effect.Effect<void, Error>
 }
+
+export type ProfileBranch = { readonly repoBindingId: string; readonly branch: string }
 
 export type PassedReview = { readonly review: string; readonly notRun?: readonly string[] }
 
@@ -730,20 +769,23 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
     Effect.map(latestReportedPipeline(db, input), reported =>
       reported === undefined ? undefined : { status: reported.status, jobs: reported.jobs }
     ),
-  runnerPipeline: repoBindingId =>
-    db
-      .select({ name: approvedVerifications.name })
-      .from(approvedVerifications)
-      .where(and(eq(approvedVerifications.repoBindingId, repoBindingId), eq(approvedVerifications.pipeline, true)))
-      .orderBy(asc(approvedVerifications.name))
-      .pipe(Effect.map(rows => rows.map(row => row.name))),
-  targetChecks: repoBindingId =>
-    db
-      .select({ name: approvedVerifications.name })
-      .from(approvedVerifications)
-      .where(and(eq(approvedVerifications.repoBindingId, repoBindingId), eq(approvedVerifications.readsTarget, true)))
-      .orderBy(asc(approvedVerifications.name))
-      .pipe(Effect.map(rows => rows.map(row => row.name))),
+  verifiedRepository: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { repoBindingId } = yield* requireVerificationLease(tx, lease)
+        const [row] = yield* tx.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)).limit(1)
+
+        return row === undefined ? undefined : forgeTarget(row)
+      })
+    ),
+  runnerPipeline: on =>
+    Effect.map(repositoryProfileChecksOn(db, on), checks =>
+      checks.filter(check => check.pipeline === true).map(check => check.name)
+    ),
+  targetChecks: on =>
+    Effect.map(repositoryProfileChecksOn(db, on), checks =>
+      checks.filter(check => check.readsTarget === true).map(check => check.name)
+    ),
   verifiedPipeline: (lease, request) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -765,6 +807,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.deployJson !== null ||
           verification.versionsJson !== null ||
           verification.compareJson !== null ||
+          verification.trainJson !== null ||
           verification.commandJson !== null ||
           verification.treeFingerprint === null ||
           result === undefined ||
@@ -778,36 +821,31 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             `The verify Step "${request.step}" checked another repository than the ChangeRequest's`
           )
 
-        const pipeline = yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, request.repoBindingId),
-              eq(approvedVerifications.pipeline, true)
-            )
-          )
+        // The pipeline of the Repository Profile it ran with.
+        const pipeline = (verification.profileChecksJson ?? []).filter(check => check.pipeline === true)
 
         const ranPipeline =
           pipeline.length > 0 &&
           verification.checksJson.length === pipeline.length &&
-          pipeline.every(approved =>
+          pipeline.every(declared =>
             verification.checksJson.some(
               check =>
                 check.suggested !== true &&
-                check.name === approved.name &&
-                check.command === approved.command &&
-                (check.workingDirectory ?? null) === approved.workingDirectory
+                check.name === declared.name &&
+                check.command === declared.command &&
+                check.workingDirectory === declared.workingDirectory
             )
           )
 
         if (!ranPipeline)
           return yield* new ApplicationError(
             'step_refused',
-            `The verify Step "${request.step}" did not run exactly the repository's approved pipeline checks`
+            `The verify Step "${request.step}" did not run exactly the repository's pipeline checks`
           )
 
-        const checks = yield* verificationChecks(tx, verification, verification.treeFingerprint, undefined)
+        const checks = yield* verificationChecks(tx, verification, verification.treeFingerprint, undefined, {
+          includeTests: 'none'
+        })
 
         const jobs = checks.flatMap(({ check, head }) =>
           head === undefined
@@ -866,14 +904,33 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           )
         }
 
-        const run = yield* requireGranted(tx, lease, 'create_branch').pipe(
-          Effect.catchIf(
-            error => error instanceof ApplicationError && error.code === 'capability_denied',
-            () => requireGranted(tx, lease, 'merge_change_request')
-          )
-        )
+        const run = yield* requireIntegrating(tx, lease)
+        const target = yield* integrationTargetIn(tx, run, repoBindingId ?? run.repoBindingId)
 
-        return yield* integrationTargetIn(tx, run, repoBindingId ?? run.repoBindingId)
+        return { ...target, ...(yield* integrationHeld(tx, run, target)) } satisfies IntegrationTarget
+      })
+    ),
+  recordIntegrationBranch: (lease, made) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireIntegrating(tx, lease)
+        const now = yield* currentDate
+
+        yield* tx
+          .insert(runIntegrationBranches)
+          .values({
+            id: createId(),
+            workspaceId: run.workspaceId,
+            runId: run.id,
+            ...made,
+            createdAt: now,
+            updatedAt: now
+          })
+          .onConflictDoNothing({ target: [runIntegrationBranches.runId, runIntegrationBranches.repoBindingId] })
+
+        const recorded = yield* recordedIntegrationBranch(tx, run.id, made.repoBindingId)
+
+        return recorded ?? made.branch
       })
     ),
   branchTarget: (lease, repoBindingId) =>
@@ -1116,6 +1173,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             notes: release.notes,
             url: release.url,
             runId: run.id,
+            ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
             publishedAt: yield* currentDate
           })
         })
@@ -1800,6 +1858,24 @@ const reusableReview = (
     return yield* reusable(tx, changeRequest, review, head)
   })
 
+/** A repository as its forge names it; none for a plain git remote. */
+const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
+  const { provider } = row
+
+  return provider === 'generic_git'
+    ? undefined
+    : {
+        workspaceId: row.workspaceId,
+        repoBindingId: row.id,
+        provider,
+        host: row.host,
+        owner: row.owner,
+        name: row.name,
+        // The path names the repository on both hosts; a ChangeRequest is recorded under the id opening it reads.
+        providerRepositoryId: `${row.owner}/${row.name}`
+      }
+}
+
 /** The Run's repository, as a forge target. */
 const runRepository = (
   tx: Transaction,
@@ -1817,24 +1893,12 @@ const runRepository = (
             .limit(1)
 
     if (row === undefined) return yield* new ApplicationError('step_refused', 'The Run has no repository')
-    const { provider } = row
+    const target = forgeTarget(row)
 
-    if (provider === 'generic_git')
+    if (target === undefined)
       return yield* new ApplicationError('step_refused', 'A plain git remote has no ChangeRequests')
 
-    return {
-      row,
-      target: {
-        workspaceId: row.workspaceId,
-        repoBindingId: row.id,
-        provider,
-        host: row.host,
-        owner: row.owner,
-        name: row.name,
-        // The path names the repository on both hosts; a ChangeRequest is recorded under the id opening it reads.
-        providerRepositoryId: `${row.owner}/${row.name}`
-      } satisfies ChangeRequestRepository
-    }
+    return { row, target }
   })
 
 /** The epic Task a sub-task's Run delivers through, as admission gave it. */
@@ -1948,6 +2012,69 @@ const runBaseOn = (run: typeof runs.$inferSelect, row: typeof repoBindings.$infe
     ? (run.baseBranch ?? row.defaultTargetBranch)
     : row.defaultTargetBranch
 
+/** A Run making or delivering its integration branch holds `create_branch`, or `merge_change_request` from before it. */
+const requireIntegrating = (tx: Transaction, lease: ProgramLease) =>
+  requireGranted(tx, lease, 'create_branch').pipe(
+    Effect.catchIf(
+      error => error instanceof ApplicationError && error.code === 'capability_denied',
+      () => requireGranted(tx, lease, 'merge_change_request')
+    )
+  )
+
+const recordedIntegrationBranch = (tx: Transaction, runId: string, repoBindingId: string) =>
+  Effect.map(
+    tx
+      .select({ branch: runIntegrationBranches.branch })
+      .from(runIntegrationBranches)
+      .where(and(eq(runIntegrationBranches.runId, runId), eq(runIntegrationBranches.repoBindingId, repoBindingId)))
+      .limit(1),
+    ([row]) => row?.branch
+  )
+
+/** How the Run holds its integration branch's name on the target's repository, as `IntegrationTarget` says. */
+const integrationHeld = (tx: Transaction, run: typeof runs.$inferSelect, target: RunChangeRequestTarget) =>
+  Effect.gen(function* () {
+    const repoBindingId = target.repository.repoBindingId
+    const branch = target.sourceBranch
+    const ownBranch = `${integrationBranchName(run, yield* taskKeyOf(tx, run))}-${run.id}`
+
+    if ((yield* recordedIntegrationBranch(tx, run.id, repoBindingId)) === branch)
+      return { held: 'recorded' as const, ownBranch }
+
+    const [other] = yield* tx
+      .select({ id: runIntegrationBranches.id })
+      .from(runIntegrationBranches)
+      .where(
+        and(
+          eq(runIntegrationBranches.repoBindingId, repoBindingId),
+          eq(runIntegrationBranches.branch, branch),
+          ne(runIntegrationBranches.runId, run.id)
+        )
+      )
+      .limit(1)
+
+    if (other !== undefined) return { held: 'taken' as const, ownBranch }
+
+    const [below] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(inRunsBelow([run.id], undefined), eq(runs.repoBindingId, repoBindingId), eq(runs.baseBranch, branch)))
+      .limit(1)
+
+    return { held: below === undefined ? ('free' as const) : ('kept' as const), ownBranch }
+  })
+
+/** The integration branch a Run is named for: its Task's, else its own. */
+const integrationBranchName = (run: typeof runs.$inferSelect, taskKey: string | undefined) =>
+  `kitman/${taskKey ?? run.id}/integration`
+
+const taskKeyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  run.taskId === null
+    ? Effect.undefined
+    : Effect.map(tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1), ([task]) =>
+        task === undefined || task.taskKey === '' ? undefined : task.taskKey
+      )
+
 /**
  * The Run's integration branch on a repository, made from the Run's base branch on its own repository, and on another
  * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
@@ -1969,10 +2096,7 @@ const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, rep
         ? []
         : [...beneath.first, { branch: base, from: beneath.from }].filter(made => made.branch !== made.from)
 
-    const [task] =
-      run.taskId === null
-        ? []
-        : yield* tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1)
+    const recorded = yield* recordedIntegrationBranch(tx, run.id, row.id)
 
     return {
       workspaceId: run.workspaceId,
@@ -1980,7 +2104,7 @@ const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, rep
       runId: run.id,
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
-      sourceBranch: `kitman/${task === undefined || task.taskKey === '' ? run.id : task.taskKey}/integration`,
+      sourceBranch: recorded ?? integrationBranchName(run, yield* taskKeyOf(tx, run)),
       targetBranch: base,
       ...(madeFirst.length === 0 ? undefined : { madeFirst }),
       openedByRunId: run.id

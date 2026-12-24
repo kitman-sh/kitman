@@ -3,12 +3,21 @@ import { tokenCountWords } from '@kitman/core/tokens'
 import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
-import { activeWorkspaceId, clientFor, parseCommand, requiredSessionForApi, resolveApiUrl } from './commands'
+import {
+  activeWorkspaceId,
+  clientFor,
+  firstWait,
+  parseCommand,
+  requiredSessionForApi,
+  resolveApiUrl,
+  terminalText
+} from './commands'
+import { attachConversation } from './converse-attach'
 import { CliError } from './errors'
 import { printJson } from './output'
 
 const usage =
-  'Use kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'
+  'Use kitman pm <vision|mission> to talk to its PM, kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'
 
 type Subject = { readonly kind: 'Vision' | 'Mission'; readonly id: string; readonly name: string }
 
@@ -46,13 +55,57 @@ const subjectNamed = (client: KitmanEffectClient, workspaceId: string, named: st
 const tokenWords = (tokens: PmTokens) =>
   `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
 
-/** What `kitman pm show` prints: the PM's state, its spend and its actions, newest first. */
+const failureWords = ({ runId, summary }: NonNullable<PmShow['actions']['items'][number]['failure']>) =>
+  terminalText(
+    [runId === undefined ? undefined : `Child Run ${runId}`, summary].filter(part => part !== undefined).join(': ')
+  )
+
+const failureLines = (failure: PmShow['actions']['items'][number]['failure']) => {
+  const words = failure === undefined ? '' : failureWords(failure)
+
+  return words === '' ? [] : [`    Original failure: ${words}`]
+}
+
+const versionWords = (version: string | undefined) => version ?? 'an unversioned build'
+
+const runVersionLine = (run: NonNullable<PmShow['runs']>[number]) =>
+  terminalText(
+    `  ${run.missionId === undefined ? 'PM Run' : `Child Run for Mission ${run.missionId}`} ${run.runId}: ${run.loop} ${versionWords(run.version)}${
+      run.behind
+        ? ` (behind: ${versionWords(run.latestVersion)} is released; ${run.heldBack === undefined ? 'it moves at its next turn' : `held back: ${run.heldBack}`})`
+        : ''
+    }`
+  )
+
+const ageWords = (seconds: number) => {
+  const minutes = Math.floor(seconds / 60)
+  const hours = Math.floor(minutes / 60)
+
+  return hours === 0 ? `${minutes}m` : `${hours}h ${minutes % 60}m`
+}
+
+const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
+  turns === undefined || turns.length === 0
+    ? []
+    : [
+        'Questions whose PM turn lapsed unanswered, now with people:',
+        ...turns.map(
+          turn =>
+            `  ${turn.lapsedAt}  question ${turn.questionId} of run ${turn.runId}: lapsed after ${ageWords(turn.ageSeconds)}`
+        )
+      ]
+
+/**
+ * What `kitman pm show` prints: the PM's state, its Runs' Loop versions, its spend, its actions newest first and the
+ * Questions whose turn lapsed.
+ */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
   const unreported = spend.unreportedAttempts === 1 ? '1 Step attempt' : `${spend.unreportedAttempts} Step attempts`
 
   return [
     `PM of ${subject.kind} ${subject.name}: ${pm.state}${pm.runId === null ? '' : ` (Run ${pm.runId})`}`,
+    ...(pm.runs === undefined || pm.runs.length === 0 ? [] : ['Loop versions:', ...pm.runs.map(runVersionLine)]),
     `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
     `Tasks released while a PM was on: ${spend.releasedTasks}`,
     `Per released Task: ${
@@ -61,10 +114,14 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
         : `${tokenWords(spend.perTask)}${spend.perTask.incomplete ? ' (incomplete)' : ''}`
     }`,
     pm.actions.items.length === 0 ? 'Actions: none' : 'Actions:',
-    ...pm.actions.items.map(
-      action => `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`
-    ),
-    ...(pm.actions.nextCursor === undefined ? [] : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`])
+    ...pm.actions.items.flatMap(action => [
+      `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`,
+      ...failureLines(action.failure)
+    ]),
+    ...(pm.actions.nextCursor === undefined
+      ? []
+      : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`]),
+    ...lapsedTurnLines(pm.lapsedTurns)
   ]
 }
 
@@ -79,7 +136,32 @@ const withoutCursor = (args: readonly string[]) => {
   return { args: [...args.slice(0, at), ...args.slice(at + 2)], cursor: cursor?.startsWith('--') ? undefined : cursor }
 }
 
+/** `kitman pm <vision|mission>`: starts a talk-to-pm Run about the subject and attaches this terminal to its conversation. */
+const talkToPm = (apiUrl: string, client: KitmanEffectClient, workspaceId: string, subject: Subject) =>
+  Effect.gen(function* () {
+    const started = yield* client.startRun({
+      workspaceId,
+      loop: 'talk-to-pm',
+      input: subject.kind === 'Vision' ? { visionId: subject.id } : { missionId: subject.id }
+    })
+
+    const runId = started.run.id
+
+    yield* Console.log(`Started Run ${runId} to talk to the PM of ${subject.kind} ${subject.name}`)
+
+    const wait = yield* firstWait(client, runId)
+
+    if (wait === 'conversation')
+      return yield* attachConversation({ client, apiUrl, workspaceId, runId, takeOver: false })
+
+    if (wait === 'pending')
+      return yield* Console.log(`Run ${runId} has yet to open its conversation; attach with kitman run attach ${runId}`)
+
+    return yield* new CliError({ message: `Run ${runId} did not open a conversation; see kitman run show ${runId}` })
+  })
+
 /**
+ * `kitman pm <vision|mission>` talks to its PM, also when the subject is named on, off, show or shape.
  * `kitman pm show|on|off <vision|mission>`: shows, or turns a Vision's or standalone Mission's PM on or off, as the person signed in.
  * `kitman pm shape <vision>` asks the Vision's PM to shape.
  */
@@ -89,14 +171,30 @@ export function pmCommand(args: readonly string[]) {
     const command = parseCommand(paging.args)
     const [named, ...extra] = command.args
 
+    const subcommands = ['on', 'off', 'show', 'shape']
+
+    if (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
+      return yield* new CliError({ message: usage })
+
+    const talks = command.action !== undefined && (!subcommands.includes(command.action) || named === undefined)
+
+    if (talks) {
+      if (named !== undefined) return yield* new CliError({ message: usage })
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      return yield* talkToPm(apiUrl, client, workspaceId, yield* subjectNamed(client, workspaceId, command.action))
+    }
+
     if (
       (command.action !== 'on' &&
         command.action !== 'off' &&
         command.action !== 'show' &&
         command.action !== 'shape') ||
       named === undefined ||
-      extra.length > 0 ||
-      (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
+      extra.length > 0
     )
       return yield* new CliError({ message: usage })
 

@@ -1,12 +1,15 @@
 import { CA_TRUST_VARS } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import type { AgentSandboxPolicy } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Data from 'effect/Data'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
-import { runCommand, runProcess, type OutputSink, type ProcessResult } from './command'
+import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResult, type StallWatch } from './command'
+import { dockerContainerCpuTime } from './check-stall'
 import { helperScriptPath } from './helper-scripts'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
 
@@ -43,6 +46,8 @@ export type ContainerRun = {
   readonly labels: readonly ContainerLabel[]
   /** The bridge network when absent. */
   readonly network?: string
+  /** The resource pool whose share of a contended CPU it gets; Docker's default when absent. */
+  readonly pool?: ResourcePool
   /** The container's name on `network`. */
   readonly alias?: string
   readonly user?: string
@@ -70,7 +75,10 @@ export interface ContainerRunner {
     readonly stdin?: string
     readonly timeout: Duration.Input
     readonly onOutput?: OutputSink
+    readonly stall?: StallWatch
   }) => Effect.Effect<ProcessResult, ContainerError>
+  /** The CPU time a running container's processes have used; `undefined` when it cannot be read. */
+  readonly cpuTime: (container: string) => CpuTime
   readonly connect: (input: {
     readonly network: string
     readonly container: string
@@ -108,6 +116,7 @@ export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: Cgrou
               'run',
               '--detach',
               ...cgroupParentArgs(cgroupParent),
+              ...cpuSharesArgs(input.pool),
               '--name',
               input.name,
               ...labelArgs(input.labels),
@@ -142,12 +151,15 @@ export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: Cgrou
             env: input.env,
             timeout: input.timeout,
             ...(input.stdin === undefined ? undefined : { stdin: input.stdin }),
-            ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput })
+            ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput }),
+            ...(input.stall === undefined ? undefined : { stall: input.stall })
           }
         ).pipe(
           Effect.mapError(error => new ContainerError({ message: error.message })),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
         ),
+      cpuTime: container =>
+        dockerContainerCpuTime(container).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
       connect: input =>
         Effect.asVoid(docker(['network', 'connect', '--alias', input.alias, input.network, input.container])),
       disconnect: input => Effect.ignore(docker(['network', 'disconnect', '--force', input.network, input.container])),
@@ -191,6 +203,7 @@ export const startDockerSandbox = (input: {
   readonly runnerId: string
   readonly attemptId: string
   readonly policy: AgentSandboxPolicy
+  readonly pool?: ResourcePool
   readonly workspace: string
   readonly configDir: string
   readonly readOnlyPaths?: readonly string[]
@@ -278,6 +291,7 @@ export const startDockerSandbox = (input: {
       name: agent,
       image: input.docker.image,
       labels,
+      ...(input.pool === undefined ? undefined : { pool: input.pool }),
       ...(network === undefined ? undefined : { network }),
       ...(input.docker.user === undefined ? undefined : { user: input.docker.user }),
       mounts: [

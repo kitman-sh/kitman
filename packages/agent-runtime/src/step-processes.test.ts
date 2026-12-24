@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
@@ -9,6 +10,7 @@ import * as Schema from 'effect/Schema'
 import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { cpuWeight, verificationBudget } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
 import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
@@ -19,9 +21,11 @@ import {
   stepProcessesUncontained,
   systemdScopes,
   systemProcessTable,
+  workUnitProcessEnvironment,
   type ProcessTable,
   type StepProcess
 } from './step-processes'
+import { runLocalChecks } from './verification-executor'
 
 /** A process table whose processes carry `env`; those in `stubborn` outlive every signal. */
 const fakeTable = (
@@ -88,6 +92,61 @@ const herdrCoreRuns =
   ))
 
 describe('Step processes', () => {
+  it.live('stops scanning immediately on round 0 when no matching processes are found', () =>
+    Effect.gen(function* () {
+      let scans = 0
+
+      const table: ProcessTable = {
+        marked: () => Effect.sync(() => ((scans += 1), [])),
+        markedAny: () => Effect.sync(() => ((scans += 1), [])),
+        signal: () => Effect.void,
+        alive: () => Effect.succeed(false)
+      }
+
+      expect(yield* makeStepProcesses(table, options).reapAttempt('runner-1', 'attempt-empty')).toEqual([])
+      expect(scans).toBe(1)
+    })
+  )
+
+  it.live('stops what the checks of a Work Unit started when it is reaped', () =>
+    Effect.gen(function* () {
+      const { table, signals } = fakeTable(
+        [
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          {
+            pid: 22,
+            command: 'bun fixtures/npm-registry.ts',
+            env: workUnitProcessEnvironment('work-1', { KITMAN_WORK_UNIT: 'outer' })
+          },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+        ],
+        []
+      )
+
+      expect(yield* makeStepProcesses(table, options).reapAttempt('runner-1', 'work-1')).toEqual([])
+      expect(signals).toEqual(['21 SIGTERM', '22 SIGTERM'])
+    })
+  )
+
+  it.live('says whether the checks of a Work Unit still run', () =>
+    Effect.gen(function* () {
+      const { table, exit } = fakeTable(
+        [
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+        ],
+        []
+      )
+
+      const processes = makeStepProcesses(table, options)
+
+      expect(yield* processes.attemptRunning('runner-1', 'work-1')).toBe(true)
+      exit(21)
+      expect(yield* processes.attemptRunning('runner-1', 'work-1')).toBe(false)
+      expect(yield* processes.attemptRunning('runner-1', 'work-2')).toBe(true)
+    })
+  )
+
   it.live(
     'removes what an attempt created through Docker when it ends, and what a crashed Runner’s attempts left',
     () =>
@@ -287,7 +346,11 @@ describe('Step processes', () => {
 
       const processes = makeStepProcesses(table, { ...options, scopes })
 
-      expect(yield* processes.contain('runner-1', 'attempt-1', ['claude'])).toEqual(['scoped', 'attempt-1', 'claude'])
+      expect(yield* processes.contain('runner-1', 'attempt-1', ['claude'], 'io')).toEqual([
+        'scoped',
+        'attempt-1',
+        'claude'
+      ])
       expect(yield* processes.reapAttempt('runner-1', 'attempt-1')).toEqual([])
       expect(signals.toSorted()).toEqual(['10 SIGTERM', '11 SIGTERM'])
     })
@@ -378,7 +441,13 @@ describe('Step processes', () => {
         expect(found).toEqual([{ pid, command: expect.stringMatching(/sleep 300$/) }])
         expect(yield* makeStepProcesses(table).reapAttempt(runnerId, attemptId)).toEqual([])
         expect(yield* table.marked(marker)).toEqual([])
-        expect(processAlive(pid)).toBe(false)
+        expect(yield* table.alive(pid)).toBe(false)
+
+        const stillAlive = yield* Effect.sync(() => processAlive(pid)).pipe(
+          Effect.repeat({ until: alive => !alive, schedule: Schedule.spaced('10 millis'), times: 200 })
+        )
+
+        expect(stillAlive).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
   })
@@ -386,9 +455,16 @@ describe('Step processes', () => {
   describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
     it.live('kills a grandchild that detached and cleared its environment in an attempt’s scope', () =>
       Effect.gen(function* () {
-        const runnerId = `runner-scope-${process.pid}`
+        const runnerId = 'runner-scope-test'
+        const slice = runnerSliceName(runnerId)
         const attemptId = `attempt-scope-${process.pid}`
         const scopes = yield* systemdScopes
+
+        yield* Effect.addFinalizer(() =>
+          Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice])).pipe(
+            Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', slice])))
+          )
+        )
 
         expect(scopes).toBeDefined()
 
@@ -396,11 +472,12 @@ describe('Step processes', () => {
 
         const processes = makeStepProcesses(yield* systemProcessTable, { scopes })
 
-        const [command = '', ...args] = yield* processes.contain(runnerId, attemptId, [
-          process.execPath,
-          '-e',
-          startsBareSleep
-        ])
+        const [command = '', ...args] = yield* processes.contain(
+          runnerId,
+          attemptId,
+          [process.execPath, '-e', startsBareSleep],
+          'io'
+        )
 
         const pid = Number(
           (yield* (yield* ChildProcessSpawner.ChildProcessSpawner).string(ChildProcess.make(command, args))).trim()
@@ -413,6 +490,13 @@ describe('Step processes', () => {
         expect(readFileSync(`/proc/${pid}/cgroup`, 'utf8')).toMatch(
           new RegExp(`/user@\\d+\\.service/${escapeRegExp(runnerSliceName(runnerId))}/[^/]+\\.scope\\n`, 'u')
         )
+        // An io Step's shell gives way to compute work on a busy machine.
+        expect(
+          readFileSync(
+            `/sys/fs/cgroup${readFileSync(`/proc/${pid}/cgroup`, 'utf8').trim().replace('0::', '')}/cpu.weight`,
+            'utf8'
+          ).trim()
+        ).toBe(String(cpuWeight.io))
         expect(yield* scopes.processes(runnerId, attemptId)).toEqual([
           { pid, command: expect.stringMatching(/sleep 300$/) }
         ])
@@ -421,13 +505,49 @@ describe('Step processes', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live(
+      'kills what a check detached with a cleared environment, in the scope that holds the check to its budget',
+      () =>
+        Effect.gen(function* () {
+          const runnerId = `runner-check-scope-${process.pid}`
+          const slice = runnerSliceName(runnerId)
+          const fs = yield* FileSystem.FileSystem
+          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-check-scope-' })
+          const processes = makeStepProcesses(yield* systemProcessTable, { scopes: yield* systemdScopes })
+
+          yield* Effect.addFinalizer(() => Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice])))
+          yield* fs.writeFileString(`${checkout}/detach.cjs`, startsBareSleep)
+
+          const ran = yield* runLocalChecks({
+            checkout,
+            checks: [{ name: 'test', command: `'${process.execPath}' detach.cjs > left.pid` }],
+            setup: undefined,
+            network: [],
+            secrets: {},
+            repositoryHost: undefined,
+            budget: verificationBudget({ computeConcurrency: 1 }),
+            systemdScope: { scoped: true, runnerId },
+            reapProcesses: id => Effect.asVoid(processes.reapAttempt(runnerId, id))
+          })
+
+          const pid = Number(yield* fs.readFileString(`${checkout}/left.pid`))
+
+          yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+
+          expect(ran).toMatchObject([{ name: 'test', status: 'passed' }])
+          expect(pid).toBeGreaterThan(0)
+          expect(processAlive(pid)).toBe(false)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     // herdr-core runs its core and terminal holder as systemd services, outside the scope of the agent that started it.
     describe.skipIf(!herdrCoreRuns)('and herdr-core', () => {
       it.live(
         'stops a herdr-core an agent started, with the programs it runs',
         () =>
           Effect.gen(function* () {
-            const runnerId = `runner-herdr-${process.pid}`
+            const runnerId = 'runner-herdr-test'
+            const slice = runnerSliceName(runnerId)
             const attemptId = `attempt-herdr-${process.pid}`
             const session = `kitman-test-reap-${process.pid}`
             const scopes = yield* systemdScopes
@@ -441,7 +561,9 @@ describe('Step processes', () => {
                   Effect.ignore(
                     runCommand('sh', ['-c', `rm -rf "\${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${session}"`])
                   )
-                )
+                ),
+                Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice]))),
+                Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', slice])))
               )
             )
 

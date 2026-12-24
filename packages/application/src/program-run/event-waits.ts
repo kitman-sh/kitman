@@ -37,10 +37,34 @@ export interface EventWaitsStore {
   ) => Effect.Effect<void, Error>
 }
 
+/** A pipeline ended on a branch with no ChangeRequest; a wait with `since` finds one received while it was not waiting. */
+const branchPipelineEvent = 'branch.pipeline'
+
 /** Events that report a ChangeRequest's current state, so the latest one still holds when a wait starts. */
 const stateEvents = new Set(['change_request.pipeline', 'change_request.approval', 'change_request.mergeable'])
 
 const text = (value: JsonValue | undefined) => (RuntimeType.isString(value) ? value : '')
+
+/** What tells apart the state Events of one ChangeRequest: a pipeline's head, or whether Kitman or the forge approved. */
+const stateKeyOf = (event: string, data: { readonly [key: string]: JsonValue }) => {
+  if (event === 'change_request.pipeline') return text(data.head)
+
+  if (event !== 'change_request.approval') return ''
+
+  return data.source === 'kitman' ? 'kitman' : 'forge'
+}
+
+/**
+ * The states a newer Event supersedes: its own, and Kitman's approval too when a forge reviewer requests changes. A
+ * forge's unapproval on a push never takes back Kitman's.
+ */
+const supersededBy = (event: string, data: { readonly [key: string]: JsonValue }) => {
+  const own = stateKeyOf(event, data)
+
+  return event === 'change_request.approval' && own === 'forge' && data.state === 'changes_requested'
+    ? [own, 'kitman']
+    : [own]
+}
 
 /** How far back a wait looks for the state it would otherwise wait for. */
 const reconcileWindow = 200
@@ -91,8 +115,8 @@ type Watch = {
 }
 
 /**
- * The Event already received that settles `watch`: for a state Event, the latest per ChangeRequest
- * (and per head, for a pipeline) when it matches; for any other, the latest matching one received since `since`
+ * The Event already received that settles `watch`: for a state Event, the latest per ChangeRequest (and per head, for a
+ * pipeline, or per Kitman and the forge, for an approval) when it matches; for any other, the latest matching one received since `since`
  * that everyone who can see the Run may see.
  */
 const settledBefore = (
@@ -132,10 +156,14 @@ const settledBefore = (
       const data = RuntimeType.isJsonObject(event.data) ? event.data : {}
 
       if (isState) {
-        const key = `${text(data.changeRequestId)}:${watch.event === 'change_request.pipeline' ? text(data.head) : ''}`
+        const changeRequest = text(data.changeRequestId)
 
-        if (seen.has(key)) continue
-        seen.add(key)
+        const shadowed = seen.has(`${changeRequest}:${stateKeyOf(watch.event, data)}`)
+
+        // An older request for changes still takes back Kitman's approval after a newer forge Event shadowed it.
+        for (const key of supersededBy(watch.event, data)) seen.add(`${changeRequest}:${key}`)
+
+        if (shadowed) continue
       }
 
       if (!filterMatches(watch.filter, event.data)) continue
@@ -188,7 +216,7 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
 
           let found: { readonly id?: string; readonly type: string; readonly data: JsonValue } | undefined
 
-          if (wait.event.startsWith('change_request.')) {
+          if (wait.event.startsWith('change_request.') || wait.event === branchPipelineEvent) {
             const watches: readonly Watch[] = [
               wait,
               ...(wait.or ?? []).flatMap(other =>

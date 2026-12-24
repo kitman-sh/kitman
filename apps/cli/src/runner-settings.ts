@@ -17,7 +17,7 @@ import { sandboxMissing } from './runner-startup'
 
 /** The environment variables that gave a Runner's settings before Kitman kept them (KIT-186); later settings have none. */
 export const settingVariables = {
-  concurrency: 'KITMAN_RUNNER_CONCURRENCY',
+  ioConcurrency: 'KITMAN_RUNNER_CONCURRENCY',
   sandbox: 'KITMAN_RUNNER_SANDBOX',
   dockerImage: 'KITMAN_RUNNER_DOCKER_IMAGE',
   checkHosts: 'KITMAN_RUNNER_CHECK_HOSTS',
@@ -42,15 +42,18 @@ const isNetworkHost = Schema.is(NetworkHost)
 
 const isBackend = Schema.is(RunnerExecutionBackend)
 
-const isConcurrency = Schema.is(RunnerSettings.fields.concurrency)
+const isConcurrency = Schema.is(RunnerSettings.fields.ioConcurrency)
+
+/** The variable is from when one number bounded all work: an io slot costs little, so it gives at least these. */
+const fewestAdoptedIoSlots = 8
 
 /** The setting a variable's value gives; none for a value Kitman would refuse. */
 const settingFromVariable = {
-  concurrency: value => {
+  ioConcurrency: value => {
     const whole = Math.trunc(Number(value))
-    const concurrency = Math.max(1, whole)
+    const ioConcurrency = Math.max(fewestAdoptedIoSlots, whole)
 
-    return Number.isFinite(whole) && isConcurrency(concurrency) ? { concurrency } : {}
+    return Number.isFinite(whole) && isConcurrency(ioConcurrency) ? { ioConcurrency } : {}
   },
   sandbox: value => (isBackend(value) ? { sandbox: value } : {}),
   dockerImage: value => (isPinnedImage(value) ? { dockerImage: value } : {}),
@@ -167,8 +170,8 @@ export const deprecationWarnings = (variables: readonly string[], settings: Runn
   })
 
 const settingFlags = {
-  '--concurrency': 'concurrency',
-  '--verification-concurrency': 'verificationConcurrency',
+  '--io-concurrency': 'ioConcurrency',
+  '--compute-concurrency': 'computeConcurrency',
   '--priority': 'priority',
   '--sandbox': 'sandbox',
   '--docker-image': 'dockerImage',
@@ -191,26 +194,26 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
   const cleared = value.trim() === 'none'
 
   const parsed =
-    setting === 'verificationConcurrency' && value.trim() === 'auto'
-      ? 'auto'
-      : setting === 'concurrency' || setting === 'verificationConcurrency'
-        ? wholeNumber(value)
-        : setting === 'failedWorkspaceRetentionHours'
+    setting === 'ioConcurrency' || setting === 'computeConcurrency'
+      ? value.trim() === 'auto'
+        ? 'auto'
+        : wholeNumber(value)
+      : setting === 'failedWorkspaceRetentionHours'
+        ? cleared
+          ? 0
+          : wholeNumber(value)
+        : setting === 'checkHosts'
           ? cleared
-            ? 0
-            : wholeNumber(value)
-          : setting === 'checkHosts'
-            ? cleared
-              ? []
-              : value
-                  .split(',')
-                  .map(host => host.trim())
-                  .filter(host => host !== '')
-            : setting === 'sandbox' || setting === 'priority'
-              ? value.trim()
-              : cleared
-                ? null
-                : value.trim()
+            ? []
+            : value
+                .split(',')
+                .map(host => host.trim())
+                .filter(host => host !== '')
+          : setting === 'sandbox' || setting === 'priority'
+            ? value.trim()
+            : cleared
+              ? null
+              : value.trim()
 
   const update = { [setting]: parsed }
 
@@ -220,8 +223,8 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
 }
 
 const settingFlagRefused: Record<RunnerSettingName, string> = {
-  concurrency: '--concurrency takes a whole number from 1 up',
-  verificationConcurrency: '--verification-concurrency takes auto or a whole number from 1 up',
+  ioConcurrency: '--io-concurrency takes auto or a whole number from 1 up',
+  computeConcurrency: '--compute-concurrency takes auto or a whole number from 1 up',
   priority: '--priority takes normal or background',
   sandbox: '--sandbox takes srt, docker or host',
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
@@ -229,7 +232,9 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   checkDockerImage: '--check-docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none',
   failedWorkspaceRetentionHours:
-    '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none'
+    '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none',
+  disabledHarnesses: 'disabledHarnesses takes harness identifiers',
+  disabledModels: 'disabledModels takes model identifiers'
 }
 
 /** One row per setting: what Kitman keeps, and what the Runner last reported it applies where that differs. */

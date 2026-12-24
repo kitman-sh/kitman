@@ -1,9 +1,12 @@
 import { describe, expect, it } from '@effect/vitest'
+import { makeCompression } from '@kitman/core/compression'
+import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Stdio from 'effect/Stdio'
+import * as Stream from 'effect/Stream'
 import * as Terminal from 'effect/Terminal'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
@@ -955,6 +958,28 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('says an offered Build reused the one going on its Task, and --fresh asks for another', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1', activeTeamId: 'team-1' })
+
+        const api = fakeApi({
+          'POST /v1/runs/run-1/actions/build': () =>
+            Response.json({ action: 'build', run: { ...run, id: 'run-2' }, reused: true })
+        })
+
+        yield* kitman(['run', 'action', 'run-1', 'build'], api.fetch)
+        yield* kitman(['run', 'action', 'run-1', 'build', '--fresh'], api.fetch)
+
+        expect(api.requests.map(request => request.body)).toEqual([{}, { fresh: true }])
+        expect(yield* logged).toContain(
+          'build: Reused Build run-2, already going on its Task; pass --fresh to start another'
+        )
+      })
+    )
+  )
+
   it.live("lists the Workspace's Runs by state and Team, each with its label, mini graph and what now", () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -1424,6 +1449,44 @@ describe('kitman run show display', () => {
         yield* kitman(['run', 'show', 'run-1'], api.fetch)
 
         expect(yield* logged).toContain(['Run run-1: Failed · Retried', 'Now: verify:2 failed: test'].join('\n'))
+      })
+    )
+  )
+
+  it.live('says which Run retried a Run into its current attempt, and why', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const reason =
+          'Retried once after ChildFailed in review. Child Run review-1 failed: The review agent submitted no Output.'
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: { ...run, status: 'running', attempt: 2, retriedBy: { runId: 'pm-1', reason } },
+              display: { state: 'running', retried: true },
+              header: { loopTitle: 'Build' },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        expect(yield* logged).toContain(`Retried by Run pm-1: ${reason}`)
       })
     )
   )
@@ -1984,245 +2047,26 @@ describe('kitman inbox', () => {
   )
 })
 
-describe('kitman verify', () => {
-  const bindings = () =>
-    Response.json({
-      items: [
-        { id: 'repo-other', provider: 'gitlab', host: 'gitlab.com', owner: 'acme', name: 'web', status: 'active' },
-        { id: 'repo-1', provider: 'gitlab', host: 'gitlab.com', owner: 'acme', name: 'platform', status: 'active' }
-      ]
-    })
-
-  const approved = {
-    id: 'approved-1',
-    repoBindingId: 'repo-1',
-    name: 'typecheck',
-    command: 'bun run typecheck',
-    workingDirectory: 'apps/api',
-    approvedByUserId: 'user-1',
-    createdAt: '2026-10-09T00:00:00.000Z'
-  }
-
-  it.live('lists, adds and removes the approved verifications of the current repository', () =>
+describe('kitman verify and kitman constraint', () => {
+  it.live.each([
+    [
+      ['verify', 'add', 'typecheck', 'bun run typecheck'],
+      "Unknown verify command: add. A repository's checks come from its kitman.config.ts or conventional tasks."
+    ],
+    [
+      ['verify', 'remove', 'typecheck'],
+      "Unknown verify command: remove. A repository's checks come from its kitman.config.ts or conventional tasks."
+    ],
+    [['constraint', 'add', 'Keep it short'], 'Unknown command: constraint add Keep it short']
+  ] as const)('refuses kitman %s, sending nothing to Kitman', ([args, expected]) =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
         yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+        const api = fakeApi({})
 
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': bindings,
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications': () =>
-            Response.json({ items: [approved] }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck': () => Response.json(approved),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/platform-quality': () =>
-            Response.json({
-              ...approved,
-              name: 'platform-quality',
-              command: 'scripts/check.sh',
-              workingDirectory: undefined,
-              pipeline: true
-            }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/migration-history': () =>
-            Response.json({
-              ...approved,
-              name: 'migration-history',
-              command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
-              workingDirectory: undefined,
-              readsTarget: true
-            }),
-          'DELETE /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck': () =>
-            Response.json({ removed: 'typecheck' })
-        })
-
-        yield* kitman(['verify', 'list', '--approved'], api.fetch)
-        yield* kitman(['verify', 'add', 'typecheck', 'bun', 'run', 'typecheck', '--cwd', 'apps/api'], api.fetch)
-        yield* kitman(['verify', 'add', 'platform-quality', 'scripts/check.sh', '--pipeline'], api.fetch)
-        yield* kitman(
-          [
-            'verify',
-            'add',
-            'migration-history',
-            'bun',
-            'run',
-            'test:vitest',
-            'packages/db/src/migration-history.test.ts',
-            '--reads-target'
-          ],
-          api.fetch
-        )
-        yield* kitman(['verify', 'remove', 'typecheck'], api.fetch)
-
-        expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck`,
-            body: { command: 'bun run typecheck', workingDirectory: 'apps/api', pipeline: false, readsTarget: false }
-          },
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/platform-quality`,
-            body: { command: 'scripts/check.sh', pipeline: true, readsTarget: false }
-          },
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/migration-history`,
-            body: {
-              command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
-              pipeline: false,
-              readsTarget: true
-            }
-          },
-          {
-            method: 'DELETE',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck`
-          }
-        ])
-        expect(yield* logged).toContain(
-          [
-            'typecheck: bun run typecheck (in apps/api)',
-            'Approved typecheck: bun run typecheck',
-            'Approved platform-quality as the pipeline: scripts/check.sh',
-            'Approved migration-history: bun run test:vitest packages/db/src/migration-history.test.ts',
-            'Removed typecheck'
-          ].join('\n')
-        )
-      })
-    )
-  )
-
-  it.live('approves a command a Loop runs by name, which verify never runs', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-
-        const changelog = {
-          ...approved,
-          name: 'changelog',
-          command: '.kitman/changelog',
-          workingDirectory: undefined,
-          kind: 'command'
-        }
-
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': bindings,
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications': () =>
-            Response.json({ items: [changelog] }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog': () => Response.json(changelog)
-        })
-
-        yield* kitman(['verify', 'add', 'changelog', '.kitman/changelog', '--command'], api.fetch)
-        yield* kitman(['verify', 'list', '--approved'], api.fetch)
-
-        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog`,
-            body: { command: '.kitman/changelog', kind: 'command' }
-          }
-        ])
-        expect(yield* logged).toContain(
-          ['Approved changelog as a command: .kitman/changelog', 'changelog: .kitman/changelog (command)'].join('\n')
-        )
-      })
-    )
-  )
-
-  it.live('refuses --pipeline or --reads-target on a command, which they would not change', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
-
-        for (const flag of ['--pipeline', '--reads-target'])
-          expect(
-            yield* failureMessage(kitman(['verify', 'add', 'smoke', '.kitman/smoke', '--command', flag], api.fetch))
-          ).toBe('A command runs only in a command Step, so --pipeline and --reads-target do not apply to it')
-
-        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([])
-      })
-    )
-  )
-
-  it.live('refuses a repository the Workspace does not bind', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
-
-        const message = yield* failureMessage(
-          kitman(
-            ['verify', 'remove', 'typecheck'],
-            api.fetch,
-            new Map([['remote get-url origin', 'git@github.com:acme/other.git']])
-          )
-        )
-
-        expect(message).toBe('No repository of the Workspace matches git@github.com:acme/other.git')
-      })
-    )
-  )
-})
-
-describe('kitman constraint', () => {
-  const standing = {
-    id: 'constraint-1',
-    repoBindingId: 'repo-1',
-    text: 'rule:protected_paths:db/migrations/released/**',
-    addedByUserId: 'user-1',
-    createdAt: '2026-10-09T00:00:00.000Z'
-  }
-
-  it.live('lists, adds and removes the standing constraints of the current repository', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': () =>
-            Response.json({
-              items: [
-                {
-                  id: 'repo-1',
-                  provider: 'gitlab',
-                  host: 'gitlab.com',
-                  owner: 'acme',
-                  name: 'platform',
-                  status: 'active'
-                }
-              ]
-            }),
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints': () => Response.json({ items: [standing] }),
-          'POST /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints': () => Response.json(standing),
-          'DELETE /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints/constraint-1': () =>
-            Response.json({ removed: 'constraint-1' })
-        })
-
-        yield* kitman(['constraint', 'list'], api.fetch)
-        yield* kitman(['constraint', 'add', 'rule:protected_paths:db/migrations/released/**'], api.fetch)
-        yield* kitman(['constraint', 'remove', 'constraint-1'], api.fetch)
-
-        expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
-          {
-            method: 'POST',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/constraints`,
-            body: { text: 'rule:protected_paths:db/migrations/released/**' }
-          },
-          {
-            method: 'DELETE',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/constraints/constraint-1`
-          }
-        ])
-        expect(yield* logged).toContain(
-          [
-            'constraint-1: rule:protected_paths:db/migrations/released/**',
-            'Added constraint-1: rule:protected_paths:db/migrations/released/**',
-            'Removed constraint-1'
-          ].join('\n')
-        )
+        expect(yield* failureMessage(kitman([...args], api.fetch))).toContain(expected)
+        expect(api.requests).toEqual([])
       })
     )
   )
@@ -2296,6 +2140,22 @@ describe('kitman task assign', () => {
           body: { loop: 'build' }
         })
         expect(yield* logged).toContain('Started Run run-1 of build for KIT-7')
+      })
+    )
+  )
+
+  it.live('refuses --fresh, which assigning cannot take, and points to run start', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        const message = yield* failureMessage(
+          kitman(['task', 'assign', 'KIT-7', '--loop', 'build', '--fresh'], api.fetch)
+        )
+
+        expect(message).toContain('kitman run start build <task> --fresh')
+        expect(api.requests.some(request => request.method === 'POST')).toBe(false)
       })
     )
   )
@@ -2379,6 +2239,88 @@ const runFile = (fields: { readonly id: string; readonly name: string; readonly 
 // The SHA-256 of "hello".
 const helloDigest = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
 
+describe('kitman task mission', () => {
+  const task = {
+    id: 'task-1',
+    key: 'KIT-7',
+    workspaceId: 'workspace-1',
+    team: { id: 'team-1', key: 'KIT', name: 'Kitman' },
+    number: 7,
+    title: 'Login fails',
+    acceptanceCriteria: [],
+    state: { id: 'todo', name: 'Todo', category: 'unstarted', position: 1, color: '#94a3b8', agentPickup: false },
+    priority: 'none',
+    creator: { type: 'human', id: 'bob' },
+    origin: { kind: 'manual' },
+    teamId: 'team-1',
+    labels: [],
+    type: { id: 'type-bug', name: 'Bug', color: '#eb5757', outcome: 'bug', defaultLoop: 'build' },
+    sortKey: '0000000007',
+    createdAt: '2026-10-09T00:00:00.000Z',
+    updatedAt: '2026-10-09T00:00:00.000Z',
+    revision: 1
+  }
+
+  const routes = {
+    'GET /v1/workspaces/workspace-1/tasks/KIT-7': () => Response.json(task),
+    'GET /v1/workspaces/workspace-1/missions': () =>
+      Response.json({ items: [{ id: 'mission-1', name: '0.11.0 - Loop stability' }] }),
+    'POST /v1/workspaces/workspace-1/tasks/batch': () => Response.json({ items: [task] })
+  }
+
+  it.live('moves the Task into the Mission named, by name or id', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        yield* kitman(['task', 'mission', 'KIT-7', '0.11.0 - loop stability'], api.fetch)
+        yield* kitman(['task', 'mission', 'KIT-7', 'mission-1'], api.fetch)
+
+        const batches = api.requests.filter(request => request.method === 'POST')
+
+        expect(batches.map(request => request.body)).toEqual([
+          { taskIds: ['task-1'], command: { kind: 'setMission', missionId: 'mission-1' } },
+          { taskIds: ['task-1'], command: { kind: 'setMission', missionId: 'mission-1' } }
+        ])
+        expect(yield* logged).toContain('Moved KIT-7 into Mission 0.11.0 - Loop stability')
+      })
+    )
+  )
+
+  it.live('takes the Task out of its Mission with none', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        yield* kitman(['task', 'mission', 'KIT-7', 'none'], api.fetch)
+
+        expect(api.requests.at(-1)).toEqual({
+          method: 'POST',
+          url: `${apiUrl}/v1/workspaces/workspace-1/tasks/batch`,
+          body: { taskIds: ['task-1'], command: { kind: 'setMission' } }
+        })
+        expect(yield* logged).toContain('Took KIT-7 out of its Mission')
+      })
+    )
+  )
+
+  it.live('refuses a Mission the Workspace does not have, and moves nothing', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        expect(yield* failureMessage(kitman(['task', 'mission', 'KIT-7', 'Nowhere'], api.fetch))).toContain(
+          'No Mission named Nowhere'
+        )
+        expect(api.requests.some(request => request.method === 'POST')).toBe(false)
+      })
+    )
+  )
+})
+
 describe('kitman run files', () => {
   it.live(
     'prints each file with its maker, kind, size and status, and a refused one with why, in the shared words',
@@ -2452,6 +2394,53 @@ describe('kitman run file get', () => {
     )
   )
 
+  it.live('writes the text of a file Kitman stored as zstd, having checked the stored bytes', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const out = join(root, 'platform-quality.log')
+        const content = '@kitman/web:test > test | ✓ src/run-files.test.ts (12 tests)\n'
+
+        const frames = yield* Stream.runCollect(
+          makeCompression().zstd.compressFramed({ frameBytes: 16 })(Stream.make(new TextEncoder().encode(content)))
+        )
+
+        const stored = new Uint8Array(
+          yield* Effect.promise(() => new Blob(frames.map(frame => frame.slice())).arrayBuffer())
+        )
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files': () =>
+            Response.json({
+              files: [
+                {
+                  ...runFile({ id: 'file-1', name: 'platform-quality.log', sha256: digestSha256(stored, 'hex') }),
+                  encoding: 'zstd',
+                  contentBytes: new TextEncoder().encode(content).byteLength
+                }
+              ]
+            }),
+          'POST /v1/runs/run-1/files/urls': () =>
+            Response.json({
+              urls: [
+                {
+                  id: 'file-1',
+                  url: 'https://storage.kitman.test/kitman/file-1',
+                  expiresAt: '2026-10-25T00:15:00.000Z'
+                }
+              ]
+            }),
+          'GET /kitman/file-1': () => new Response(stored)
+        })
+
+        yield* kitman(['run', 'file', 'get', 'run-1', 'file-1', '--out', out], api.fetch)
+
+        expect(yield* readText(out)).toBe(content)
+        expect(yield* exists(`${out}.zst`)).toBe(false)
+      })
+    )
+  )
+
   it.live("keeps a download without --out in the working directory, whatever path the file's name holds", () =>
     cliTest(root =>
       Effect.gen(function* () {
@@ -2481,6 +2470,207 @@ describe('kitman run file get', () => {
         expect(message).toContain('SHA-256')
         expect(yield* exists(out)).toBe(false)
         expect(yield* exists(`${out}.partial`)).toBe(false)
+      })
+    )
+  )
+
+  it.live("pads parallel commands' prefixes again when --align is passed to kitman run file get", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const out = join(root, 'aligned.log')
+        const normalized = 'bun run a      | ok\nbun run test:b | ok\nbun run a | done\nbun run test:b | done\n'
+        const encoded = new TextEncoder().encode(normalized)
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files': () =>
+            Response.json({
+              files: [runFile({ id: 'file-1', name: 'platform-quality.log', sha256: digestSha256(encoded, 'hex') })]
+            }),
+          'POST /v1/runs/run-1/files/urls': () =>
+            Response.json({
+              urls: [
+                {
+                  id: 'file-1',
+                  url: 'https://storage.kitman.test/kitman/file-1',
+                  expiresAt: '2026-10-25T00:15:00.000Z'
+                }
+              ]
+            }),
+          'GET /kitman/file-1': () => new Response(encoded)
+        })
+
+        yield* kitman(['run', 'file', 'get', 'run-1', 'file-1', '--out', out, '--align'], api.fetch)
+
+        expect(yield* readText(out)).toBe(
+          'bun run a      | ok\nbun run test:b | ok\nbun run a      | done\nbun run test:b | done\n'
+        )
+      })
+    )
+  )
+})
+
+describe('kitman run file read, search, and test-failures', () => {
+  it.live('aligns a read from inside a log with the prefixes its start printed', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const head = 'bun run a      | ok\nbun run test:b | ok\n'
+        const tail = 'bun run a | done\nbun run test:b | done\n'
+        const offset = new TextEncoder().encode(head).byteLength
+        const file = runFile({ id: 'file-1', name: 'platform-quality.log', sha256: helloDigest })
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files/file-1/text': () =>
+            new URL(api.requests.at(-1)?.url ?? apiUrl).searchParams.get('offset') === '0'
+              ? Response.json({ file, offset: 0, end: offset, text: head })
+              : Response.json({ file, offset, end: offset + tail.length, text: tail })
+        })
+
+        yield* kitman(['run', 'file', 'read', 'run-1', 'file-1', '--offset', String(offset), '--align'], api.fetch)
+
+        expect(api.requests.map(request => new URL(request.url).search)).toEqual([
+          `?offset=${offset}`,
+          `?offset=0&length=${offset}`
+        ])
+        expect(yield* logged).toContain('bun run a      | done')
+      })
+    )
+  )
+
+  it.live('reads a Run File at an offset and length through Kitman', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files/file-1/text': () =>
+            Response.json({
+              file: runFile({ id: 'file-1', name: 'platform-quality.log', sha256: helloDigest }),
+              offset: 128,
+              end: 170,
+              text: '@kitman/core:test > a | slice\n'
+            })
+        })
+
+        yield* kitman(['run', 'file', 'read', 'run-1', 'file-1', '--offset', '128', '--length', '512'], api.fetch)
+
+        expect(api.requests[0]?.url).toBe(`${apiUrl}/v1/runs/run-1/files/file-1/text?offset=128&length=512`)
+        expect(yield* logged).toContain('@kitman/core:test > a | slice')
+      })
+    )
+  )
+
+  it.live('searches Run Files across Runs with regex and filters, printing file, line, and link', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/run-files/search': () =>
+            Response.json({
+              matches: [
+                {
+                  file: {
+                    id: 'file-1',
+                    runId: 'run-1',
+                    name: 'platform-quality.log',
+                    step: 'verify:1',
+                    madeBy: 'check',
+                    contentType: 'text/x-log',
+                    byteSize: 1024,
+                    createdAt: '2026-12-18T10:00:00.000Z'
+                  },
+                  run: { id: 'run-1', loopId: 'build', status: 'completed', taskKey: 'KIT-1004' },
+                  check: { name: 'platform:quality', status: 'failed', evidenceId: 'ev-1' },
+                  lineNumber: 77,
+                  byteOffset: 4096,
+                  line: 'FAIL: timeout waiting for server',
+                  link: '/runs/run-1?tab=files&file=file-1&line=77&offset=4096'
+                }
+              ],
+              filesScanned: 4,
+              hasMore: false
+            })
+        })
+
+        yield* kitman(
+          [
+            'run',
+            'file',
+            'search',
+            'timeout.*',
+            '--regex',
+            '--task',
+            'KIT-1004',
+            '--check',
+            'platform:quality',
+            '--status',
+            'failed',
+            '--limit',
+            '250'
+          ],
+          api.fetch
+        )
+
+        const url = new URL(api.requests[0]?.url ?? 'https://invalid.test')
+
+        expect(url.pathname).toBe('/v1/workspaces/workspace-1/run-files/search')
+        expect(url.searchParams.get('q')).toBe('timeout.*')
+        expect(url.searchParams.get('mode')).toBe('regex')
+        expect(url.searchParams.get('task')).toBe('KIT-1004')
+        expect(url.searchParams.get('check')).toBe('platform:quality')
+        expect(url.searchParams.get('status')).toBe('failed')
+        expect(url.searchParams.get('limit')).toBe('250')
+
+        const out = yield* logged
+
+        expect(out).toContain('platform-quality.log:77')
+        expect(out).toContain('FAIL: timeout waiting for server')
+        expect(out).toContain('/runs/run-1?tab=files&file=file-1&line=77&offset=4096')
+      })
+    )
+  )
+
+  it.live('lists aggregated check test failures across Runs', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/checks/test-failures': () =>
+            Response.json({
+              failures: [
+                {
+                  testName: 'storage > frees expired bytes',
+                  checkName: 'test',
+                  failureCount: 5,
+                  runCount: 3,
+                  firstFailedAt: '2026-12-14T10:00:00.000Z',
+                  lastFailedAt: '2026-12-18T10:00:00.000Z',
+                  latestRunId: 'run-5',
+                  latestLink: '/runs/run-5?tab=files&file=junit-5',
+                  recent: []
+                }
+              ],
+              totalRuns: 3
+            })
+        })
+
+        yield* kitman(['run', 'test-failures', '--task', 'KIT-1004', '--check', 'test', '--limit', '20'], api.fetch)
+
+        const url = new URL(api.requests[0]?.url ?? 'https://invalid.test')
+
+        expect(url.pathname).toBe('/v1/workspaces/workspace-1/checks/test-failures')
+        expect(url.searchParams.get('task')).toBe('KIT-1004')
+        expect(url.searchParams.get('check')).toBe('test')
+        expect(url.searchParams.get('limit')).toBe('20')
+
+        const out = yield* logged
+
+        expect(out).toContain('storage > frees expired bytes')
+        expect(out).toContain('5 failures (3 runs)')
+        expect(out).toContain('since 2026-12-14T10:00:00.000Z')
       })
     )
   )

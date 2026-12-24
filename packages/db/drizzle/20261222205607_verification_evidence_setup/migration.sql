@@ -1,0 +1,1 @@
+ALTER TABLE "verification_evidence" ADD COLUMN "setup_digest" text;

@@ -29,6 +29,9 @@ export const runFailedEvent = 'run.failed'
  */
 export const runHostFailedEvent = 'run.host_failed'
 
+/** A Run in a Mission or Vision completed partial, with why and the ChangeRequest it left open; only Kitman records it. */
+export const runPartialEvent = 'run.partial'
+
 /** A Question opened in a Run in a Mission or Vision; only Kitman records it. */
 export const runQuestionAskedEvent = 'run.question_asked'
 
@@ -90,6 +93,7 @@ const readableEventTypes = {
   'vision.mission_accepted': { subjects: [{ kind: 'vision', key: 'visionId' }, mission] },
   [runFailedEvent]: { subjects: runInMission },
   [runHostFailedEvent]: { subjects: runInMission },
+  [runPartialEvent]: { subjects: runInMission },
   [runQuestionAskedEvent]: { subjects: runInMission },
   [runIdleEvent]: { subjects: runInMission },
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },

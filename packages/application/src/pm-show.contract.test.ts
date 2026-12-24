@@ -9,6 +9,7 @@ import {
   missions,
   organizations,
   pmRuns,
+  questions,
   events,
   releases,
   deploys,
@@ -423,6 +424,70 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           perTask: { input: '500', output: '50', cached: '5', incomplete: false }
         })
       })
+  )
+
+  it.live('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () =>
+    Effect.gen(function* () {
+      yield* seedOnce
+      const missionId = yield* missionOf('Versioned')
+      const subject = { kind: 'mission', id: missionId } as const
+      const pmRunId = yield* pmRunOf(subject, 300)
+      const child = yield* runLike(pmRunId, 'pm-mission', { parentRunId: pmRunId, missionId })
+
+      yield* db(kitman =>
+        kitman
+          .update(runs)
+          .set({ grantedCapabilities: ['ask'] })
+          .where(eq(runs.id, pmRunId))
+      )
+
+      const release = (version: string, capabilities: readonly string[] = ['ask']) =>
+        Effect.gen(function* () {
+          const digest = digestSha256(`${id}:pm-mission:${version}`, 'hex')
+
+          yield* run(
+            deployedLoop({
+              workspaceId,
+              digest,
+              loopSlug: 'pm-mission',
+              manifest: { id: 'pm-mission', version, capabilities: [...capabilities], checkout: 'none' },
+              bundle: `pm-mission ${version}`
+            })
+          )
+
+          return digest
+        })
+
+      const startedOn = yield* release('1.0.0')
+
+      yield* db(kitman =>
+        kitman.update(runs).set({ kitBundleDigest: startedOn, loopVersion: '1.0.0' }).where(eq(runs.id, child))
+      )
+
+      expect((yield* show(subject, owner)).runs).toEqual([
+        { runId: pmRunId, loop: 'pm', behind: false },
+        { runId: child, loop: 'pm-mission', missionId, version: '1.0.0', latestVersion: '1.0.0', behind: false }
+      ])
+
+      yield* release('1.1.0')
+
+      expect((yield* show(subject, owner)).runs).toEqual([
+        { runId: pmRunId, loop: 'pm', behind: false },
+        { runId: child, loop: 'pm-mission', missionId, version: '1.0.0', latestVersion: '1.1.0', behind: true }
+      ])
+
+      yield* release('1.2.0', ['agent_work', 'ask'])
+
+      expect((yield* show(subject, owner)).runs[1]).toEqual({
+        runId: child,
+        loop: 'pm-mission',
+        missionId,
+        version: '1.0.0',
+        latestVersion: '1.2.0',
+        behind: true,
+        heldBack: 'it needs `agent_work`, which the PM Run was not granted; it moves once that Run does'
+      })
+    })
   )
 
   it.live(
@@ -923,5 +988,64 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
       expect(yield* show(subject)).toMatchObject({ state: 'paused', runId: pm })
     })
+  )
+
+  it.live(
+    'lists each Question whose PM turn lapsed unanswered, with its age, newest first, but not a passed turn nor one of a Run the reader cannot see',
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Lapsed turns')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pm = yield* pmRunOf(subject, 600)
+        const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+        const work = yield* runLike(pm, 'build')
+        const hiddenWork = yield* runLike(pm, 'build')
+        const hidden = yield* privateTeam('LPS')
+
+        yield* moveRun(hiddenWork, hidden.teamId, hidden.taskId)
+
+        const turn = (runId: string, asked: number, lapsed: number | null) =>
+          db(kitman =>
+            Effect.gen(function* () {
+              const questionId = createId()
+
+              yield* kitman.insert(questions).values({
+                id: questionId,
+                workspaceId,
+                runId,
+                stepKey: `ask/${questionId}`,
+                waitId: createId(),
+                prompt: 'Keep the scope?',
+                deferredName: `ask/${questionId}`,
+                responderPolicyJson: { eligibleMemberIds: [owner], allowWorkspaceAdmins: false },
+                pmTurn: 'ended',
+                pmTurnRunId: child,
+                pmTurnLapsedAt: lapsed === null ? null : at(lapsed),
+                createdAt: at(asked),
+                updatedAt: at(asked)
+              })
+
+              return questionId
+            })
+          )
+
+        const older = yield* turn(work, 601, 616)
+        const newer = yield* turn(work, 620, 650)
+
+        yield* turn(work, 630, null)
+        const unseen = yield* turn(hiddenWork, 640, 655)
+
+        const lapsed = (questionId: string, asked: number, ended: number) => ({
+          questionId,
+          runId: work,
+          askedAt: at(asked).toISOString(),
+          lapsedAt: at(ended).toISOString(),
+          ageSeconds: (ended - asked) * 60
+        })
+
+        expect((yield* show(subject, outsider)).lapsedTurns).toEqual([lapsed(newer, 620, 650), lapsed(older, 601, 616)])
+        expect((yield* show(subject, owner)).lapsedTurns.map(turn => turn.questionId)).toEqual([unseen, newer, older])
+      })
   )
 })

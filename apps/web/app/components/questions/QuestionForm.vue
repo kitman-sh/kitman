@@ -84,6 +84,9 @@ const hint = computed(() => {
     <p v-if="view.pm" data-question-pm class="text-sm text-muted">
       {{ view.pm.kind }}, asked by <NuxtLink :to="`/runs/${view.pm.askedByRunId}`" class="underline">its PM</NuxtLink>.
     </p>
+    <p v-if="view.pmHandedToPerson" data-question-pm-handoff class="text-sm text-muted">
+      {{ view.pmHandedToPerson }}
+    </p>
     <p v-if="view.humanOnly" data-question-human-only class="text-sm text-muted">
       Only a person may answer this<template v-if="view.refusedOperation">: Kitman refused the agent {{ view.refusedOperation }}</template>.
     </p>

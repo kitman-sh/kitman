@@ -15,6 +15,7 @@ import VisionMeasures from './VisionMeasures.vue'
 import VisionMissionProposals from './VisionMissionProposals.vue'
 import PmToggle from '../pm/PmToggle.vue'
 import PmPanel from '../pm/PmPanel.vue'
+import TalkToPm from '../pm/TalkToPm.vue'
 
 const props = defineProps<{ workspaceId: string; visionId: string }>()
 
@@ -182,6 +183,7 @@ async function describe(current: Vision) {
         </UFormField>
       </div>
       <PmToggle :workspace-id="workspaceId" kind="vision" :id="visionId" />
+      <TalkToPm :id="visionId" :workspace-id="workspaceId" kind="vision" />
       <PmPanel :id="visionId" :workspace-id="workspaceId" kind="vision" />
       <template v-if="editingDescription || !view.value.description">
         <label for="vision-description" class="sr-only">Description</label>

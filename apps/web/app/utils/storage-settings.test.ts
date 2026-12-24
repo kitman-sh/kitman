@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest'
-import { meterLabel, meterParts, parseRetention, retentionEffect, savedMessage } from './storage-settings'
+import {
+  isFull,
+  meterLabel,
+  meterParts,
+  parseRetention,
+  retentionEffect,
+  savedMessage,
+  usedPercent
+} from './storage-settings'
 
 const gib = 1024 ** 3
 
@@ -23,6 +31,15 @@ describe('Settings › Storage', () => {
       ['Task files', '1.4 GiB', 14],
       ['Agent session checkpoints', '409.6 MiB', 4]
     ])
+  })
+
+  test('without a quota it states what is used, is never full, and splits the meter by what is used', () => {
+    const unlimited = { ...storage, quotaBytes: null }
+
+    expect(meterLabel(unlimited)).toBe('6.2 GiB used')
+    expect(usedPercent(unlimited)).toBeUndefined()
+    expect(isFull({ ...unlimited, usedBytes: 100 * gib })).toBe(false)
+    expect(meterParts(unlimited).map(part => part.percent)).toEqual([71, 23, 6])
   })
 
   test('saving retention says how many files it will expire', () => {

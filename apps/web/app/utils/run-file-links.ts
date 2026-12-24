@@ -1,6 +1,12 @@
-import type { RunFileUrls } from '@kitman/core'
+import type { RunFileText, RunFileUrls } from '@kitman/core'
 
 type IssueUrls = (ids: readonly string[], use: 'view' | 'download') => Promise<RunFileUrls['urls']>
+
+/** Part of a text file's content as Kitman reads it, decompressed: `length` bytes from `offset`. */
+export type ReadRunFileText = (
+  id: string,
+  range: { readonly offset: number; readonly length: number }
+) => Promise<RunFileText>
 
 type Link = RunFileUrls['urls'][number]
 
@@ -9,8 +15,16 @@ const renewWithin = 30_000
 
 export type RunFileLinks = ReturnType<typeof runFileLinks>
 
-/** Presigned GETs of a Run's files, asking `urls` again for one that is expiring or that storage refused. */
-export const runFileLinks = (issue: IssueUrls, now: () => number = Date.now) => {
+/**
+ * Presigned GETs of a Run's files, asking `urls` again for one that is expiring or that storage refused, and reads of a
+ * text file's content through Kitman, which decompresses a stored one.
+ */
+export const runFileLinks = (
+  issue: IssueUrls,
+  now: () => number = Date.now,
+  readText: ReadRunFileText = () => Promise.reject(new Error('Kitman reads no text here.')),
+  contentUrl?: (id: string) => string
+) => {
   const held = new Map<string, Promise<Link>>()
 
   const issued = async (ids: readonly string[], use: 'view' | 'download') => {
@@ -68,6 +82,8 @@ export const runFileLinks = (issue: IssueUrls, now: () => number = Date.now) => 
 
       return (await link).url
     },
-    download: async (id: string) => (await issued([id], 'download'))(id).url
+    download: async (id: string) => (await issued([id], 'download'))(id).url,
+    text: readText,
+    ...(contentUrl === undefined ? undefined : { content: contentUrl })
   }
 }

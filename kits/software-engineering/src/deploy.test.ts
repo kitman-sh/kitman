@@ -610,6 +610,129 @@ describe('deploy', () => {
       })
     ))
 
+  it('runs a deploy cut off by its Runner stopping again once a Runner is back, and ends deployed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const launched: string[] = []
+
+        // The first deploy command is cut off by the Runner stopping; whatever runs after it, on the Runner's return, deploys.
+        const commands = new Proxy<{ readonly [step: string]: CommandResult }>(
+          {},
+          {
+            get: (_, property) => {
+              const step = String(property)
+
+              if (!launched.includes(step)) launched.push(step)
+
+              return step === launched[0]
+                ? ({ status: 'interrupted' } satisfies CommandResult)
+                : exited(0, 'kitman-deploy: deployed v1.4.0; /v1/health reports v1.4.0')
+            }
+          }
+        )
+
+        const run = yield* deployRun({ input: { tag: 'v1.4.0' }, hostSteps: runs('v1.3.2'), commands })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', target: 'production' })
+        expect(run.commandLaunches).toEqual([
+          expect.objectContaining({ run: 'deploy', args: ['v1.4.0', 'v1.3.2'] }),
+          expect.objectContaining({ run: 'deploy', args: ['v1.4.0', 'v1.3.2'] })
+        ])
+        expect(run.questions).toEqual([])
+      })
+    ))
+
+  it('shows the cut-off and rerun in its reason and recorded Deploy, and reruns up to 3 attempts before failing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const recorded: unknown[] = []
+
+        const once = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.3.2'),
+          commands: {
+            'run/command': { status: 'interrupted' },
+            'run/command:2': exited(0, 'kitman-deploy: deployed v1.4.0; /v1/health reports v1.4.0')
+          },
+          activities: { deploy: { record: recording(recorded) } }
+        })
+
+        expect(value(once.result)).toMatchObject({
+          status: 'deployed',
+          reason: 'v1.4.0; /v1/health reports v1.4.0 (rerun after its Runner stopped)'
+        })
+        expect(once.commandLaunches.map(launch => launch.step)).toEqual(['run/command', 'run/command:2'])
+        expect(recorded).toEqual([
+          expect.objectContaining({
+            target: 'production',
+            tag: 'v1.4.0',
+            status: 'deployed',
+            detail: 'v1.4.0; /v1/health reports v1.4.0 (rerun after its Runner stopped)'
+          })
+        ])
+
+        const twice = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.3.2'),
+          commands: {
+            'run/command': { status: 'interrupted' },
+            'run/command:2': { status: 'interrupted' },
+            'run/command:3': exited(0, 'kitman-deploy: deployed v1.4.0; /v1/health reports v1.4.0')
+          }
+        })
+
+        expect(value(twice.result)).toMatchObject({
+          status: 'deployed',
+          reason: 'v1.4.0; /v1/health reports v1.4.0 (rerun after its Runner stopped 2 times)'
+        })
+        expect(twice.commandLaunches.map(launch => launch.step)).toEqual([
+          'run/command',
+          'run/command:2',
+          'run/command:3'
+        ])
+
+        const exhausted = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.3.2'),
+          commands: {
+            'run/command': { status: 'interrupted' },
+            'run/command:2': { status: 'interrupted' },
+            'run/command:3': { status: 'interrupted' }
+          }
+        })
+
+        expect(value(exhausted.result)).toMatchObject({
+          status: 'deploy_failed',
+          reason: 'Its Runner stopped while the deploy command ran on all 3 attempts'
+        })
+        expect(exhausted.commandLaunches.map(launch => launch.step)).toEqual([
+          'run/command',
+          'run/command:2',
+          'run/command:3'
+        ])
+      })
+    ))
+
+  it('fails only when a rerun after a cut-off itself fails, keeping the rerun failure and noting the cut-off', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const failed = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.3.2'),
+          commands: {
+            'run/command': { status: 'interrupted' },
+            'run/command:2': exited(1, 'kitman-deploy: failed /v1/health stayed 503')
+          }
+        })
+
+        expect(value(failed.result)).toMatchObject({
+          status: 'deploy_failed',
+          reason: '/v1/health stayed 503 (rerun after its Runner stopped)'
+        })
+        expect(failed.commandLaunches.map(launch => launch.step)).toEqual(['run/command', 'run/command:2'])
+      })
+    ))
+
   describe('promote', () => {
     /** A repository listing `order`, each target running the tag in `runs`, and the Deploys recorded to it. */
     const listing = (order: readonly string[], runs: { readonly [target: string]: string } = {}) => {

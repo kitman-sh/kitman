@@ -1,5 +1,5 @@
 import { useAtomValue } from '@effect/atom-vue'
-import type { RunFileList, RunFileUrls, RunFileView } from '@kitman/core'
+import type { RunFileList, RunFileText, RunFileUrls, RunFileView } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
 import { queryReadView, readValue, readView } from '~/utils/kitman-atoms'
 import { runFileLinks } from '~/utils/run-file-links'
@@ -66,7 +66,18 @@ export function useRunFiles(input: {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ ids, use })
           })
-        ).urls
+        ).urls,
+      Date.now,
+      (id, { offset, length }) =>
+        browserFetchJson<RunFileText>(
+          'readRunFile',
+          filesUrl(
+            runId,
+            `/${encodeURIComponent(id)}/text?${new URLSearchParams({ offset: String(offset), length: String(length) })}`
+          ),
+          { credentials: 'include' }
+        ),
+      id => filesUrl(runId, `/${encodeURIComponent(id)}/content`)
     )
   })
 
