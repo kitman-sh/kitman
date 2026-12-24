@@ -223,6 +223,7 @@ const memory: Memory = {
   workspaceId: 'ws_1',
   scopeType: 'team',
   scopeId: 'team-1',
+  kind: 'rule',
   content: 'Use the team vocabulary.',
   status: 'proposed',
   confidence: 'high',

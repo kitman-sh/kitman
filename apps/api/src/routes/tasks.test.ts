@@ -402,8 +402,12 @@ describe('Task Question routes', () => {
         stepKey: 'review',
         waitId: 'wait-1',
         prompt: 'Choose a delivery target.',
+        acceptsDrafts: false,
+        askerWriting: false,
         responderPolicy: { eligibleMemberIds: ['user_1'], allowWorkspaceAdmins: true },
         status: 'open' as const,
+        heldTasks: [{ id: 'task-1', key: 'ENG-1' }],
+        heldCount: 1,
         createdAt: '2026-08-03T00:00:00.000Z',
         updatedAt: '2026-08-03T00:00:00.000Z'
       }
@@ -453,6 +457,8 @@ describe('Task Question routes', () => {
         stepKey: 'review',
         waitId: 'wait-1',
         prompt: 'Choose a delivery target.',
+        acceptsDrafts: false,
+        askerWriting: false,
         responderPolicy: { eligibleMemberIds: ['user_1'], allowWorkspaceAdmins: false },
         status: 'resumed',
         answer: {

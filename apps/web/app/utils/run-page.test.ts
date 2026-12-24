@@ -1,4 +1,4 @@
-import type { Question, Run, RunArtifact, RunDisplayState, RunGraph, RunGraphNode, RunShow } from '@kitman/core'
+import type { ReadQuestion, Run, RunArtifact, RunDisplayState, RunGraph, RunGraphNode, RunShow } from '@kitman/core'
 import { RunDisplayStates } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
@@ -50,7 +50,7 @@ const node = (name: string, extra: Partial<RunGraphNode> = {}): RunGraphNode => 
   ...extra
 })
 
-const question = (extra: Partial<Question> = {}): Question => ({
+const question = (extra: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: 'question-1',
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -58,8 +58,12 @@ const question = (extra: Partial<Question> = {}): Question => ({
   waitId: 'wait-1',
   prompt: 'Count retries per delivery or per endpoint?',
   options: ['Per delivery', 'Per endpoint'],
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at(19),
   updatedAt: at(19),
   ...extra
@@ -263,6 +267,43 @@ describe('runHeaderFacts', () => {
           now
         )
       ).toMatchObject({ baseBranch: words })
+  })
+
+  test('names the integration branch a plan made, and the base and head it made it from', () => {
+    const shown = shownAs('running', {
+      header: {
+        loopTitle: 'Plan',
+        integrationBranches: [
+          {
+            repoBindingId: 'repo-api',
+            repository: 'acme/api',
+            branch: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000',
+            baseBranch: 'integration/dookz-drive-qa',
+            baseRevision: 'a754bf525c0ffee'
+          },
+          {
+            repoBindingId: 'repo-web',
+            repository: 'acme/web',
+            branch: 'kitman/DOO-108/integration',
+            baseBranch: 'main'
+          }
+        ]
+      }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      integrationBranches: [
+        {
+          label:
+            'Integration: kitman/DOO-108/integration-01a284ee… in acme/api, made from integration/dookz-drive-qa at a754bf525',
+          name: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000'
+        },
+        {
+          label: 'Integration: kitman/DOO-108/integration in acme/web, made from main',
+          name: 'kitman/DOO-108/integration'
+        }
+      ]
+    })
   })
 
   test('names the layer each Input field came from', () => {

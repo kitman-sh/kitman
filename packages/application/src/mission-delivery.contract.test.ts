@@ -13,6 +13,7 @@ import {
   releaseCommits,
   releases,
   repoBindings,
+  runIntegrationBranches,
   runs,
   tasks,
   teams,
@@ -1049,6 +1050,76 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect(repository?.latestRun).toMatchObject({ runId: shipped, outcome: 'deployed', failed: false })
       expect(repository?.releases.map(entry => entry.tag)).toContain('0.15.1')
+    })
+  )
+
+  it.live('shows the integration branches its plans made and have not delivered, with the base they came from', () =>
+    Effect.gen(function* () {
+      const planRun = (runId: string, taskId: string, status: 'running' | 'completed', teamId = team) =>
+        KitmanDb.use(db =>
+          db.insert(runs).values({
+            id: runId,
+            workspaceId,
+            teamId,
+            taskId,
+            loopId: 'plan',
+            resourceVersion: 1,
+            claimable: false,
+            status,
+            // SAFETY: nothing here reads the Run's trigger.
+            triggerJson: {} as never,
+            // SAFETY: nor its state.
+            stateJson: {} as never,
+            repoBindingId: platform,
+            baseBranch: 'release/0.15',
+            baseBranchLayer: 'input'
+          })
+        )
+
+      const integration = (runId: string, branch: string, baseRevision: string | null) =>
+        KitmanDb.use(db =>
+          db.insert(runIntegrationBranches).values({
+            id: `${runId}-integration`,
+            workspaceId,
+            runId,
+            repoBindingId: platform,
+            branch,
+            baseBranch: 'release/0.15',
+            baseRevision
+          })
+        )
+
+      yield* run(planRun(`${id}-plan`, `${id}-t3`, 'running'))
+      yield* run(integration(`${id}-plan`, 'kitman/PLT-3/integration', sha('base')))
+      // A plan whose delivery merged into the target branch has nothing left on its integration branch.
+      yield* run(planRun(`${id}-plan-delivered`, `${id}-t6`, 'completed'))
+      yield* run(integration(`${id}-plan-delivered`, 'kitman/PLT-6/integration', null))
+      yield* run(
+        changeRequest({
+          id: `${id}-plan-delivery`,
+          repoBindingId: platform,
+          teamId: team,
+          sourceBranch: 'kitman/PLT-6/integration',
+          targetBranch: 'release/0.15',
+          status: 'merged',
+          mergeRevision: sha('plan-delivery')
+        })
+      )
+      // A plan of a Team Ada may not read stays out of sight.
+      yield* run(planRun(`${id}-plan-secret`, `${id}-t2`, 'running', secret))
+      yield* run(integration(`${id}-plan-secret`, 'kitman/PLT-2/integration', null))
+
+      const [repository] = (yield* read(project))?.repositories ?? []
+
+      expect(repository?.integrationBranches).toEqual([
+        {
+          branch: 'kitman/PLT-3/integration',
+          baseBranch: 'release/0.15',
+          baseRevision: sha('base'),
+          runId: `${id}-plan`,
+          taskKey: 'PLT-3'
+        }
+      ])
     })
   )
 })

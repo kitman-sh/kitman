@@ -77,6 +77,15 @@ export interface ContextPackStandingOrders {
   readonly memories: readonly ContextPackMemorySnapshot[]
 }
 
+/** The accepted Taste Memories of one subject, such as `Workspace` or `Mission Launch`, that a PM answers from. */
+export interface ContextPackTasteMemories {
+  readonly about: string
+  /** Newest first. */
+  readonly memories: readonly { readonly id: string; readonly content: string }[]
+  /** How many the subject has, with those not read into `memories`. */
+  readonly total: number
+}
+
 interface ContextPackDecisionSnapshot {
   readonly id: string
   readonly scopeType: 'workspace' | 'team' | 'task' | 'kit'
@@ -517,6 +526,60 @@ export function renderStandingOrders(subjects: readonly ContextPackStandingOrder
   const sections = standingOrderSections(subjects, StandingOrdersMaxChars)
 
   return sections.length === 0 ? undefined : sections.join('\n\n')
+}
+
+/** The most a brief's Taste Memories take, beside its standing orders. */
+const TasteMemoriesMaxChars = 20_000
+
+const omittedTaste = (count: number) =>
+  `${count} more Taste ${count === 1 ? 'Memory is' : 'Memories are'} not shown here; read them with Kitman's Memory tools.`
+
+/**
+ * Taste Memories as a section of their own, each with its id so a PM can cite it, and a line counting those left out;
+ * undefined when there are none. The subjects take turns to add their newest, so none crowds another out of the budget.
+ */
+export function renderTasteMemories(subjects: readonly ContextPackTasteMemories[]): string | undefined {
+  const groups = subjects.map(({ about, memories, total }) => {
+    const lines = memories.flatMap(({ id, content }) =>
+      content.trim() === '' ? [] : [`- ${id} (${about}): ${content.trim()}`]
+    )
+
+    return { lines, total: total - (memories.length - lines.length), shown: 0, full: false }
+  })
+
+  const total = groups.reduce((sum, group) => sum + group.total, 0)
+
+  if (total === 0) return undefined
+
+  const heading = [
+    '## Taste Memories',
+    '',
+    'What people in this Workspace prefer in what people see or read, as they accepted it. Cite one by its id.',
+    ''
+  ].join('\n')
+
+  let room = TasteMemoriesMaxChars - heading.length - `\n- ${omittedTaste(1_000_000)}`.length
+  const longest = Math.max(...groups.map(group => group.lines.length))
+
+  for (let turn = 0; turn < longest; turn++)
+    for (const group of groups) {
+      const line = group.lines[turn]
+
+      if (group.full || line === undefined) continue
+
+      if (line.length + 1 > room) {
+        group.full = true
+        continue
+      }
+
+      group.shown += 1
+      room -= line.length + 1
+    }
+
+  const lines = groups.flatMap(group => group.lines.slice(0, group.shown))
+  const omitted = total - lines.length
+
+  return [heading, ...lines, ...(omitted === 0 ? [] : [`- ${omittedTaste(omitted)}`])].join('\n')
 }
 
 function renderTask(task: ContextPackTaskSnapshot) {

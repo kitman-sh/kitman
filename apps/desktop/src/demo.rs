@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use crate::api::{
-    InboxItem, Notification, Question, QuestionSplit, RunDisplay, RunHeader, RunOverview, SplitEntry, Subject,
+    Decision, DecisionOption, DecisionRecommendation, InboxItem, Notification, Question, QuestionSplit, RunDisplay,
+    RunHeader, RunOverview, SplitEntry, Subject,
 };
 use crate::ui::Ui;
 
@@ -80,6 +81,8 @@ pub fn sso_question() -> Question {
         recommended: Some("Okta".into()),
         recommendation_reason: Some("The Team already signs in to GitLab with it.".into()),
         split: None,
+        answer_schema: None,
+        decision: None,
     }
 }
 
@@ -139,7 +142,47 @@ pub fn split_question() -> Question {
                 ],
             }],
         })),
+        answer_schema: None,
+        decision: None,
     }
+}
+
+pub fn layout_question() -> Question {
+    let option = |id: &str, label: &str, consequence: &str| DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: consequence.into(),
+    };
+    Question {
+        id: "q_layout".into(),
+        run_id: "run_sso".into(),
+        prompt: "Which layout ships?".into(),
+        status: "open".into(),
+        options: None,
+        free_text: None,
+        recommended: None,
+        recommendation_reason: None,
+        split: None,
+        answer_schema: None,
+        decision: Some(Box::new(Decision {
+            options: vec![
+                option("old", "Old layout", "Nothing changes."),
+                option("new", "New layout", "Every page changes."),
+            ],
+            recommendation: DecisionRecommendation {
+                option: Some("new".into()),
+                value: None,
+                why: "It fits a phone.".into(),
+            },
+        })),
+    }
+}
+
+pub fn decision(ui: &mut Ui) {
+    inbox(ui);
+    let sso = items().remove(0).subject;
+    ui.select(&sso);
+    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![layout_question()])));
 }
 
 pub fn split(ui: &mut Ui) {

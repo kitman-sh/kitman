@@ -62,6 +62,37 @@ pub struct Question {
     pub recommendation_reason: Option<String>,
     #[serde(default)]
     pub split: Option<Box<QuestionSplit>>,
+    /// Set for a Question that takes JSON its schema decodes.
+    #[serde(default)]
+    pub answer_schema: Option<serde_json::Value>,
+    /// Set for a Question asked in the decision schema, which has none of the option fields above.
+    #[serde(default)]
+    pub decision: Option<Box<Decision>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Decision {
+    #[serde(default)]
+    pub options: Vec<DecisionOption>,
+    pub recommendation: DecisionRecommendation,
+}
+
+/// An option of a decision, answered by its id.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DecisionOption {
+    pub id: String,
+    pub label: String,
+    pub consequence: String,
+}
+
+/// Recommends an option, a value its answer schema decodes, or, with neither, nothing.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DecisionRecommendation {
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+    pub why: String,
 }
 
 /// The split of a Run's Task that answering `Split` approves, as Kitman recorded it.

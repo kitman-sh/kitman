@@ -1,4 +1,6 @@
+import { tableCellMaxLength, type DecisionOption, type QuestionBlock, type QuestionContract } from './decision-question'
 import { storableText } from './json'
+import type { AnswerSchemaJson } from './question-answer'
 import { optionValue, type QuestionOption } from './question-recommendation'
 import { redactCredentials, redactCredentialText } from './redaction'
 
@@ -7,6 +9,15 @@ export const splitAnswer = 'Split'
 
 /** The other answer, and the default of every Question with a split. */
 export const buildWholeAnswer = 'Build it whole'
+
+/** The option ids a split asked in the decision schema has, by the label each keeps. */
+export const splitOptionId = 'split'
+
+export const buildWholeOptionId = 'whole'
+
+/** Whether an answer approves the split of a Question asked in `contract`. */
+export const approvesSplit = (contract: QuestionContract, answer: string) =>
+  answer === (contract === 'decision' ? splitOptionId : splitAnswer)
 
 /** The most a split-off Task's title holds, as a Task's title does. */
 export const splitTitleMaxLength = 240
@@ -50,6 +61,30 @@ export const splitEntriesProblem = (
   if (!offersExactly(options?.map(optionValue) ?? []))
     return `A Question with \`split\` has exactly the options "${splitAnswer}" and "${buildWholeAnswer}".`
 
+  return entriesProblem(entries)
+}
+
+/** As `splitEntriesProblem`, for a split asked in the decision schema. */
+export const splitDecisionProblem = (
+  entries: readonly SplitEntry[],
+  asked: { readonly options?: readonly DecisionOption[]; readonly answerSchema?: AnswerSchemaJson }
+): string | undefined => {
+  const options = asked.options ?? []
+
+  const offers = (id: string, label: string) => options.some(option => option.id === id && option.label === label)
+
+  if (
+    options.length !== 2 ||
+    !offers(splitOptionId, splitAnswer) ||
+    !offers(buildWholeOptionId, buildWholeAnswer) ||
+    asked.answerSchema !== undefined
+  )
+    return `A Question with \`split\` has exactly the options \`${splitOptionId}\`, labelled "${splitAnswer}", and \`${buildWholeOptionId}\`, labelled "${buildWholeAnswer}", and no \`answerSchema\`.`
+
+  return entriesProblem(entries)
+}
+
+const entriesProblem = (entries: readonly SplitEntry[]): string | undefined => {
   if (entries.length === 0) return 'Give `split` at least one entry, or leave it out.'
 
   for (const [index, entry] of trimmedSplitEntries(entries).entries()) {
@@ -85,6 +120,35 @@ export const splitEntriesProblem = (
 
   return undefined
 }
+
+/** A text over as many table cells as it needs, no character cut in two. */
+const cellsOf = (text: string): readonly string[] => {
+  const cells: string[] = []
+  let rest = text
+
+  while (rest.length > tableCellMaxLength) {
+    const splitsPair = /[\uD800-\uDBFF]$/u.test(rest.slice(0, tableCellMaxLength))
+    const end = splitsPair ? tableCellMaxLength - 1 : tableCellMaxLength
+
+    cells.push(rest.slice(0, end))
+    rest = rest.slice(end)
+  }
+
+  return [...cells, rest]
+}
+
+/** The new Tasks a split proposes, as a person approves them: a criterion a row, under its Task's title and Promise. */
+export const splitBlock = (entries: readonly SplitEntry[]): Extract<QuestionBlock, { readonly kind: 'table' }> => ({
+  kind: 'table',
+  columns: ['New Task', 'Promise', 'Criterion that moves'],
+  rows: entries.flatMap(entry => {
+    const columns = [cellsOf(entry.title), cellsOf(entry.promise), entry.criteria.flatMap(cellsOf)]
+
+    return Array.from({ length: Math.max(...columns.map(cells => cells.length)) }, (_, row) =>
+      columns.map(cells => cells[row] ?? '')
+    )
+  })
+})
 
 /** Why a split cannot be asked of a Task with these acceptance criteria; undefined when it can. */
 export const splitCriteriaProblem = (entries: readonly SplitEntry[], taskCriteria: readonly string[]) => {

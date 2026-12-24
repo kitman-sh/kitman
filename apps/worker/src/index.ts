@@ -87,7 +87,7 @@ export const dispatchHeldEvents = HeldEvents.use(held => held.dispatch(heldEvent
 export const programClockPollIntervalMs = 1_000
 
 /**
- * Resolves due clocks and Question defaults and offers their Runs again, and re-offers work whose Runner stopped renewing its lease. A failed
+ * Resolves due clocks, unanswered rules and Question defaults and offers their Runs again, and re-offers work whose Runner stopped renewing its lease. A failed
  * tick is retried on the next one.
  */
 export const fireProgramClocks = Effect.gen(function* () {
@@ -105,6 +105,14 @@ export const fireProgramClocks = Effect.gen(function* () {
     logDefect('program_lease_reoffer_failed')
   )
 })
+
+/** Queued work keeps its place among overdue work from about this long after it goes past its bound. */
+export const overdueRecordIntervalMs = 10_000
+
+export const recordOverdueWork = ProgramRunStore.use(programs => programs.recordOverdueWork()).pipe(
+  Effect.catch(error => Effect.logWarning('overdue_record_failed', error.message)),
+  logDefect('overdue_record_failed')
+)
 
 /** Unreferenced Kit bundles go a week after their last reference, so an hourly sweep is plenty. */
 export const kitBundlePruneIntervalMs = 60 * 60_000
@@ -352,6 +360,7 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(fireProgramClocks, Effect.sleep(programClockPollIntervalMs)))
       )
+      yield* Effect.forkScoped(Effect.forever(Effect.andThen(recordOverdueWork, Effect.sleep(overdueRecordIntervalMs))))
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneKitBundles, Effect.sleep(kitBundlePruneIntervalMs))))
       // Retention is counted in days, so the bundle sweep's hour suits it too.
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneTranscripts, Effect.sleep(kitBundlePruneIntervalMs))))

@@ -6,6 +6,7 @@ import { lifecycleStore, type LifecycleStore } from './program-run/lifecycle'
 import { journalStore, type JournalStore } from './program-run/journal'
 import { eventWaitsStore, type EventWaitsStore } from './program-run/event-waits'
 import { questionsStore, type QuestionsStore } from './program-run/questions'
+import { questionThreadStore, type QuestionThreadStore } from './program-run/question-thread'
 import { agentStepsStore, type AgentStepsStore } from './program-run/agent-steps'
 import { verificationsStore, type VerificationsStore } from './program-run/verifications'
 import { artifactsStore, type ArtifactsStore } from './program-run/artifacts'
@@ -92,6 +93,7 @@ export type { RunArtifact } from './program-run/artifacts'
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
+  IntegrationTarget,
   RunChangeRequestTarget,
   RunReleaseTarget,
   RunTarget
@@ -102,6 +104,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   JournalStore &
   EventWaitsStore &
   QuestionsStore &
+  QuestionThreadStore &
   AgentStepsStore &
   VerificationsStore &
   ArtifactsStore &
@@ -140,6 +143,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...journalStore(context),
       ...eventWaitsStore(context),
       ...questionsStore(context),
+      ...questionThreadStore(context),
       ...agentStepsStore(context),
       ...verificationsStore(context),
       ...artifactsStore(context),

@@ -75,7 +75,14 @@ import {
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
 import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
-import { claimHoursPerPriorityLevel, claimPriority, claimQueued, claimServed, claimShips } from './shared'
+import {
+  claimHoursPerPriorityLevel,
+  claimLatestOverdue,
+  claimPriority,
+  claimQueued,
+  claimServed,
+  claimShips
+} from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
@@ -214,6 +221,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           hoursPerPriorityLevel: claimHoursPerPriorityLevel,
           queuedInWorkspace: claimQueued(now),
           servedInWorkspace: claimServed(now),
+          latestOverdue: claimLatestOverdue(now),
+          overdueSince: workUnits.overdueSince,
           rootRunCreatedAt: workUnits.rootRunCreatedAt,
           createdAt: workUnits.createdAt,
           step: stepAttempts.stepKey,
@@ -257,9 +266,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         )
 
     const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
-      found.map(({ queuedInWorkspace, servedInWorkspace, ...row }) => ({
+      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, ...row }) => ({
         ...row,
-        throughput: { queued: queuedInWorkspace, served: servedInWorkspace },
+        throughput: { queued: queuedInWorkspace, served: servedInWorkspace, latestOverdue },
         rank: claimRankOf(row.claimRank, row.ships),
         heldFor: row.devStatus === 'dev' ? row.devFor : null,
         heldIn: row.devStatus === 'dev' ? row.devIn : null

@@ -3,6 +3,7 @@ import { currentDate, parseDate } from '@kitman/core/time'
 import {
   createId,
   DefaultMemoryConfidence,
+  DefaultMemoryKind,
   DefaultMemoryListLimit,
   DefaultMemoryStatus,
   isMemorySubjectScope,
@@ -101,6 +102,7 @@ function toMemoryValue(memory: MemoryRow): Memory {
     // SAFETY: the column only stores values this service writes from the same domain union.
     scopeType: memory.scopeType as Memory['scopeType'],
     scopeId: memory.scopeId,
+    kind: memory.kind,
     content: memory.content,
     // SAFETY: the column only stores values this service writes from the same domain union.
     status: memory.status as Memory['status'],
@@ -152,28 +154,13 @@ const olderThan = (cursor: MemoryCursor | undefined) =>
       )
 
 function memoryListWhere(workspaceId: string, status: MemoryStatus, query: MemoryListQuery | undefined) {
-  if (query?.scopeType !== undefined && query.scopeId !== undefined) {
-    return and(
-      eq(memories.workspaceId, workspaceId),
-      eq(memories.status, status),
-      eq(memories.scopeType, query.scopeType),
-      eq(memories.scopeId, query.scopeId)
-    )
-  }
-
-  if (query?.scopeType !== undefined) {
-    return and(
-      eq(memories.workspaceId, workspaceId),
-      eq(memories.status, status),
-      eq(memories.scopeType, query.scopeType)
-    )
-  }
-
-  if (query?.scopeId !== undefined) {
-    return and(eq(memories.workspaceId, workspaceId), eq(memories.status, status), eq(memories.scopeId, query.scopeId))
-  }
-
-  return and(eq(memories.workspaceId, workspaceId), eq(memories.status, status))
+  return and(
+    eq(memories.workspaceId, workspaceId),
+    eq(memories.status, status),
+    query?.scopeType === undefined ? undefined : eq(memories.scopeType, query.scopeType),
+    query?.scopeId === undefined ? undefined : eq(memories.scopeId, query.scopeId),
+    query?.kind === undefined ? undefined : eq(memories.kind, query.kind)
+  )
 }
 
 /** Memory of a private Team, or of its Tasks or repositories, is read by its members alone; Memory about a Vision or Mission by those who can see it while it exists. */
@@ -520,6 +507,7 @@ export const MemoryServiceLive = Layer.effect(
                     workspaceId,
                     scopeType: scope.scopeType,
                     scopeId: scope.scopeId,
+                    kind: input.kind ?? DefaultMemoryKind,
                     content: input.content,
                     status,
                     confidence: input.confidence ?? DefaultMemoryConfidence,
@@ -550,6 +538,7 @@ export const MemoryServiceLive = Layer.effect(
                     memoryId: inserted.id,
                     scopeType: inserted.scopeType,
                     scopeId: inserted.scopeId,
+                    kind: inserted.kind,
                     status: inserted.status,
                     confidence: inserted.confidence
                   }

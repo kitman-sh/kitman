@@ -102,6 +102,7 @@ const harness = (input: {
   const alignments: Alignment[] = []
   const notified: string[] = []
   const briefs: string[] = []
+  let routes = 0
 
   const layer = JudgementsLive.pipe(
     Layer.provide(CorrectionsLive),
@@ -145,15 +146,19 @@ const harness = (input: {
           appendNext: () => Effect.die('not appended')
         }),
         Layer.succeed(JudgeLauncher)({
-          eligibleRunnerOnline: () =>
+          route: () =>
             input.unlaunchable === undefined
-              ? Effect.succeed(input.runnerOnline ?? true)
-              : Effect.fail(new JudgeUnlaunchable({ message: input.unlaunchable })),
-          launch: brief =>
-            input.unlaunchable === undefined
-              ? Effect.sync(() => ({
-                  stepAttemptId: `judge-${briefs.push(`${brief.instruction}\n\n${brief.untrustedEvidence}`)}`
-                }))
+              ? Effect.sync(() => {
+                  routes += 1
+
+                  return {
+                    eligibleRunnerOnline: Effect.succeed(input.runnerOnline ?? true),
+                    launch: brief =>
+                      Effect.sync(() => ({
+                        stepAttemptId: `judge-${briefs.push(`${brief.instruction}\n\n${brief.untrustedEvidence}`)}`
+                      }))
+                  }
+                })
               : Effect.fail(new JudgeUnlaunchable({ message: input.unlaunchable })),
           withdraw: () => Effect.succeed(true)
         }),
@@ -183,7 +188,15 @@ const harness = (input: {
         )
     })
 
-  return { judgementsOf, finishAndJudge, judgements: () => judgements, alignments, notified, briefs }
+  return {
+    judgementsOf,
+    finishAndJudge,
+    judgements: () => judgements,
+    alignments,
+    notified,
+    briefs,
+    routes: () => routes
+  }
 }
 
 const allMet: JudgeOutput = { constraints: [], goal: 'met', doneWhen: [{ item: 1, verdict: 'met' }] }
@@ -351,6 +364,17 @@ describe('Judgements', () => {
       })
     )
   })
+
+  it.effect('routes the judge once to check and launch a final Judgement', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [writeBoundary(0)] })
+
+      yield* judged.judgementsOf(service => service.runFinished(runId))
+
+      expect(judged.briefs).toHaveLength(1)
+      expect(judged.routes()).toBe(1)
+    })
+  )
 
   it.effect('tells the owner of a Run not aligned, unless a person closed it first', () =>
     Effect.gen(function* () {

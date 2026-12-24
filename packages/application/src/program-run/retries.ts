@@ -1,5 +1,5 @@
 import { missions, pmRuns, runs, teams } from '@kitman/db'
-import { readableTeam } from '@kitman/db/team-reader'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, eq, inArray, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { refuseResumeIn } from '../admission-hold'
@@ -49,7 +49,7 @@ const requireRetriable = (tx: Transaction, caller: typeof runs.$inferSelect, run
 
     if (!reader.member) return yield* notFound
 
-    if (target.teamId === null) return
+    if (target.teamId === null) return reader
 
     const [team] = yield* tx
       .select({ id: teams.id })
@@ -58,6 +58,8 @@ const requireRetriable = (tx: Transaction, caller: typeof runs.$inferSelect, run
       .limit(1)
 
     if (team === undefined) return yield* notFound
+
+    return reader
   })
 
 export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
@@ -68,10 +70,12 @@ export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
           const { run } = yield* requireRunLease(tx, lease)
 
           if (runId === run.id) return yield* new ApplicationError('run_not_retriable', 'A Run cannot retry itself')
-          yield* requireRetriable(tx, run, runId)
+          const reader = yield* requireRetriable(tx, run, runId)
           yield* refuseResumeIn(tx)
 
-          const retried = yield* resumeIn(tx, runId, { byRunId: run.id, reason })
+          const retried = yield* resumeIn(tx, runId, { byRunId: run.id, reason }).pipe(
+            Effect.provideService(TeamReader, reader)
+          )
 
           return { runId: retried.id, attempt: retried.attempt }
         })

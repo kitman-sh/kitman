@@ -1,4 +1,4 @@
-import type { Question, ReviewQueueItem } from '@kitman/core'
+import type { ReadQuestion, ReviewQueueItem } from '@kitman/core'
 import { planReviewDecision } from '@kitman/core/plan-review'
 import { LiveEventTypes } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
@@ -6,15 +6,19 @@ import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor, revie
 
 const asked = '2026-11-20T10:00:00.000Z'
 
-const question = (fields: Partial<Question> = {}): Question => ({
+const question = (fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: 'q-1',
   workspaceId: 'workspace-1',
   runId: 'run-1',
   stepKey: 'next:1',
   waitId: 'wait-1',
   prompt: 'What next for the plan?',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['ada'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: asked,
   updatedAt: asked,
   ...fields
@@ -176,6 +180,23 @@ describe('reviewActions', () => {
       label: 'Use the main branch',
       enabled: true,
       answer: 'Use the main branch'
+    })
+  })
+
+  test("approve gives a decision's recommended option by id, named by its label", () => {
+    const decision = {
+      options: [
+        { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+        { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+      ],
+      recommendation: { option: 'new', why: 'It fits a phone.' }
+    }
+
+    expect(
+      reviewActions(item({ kind: 'question', key: 'question:q-1', question: question({ decision }) }))
+    ).toMatchObject({
+      approve: { label: 'New layout', enabled: true, answer: 'new' },
+      changes: { enabled: false, reason: 'This Question takes only its options' }
     })
   })
 

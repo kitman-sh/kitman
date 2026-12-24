@@ -1,4 +1,4 @@
-import { splitAnswer, substantiveCriteria, type LaunchOutcome, type WorkDomain } from '@kitman/core'
+import { approvesSplit, substantiveCriteria, type LaunchOutcome, type WorkDomain } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -410,7 +410,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
   const lastSplitQuestionOf = (tx: Transaction, runId: string) =>
     Effect.map(
       tx
-        .select({ split: questions.splitJson, answer: questions.answerJson })
+        .select({ split: questions.splitJson, answer: questions.answerJson, contract: questions.contract })
         .from(questions)
         .where(and(eq(questions.runId, runId), isNotNull(questions.splitJson), isNull(questions.deferredName)))
         .orderBy(desc(questions.createdAt), desc(questions.id))
@@ -653,7 +653,9 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           const answer = last?.answer ?? undefined
 
           const approved =
-            answer?.value === splitAnswer &&
+            last !== undefined &&
+            answer !== undefined &&
+            approvesSplit(last.contract, answer.value) &&
             answer.answeredByUserId !== undefined &&
             answer.byDefault !== true &&
             answer.byAuto !== true

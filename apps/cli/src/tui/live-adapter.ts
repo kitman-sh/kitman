@@ -303,5 +303,7 @@ function liveScopeKey(scope: LiveScope) {
       return `context_pack:${scope.workspaceId}:${scope.teamId ?? ''}:${scope.taskId ?? ''}:${scope.contextPackId}`
     case 'user':
       return `user:${scope.workspaceId}:${scope.userId}`
+    case 'decision':
+      return `decision:${scope.workspaceId}:${scope.decision.ref}:${scope.decision.id}`
   }
 }

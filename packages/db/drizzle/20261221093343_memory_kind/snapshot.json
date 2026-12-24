@@ -1,0 +1,77 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c01d0891-53d9-4314-a2c5-277032e03030",
+  "prevIds": [
+    "b542c6a6-341b-4cfa-98c8-0d253339d08c",
+    "1f52a1ab-c6a2-4cb6-9fa7-8d7e1e702a1d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "memories",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.memories.kind",
+        "n|col|public.memories.kind",
+        "e|col|public.memories.kind"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "memories"
+      ],
+      "writes": [
+        "s|ck|public.memories.memories_kind_check",
+        "n|ck|public.memories.memories_kind_check",
+        "e|ck|public.memories.memories_kind_check",
+        "n|con|public.memories.memories_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public",
+        "n|col|public.memories.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'rule'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "memories_kind_check",
+        "value": "\"kind\" IN ('rule','taste')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -2,10 +2,13 @@ import { decodeJsonStringOption } from '@kitman/core/json'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import {
+  DecisionLimits,
+  defaultDecisionLimits,
   DefaultReleaseChannel,
   defaultWorkspaceModelRoutingPolicy,
   ReleaseChannels,
   WorkspaceModelRoutingPolicy,
+  type DecisionLimitNames,
   type ReleaseChannel,
   type WorkspaceNotificationPreferences
 } from '@kitman/core'
@@ -86,4 +89,31 @@ export function workspaceModelRouting<Metadata>(metadata: Metadata): Required<Wo
       crossVendorReview: decoded.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
     })
   })
+}
+
+/** A Workspace's decision limits from its stored metadata, as text or parsed; each limit unset or malformed is its default. */
+export function workspaceDecisionLimits<Metadata>(metadata: Metadata): DecisionLimits {
+  const parsed = parsedMetadata(metadata)
+
+  const value =
+    RuntimeType.isObject(parsed) && parsed !== null
+      ? Object.getOwnPropertyDescriptor(parsed, 'decisionLimits')?.value
+      : undefined
+
+  const limits = RuntimeType.isObject(value) && value !== null && !Array.isArray(value) ? value : {}
+
+  const limit = (name: (typeof DecisionLimitNames)[number]) =>
+    Option.getOrElse(
+      Schema.decodeUnknownOption(DecisionLimits.fields[name])(Object.getOwnPropertyDescriptor(limits, name)?.value),
+      () => defaultDecisionLimits[name]
+    )
+
+  return {
+    optionsPerQuestion: limit('optionsPerQuestion'),
+    blocksPerBody: limit('blocksPerBody'),
+    tableRows: limit('tableRows'),
+    chartSeries: limit('chartSeries'),
+    pointsPerSeries: limit('pointsPerSeries'),
+    artifactHeight: limit('artifactHeight')
+  }
 }

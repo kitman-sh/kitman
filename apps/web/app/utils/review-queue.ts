@@ -1,5 +1,6 @@
 import type { ReviewQueueItem } from '@kitman/core'
 import { LiveEventTypes } from '@kitman/core/browser'
+import { answerLabel } from '@kitman/core/question-choices'
 import { reviewedRevision } from './plan-review'
 import { questionView } from './questionnaire'
 
@@ -81,7 +82,7 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
   const view = questionView(item.question)
   const recommended = view.preselected ?? view.suggestion
 
-  const refines = item.kind === 'plan' && view.options.some(option => option.label === refine)
+  const refines = item.kind === 'plan' && view.options.some(option => option.answer === refine)
 
   const reviewsPlan =
     item.kind === 'plan' &&
@@ -98,7 +99,11 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
               ? 'This Question recommends no answer; pick one'
               : 'This Question recommends no answer; answer it in your own words'
           }
-        : { label: reviewsPlan ? 'Approve plan' : recommended, enabled: true, answer: recommended },
+        : {
+            label: reviewsPlan ? 'Approve plan' : answerLabel(item.question, recommended),
+            enabled: true,
+            answer: recommended
+          },
     changes: refines
       ? { label: refine, enabled: true, answer: refine }
       : reviewsPlan

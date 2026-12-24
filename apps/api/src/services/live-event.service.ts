@@ -70,6 +70,7 @@ import {
   type LiveEventFanoutNotification,
   type LiveEventFanoutPresenceNotification
 } from './live-event-fanout.service'
+import { decisionAccess } from './decision-access'
 import { createDbTaskAccessModule } from './task-access'
 import {
   requireTeamContentAccessForActor,
@@ -481,11 +482,12 @@ function replayAfterCondition(after: LiveEventRow | undefined) {
   )
 }
 
-/** Every scope but a person's own `user` scope leaves out events addressed to one person. */
+/** Events addressed to one person, or to one decision, are left out of every scope but that person's or decision's own. */
 function scopeWhere(scope: LiveScope) {
   return combineConditions(
     scopeTargetWhere(scope),
-    scope.kind === 'user' ? eq(liveEvents.recipientUserId, scope.userId) : isNull(liveEvents.recipientUserId)
+    scope.kind === 'user' ? eq(liveEvents.recipientUserId, scope.userId) : isNull(liveEvents.recipientUserId),
+    scope.kind === 'decision' ? eq(liveEvents.decisionId, scope.decision.id) : isNull(liveEvents.decisionId)
   )
 }
 
@@ -526,6 +528,11 @@ function scopeTargetWhere(scope: LiveScope) {
 
     case 'user':
       return eq(liveEvents.workspaceId, scope.workspaceId)
+    case 'decision':
+      return combineConditions(
+        eq(liveEvents.workspaceId, scope.workspaceId),
+        eq(liveEvents.decisionRef, scope.decision.ref)
+      )
   }
 }
 
@@ -548,7 +555,7 @@ function scopeContains(container: LiveScope, candidate: LiveScope) {
 
   switch (container.kind) {
     case 'workspace':
-      return true
+      return candidate.kind !== 'decision'
     case 'team':
       return 'teamId' in candidate && candidate.teamId === container.teamId
     case 'task':
@@ -568,6 +575,12 @@ function scopeContains(container: LiveScope, candidate: LiveScope) {
       return candidate.kind === 'context_pack' && candidate.contextPackId === container.contextPackId
     case 'user':
       return candidate.kind === 'user' && candidate.userId === container.userId
+    case 'decision':
+      return (
+        candidate.kind === 'decision' &&
+        candidate.decision.ref === container.decision.ref &&
+        candidate.decision.id === container.decision.id
+      )
   }
 }
 
@@ -622,6 +635,8 @@ function scopeIdentity(scope: LiveScope) {
       return `${scope.workspaceId}:${scope.contextPackId}:${scope.teamId ?? ''}:${scope.taskId ?? ''}`
     case 'user':
       return `${scope.workspaceId}:${scope.userId}`
+    case 'decision':
+      return `${scope.workspaceId}:${scope.decision.ref}:${scope.decision.id}`
   }
 }
 
@@ -965,6 +980,7 @@ export const LiveEventServiceLive = Layer.effect(
       })
 
     const taskAccess = createDbTaskAccessModule(db, workspaceAccess)
+    const requireDecisionAccess = yield* decisionAccess(db, workspaceAccess)
 
     /** Of the Memory ids, those about a Vision or Mission the actor sees: accepted while they see the subject, otherwise as its reviewer. */
     const visibleSubjectMemory = (actor: ActorContext, memoryIds: readonly string[]) =>
@@ -1013,6 +1029,9 @@ export const LiveEventServiceLive = Layer.effect(
         requireWorkspaceAccess(actor, workspaceId)
     ) =>
       Effect.gen(function* () {
+        // A decision's scope already checked who may see it, by more than its Team.
+        if (row.decisionId !== null) return true
+
         if (row.teamId !== null && (yield* resolveAccess(row.workspaceId)).hiddenTeamIds?.has(row.teamId))
           return false
 
@@ -1131,6 +1150,11 @@ export const LiveEventServiceLive = Layer.effect(
 
             return
           }
+
+          case 'decision':
+            yield* requireDecisionAccess(actor, scope.workspaceId, scope.decision)
+
+            return
         }
       })
 

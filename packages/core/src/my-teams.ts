@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
-import { Question, Run, RunDisplay, RunDisplayStates, RunStatus } from './loop'
+import { ReadQuestion, Run, RunDisplay, RunDisplayStates, RunStatus } from './loop'
 
 const MyTeamsTask = Schema.Struct({
   id: Id,
@@ -37,7 +37,7 @@ export const MyTeamsCard = Schema.Struct({
   task: Schema.optionalKey(MyTeamsTask),
   /** Newest first. */
   runs: Schema.Array(MyTeamsRun),
-  questions: Schema.Array(Question),
+  questions: Schema.Array(ReadQuestion),
   changeRequests: Schema.Array(TaskChangeRequest),
   proposals: Schema.Array(MyTeamsProposal),
   updatedAt: Timestamp
@@ -61,7 +61,7 @@ export const TaskRuns = Schema.Struct({
       miniGraph: Schema.Array(Schema.Literals(RunDisplayStates)),
       loop: Schema.Struct({ id: Schema.String, title: Schema.String, outcome: Schema.optionalKey(Schema.String) }),
       /** Open, oldest first. */
-      questions: Schema.Array(Question),
+      questions: Schema.Array(ReadQuestion),
       artifacts: Schema.Array(Schema.Struct({ id: Id, kind: Schema.String, title: Schema.String })),
       /** How many verifications the Run recorded. */
       evidence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -116,7 +116,7 @@ export type MyTeamsSnapshot = {
   readonly tasks: readonly (typeof MyTeamsTask)['Type'][]
   /** Top-level Runs, with what each waits on. */
   readonly runs: readonly (typeof MyTeamsRun)['Type'][]
-  readonly questions: readonly Question[]
+  readonly questions: readonly ReadQuestion[]
   /** With when each last changed. */
   readonly changeRequests: readonly ((typeof TaskChangeRequest)['Type'] & { readonly updatedAt: string })[]
   /** Proposals still waiting on a decision. */

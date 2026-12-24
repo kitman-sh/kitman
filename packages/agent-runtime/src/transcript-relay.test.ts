@@ -1353,6 +1353,48 @@ describe('transcript relay', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('names the Question an answer picked a drafted option of, in the words of the option', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const session = `${yield* fs.makeTempDirectoryScoped()}/rollout.jsonl`
+      const sent: TranscriptAppendEntry[] = []
+
+      const relay = transcriptRelay({
+        harness: 'codex',
+        send: entries => Effect.sync(() => void sent.push(...entries))
+      })
+
+      const item = (payload: JsonValue) => ({ type: 'response_item', payload })
+      const drafted = { optionId: 'draft-1', label: 'Behind a flag', consequence: 'Nobody sees it yet.' }
+
+      yield* fs.writeFileString(
+        session,
+        lines(
+          { type: 'session_meta', payload: { cwd: '/work' } },
+          item({
+            type: 'function_call',
+            name: 'mcp__kitman__ask',
+            arguments: encodeJsonStringSync({ prompt: 'Which path?' }),
+            call_id: 'call_1'
+          }),
+          item({
+            type: 'function_call_output',
+            call_id: 'call_1',
+            output: encodeJsonStringSync({ answer: { drafted }, questionId: 'question-1' })
+          })
+        )
+      )
+      yield* relay.read({ kind: 'file', path: session })
+
+      expect(sent.at(-1)?.event).toEqual({
+        kind: 'answer',
+        callId: 'call_1',
+        questionId: 'question-1',
+        text: 'Behind a flag: Nobody sees it yet.'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect(
     "reads a pi session's replies, Kitman questions and answers, failed tools and the files it reads and edits",
     () =>

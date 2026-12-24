@@ -1,4 +1,5 @@
 import { LoopIntent } from '@kitman/core/kit-declarations'
+import { judgementPrefix } from './runs-below'
 import { guard } from '@kitman/core/schema'
 import {
   kits,
@@ -37,6 +38,7 @@ import {
   IntentsLive,
   intentStoreOn,
   JudgeLauncher,
+  type JudgeRoute,
   Judgements,
   JudgementsLive,
   judgementStoreOn,
@@ -270,8 +272,7 @@ export const intentBriefIn = (db: Queryable, runId: string) =>
     Effect.provide(intentsOn(db))
   )
 
-/** A judge StepAttempt's deferred name; it belongs to no Loop Step, so no journal waits on it. */
-export const judgementPrefix = 'judgement/'
+export { judgementPrefix }
 
 export const isJudgement = (attempt: { readonly deferredName: string | null }) =>
   attempt.deferredName?.startsWith(judgementPrefix) === true
@@ -334,66 +335,71 @@ const judgementRouting = (routed: RouteModelChoicesResult) =>
 /** Launches Judgements as background StepAttempts of the Workspace's `judge` Agent, with no checkout. */
 export const judgeLauncherOn = (tx: Transaction) =>
   Layer.succeed(JudgeLauncher)({
-    eligibleRunnerOnline: runId =>
+    route: runId =>
       Effect.gen(function* () {
-        const { choices } = yield* judgementRouting((yield* judgeOf(tx, runId)).routed)
-
-        return yield* agentWorkClaimable(tx, { runId, choices, needs: JudgementNeeds, now: yield* currentDate })
-      }),
-    launch: input =>
-      Effect.gen(function* () {
-        const { run, agent, routed } = yield* judgeOf(tx, input.runId)
+        const { run, agent, routed } = yield* judgeOf(tx, runId)
         const { choices, provenance } = yield* judgementRouting(routed)
-        const now = yield* currentDate
 
-        const [judged] = yield* tx
-          .select({ count: countDistinct(stepAttempts.stepKey) })
-          .from(stepAttempts)
-          .where(and(eq(stepAttempts.runId, run.id), like(stepAttempts.deferredName, `${judgementPrefix}%`)))
+        return {
+          eligibleRunnerOnline: Effect.flatMap(currentDate, now =>
+            agentWorkClaimable(tx, { runId, choices, needs: JudgementNeeds, now })
+          ),
+          launch: (input: Parameters<JudgeRoute['launch']>[0]) =>
+            Effect.gen(function* () {
+              const now = yield* currentDate
 
-        const stepAttemptId = createId()
+              const [judged] = yield* tx
+                .select({ count: countDistinct(stepAttempts.stepKey) })
+                .from(stepAttempts)
+                .where(and(eq(stepAttempts.runId, run.id), like(stepAttempts.deferredName, `${judgementPrefix}%`)))
 
-        yield* tx.insert(stepAttempts).values({
-          id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          ...(run.taskId === null ? undefined : { taskId: run.taskId }),
-          runId: run.id,
-          stepKey: `judge:${(judged?.count ?? 0) + 1}`,
-          sequence: 0,
-          required: false,
-          outputRejections: 0,
-          reviewEvidenceJson: [],
-          attempt: 1,
-          status: 'waiting',
-          inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-          executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
-          deferredName: `${judgementPrefix}${input.judgementId}`,
-          checkout: 'none',
-          launchJson: {
-            role: 'judge',
-            agentId: 'judge',
-            ...choiceLaunch(firstChoice(choices)),
-            choices,
-            domain: provenance.domain,
-            routing: provenance,
-            prompt:
-              agent.instructions === undefined ? input.instruction : `${agent.instructions}\n\n${input.instruction}`,
-            outputSchema: input.outputSchema,
-            untrustedEvidence: input.untrustedEvidence
-          },
-          createdAt: now,
-          updatedAt: now
-        })
-        yield* insertAgentStepUnit(tx, {
-          id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          runId: run.id,
-          createdAt: now
-        })
+              const stepAttemptId = createId()
 
-        return { stepAttemptId }
+              yield* tx.insert(stepAttempts).values({
+                id: stepAttemptId,
+                workspaceId: run.workspaceId,
+                teamId: run.teamId,
+                ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+                runId: run.id,
+                stepKey: `judge:${(judged?.count ?? 0) + 1}`,
+                sequence: 0,
+                required: false,
+                outputRejections: 0,
+                reviewEvidenceJson: [],
+                attempt: 1,
+                status: 'waiting',
+                inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+                executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
+                deferredName: `${judgementPrefix}${input.judgementId}`,
+                checkout: 'none',
+                launchJson: {
+                  role: 'judge',
+                  agentId: 'judge',
+                  ...choiceLaunch(firstChoice(choices)),
+                  choices,
+                  domain: provenance.domain,
+                  routing: provenance,
+                  prompt:
+                    agent.instructions === undefined
+                      ? input.instruction
+                      : `${agent.instructions}\n\n${input.instruction}`,
+                  outputSchema: input.outputSchema,
+                  untrustedEvidence: input.untrustedEvidence
+                },
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* insertAgentStepUnit(tx, {
+                id: stepAttemptId,
+                workspaceId: run.workspaceId,
+                teamId: run.teamId,
+                runId: run.id,
+                createdAt: now
+              })
+
+              return { stepAttemptId }
+            })
+        }
       }),
     withdraw: (stepAttemptId, reason) =>
       Effect.gen(function* () {

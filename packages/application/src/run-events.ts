@@ -1,5 +1,7 @@
 import {
   canonicalSha256,
+  type DraftedAnswer,
+  questionRepliedEvent,
   questionSettledEvent,
   reportedUnsettled,
   runFailedEvent,
@@ -14,7 +16,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { missions, runs, runVerifications, stepAttempts, tasks } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
@@ -22,7 +24,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
-import { currentRunsBelow, reportsUnsettled } from './runs-below'
+import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -267,6 +269,7 @@ const failedStepsOf = (tx: Transaction, run: RunRow) => {
       and(
         eq(stepAttempts.runId, run.id),
         isNotNull(stepAttempts.deferredName),
+        not(unstartedJudge),
         eq(stepAttempts.status, 'failed'),
         sql`not exists (select 1 from ${stepAttempts} as ${sql.identifier('later_attempts')} where ${laterAttempts.runId} = ${stepAttempts.runId} and ${laterAttempts.stepKey} = ${stepAttempts.stepKey} and ${laterAttempts.deferredName} is not null and (${laterAttempts.createdAt}, ${laterAttempts.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt}))`,
         sql`exists (select 1 from ${stepAttempts} as ${sql.identifier('earlier_attempts')} where ${earlierAttempts.runId} = ${stepAttempts.runId} and ${earlierAttempts.stepKey} = ${stepAttempts.stepKey} and ${earlierAttempts.deferredName} is not null and ${earlierAttempts.createdAt} < ${settledAt})`
@@ -401,32 +404,56 @@ export const runQuestionAskedIn = (
     )
   )
 
-/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, or its Run ended. */
+/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, its unanswered rule applied, or its Run ended. */
 export type QuestionSettlement =
   | {
       readonly status: 'answered' | 'defaulted'
       readonly answer: string
-      readonly by: 'person' | 'default' | 'auto' | 'pm'
+      /** Set when `answer` is the id of an option drafted in the conversation. */
+      readonly drafted?: DraftedAnswer
+      readonly by: 'person' | 'default' | 'auto' | 'unanswered' | 'pm'
     }
   | { readonly status: 'canceled' }
 
-/**
- * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission it drives
- * when that Run is a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
- */
+/** A Question of the Run something happened to, by the name it was asked with. */
+type QuestionOccurrence = { readonly id: string; readonly name: string; readonly at: Date }
+
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly at: Date },
+  question: QuestionOccurrence,
   settlement: QuestionSettlement
+) =>
+  recordForAskerIn(tx, run, question, {
+    eventType: questionSettledEvent,
+    occurrence: question.id,
+    data: { ...settlement }
+  })
+
+export const questionRepliedIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: QuestionOccurrence,
+  reply: { readonly messageId: string; readonly words: string; readonly userId: string }
+) => recordForAskerIn(tx, run, question, { eventType: questionRepliedEvent, occurrence: reply.messageId, data: reply })
+
+/**
+ * Records an Event about a Question, correlated by the Run that asked it, and by the Mission it drives when that Run is
+ * a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
+ */
+const recordForAskerIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: QuestionOccurrence,
+  of: { readonly eventType: string; readonly occurrence: string; readonly data: JsonObject }
 ) =>
   Effect.gen(function* () {
     const event = runEvent(run, {
-      eventType: questionSettledEvent,
+      eventType: of.eventType,
       at: question.at,
-      occurrence: question.id,
+      occurrence: of.occurrence,
       subjects: {},
-      data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
+      data: { questionId: question.id, runId: run.id, name: question.name, ...of.data }
     })
 
     const [driven] = yield* tx

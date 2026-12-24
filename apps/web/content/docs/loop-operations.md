@@ -87,7 +87,9 @@ A Loop that declares `reviewsScope`, as Build does and Hillclimb does not, promi
 
 A top-level Run that is not aligned goes to Needs you and tells its owner once. `kitman run show`, the Run page and its card in My Teams show the Alignment beside the Run's display state; the verdict never changes that state, so a completed Run with nothing missing shows as succeeded whatever its Alignment.
 
-The final Judgement runs after the Run completes, so neither its Step nor the Alignment it sets changes whether the Run shows as succeeded or partial. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
+The final Judgement runs after the Run completes, so neither its Step nor the Alignment it sets changes whether the Run shows as succeeded or partial. A judge whose agent never ran, such as one no Harness could start, did none of the Run's work either, so its failure leaves the Run succeeded too; a judge that ran before the Run settled and then failed still makes it partial. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
+
+A judge can only read its brief and submit its Output through Kitman MCP, and only Claude Code and Pi can run an agent with its own tools taken away. Kitman routes a judge only to those Harnesses: it drops the judge Agent's choices on any other, and a Runner claims a choice that names no Harness only on one of them. When no choice is left, as when a Workspace routes `judge` only to Codex or Antigravity, the Judgement is skipped, naming the routing rule that chose them, and the routing preview shows the judge unavailable. A final Judgement no online Runner can take, on the Harnesses and models it offers once its settings take some away, is skipped too.
 
 ## Tokens
 

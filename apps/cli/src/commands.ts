@@ -87,6 +87,8 @@ import type {
   SentFeedback
 } from '@kitman/core'
 import {
+  DecisionLimitNames,
+  defaultDecisionLimits,
   DefaultReleaseChannel,
   deliveryProviderActions,
   type ReleaseChannel,
@@ -112,11 +114,12 @@ import type { KitInstall } from '@kitman/core/kit-install'
 import { KitmanAgentCapabilityNames } from '@kitman/core/agent-capabilities'
 import { ContextPackModes, DefaultContextPackMode } from '@kitman/core/context-pack'
 import { DecisionStatuses } from '@kitman/core/decision'
+import { answerLabel } from '@kitman/core/question-choices'
 import { FixFlowRecoveryActions } from '@kitman/core/fix-flow'
 import { createId } from '@kitman/core/id'
 import { TaskKey } from '@kitman/core/task-key'
 import { RunDisplayStates } from '@kitman/core/loop'
-import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
+import { MaxMemoryListLimit, type MemoryKind, MemoryKinds, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
 import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
 import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
 import { runDisplayLabels } from '@kitman/core/run-display'
@@ -339,6 +342,7 @@ type CommandFlags = {
   filename?: string
   scopeType?: string
   scopeId?: string
+  memoryKind?: MemoryKind
   sessionId?: string
   team?: string
   workspace?: string
@@ -876,6 +880,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--target-type' ||
       arg === '--scope-type' ||
       arg === '--scope-id' ||
+      arg === '--kind' ||
       arg === '--team-access' ||
       arg === '--provider' ||
       arg === '--task' ||
@@ -934,6 +939,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--target-type') flags.targetType = validateProposalTargetType(value)
       else if (arg === '--scope-type') flags.scopeType = value
       else if (arg === '--scope-id') flags.scopeId = value
+      else if (arg === '--kind') flags.memoryKind = validateMemoryKind(value)
       else if (arg === '--team-access') {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
@@ -1488,6 +1494,45 @@ function workspaceCommand(args: readonly string[]) {
 
       return yield* Console.log(
         `${workspace.name} now follows the ${workspace.releaseChannel ?? releaseChannel} release channel`
+      )
+    }
+
+    if (command.action === 'decision-limits') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      const changed = yield* Effect.forEach(command.args, arg => {
+        const [name, value, extra] = arg.split('=')
+        const limit = DecisionLimitNames.find(each => each === name)
+        const amount = Number(value)
+
+        return limit === undefined ||
+          extra !== undefined ||
+          !/^\d+$/u.test(value ?? '') ||
+          !Number.isSafeInteger(amount) ||
+          amount < 1
+          ? Effect.fail(
+              new CliError({
+                message: `Set a decision limit as <limit>=<whole number>, with a limit of ${DecisionLimitNames.join(', ')}, not ${arg}`
+              })
+            )
+          : Effect.succeed([limit, amount] as const)
+      })
+
+      const workspace =
+        changed.length === 0
+          ? (yield* client.listWorkspaces()).items.find(each => each.id === workspaceId)
+          : yield* client.updateWorkspace(workspaceId, { decisionLimits: Object.fromEntries(changed) })
+
+      if (workspace === undefined) return yield* new CliError({ message: `No Workspace ${workspaceId}` })
+      const limits = workspace.decisionLimits ?? defaultDecisionLimits
+
+      if (command.flags.json) return yield* printRows([{ id: workspace.id, ...limits }], true)
+
+      return yield* Console.log(
+        [
+          `${workspace.name}'s decision limits${changed.length === 0 ? '' : ' are now'}:`,
+          ...DecisionLimitNames.map(limit => `  ${limit}: ${limits[limit]}`)
+        ].join('\n')
       )
     }
 
@@ -4665,6 +4710,11 @@ function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
     if ((to === undefined) === (loop === undefined))
       return yield* new CliError({ message: 'task assign takes one of --to <person> or --loop <loop>' })
 
+    if (command.flags.fresh === true)
+      return yield* new CliError({
+        message: 'task assign takes no --fresh; start a second Build with kitman run start build <task> --fresh'
+      })
+
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const task = yield* client.getTeamTask(workspaceId, requiredArg(command, 'task'))
 
@@ -4681,7 +4731,13 @@ function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
         ...(yield* blockerOverride(command.flags))
       })
 
-      return yield* json ? printJson(started) : Console.log(`Started Run ${started.run.id} of ${loop} for ${task.key}`)
+      return yield* json
+        ? printJson(started)
+        : Console.log(
+            started.reused === true
+              ? `${task.key} already has Run ${started.run.id} of ${loop} going; no second Run started`
+              : `Started Run ${started.run.id} of ${loop} for ${task.key}`
+          )
     }
 
     const team = yield* client.getTeam(workspaceId, task.team.id)
@@ -4922,6 +4978,7 @@ function memoryCommand(args: readonly string[]) {
         ...(command.flags.status ? { status: validateMemoryStatus(command.flags.status) } : undefined),
         ...(command.flags.scopeType ? { scopeType: validateMemoryScope(command.flags.scopeType) } : undefined),
         ...(command.flags.scopeId ? { scopeId: command.flags.scopeId } : undefined),
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
         ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
         ...(command.flags.after === undefined ? undefined : { cursor: command.flags.after })
       }
@@ -4947,7 +5004,12 @@ function memoryCommand(args: readonly string[]) {
       const workspaceId = yield* activeWorkspaceId(command.flags)
       const subject = yield* memorySubject(client, workspaceId, command, true)
       const content = yield* memoryContent(command)
-      const memory = yield* client.createMemory(workspaceId, { ...subject, content })
+
+      const memory = yield* client.createMemory(workspaceId, {
+        ...subject,
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
+        content
+      })
 
       if (command.flags.json) return yield* printJson(memory)
 
@@ -4980,6 +5042,7 @@ function memoryCommand(args: readonly string[]) {
       const input: MemoryPropose = {
         scopeType: validateMemoryScope(command.flags.scopeType),
         scopeId: command.flags.scopeId,
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
         content
       }
 
@@ -5548,7 +5611,7 @@ const answerInTerminal = (
           const refused = yield* client
             .answerRun(runId, { value: answer, question: question.id, idempotencyKey: key })
             .pipe(
-              Effect.andThen(Console.log(`Answered ${question.stepKey}: ${answer}`)),
+              Effect.andThen(Console.log(`Answered ${question.stepKey}: ${answerLabel(question, answer)}`)),
               Effect.as(undefined),
               Effect.catchIf(
                 error => error instanceof KitmanClientError && error.code === 'question_not_open',
@@ -6155,7 +6218,9 @@ function runCommand(args: readonly string[]): CliEffect {
       })
 
       yield* print(started, value => [
-        `Started Run ${value.run.id} of ${loop}`,
+        value.reused === true
+          ? `Reused Run ${value.run.id} of ${loop}, already going on its Task; pass --fresh to start another`
+          : `Started Run ${value.run.id} of ${loop}`,
         ...(value.task === undefined ? [] : [`Task ${value.task.taskKey}`]),
         ...(value.run.continuesRunId === undefined
           ? []
@@ -6443,7 +6508,7 @@ function runCommand(args: readonly string[]): CliEffect {
           idempotencyKey: yield* idempotencyKey(command.flags.idempotencyKey, 'run-answer')
         })
 
-        return yield* print(answered, question => [`Answered ${question.stepKey}: ${value}`])
+        return yield* print(answered, question => [`Answered ${question.stepKey}: ${answerLabel(question, value)}`])
       }
 
       case 'follow':
@@ -6530,8 +6595,15 @@ function runCommand(args: readonly string[]): CliEffect {
         if (actionId === undefined) return yield* new CliError({ message: 'run action requires an action' })
 
         return yield* print(
-          yield* client.takeRunAction(runId, actionId, yield* blockerOverride(command.flags)),
-          taken => [`${taken.action}: Run ${taken.run.id} ${taken.run.status}`]
+          yield* client.takeRunAction(runId, actionId, {
+            ...(yield* blockerOverride(command.flags)),
+            ...(command.flags.fresh === true ? { fresh: true } : undefined)
+          }),
+          taken => [
+            taken.reused === true
+              ? `${taken.action}: Reused Build ${taken.run.id}, already going on its Task; pass --fresh to start another`
+              : `${taken.action}: Run ${taken.run.id} ${taken.run.status}`
+          ]
         )
       }
 
@@ -8281,6 +8353,7 @@ function memoryRow(memory: {
   readonly id: string
   readonly scopeType: string
   readonly scopeId: string
+  readonly kind: string
   readonly status: string
   readonly confidence: string
   readonly content: string
@@ -8288,6 +8361,7 @@ function memoryRow(memory: {
   return {
     id: memory.id,
     scope: `${memory.scopeType}:${memory.scopeId}`,
+    kind: memory.kind,
     status: memory.status,
     confidence: memory.confidence,
     content: memory.content
@@ -8346,6 +8420,12 @@ function validateMemoryStatus(status: string) {
   if (!RuntimeType.isOneOf(MemoryStatuses, status)) throw new Error(`Invalid memory status: ${status}`)
 
   return status
+}
+
+function validateMemoryKind(kind: string) {
+  if (!RuntimeType.isOneOf(MemoryKinds, kind)) throw new Error(`Invalid memory kind: ${kind}`)
+
+  return kind
 }
 
 function validateMemoryScope(scope: string) {

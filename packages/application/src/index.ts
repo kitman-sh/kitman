@@ -22,6 +22,8 @@ export * from './run.store'
 
 export * from './run.service'
 
+export { heldTasks } from './held-tasks'
+
 export * from './run-failure'
 
 export * from './external-effect-ledger'
@@ -41,6 +43,8 @@ export * from './github-delivery-operation-plan'
 export * from './program-run.store'
 
 export { pmLoop, type PmRun, type PmSubject } from './pm'
+
+export { isPmRunIn } from './pm-questions'
 
 export type { PmAction, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
 

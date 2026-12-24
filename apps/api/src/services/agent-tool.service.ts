@@ -902,6 +902,7 @@ export const AgentToolServiceLive = Layer.effect(
 
         const query = {
           ...(input.status === undefined ? undefined : { status: input.status }),
+          ...(input.kind === undefined ? undefined : { kind: input.kind }),
           ...(input.scopeType === undefined ? undefined : { scopeType: input.scopeType }),
           ...(input.scopeId === undefined ? undefined : { scopeId: input.scopeId }),
           ...(input.limit === undefined ? undefined : { limit: input.limit })
@@ -1020,6 +1021,7 @@ export const AgentToolServiceLive = Layer.effect(
         const memory = yield* memoryService.propose(actor, workspaceId, {
           scopeType: input.scopeType,
           scopeId: input.scopeId,
+          ...(input.kind === undefined ? undefined : { kind: input.kind }),
           content: input.content,
           ...(input.confidence === undefined ? undefined : { confidence: input.confidence }),
           ...source

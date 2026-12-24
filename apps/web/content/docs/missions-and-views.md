@@ -83,6 +83,17 @@ Anyone else's, and every agent's, the PM's own included, is proposed, and waits 
 
 A Run in a Mission or Vision gets its accepted standing orders in its brief, under **Standing orders for** the Mission's name and then the Vision's, newest first. A proposed one is left out. So is one about a private Vision or Mission, unless everyone who may read the Run, and each Run above it, can see that Vision or Mission: a Run for a Task in a Team the whole Workspace sees gets none of a private Mission's standing orders, even when the person who started it is a member.
 
+#### Taste Memories
+
+Memory has a kind: a `rule`, which agents follow, or a `taste`, what people prefer in what people see or read. Memory is a rule unless it says otherwise, and only a rule is a standing order.
+
+```sh
+kitman memory propose "Plain words over icons" --scope-type workspace --scope-id <workspace> --kind taste
+kitman memory list --kind taste
+```
+
+A PM Run and its Child Runs get the accepted Taste Memories of the Workspace, of their Mission and of its Vision in their brief, under **Taste Memories**, each with its id and what it is about. A proposed or rejected one is left out, and one about a private Vision or Mission follows the same rule as its standing orders.
+
 #### Mission Updates and the PM
 
 Turning on a PM does not draft Mission Updates: the PM and its Child Runs write none. The Mission Update Loop (`mission-update`) does. Start it for a Mission with `kitman run start mission-update --input missionId=<mission-id>`, or schedule it, say weekly, in a Team's own Kit. It reads the Mission's Runs and Task changes since its latest Update and drafts the next one, or drafts nothing when nothing happened. The draft reaches the Inbox of whoever comes first, among those who can see the Mission, of its lead, its Vision's owner and the person who started the Run. They post it as it is, edit its health or note first, or discard it; the posted Update shows who drafted it and who approved it. A newer draft from the same Run replaces one still waiting, and leaves drafts from other Runs as they are. `kitman mission updates <mission>` lists the posted Updates, and Code Mode's `missions.drafts`, `missions.postDraft` and `missions.discardDraft` name the draft operations. Posting or discarding a draft is a person's, so do it from the Inbox, not an agent session.

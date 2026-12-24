@@ -224,6 +224,10 @@ import type {
   Run,
   StepAttempt,
   Question,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
+  ReadQuestion,
   QuestionAnswerCreate,
   Memory,
   MemoryEdit,
@@ -2099,6 +2103,18 @@ export class KitmanClient {
     return this.run(this.effectClient.answerRun(runId, input))
   }
 
+  listQuestionMessages(
+    runId: string,
+    questionId: string,
+    options: { readonly cursor?: string; readonly limit?: number } = {}
+  ): Promise<QuestionMessagePage> {
+    return this.run(this.effectClient.listQuestionMessages(runId, questionId, options))
+  }
+
+  replyToQuestion(runId: string, questionId: string, input: QuestionReplyCreate): Promise<QuestionMessage> {
+    return this.run(this.effectClient.replyToQuestion(runId, questionId, input))
+  }
+
   listRunActions(runId: string): Promise<RunActionList> {
     return this.run(this.effectClient.listRunActions(runId))
   }
@@ -2167,7 +2183,7 @@ export class KitmanClient {
     return this.run(this.effectClient.listTaskStepAttempts(taskId))
   }
 
-  listQuestions(taskId: string): Promise<{ readonly items: readonly Question[] }> {
+  listQuestions(taskId: string): Promise<{ readonly items: readonly ReadQuestion[] }> {
     return this.run(this.effectClient.listQuestions(taskId))
   }
 

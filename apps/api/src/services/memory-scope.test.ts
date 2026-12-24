@@ -15,6 +15,7 @@ const memoryRow = (scopeType: string, scopeId: string, status: string = 'accepte
   workspaceId: 'ws_1',
   scopeType,
   scopeId,
+  kind: 'rule',
   content: 'Use the team vocabulary.',
   status,
   confidence: 'medium',
@@ -139,6 +140,21 @@ describe('Memory reach', () => {
         { kind: 'team', workspaceId: 'ws_1', teamId: 'team-1', change, time },
         { kind: 'team', workspaceId: 'ws_1', teamId: 'team-2', change, time }
       ])
+    })
+  )
+
+  it.effect.each([
+    ['workspace', 'ws_1'],
+    ['repository', 'repo-1'],
+    ['loop', 'build'],
+    ['kit', '@acme/review'],
+    ['team', 'team-1'],
+    ['task', 'task-1']
+  ] as const)('a Taste Memory of a %s invalidates nothing', ([scopeType, scopeId]) =>
+    Effect.gen(function* () {
+      const taste = { ...memoryRow(scopeType, scopeId), kind: 'taste' as const }
+
+      expect(yield* scope.reach(db, taste, change, time)).toEqual([])
     })
   )
 

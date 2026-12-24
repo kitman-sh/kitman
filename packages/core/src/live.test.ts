@@ -1,5 +1,6 @@
 import type * as Schema from 'effect/Schema'
 import { guard, jsonSchema } from './schema'
+import type { JsonObject } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
   findForbiddenLiveEventDataPath,
@@ -528,7 +529,9 @@ describe('T1 live collaboration contracts', () => {
       'notification',
       'task_types',
       'task_delivery',
-      'task_settings'
+      'task_settings',
+      'decision_asker_writing',
+      'decision_message'
     ])
 
     const taskPayload = {
@@ -675,6 +678,36 @@ describe('T1 live collaboration contracts', () => {
     expect(validator({ state: 'dragging', scope, metadata: { columnKey: 'done' } })).toBe(true)
     expect(validator({ state: 'editing', scope, metadata: { comment: 'private text' } })).toBe(false)
     expect(validator({ state: 'unknown', scope, metadata: {} })).toBe(false)
+  })
+})
+
+describe('decision live events', () => {
+  const event = (type: string, data: JsonObject) => ({
+    id: 'event_01',
+    specversion: '1.0',
+    type,
+    source: 'kitman.decision',
+    time: '2026-12-21T10:00:00.000Z',
+    datacontenttype: 'application/json',
+    workspaceid: 'ws_01',
+    cursor: 'cursor_01',
+    data
+  })
+
+  test.each(['question', 'proposal'])("carry a %s's writing state, started or ended", ref => {
+    const data = {
+      kind: 'decision_asker_writing',
+      operation: 'changed',
+      workspaceId: 'ws_01',
+      decision: { ref, id: 'decision_01' },
+      state: 'started'
+    }
+
+    expect(validateLiveWebEvent(event(LiveEventTypes.DecisionAskerWriting, data))).toBe(true)
+    expect(validateLiveWebEvent(event(LiveEventTypes.DecisionAskerWriting, { ...data, state: 'typing' }))).toBe(false)
+    expect(
+      validateLiveWebEvent(event(LiveEventTypes.DecisionAskerWriting, { ...data, decision: { ref: 'task', id: 'x' } }))
+    ).toBe(false)
   })
 })
 

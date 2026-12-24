@@ -26,6 +26,9 @@ const migration = '20261025234351_checkpoint_sessions_as_run_files'
 // Its Run is still running, so it cannot cross the Mission rename, which refuses unsettled Runs.
 const missionRename = '20261207104805_mission_rename'
 
+/** The Work Unit column the resume reads that a migration after the rename adds. */
+const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -178,6 +181,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
             expect(yield* workspaceStorageUsage(db, 'workspace')).toMatchObject({
               checkpoint: { usedBytes: 2 * session.byteLength }
             })
+
+            yield* (yield* Migrations).apply(workUnitsOverdueSince)
 
             const resumed = yield* (yield* ProgramRunStore).resumePoint(lease)
             const local = (yield* ObjectStorage).local

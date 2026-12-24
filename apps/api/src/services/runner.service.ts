@@ -110,7 +110,9 @@ import {
   type WorkUnitCompletion,
   type WorkUnitHeartbeatInput,
   type WorkUnitHeartbeatResult,
+  type AskerReplyCreate,
   type Question,
+  type QuestionMessage,
   type StepBrief,
   type StepCheckOutput,
   type StepFailedCheck,
@@ -195,7 +197,7 @@ import { MissionCommands, VisionMeasures } from '@kitman/tasks/application'
 import { MeasureId, MissionId, UserId, VisionId } from '@kitman/tasks/domain'
 import { ContextPackService } from './context-pack.service'
 import { createStandingOrdersModule } from './standing-orders'
-import { renderStandingOrders } from '@kitman/context'
+import { renderStandingOrders, renderTasteMemories } from '@kitman/context'
 import {
   HostEffects,
   ProgramRunStore,
@@ -795,6 +797,13 @@ export interface RunnerServiceValue {
     questionId: string,
     wait?: Duration.Duration
   ) => Effect.Effect<Question, Error>
+  /** The asker's reply in the conversation of a Question its Run asked, with an option it drafts. */
+  readonly askerReply?: (
+    stepAttemptId: string,
+    credential: string,
+    questionId: string,
+    reply: AskerReplyCreate
+  ) => Effect.Effect<QuestionMessage, Error>
 }
 
 export class RunnerService extends Context.Service<RunnerService, RunnerServiceValue>()('RunnerService') {}
@@ -2155,7 +2164,12 @@ export const RunnerServiceLive = Layer.effect(
                 .pipe(Effect.map(pack => pack.contentMarkdown))
 
         const standingOrders =
-          run.taskId === null ? renderStandingOrders(yield* standingOrdersModule.ofRun(run.id)) : undefined
+          run.taskId === null
+            ? joinedSections([
+                renderStandingOrders(yield* standingOrdersModule.ofRun(run.id)),
+                renderTasteMemories(yield* standingOrdersModule.tasteOfRun(run.id))
+              ])
+            : undefined
 
         const contextMarkdown = programStepContext({
           ...(taskContext === undefined ? undefined : { taskContext }),
@@ -5239,6 +5253,18 @@ export const RunnerServiceLive = Layer.effect(
             ...question
           })
         }),
+      askerReply: (stepAttemptId, credential, questionId, reply) =>
+        Effect.gen(function* () {
+          if (runs.askerReply === undefined) return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* runs.askerReply({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            questionId,
+            reply
+          })
+        }),
       recordStepRefusal: (stepAttemptId, credential, operation) =>
         Effect.gen(function* () {
           if (runs.recordStepRefusal === undefined) return
@@ -5446,4 +5472,11 @@ function workUnitRepoBinding(repoBinding: typeof repoBindings.$inferSelect) {
     ...(repoBinding.expectedBranch === null ? undefined : { expectedBranch: repoBinding.expectedBranch }),
     ...(repoBinding.expectedCommitSha === null ? undefined : { expectedCommitSha: repoBinding.expectedCommitSha })
   }
+}
+
+/** The sections that are set, as one; undefined when none is. */
+const joinedSections = (sections: readonly (string | undefined)[]) => {
+  const set = sections.filter(section => section !== undefined)
+
+  return set.length === 0 ? undefined : set.join('\n\n')
 }

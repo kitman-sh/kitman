@@ -14,6 +14,7 @@ import { awaitedApproval } from '~/utils/change-request-approval'
 import { runnersFor } from '~/utils/inbox-view'
 import { questionSource, questionView, type QuestionView } from '~/utils/questionnaire'
 import { failureCode, failureMessage, readValue, readView } from '~/utils/kitman-atoms'
+import { reusedDescription } from '~/utils/task-runs'
 
 const props = defineProps<{
   workspaceId: string
@@ -99,14 +100,19 @@ const pending = ref<string>()
 
 const failure = ref('')
 
-const blockedAction = ref<RunActionSummary>()
+/** The offer its Task's blockers refused, and whether it was asked fresh. */
+const blockedAction = ref<{ readonly action: RunActionSummary; readonly fresh?: true }>()
 
-const settle = async (key: string, write: () => Promise<Exit.Exit<void, unknown>>) => {
+/** The offer whose Build was already going on the Task, and that Build. */
+const reusedBuild = ref<{ readonly action: RunActionSummary; readonly runId: string }>()
+
+const settle = async (key: string, write: () => Promise<Exit.Exit<unknown, unknown>>) => {
   if (pending.value !== undefined) return false
 
   pending.value = key
   failure.value = ''
   blockedAction.value = undefined
+  reusedBuild.value = undefined
 
   const exit = await write()
 
@@ -135,16 +141,20 @@ const answer = async (view: QuestionView, value: string) => {
   return done
 }
 
-const retry = (action: RunActionSummary, overrideBlockers?: true) =>
+const retry = (action: RunActionSummary, ask: { readonly overrideBlockers?: true; readonly fresh?: true } = {}) =>
   settle(action.id, async () => {
     const exit = await takeAction({
       userId: props.userId,
       runId: props.runId,
       action: { id: action.id, kind: action.kind },
-      ...(overrideBlockers === undefined ? undefined : { overrideBlockers })
+      ...ask
     })
 
-    if (Exit.isFailure(exit) && failureCode(exit.cause) === 'task_blocked') blockedAction.value = action
+    if (Exit.isFailure(exit) && failureCode(exit.cause) === 'task_blocked')
+      blockedAction.value = { action, ...(ask.fresh === undefined ? undefined : { fresh: ask.fresh }) }
+
+    if (Exit.isSuccess(exit) && exit.value?.reused === true)
+      reusedBuild.value = { action, runId: exit.value.run.id }
 
     return exit
   })
@@ -267,10 +277,30 @@ const retry = (action: RunActionSummary, overrideBlockers?: true) =>
                   label: 'Start anyway',
                   color: 'neutral',
                   variant: 'outline',
-                  onClick: () => retry(blockedAction as RunActionSummary, true)
+                  onClick: () => {
+                    const blocked = blockedAction as { action: RunActionSummary; fresh?: true }
+
+                    return retry(blocked.action, { ...(blocked.fresh === undefined ? undefined : { fresh: blocked.fresh }), overrideBlockers: true })
+                  }
                 }
               ]
         "
+      />
+      <UAlert
+        v-if="reusedBuild"
+        color="info"
+        variant="soft"
+        title="Its Task already has a Build running"
+        :description="reusedDescription(reusedBuild.runId)"
+        :actions="[
+          { label: 'Open the Run', color: 'neutral', variant: 'outline', to: `/runs/${encodeURIComponent(reusedBuild.runId)}` },
+          {
+            label: 'Start a fresh one',
+            color: 'neutral',
+            variant: 'outline',
+            onClick: () => retry((reusedBuild as { action: RunActionSummary }).action, { fresh: true })
+          }
+        ]"
       />
     </template>
   </section>

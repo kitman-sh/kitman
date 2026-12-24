@@ -5017,7 +5017,7 @@
             "properties": {
               "kind": {
                 "type": "string",
-                "enum": ["mission_scope", "irreversible", "person_approval", "deadline"]
+                "enum": ["mission_scope", "irreversible", "person_approval", "deadline", "taste", "direction"]
               },
               "recommendation": {
                 "type": "string"
@@ -5209,12 +5209,74 @@
                   "type": "string"
                 }
               },
+              "optionDetails": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "consequence": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "label", "consequence"],
+                  "additionalProperties": true
+                }
+              },
               "answerSchema": {},
               "recommended": {
                 "type": "string"
               },
               "recommendationReason": {
                 "type": "string"
+              },
+              "blocks": {
+                "type": "array"
+              },
+              "conversation": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "by": {
+                      "type": "string",
+                      "enum": ["person", "asker"]
+                    },
+                    "words": {
+                      "type": "string"
+                    },
+                    "drafted": {
+                      "type": "object",
+                      "properties": {
+                        "optionId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                          "maxLength": 64
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        },
+                        "consequence": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        }
+                      },
+                      "required": ["optionId", "label", "consequence"],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": ["by", "words"],
+                  "additionalProperties": true
+                }
               }
             },
             "required": ["id", "prompt"],

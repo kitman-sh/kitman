@@ -1,17 +1,25 @@
 import {
+  answerLabel,
   answerProblem,
+  answerWords,
   createId,
+  decisionAnswerProblem,
   decodeAnswerSchema,
   isLoopSafeText,
   type AnswerSchema,
   type AnswerSchemaJson,
   type ApprovedCheck,
+  type DecisionDeclaration,
   type EarlierAnswer,
   journalSuccess,
+  kindsAPersonSettles,
+  questionChoices,
   runQuestionAskedEvent,
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
+  type QuestionAnswer,
+  type QuestionBlock,
   type QuestionEvidence,
   type ReleaseTrigger
 } from '@kitman/core'
@@ -48,6 +56,15 @@ import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
+import {
+  checkedDecisionIn,
+  decisionColumns,
+  decisionOptionIds,
+  draftedAnswerOf,
+  dueUnansweredOption,
+  unansweredColumns
+} from './decision-questions'
+import { conversationForPm, type ConversationForPm } from './question-thread'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
   type ProgramLease,
@@ -90,6 +107,11 @@ export interface QuestionsStore {
       readonly pm?: PmQuestionInput
       /** `openQuestion`'s: settling it records `question.settled` instead of resolving a deferred. */
       readonly settlesAsEvent?: true
+      /**
+       * Asks in the decision schema, which then holds its options, recommendation, answer schema and full-auto options:
+       * none of the old contract's fields may be set beside it.
+       */
+      readonly decision?: DecisionDeclaration
     }
   ) => Effect.Effect<Question, Error>
   readonly answerQuestion: (input: {
@@ -139,8 +161,8 @@ export interface QuestionsStore {
     of: { readonly questionId: string }
   ) => Effect.Effect<PmQuestionGrounds, Error>
   /**
-   * Ends each PM turn held past its limit, telling the addressee, then answers each open Question whose default is due
-   * with that default; how many it answered.
+   * Applies each open decision's unanswered rule whose time has passed, ends each PM turn held past its limit, telling
+   * the addressee, then answers each open Question whose default is due with that default; how many it settled.
    */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
   /**
@@ -155,9 +177,13 @@ export type PmQuestionGrounds = {
     readonly id: string
     readonly prompt: string
     readonly options?: readonly string[]
+    readonly optionDetails?: readonly { readonly id: string; readonly label: string; readonly consequence: string }[]
     readonly answerSchema?: AnswerSchemaJson
     readonly recommended?: string
     readonly recommendationReason?: string
+    readonly blocks?: readonly QuestionBlock[]
+    /** What people and the asker wrote on it so far, oldest first; left out before anyone has. */
+    readonly conversation?: ConversationForPm
   }
   readonly run: {
     readonly id: string
@@ -501,6 +527,7 @@ type Answer = {
   readonly answeredByUserId?: string
   readonly byDefault?: true
   readonly byAuto?: true
+  readonly settledBy?: 'unanswered'
   readonly byAgent?: true
   readonly evidence?: QuestionEvidence
 }
@@ -582,6 +609,15 @@ export const takeDueDefault = (tx: Transaction, stored: typeof questions.$inferS
     ? answerIn(tx, stored.id, byDefault({ id: stored.id, defaultValue: stored.defaultValue }))
     : Effect.undefined
 
+/** Settles a Question with the answer full auto takes at once, asking nobody. */
+export const takeByAuto = (tx: Transaction, questionId: string, value: string, evidence?: QuestionEvidence) =>
+  answerIn(tx, questionId, {
+    value,
+    idempotencyKey: `auto:${questionId}`,
+    byAuto: true,
+    ...(evidence === undefined ? undefined : { evidence })
+  })
+
 /** Refuses a Question of a Step that may ask nobody, naming the decision it needed. */
 export const needsDecision = (decision: string) =>
   Effect.fail(new ApplicationError(needsDecisionCode, storableNeedsDecision(decision)))
@@ -619,6 +655,55 @@ const declaredAnswerProblem = (
   return undefined
 }
 
+/** The old contract's fields, none of which a decision-schema Question sets. */
+const legacyFields = [
+  'options',
+  'optionDescriptions',
+  'recommended',
+  'recommendationReason',
+  'informationOnly',
+  'answerSchema',
+  'default',
+  'timeoutMillis',
+  'auto',
+  'unattendedAuto',
+  'evidence',
+  'verification'
+] as const
+
+/** Refuses a decision-schema Question that also sets a field of the old contract: a Question is in one or the other. */
+const refuseMixedContracts = (question: Parameters<QuestionsStore['putQuestion']>[1]) => {
+  const mixed = legacyFields.filter(field => question[field] !== undefined)
+
+  return mixed.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationError(
+          'question_contracts_mixed',
+          `A Question in the decision schema sets none of the old contract's fields, and this one sets ${mixed.join(', ')}`
+        )
+      )
+}
+
+/** A decision's answer schema, which `readDecision` already checked. */
+export const decodedSchema = (declared: AnswerSchemaJson) => {
+  const read = decodeAnswerSchema(declared)
+
+  return 'schema' in read ? read.schema : undefined
+}
+
+/** The full-auto answers of a Question: a decision's stored option ids, or the old contract's declared labels. */
+const fullAutoOf = (
+  stored: typeof questions.$inferSelect,
+  question: { readonly auto?: string; readonly unattendedAuto?: string }
+) =>
+  stored.contract === 'decision'
+    ? {
+        ...(stored.autoOption === null ? undefined : { auto: stored.autoOption }),
+        ...(stored.unattendedAutoOption === null ? undefined : { unattendedAuto: stored.unattendedAutoOption })
+      }
+    : question
+
 /** The schema a structured Question declares, refused before anything is stored when Kitman cannot check it exactly. */
 const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) =>
   Effect.gen(function* () {
@@ -636,6 +721,42 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
+/** The most Questions one sweep settles by their unanswered rules; the next takes the rest. */
+const unansweredBatch = 100
+
+/** Applies each open decision's unanswered rule due by `now`, each in its own transaction; how many it settled. */
+const applyDueUnansweredRules = ({ db, noticed }: Pick<StoreContext, 'db' | 'noticed'>, now: Date) =>
+  Effect.gen(function* () {
+    const due = yield* db
+      .select({ id: questions.id })
+      .from(questions)
+      .innerJoin(runs, eq(runs.id, questions.runId))
+      .where(
+        and(
+          sql`${questions.status} = 'open'`,
+          eq(questions.humanOnly, false),
+          lte(questions.unansweredAt, now),
+          isNull(runs.latestClosureJson)
+        )
+      )
+      .orderBy(asc(questions.unansweredAt), asc(questions.id))
+      .limit(unansweredBatch)
+
+    const applied = yield* Effect.forEach(due, ({ id }) =>
+      db
+        .transaction(tx => applyUnansweredRuleIn(tx, id, now))
+        .pipe(
+          noticed,
+          // Tried again on the next sweep; the other Questions still settle.
+          Effect.catch(error =>
+            Effect.as(Effect.logWarning('question_unanswered_rule_not_applied', { questionId: id, error }), false)
+          )
+        )
+    )
+
+    return applied.filter(Boolean).length
+  })
+
 export const questionsStore = ({ db, noticed, ...context }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
@@ -646,8 +767,15 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
 
+          const storedAs = and(eq(questions.runId, run.id), eq(questions.deferredName, question.deferredName))
+          const [replayed] = yield* tx.select().from(questions).where(storedAs).limit(1)
+
+          if (replayed?.contract === 'decision') return questionFromRow(replayed)
+
           const requestedBy = run.triggerJson.metadata.requestedByUserId
           const now = yield* currentDate
+
+          if (question.decision !== undefined) yield* refuseMixedContracts(question)
 
           if (
             question.default !== undefined &&
@@ -686,70 +814,80 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           const addressee = yield* addresseeOf(tx, run, question)
           const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
+
+          const decision =
+            question.decision === undefined || replayed !== undefined
+              ? undefined
+              : yield* checkedDecisionIn(tx, run, question.decision, {
+                  now,
+                  humanOnly: classed.humanOnly,
+                  ...(question.pm === undefined ? undefined : { pmKind: question.pm.kind })
+                })
+
+          const decisionSchema = decision?.answerSchema === undefined ? undefined : decodedSchema(decision.answerSchema)
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
 
           const defaultAt =
             fallback === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)
 
-          const opened = yield* tx
-            .insert(questions)
-            .values({
-              id: createId(),
-              workspaceId: run.workspaceId,
-              teamId: run.teamId,
-              runId: run.id,
-              stepKey: question.step,
-              waitId: `${run.id}:${question.deferredName}`,
-              prompt: question.prompt,
-              deferredName: question.deferredName,
-              options: question.options === undefined ? null : [...question.options],
-              ...(question.verification === undefined
-                ? undefined
-                : { suggestedVerificationJson: question.verification }),
-              freeText: question.options === undefined && answerSchema === undefined,
-              ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
-              ...questionRow(question),
-              humanOnly: classed.humanOnly,
-              ...(fallback === undefined ? undefined : { defaultValue: fallback }),
-              ...(defaultAt === undefined ? undefined : { defaultAt }),
-              responderPolicyJson: {
-                eligibleMemberIds:
-                  addressee !== undefined ? [addressee] : RuntimeType.isString(requestedBy) ? [requestedBy] : [],
-                allowWorkspaceAdmins: true
-              },
-              ...(question.settlesAsEvent === true ? { settlesAsEvent: true } : undefined),
-              ...(question.pm === undefined
-                ? undefined
-                : {
-                    pmKind: question.pm.kind,
-                    pmRecommendation: question.pm.recommendation,
-                    pmReason: question.pm.reason,
-                    askedByRunId: run.id
+          const opened =
+            replayed !== undefined
+              ? []
+              : yield* tx
+                  .insert(questions)
+                  .values({
+                    id: createId(),
+                    workspaceId: run.workspaceId,
+                    teamId: run.teamId,
+                    runId: run.id,
+                    stepKey: question.step,
+                    waitId: `${run.id}:${question.deferredName}`,
+                    prompt: question.prompt,
+                    deferredName: question.deferredName,
+                    options: question.options === undefined ? null : [...question.options],
+                    ...(question.verification === undefined
+                      ? undefined
+                      : { suggestedVerificationJson: question.verification }),
+                    freeText: decision === undefined && question.options === undefined && answerSchema === undefined,
+                    ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
+                    ...(decisionSchema === undefined ? undefined : { answerSchemaJson: decisionSchema }),
+                    ...(decision === undefined ? undefined : decisionColumns(decision)),
+                    ...questionRow(question),
+                    humanOnly: classed.humanOnly,
+                    ...(fallback === undefined ? undefined : { defaultValue: fallback }),
+                    ...(defaultAt === undefined ? undefined : { defaultAt }),
+                    responderPolicyJson: {
+                      eligibleMemberIds:
+                        addressee !== undefined ? [addressee] : RuntimeType.isString(requestedBy) ? [requestedBy] : [],
+                      allowWorkspaceAdmins: true
+                    },
+                    ...(question.settlesAsEvent === true ? { settlesAsEvent: true } : undefined),
+                    ...(question.pm === undefined
+                      ? undefined
+                      : {
+                          pmKind: question.pm.kind,
+                          pmRecommendation: question.pm.recommendation,
+                          pmReason: question.pm.reason,
+                          askedByRunId: run.id
+                        })
                   })
-            })
-            .onConflictDoNothing()
-            .returning({ id: questions.id })
+                  .onConflictDoNothing()
+                  .returning({ id: questions.id })
 
-          const [stored] = yield* tx
-            .select()
-            .from(questions)
-            .where(and(eq(questions.runId, run.id), eq(questions.deferredName, question.deferredName)))
-            .limit(1)
+          const [stored] = yield* tx.select().from(questions).where(storedAs).limit(1)
 
           if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
+          if (opened.length === 0 && stored.contract === 'decision') return questionFromRow(stored)
+
           // A full-auto Team has handed this decision to the Loop: its answer is taken now, asking nobody.
           const auto =
-            stored.status === 'open' && !stored.humanOnly ? yield* fullAutoAnswer(tx, run, question) : undefined
+            stored.status === 'open' && !stored.humanOnly
+              ? yield* fullAutoAnswer(tx, run, fullAutoOf(stored, question))
+              : undefined
 
-          if (auto !== undefined)
-            return yield* answerIn(tx, stored.id, {
-              value: auto,
-              idempotencyKey: `auto:${stored.id}`,
-              byAuto: true,
-              ...(question.evidence === undefined ? undefined : { evidence: question.evidence })
-            })
+          if (auto !== undefined) return yield* takeByAuto(tx, stored.id, auto, question.evidence)
 
           const taken = yield* takeDueDefault(tx, stored, now)
 
@@ -846,6 +984,10 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
               pmKind: kind,
               pmRecommendation: recommendation,
               pmReason: reason,
+              // A kind only a person settles never settles itself, as when it opens with one.
+              ...(kindsAPersonSettles.includes(kind) && question.unansweredAt !== null
+                ? unansweredColumns({ waits: true })
+                : undefined),
               handedOnByRunId: caller.id,
               responderPolicyJson: {
                 ...question.responderPolicyJson,
@@ -963,16 +1105,25 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
           .where(eq(stepAttempts.runId, asking.id))
           .orderBy(stepAttempts.stepKey, sql`${stepAttempts.attempt} desc`)
 
-        const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
+        const asked = questionFromRow(question)
+        const { decision, answerSchema } = asked
+        const { options, recommended, suggestion, reason } = questionChoices(asked)
+        const recommendedAnswer = recommended?.answer ?? suggestion
+        const conversation = yield* conversationForPm(tx, question)
 
         return {
           question: {
             id: question.id,
-            prompt,
-            ...(options === undefined ? undefined : { options }),
+            prompt: asked.prompt,
+            ...(options.length === 0 ? undefined : { options: options.map(option => option.answer) }),
+            ...(decision?.options === undefined
+              ? undefined
+              : { optionDetails: decision.options.map(({ id, label, consequence }) => ({ id, label, consequence })) }),
             ...(answerSchema === undefined ? undefined : { answerSchema }),
-            ...(recommended === undefined ? undefined : { recommended }),
-            ...(recommendationReason === undefined ? undefined : { recommendationReason })
+            ...(recommendedAnswer === undefined ? undefined : { recommended: recommendedAnswer }),
+            ...(reason === undefined ? undefined : { recommendationReason: reason }),
+            ...(decision?.blocks === undefined ? undefined : { blocks: decision.blocks }),
+            ...(conversation.length === 0 ? undefined : { conversation })
           },
           run: {
             id: asking.id,
@@ -1014,6 +1165,9 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
 
+      // Before the lapsed turns end, so nobody is told of a Question its rule is about to settle.
+      const applied = yield* applyDueUnansweredRules({ db, noticed }, now)
+
       const [lapsing] = yield* db.select({ id: questions.id }).from(questions).where(lapsingPmTurnWhere(now)).limit(1)
 
       if (lapsing !== undefined) {
@@ -1041,7 +1195,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
         .orderBy(asc(questions.defaultAt))
         .limit(100)
 
-      let answered = 0
+      let answered = applied
 
       for (const question of due) {
         if (question.defaultValue === null) continue
@@ -1098,16 +1252,20 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
         .orderBy(asc(questions.createdAt), asc(questions.id))
 
       return rows.flatMap(row => {
-        const { prompt, options, answer } = questionFromRow(row)
+        const question = questionFromRow(row)
+        const { prompt, answer } = question
+        const options = questionChoices(question).options.map(option => option.label)
 
         return answer === undefined
           ? []
           : [
               {
                 prompt,
-                ...(options === undefined ? undefined : { options }),
-                answer: redactCredentials(answer.value),
-                ...(answer.byDefault === true || answer.byAuto === true ? { byDefault: true as const } : undefined)
+                ...(options.length === 0 ? undefined : { options }),
+                answer: redactCredentials(
+                  answer.drafted === undefined ? answerLabel(question, answer.value) : answerWords(answer)
+                ),
+                ...(takenUnanswered(answer) ? { byDefault: true as const } : undefined)
               }
             ]
       })
@@ -1156,18 +1314,24 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
 export const humanOnlyCode = 'HumanOnly'
 
+/** Whether nobody gave the answer: the Question's default, full auto or its unanswered rule did. */
+const takenUnanswered = (answer: Pick<QuestionAnswer, 'byDefault' | 'byAuto' | 'settledBy'>) =>
+  answer.byDefault === true || answer.byAuto === true || answer.settledBy === 'unanswered'
+
 /** Who gave a structured answer, which its Loop reads with it. */
 const takenBy = (answer: Answer) =>
   answer.byAuto === true
     ? 'auto'
     : answer.byDefault === true
       ? 'default'
-      : answer.answeredByAgent === pmAgent
-        ? 'pm'
-        : 'person'
+      : answer.settledBy !== undefined
+        ? answer.settledBy
+        : answer.answeredByAgent === pmAgent
+          ? 'pm'
+          : 'person'
 
-/** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+/** Locks the Question to settle it, and its Run, in the order every settling takes them. */
+const lockToSettleIn = (tx: Transaction, questionId: string) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
       .select({
@@ -1195,8 +1359,43 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     const [question] = yield* tx.select().from(questions).where(eq(questions.id, questionId)).for('update').limit(1)
 
-    if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    return question === undefined ? undefined : { question, run }
+  })
 
+type LockedToSettle = NonNullable<Effect.Success<ReturnType<typeof lockToSettleIn>>>
+
+/** Answers the Question, resolving its deferred and offering its Run again. */
+const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+  Effect.gen(function* () {
+    const locked = yield* lockToSettleIn(tx, questionId)
+
+    return locked === undefined
+      ? yield* new ApplicationNotFoundError('Question not found')
+      : yield* settleLockedIn(tx, locked, answer)
+  })
+
+/**
+ * Settles the Question with the option its unanswered rule applies, once it holds the Question's lock and still finds
+ * it due; false when another worker, an answer or a hand-on came first.
+ */
+const applyUnansweredRuleIn = (tx: Transaction, questionId: string, now: Date) =>
+  Effect.gen(function* () {
+    const locked = yield* lockToSettleIn(tx, questionId)
+    const option = locked === undefined ? undefined : dueUnansweredOption(locked.question, now)
+
+    if (locked === undefined || option === undefined) return false
+
+    yield* settleLockedIn(tx, locked, {
+      value: option,
+      idempotencyKey: `unanswered:${questionId}`,
+      settledBy: 'unanswered'
+    })
+
+    return true
+  })
+
+const settleLockedIn = (tx: Transaction, { question, run }: LockedToSettle, answer: Answer) =>
+  Effect.gen(function* () {
     if (question.deferredName === null && question.stepAttemptId === null)
       return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
 
@@ -1217,13 +1416,19 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           `Full auto already took this Question's answer, "${question.answerJson.value}", so this answer changes nothing`
         )
 
+      if (question.answerJson?.settledBy === 'unanswered')
+        return yield* new ApplicationError(
+          'question_not_open',
+          `Nobody answered this decision in time, so its unanswered rule applied "${question.answerJson.value}", and this answer changes nothing`
+        )
+
       return yield* new ApplicationError('question_not_open', 'Question is already answered')
     }
 
-    if (question.humanOnly && (answer.byAgent === true || answer.byDefault === true || answer.byAuto === true))
+    if (question.humanOnly && (answer.byAgent === true || takenUnanswered(answer)))
       return yield* new ApplicationError(
         humanOnlyCode,
-        'Only a person may answer this Question: no agent, default or full auto can'
+        'Only a person may answer this Question: no agent, default, full auto or unanswered rule can'
       )
 
     if (question.pmTurn !== null && answer.byAgent === true)
@@ -1232,11 +1437,30 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         "Only the Mission's PM may answer this Question as an agent: once its turn ends, a person answers it"
       )
 
-    if (question.options !== null && !question.options.includes(answer.value))
-      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+    const drafted = draftedAnswerOf(question, answer.value)
+
+    if (question.contract === 'decision' && drafted === undefined) {
+      const problem = decisionAnswerProblem(
+        {
+          optionIds: decisionOptionIds(question),
+          ...(question.answerSchemaJson === null ? undefined : { answerSchema: question.answerSchemaJson })
+        },
+        answer.value
+      )
+
+      if (problem !== undefined) return yield* new ApplicationError('answer_not_accepted', problem)
+    }
+
+    if (question.options !== null && drafted === undefined && !question.options.includes(answer.value)) {
+      const offered = [...question.options, ...(question.draftedOptionsJson ?? []).map(option => option.id)]
+
+      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${offered.join(', ')}`)
+    }
 
     const undecoded =
-      question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)
+      question.answerSchemaJson === null || question.contract === 'decision' || drafted !== undefined
+        ? undefined
+        : answerProblem(question.answerSchemaJson, answer.value)
 
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
 
@@ -1254,7 +1478,11 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         question.runId,
         question.deferredName,
         journalSuccess(
-          question.answerSchemaJson === null ? answer.value : { answer: answer.value, by: takenBy(answer) }
+          drafted !== undefined
+            ? { drafted }
+            : question.answerSchemaJson === null
+              ? answer.value
+              : { answer: answer.value, by: takenBy(answer) }
         )
       )
 
@@ -1264,9 +1492,11 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         status: 'answered',
         answerJson: {
           value: answer.value,
+          ...(drafted === undefined ? undefined : { drafted }),
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
+          ...(answer.settledBy === undefined ? undefined : { settledBy: answer.settledBy }),
           ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           answeredAt: now.toISOString(),
@@ -1300,8 +1530,9 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           asker,
           { id: question.id, name: question.stepKey, at: now },
           {
-            status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
+            status: takenUnanswered(answer) ? 'defaulted' : 'answered',
             answer: answer.value,
+            ...(drafted === undefined ? undefined : { drafted }),
             by: takenBy(answer)
           }
         )

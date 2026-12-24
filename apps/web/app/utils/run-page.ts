@@ -134,12 +134,20 @@ export const runHeaderFacts = (
     ...(header.baseBranch === undefined
       ? undefined
       : { baseBranch: `Base: ${header.baseBranch.branch}, from ${baseBranchLayerWords[header.baseBranch.layer]}` }),
+    ...(header.integrationBranches === undefined
+      ? undefined
+      : { integrationBranches: header.integrationBranches.map(integrationFact) }),
     ...(header.inputSources === undefined
       ? undefined
       : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
     ...tokenFacts(shown)
   }
 }
+
+const integrationFact = (integration: NonNullable<RunShow['header']['integrationBranches']>[number]) => ({
+  label: `Integration: ${shortBranch(integration.branch)} in ${integration.repository}, made from ${integration.baseBranch}${integration.baseRevision === undefined ? '' : ` at ${integration.baseRevision.slice(0, 9)}`}`,
+  name: integration.branch
+})
 
 const deliveryFact = (header: RunShow['header']) => {
   const resolved = header.deliversTo
