@@ -195,8 +195,8 @@ export const takesWork = (now: Date) => {
   )
 }
 
-/** Whether a claim of the replica may take a Verification at `now`: a degraded one, under host pressure, takes none. */
-export const takesVerifications = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
+/** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
+export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
 
 /** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
 const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>

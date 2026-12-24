@@ -9,6 +9,7 @@ import { preparing } from './checks-under-way'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
 import { EgressProxyImage } from './docker-sandbox'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { helperScriptPath } from './helper-scripts'
 
@@ -99,6 +100,7 @@ export const checkDockerDaemonArgs = (input: {
   'run',
   '--detach',
   ...cgroupParentArgs(input.cgroupParent),
+  ...cpuSharesArgs('compute'),
   '--name',
   input.name,
   ...input.labels.flatMap(([key, value]) => ['--label', `${key}=${value}`]),

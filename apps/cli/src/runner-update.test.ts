@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as TestClock from 'effect/testing/TestClock'
-import { superviseReplica, verificationPermits, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
+import { computePermits, superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
 import type { WorkUnit } from '@kitman/core'
 import { holdsUpdateDrain, RunnerUpdated, runnerUpdater } from './runner-update'
 import { cliTest, fakeFetch, makeDir, runnerRelease, withFetch, writeText } from './test-support'
@@ -798,22 +798,22 @@ describe('the Runner updater', () => {
   )
 
   it.effect(
-    'at the 5-minute drain limit hands back an agent Step an isolated Verification waits behind, then lets that Verification run to its end before switching',
+    'at the 5-minute drain limit hands back a compute agent Step an exclusive Verification waits behind, then lets that Verification run to its end before switching',
     () =>
       cliTest(home =>
         Effect.gen(function* () {
           const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
 
           // SAFETY: partial verification WorkUnit fixture; the replica loop reads only its id, lease and kind.
-          const isolatedUnit = {
+          const exclusiveUnit = {
             ...queuedUnit('checks-1'),
             kind: 'verification',
             checks: [],
-            isolated: true
+            resourceClass: 'exclusive'
           } as WorkUnit
 
-          const queue: WorkUnit[] = [queuedUnit('agent-1'), isolatedUnit]
-          const permits = verificationPermits(Effect.succeed(2))
+          const queue: WorkUnit[] = [queuedUnit('agent-1'), exclusiveUnit]
+          const permits = computePermits(Effect.succeed(2))
           const claimed = new Set<string>()
           const checks = new Set<string>()
           const events: string[] = []
@@ -854,7 +854,7 @@ describe('the Runner updater', () => {
 
           const execute = (unit: WorkUnit) =>
             unit.kind === 'verification'
-              ? permits.isolated(
+              ? permits.exclusive(
                   Effect.sync(() => events.push(`started:${unit.id}`)).pipe(
                     Effect.andThen(Effect.sleep('1 second').pipe(Effect.repeat({ until: () => checksPass }))),
                     Effect.as({ status: 'failed' as const, failureSummary: 'checks failed' })
@@ -867,7 +867,7 @@ describe('the Runner updater', () => {
                 )
 
           const replica = yield* Effect.forkChild(
-            superviseReplica({ slots: ['slot-1', 'slot-2'], control, verifications: permits, executor: { execute } })
+            superviseReplica({ slots: ['slot-1', 'slot-2'], pool: 'compute', control, permits, executor: { execute } })
           )
 
           for (let tries = 0; claimed.size < 2 && tries < 250; tries += 1) yield* settle

@@ -122,7 +122,7 @@ const implementPrompt = (
     ...(outcome === undefined ? [] : [outcomeGuidance[outcome]]),
     ...(reproducing === undefined ? [] : [rebindPrompt(reproducing)]),
     'Commit nothing yourself: Kitman pushes what you leave in the workspace. Give the ChangeRequest a title and a summary, and list as claims what you believe but Kitman has not checked, such as "the tests pass".',
-    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step is the authoritative full gate.",
+    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step runs the repository's inner checks on what you leave, in every round, and its gate checks, such as its pipeline, run once before the change lands.",
     ...split,
     ...outOfScopeGuidance(cases),
     criteriaGuidance,
@@ -146,6 +146,7 @@ const criteriaPrompt = (
   ].join('\n\n')
 
 type ProofLaunch = {
+  readonly tier: 'inner'
   readonly checks: readonly string[]
   readonly suggested?: readonly SuggestedCheckType[]
   readonly extra: readonly SuggestedCheckType[]
@@ -185,7 +186,12 @@ const runnableProofs = (
 
             return clash === undefined ? Effect.void : Effect.fail(clash)
           })
-        : verified({ checks: [], ...(checks.length === 0 ? undefined : { suggested: checks }), extra: proofs }).pipe(
+        : verified({
+            tier: 'inner',
+            checks: [],
+            ...(checks.length === 0 ? undefined : { suggested: checks }),
+            extra: proofs
+          }).pipe(
             Effect.flatMap(result => {
               const refusal = unstartedRefusal('implemented', result, proofs)
 

@@ -22,18 +22,38 @@ export const RepositoryCheck = Schema.Union([
   NonEmptyString,
   Schema.Struct({
     command: NonEmptyString,
-    /** Command to run in changed-only mode (`kitman verify run --changed`). */
+    /**
+     * Command to run in changed-only mode (`kitman verify run --changed`), against a checkout with uncommitted changes;
+     * `affected`, else `command`, when left out.
+     */
     changedCommand: Schema.optionalKey(NonEmptyString),
     /** Glob patterns; skip the check in `--changed` mode when no matching files changed. */
     paths: Schema.optionalKey(Schema.Array(NonEmptyString)),
     directory: Schema.optionalKey(Directory),
     /** The repository's pipeline, for a forge that runs none. */
     pipeline: Schema.optionalKey(Schema.Boolean),
-    /** Its result holds only for the target it read, so its evidence is never reused. */
+    /** Its result holds only for the target it read, so its evidence is reused only while the target's head is the same. */
     readsTarget: Schema.optionalKey(Schema.Boolean),
+    /**
+     * When it runs. `inner`, the default: in every round of a Build, before each review. `gate`: once, before the change
+     * lands. A check with `pipeline` or `readsTarget` is a `gate` when this is left out.
+     */
+    tier: Schema.optionalKey(Schema.Literals(['inner', 'gate'])),
+    /**
+     * What an `inner` verify runs in place of `command`: only what the change affects since the commit
+     * `KITMAN_BASE_REVISION` names. It must run everything when it cannot tell. The baseline runs `command`.
+     */
+    affected: Schema.optionalKey(NonEmptyString),
     /** The names of the Secrets it gets as environment variables. */
     secrets: Schema.optionalKey(Schema.Array(NonEmptyString))
-  })
+  }).check(
+    Schema.makeFilter(
+      check =>
+        check.pipeline !== true ||
+        check.tier !== 'inner' ||
+        'A pipeline check is always a `gate` check; leave out `tier`, or `pipeline`'
+    )
+  )
 ])
 
 export type RepositoryCheck = typeof RepositoryCheck.Type

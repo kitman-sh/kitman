@@ -149,7 +149,7 @@ describe('sweep', () => {
           },
           { number: '14', head: 'h14', note: expect.stringContaining('Landed in') }
         ])
-        expect(run.childLaunches).toMatchObject([{ step: 'land', loop: 'shepherd', input: { merge: true } }])
+        expect(run.childLaunches).toMatchObject([{ step: 'land', loop: 'conductor', input: { merge: true } }])
         expect(sweep.version).toBe('2.1.0')
         expect(sweep.schedule).toBeDefined()
       })
@@ -190,7 +190,7 @@ describe('sweep', () => {
         expect(run.childLaunches).toMatchObject([
           {
             step: 'land',
-            loop: 'shepherd',
+            loop: 'conductor',
             input: { merge: false, notRun: [expect.stringContaining('db.test.ts > migrates')] }
           }
         ])

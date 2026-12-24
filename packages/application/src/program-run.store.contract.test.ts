@@ -1582,6 +1582,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     withStore(store =>
       store.claimAgentStep({
         workspaceId,
+        pool: 'io',
         teamIds: [teamId],
         runnerId: input.runner ?? runnerId,
         runnerReplicaId: input.replica ?? replicaA,
@@ -2191,7 +2192,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
-    "gives a base sync's Output the Runner's catch-up report, target commit and clean merge, never ones the agent wrote",
+    "gives a base sync's Output the Runner's catch-up report, target commit, head and clean merge, never ones the agent wrote",
     () =>
       Effect.gen(function* () {
         const admitted = yield* run(admit(loopSlug))
@@ -2207,7 +2208,14 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         const target = 'c'.repeat(40)
 
-        const forged = { status: 'merged', settled: [], catchUp: report, base: 'd'.repeat(40), forged: true }
+        const forged = {
+          status: 'merged',
+          settled: [],
+          catchUp: report,
+          base: 'd'.repeat(40),
+          head: 'e'.repeat(40),
+          forged: true
+        }
 
         const sync = (
           lease: ProgramLease,
@@ -2257,18 +2265,29 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
 
         expect(first.deferred).toEqual(
-          journalSuccess({ status: 'merged', settled: [], forged: true, catchUp: reported, base: target })
+          journalSuccess({
+            status: 'merged',
+            settled: [],
+            forged: true,
+            catchUp: reported,
+            base: target,
+            head: report.head
+          })
         )
         const second = yield* sync(first.lease, 'sync:2', {})
 
-        expect(second.deferred).toEqual(journalSuccess({ status: 'merged', settled: [], forged: true }))
+        expect(second.deferred).toEqual(
+          journalSuccess({ status: 'merged', settled: [], forged: true, head: report.head })
+        )
 
         // An agent whose own `git merge` met the sandbox's read-only git directory answers conflict to a committed merge.
         const readOnly = { status: 'conflict', files: ['.git'], reason: 'read-only' }
 
         const third = yield* sync(second.lease, 'sync:3', { syncedTarget: target, cleanSync: 'merged' }, readOnly)
 
-        expect(third.deferred).toEqual(journalSuccess({ status: 'merged', settled: [], base: target }))
+        expect(third.deferred).toEqual(
+          journalSuccess({ status: 'merged', settled: [], base: target, head: report.head })
+        )
 
         // Its agent ran, so its Runner reports what it spent.
         const fourth = yield* sync(
@@ -2278,19 +2297,21 @@ contract('ProgramRunStore journal against Postgres', () => {
           readOnly
         )
 
-        expect(fourth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target }))
+        expect(fourth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target, head: report.head }))
 
         // The Runner starts no agent for a merge with nothing to settle or run after it, so none submits an Output.
         const fifth = yield* sync(fourth.lease, 'sync:5', { syncedTarget: target, cleanSync: 'up_to_date' }, null)
 
-        expect(fifth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target }))
+        expect(fifth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target, head: report.head }))
 
         const rewritten = { ...report, rewritten: ['migrations/0001.sql'], changed: ['migrations/0001.sql'] }
 
         expect(
           (yield* sync(fifth.lease, 'sync:6', { catchUp: rewritten, syncedTarget: target, cleanSync: 'merged' }, null))
             .deferred
-        ).toEqual(journalSuccess({ status: 'merged', settled: [], catchUp: rewritten, base: target }))
+        ).toEqual(
+          journalSuccess({ status: 'merged', settled: [], catchUp: rewritten, base: target, head: report.head })
+        )
 
         const ranAgent = yield* run(
           withDb(db =>
@@ -8496,6 +8517,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         withStore(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [],
             wholeWorkspace: true,
             runnerId,
@@ -12787,7 +12809,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(yield* noticesOf(yield* judged(false))).toEqual([['user-1', 'run_finished', false]])
         expect(yield* noticesOf(yield* judged(true))).toEqual([['user-1', 'review_ready', false]])
 
-        // A Run that reads partial only through a Child Run below it, as a Build above a Shepherd that handed back.
+        // A Run that reads partial only through a Child Run below it, as a Build above a Conductor that handed back.
         const above = yield* admitForTask()
         const aboveClaimed = yield* run(claimRun(above.id))
         const below = yield* finishForTask({ greeting: 'hi', unsettled: ['Its fix rounds ran out'] })
@@ -17347,7 +17369,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             const partial = yield* run(admitWith({ taskId }))
             const whole = yield* run(admitWith({ taskId }))
-            const stalled = 'land: Shepherd went past its ci-fix budget'
+            const stalled = 'land: Conductor went past its ci-fix budget'
 
             for (const [admitted, output] of [
               [partial, { greeting: 'hi', unsettled: [stalled] }],
@@ -17423,10 +17445,10 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
 
-            yield* run(admitWith({ taskId, purpose: 'pm:shepherd' }))
+            yield* run(admitWith({ taskId, purpose: 'pm:conductor' }))
             const build = yield* run(admitWith({ taskId }))
             const land = yield* run(admitWith({ missionId }))
-            const stalled = 'Shepherd went past its 45-minute ci-fix budget'
+            const stalled = 'Conductor went past its 45-minute ci-fix budget'
 
             yield* run(
               withDb(db =>
@@ -17451,7 +17473,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 loop: build.loopId,
                 taskId,
                 attempt: 1,
-                taskRunPurposes: ['pm:shepherd'],
+                taskRunPurposes: ['pm:conductor'],
                 reason: stalled,
                 missionId,
                 visionId
@@ -17882,11 +17904,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
             )
 
-            const shepherd = yield* run(admitWith({ taskId: doneTask, purpose: 'land' }))
+            const conductor = yield* run(admitWith({ taskId: doneTask, purpose: 'land' }))
             const build = yield* run(admitWith({ taskId: takenTask }))
             const stalled = yield* run(admitWith({ taskId: openTask }))
 
-            for (const failed of [shepherd, build, stalled]) yield* run(failAtImplement(failed.id))
+            for (const failed of [conductor, build, stalled]) yield* run(failAtImplement(failed.id))
 
             const { child } = yield* run(earlierPm)
             const lease = leaseOf(yield* run(claimRun(child.id)))
@@ -17895,15 +17917,15 @@ contract('ProgramRunStore journal against Postgres', () => {
             const standing = (runId: string) =>
               run(withStore(store => store.failureStanding(lease, { runId, attempt: 1, failedAt, missionId })))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: true })
+            expect(yield* standing(conductor.id)).toEqual({ needed: true })
 
             yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, doneTask))))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_done' })
+            expect(yield* standing(conductor.id)).toEqual({ needed: false, why: 'task_done' })
 
             yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'canceled' }).where(eq(tasks.id, doneTask))))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_canceled' })
+            expect(yield* standing(conductor.id)).toEqual({ needed: false, why: 'task_canceled' })
 
             const later = yield* run(admitWith({ taskId: takenTask }))
 

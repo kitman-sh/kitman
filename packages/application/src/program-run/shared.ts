@@ -1,4 +1,5 @@
 import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
+import { poolClasses, type ResourcePool } from '@kitman/core/resource-class'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import {
   claimRankOf,
@@ -141,38 +142,62 @@ export const noLease = {
   claimIdempotencyKey: null
 } as const
 
-/** The capacity a RunnerReplica reported and its claim turn, read under a lock on its row so claims racing on its slots count one at a time. */
-const lockedReplica = (tx: Transaction, runnerReplicaId: string) =>
+/** A Work Unit that takes a slot of `pool`; of either pool when it is left out. */
+export const inPool = (pool: ResourcePool | undefined) =>
+  pool === undefined ? undefined : inArray(workUnits.resourceClass, [...poolClasses(pool)])
+
+const turnColumn = (pool: ResourcePool) => (pool === 'io' ? runnerReplicas.claimTurn : runnerReplicas.computeClaimTurn)
+
+const poolLimit = (pool: ResourcePool, capacity: (typeof runnerReplicas.$inferSelect)['capacityJson'] | null) =>
+  pool === 'io' ? capacity?.ioConcurrency : capacity?.computeConcurrency
+
+/**
+ * How many slots of `pool` a RunnerReplica reported and that pool's claim turn, read under a lock on its row so claims
+ * racing on its slots count one at a time.
+ */
+const lockedReplica = (tx: Transaction, runnerReplicaId: string, pool: ResourcePool) =>
   Effect.map(
     tx
-      .select({ capacity: runnerReplicas.capacityJson, turn: runnerReplicas.claimTurn })
+      .select({ capacity: runnerReplicas.capacityJson, turn: turnColumn(pool) })
       .from(runnerReplicas)
       .where(eq(runnerReplicas.id, runnerReplicaId))
       .for('no key update')
       .limit(1),
     ([replica]) =>
-      replica === undefined ? undefined : { limit: replica.capacity?.maxConcurrentRuns, turn: replica.turn }
+      replica === undefined ? undefined : { limit: poolLimit(pool, replica.capacity), turn: replica.turn }
   )
 
-/** What the RunnerReplica's next claim takes first, read without the lock `heldOrOffered` reads it under. */
-export const replicaClaimTurn = (q: Pick<Transaction, 'select'>, runnerReplicaId: string) =>
+/** What the next claim of the RunnerReplica's `pool` takes first, read without the lock `heldOrOffered` reads it under. */
+export const replicaClaimTurn = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, pool: ResourcePool) =>
   Effect.map(
     q
-      .select({ turn: runnerReplicas.claimTurn })
+      .select({ turn: turnColumn(pool) })
       .from(runnerReplicas)
       .where(eq(runnerReplicas.id, runnerReplicaId))
       .limit(1),
     ([replica]): ClaimTurn => replica?.turn ?? 'overdue'
   )
 
+type PoolSlots = { readonly runnerReplicaId: string; readonly pool: ResourcePool }
+
 /**
- * A slot runs one Work Unit at a time, so the replica's live leases fill as many of its slots as they name; `asking`,
- * a slot asking for work, has stopped running what it leased before, so it fills none.
+ * Whether the replica's live leases leave a slot of `pool` free. A slot runs one Work Unit at a time, so they fill as
+ * many slots as they name; `asking`, a slot asking for work, has stopped running what it leased before, so it fills
+ * none. `exclusive` work fills every compute slot.
  */
-const filledSlots = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date, asking?: string) =>
+const poolHasRoom = (
+  q: Pick<Transaction, 'select'>,
+  { runnerReplicaId, pool }: PoolSlots,
+  limit: number | undefined,
+  now: Date,
+  asking?: string
+) =>
   Effect.map(
     q
-      .select({ filled: sql<number>`count(DISTINCT coalesce(${workUnits.capacitySlot}, ${workUnits.id}))::int` })
+      .select({
+        filled: sql<number>`count(DISTINCT coalesce(${workUnits.capacitySlot}, ${workUnits.id}))::int`,
+        exclusive: sql<boolean>`coalesce(bool_or(${workUnits.resourceClass} = 'exclusive'), false)`
+      })
       .from(workUnits)
       .where(
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
@@ -181,40 +206,35 @@ const filledSlots = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, no
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
           gt(workUnits.leaseExpiresAt, now),
+          inPool(pool),
           not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId)),
           asking === undefined ? undefined : sql`${workUnits.capacitySlot} IS DISTINCT FROM ${asking}`
         )
       ),
-    ([slots]) => slots?.filled ?? 0
+    ([held]) => held === undefined || (!held.exclusive && (limit === undefined || held.filled < limit))
   )
 
 /**
- * Whether the RunnerReplica can take another lease, counted from the slots its leases fill now. The lock on its row
- * makes claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
+ * Whether the RunnerReplica can take another lease in `pool`, counted from the slots its leases fill now. The lock on
+ * its row makes claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
  */
-export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
+export const replicaHasRoom = (tx: Transaction, slots: PoolSlots, now: Date) =>
   Effect.gen(function* () {
-    const replica = yield* lockedReplica(tx, runnerReplicaId)
+    const replica = yield* lockedReplica(tx, slots.runnerReplicaId, slots.pool)
 
-    if (replica === undefined) return false
-
-    if (replica.limit === undefined) return true
-
-    return (yield* filledSlots(tx, runnerReplicaId, now)) < replica.limit
+    return replica !== undefined && (yield* poolHasRoom(tx, slots, replica.limit, now))
   })
 
 /** As `replicaHasRoom`, read without the lock, for saying why a claim found nothing. */
-export const replicaLooksFull = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date) =>
+export const replicaLooksFull = (q: Pick<Transaction, 'select'>, slots: PoolSlots, now: Date) =>
   Effect.gen(function* () {
     const [replica] = yield* q
       .select({ capacity: runnerReplicas.capacityJson })
       .from(runnerReplicas)
-      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .where(eq(runnerReplicas.id, slots.runnerReplicaId))
       .limit(1)
 
-    const limit = replica?.capacity?.maxConcurrentRuns
-
-    return limit !== undefined && (yield* filledSlots(q, runnerReplicaId, now)) >= limit
+    return !(yield* poolHasRoom(q, slots, poolLimit(slots.pool, replica?.capacity ?? null), now))
   })
 
 /** Another of the replica's slots passed its turn on after this claim's order was read, so the order is to be read again. */
@@ -224,9 +244,8 @@ export class ClaimTurnPassed extends Data.TaggedError('ClaimTurnPassed')<{ reado
   }
 }
 
-type SlotClaim = {
+type SlotClaim = PoolSlots & {
   readonly runnerId: string
-  readonly runnerReplicaId: string
   readonly capacitySlot: string
   readonly idempotencyKey: string
   readonly heldOnly?: boolean
@@ -235,18 +254,16 @@ type SlotClaim = {
   readonly turn?: ClaimTurn | undefined
 }
 
-/** The replica's turn when its slot has room for the claim, under the lock on its row; undefined when it has none. */
+/** The pool's turn when the claim's slot has room for it, under the lock on the replica's row; undefined when it has none. */
 const turnWithRoom = (tx: Transaction, claim: SlotClaim, now: Date) =>
   Effect.gen(function* () {
-    const replica = yield* lockedReplica(tx, claim.runnerReplicaId)
+    const replica = yield* lockedReplica(tx, claim.runnerReplicaId, claim.pool)
 
     if (replica === undefined) return undefined
 
-    if (replica.limit === undefined || claim.resolveOnly === true) return replica.turn
+    if (claim.resolveOnly === true) return replica.turn
 
-    return (yield* filledSlots(tx, claim.runnerReplicaId, now, claim.capacitySlot)) < replica.limit
-      ? replica.turn
-      : undefined
+    return (yield* poolHasRoom(tx, claim, replica.limit, now, claim.capacitySlot)) ? replica.turn : undefined
   })
 
 /**
@@ -283,9 +300,8 @@ export const heldOrOffered = <Row, HeldError, HeldServices, OfferedError, Offere
     return { held: undefined, offered: yield* read.offered(turn) }
   })
 
-type LeasingClaim = {
+type LeasingClaim = PoolSlots & {
   readonly runnerId: string
-  readonly runnerReplicaId: string
   readonly capacitySlot: string
   readonly idempotencyKey: string
   readonly leaseDurationSeconds?: number
@@ -294,7 +310,7 @@ type LeasingClaim = {
 }
 
 /**
- * Passes the replica's turn on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
+ * Passes the turn of the claim's pool on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
  * claimed outside the claim order, beside the slots or a completed Run's Judgement, takes no turn.
  */
 const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim, now: Date) =>
@@ -307,7 +323,7 @@ const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim,
       .where(eq(workUnits.id, workUnitId))
 
     if (claimed === undefined) return
-    const turn = yield* replicaClaimTurn(tx, claim.runnerReplicaId)
+    const turn = yield* replicaClaimTurn(tx, claim.runnerReplicaId, claim.pool)
 
     const next = nextClaimTurn(turn, {
       rank: claimRankOf(claimed.claimRank, claimed.ships),
@@ -315,7 +331,10 @@ const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim,
     })
 
     if (next !== turn)
-      yield* tx.update(runnerReplicas).set({ claimTurn: next }).where(eq(runnerReplicas.id, claim.runnerReplicaId))
+      yield* tx
+        .update(runnerReplicas)
+        .set(claim.pool === 'io' ? { claimTurn: next } : { computeClaimTurn: next })
+        .where(eq(runnerReplicas.id, claim.runnerReplicaId))
   })
 
 export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSelect, claim: LeasingClaim, now: Date) =>

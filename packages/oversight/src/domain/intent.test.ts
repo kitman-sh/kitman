@@ -200,8 +200,8 @@ describe("seedIntent from its Loop's declaration", () => {
   it("names its parent's goal for a Child Run without a Task", () => {
     const parent = seedIntent({ loop: 'build', launchWords: 'Fix it', launchConstraints: [] })
 
-    expect(seedIntent({ loop: 'shepherd', launchConstraints: [], parent }).goal).toBe(
-      "Do the shepherd work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names. The parent Run works toward:\n\nFix it"
+    expect(seedIntent({ loop: 'conductor', launchConstraints: [], parent }).goal).toBe(
+      "Do the conductor work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names. The parent Run works toward:\n\nFix it"
     )
   })
 
