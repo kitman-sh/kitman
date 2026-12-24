@@ -21,7 +21,7 @@ import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { notVerifiedSection, verifyHead, withoutOutput } from './change-request-body'
 import { opened } from './opened'
-import shepherd from './shepherd'
+import conductor from './conductor'
 import { OneSentence } from './text-limits'
 
 const assessor = agent('assessor')
@@ -502,8 +502,8 @@ const ending = (
  * Gathers the dependency bot's open ChangeRequests, lands the safe ones together, and leaves the rest explained. Each
  * update is classified batch, alone or hold with a reason; a major version bump is never batched silently. The batch
  * is built from the bots' heads read again just before, verified, and fixed for a bounded number of rounds; an update
- * that still breaks drops out with its reason. One ChangeRequest names each update it supersedes and is shepherded to
- * merge once approved; then the superseded ChangeRequests are closed with a note.
+ * that still breaks drops out with its reason. One ChangeRequest names each update it supersedes and Conductor takes it
+ * to merge once approved; then the superseded ChangeRequests are closed with a note.
  */
 export default defineLoop({
   id: 'sweep',
@@ -523,7 +523,7 @@ export default defineLoop({
   checkout: 'write',
   schedule: { rule: { frequency: 'weekly', daysOfWeek: [1], hour: 6, minute: 0 }, timezone: 'UTC' },
   capabilities: ['agent_work', 'verify', 'change_request', 'read_change_request', 'merge_change_request'],
-  calls: () => [shepherd],
+  calls: () => [conductor],
   run: input =>
     Effect.gen(function* () {
       const authors = input.authors ?? defaultAuthors
@@ -540,7 +540,7 @@ export default defineLoop({
       if (found._tag === 'LeftOpen') {
         const { changeRequest, landing, notRun } = found
 
-        const landed = yield* call('land', shepherd, landingOf(changeRequest.id, notRun, input.branch)).pipe(
+        const landed = yield* call('land', conductor, landingOf(changeRequest.id, notRun, input.branch)).pipe(
           Effect.catchTag('StepFailed', refused =>
             refused.code === 'task_branch_busy' ? Effect.succeed({ held: refused.reason }) : Effect.fail(refused)
           )
@@ -581,7 +581,7 @@ export default defineLoop({
 
       const { landing, head } = made
       const { changeRequest } = yield* opened(batchRequest(made, left))
-      const landed = yield* call('land', shepherd, landingOf(changeRequest.id, testsNotRunReasons(head), input.branch))
+      const landed = yield* call('land', conductor, landingOf(changeRequest.id, testsNotRunReasons(head), input.branch))
       const heading = batchHeading(changeRequest, landed)
 
       if (landed.status !== 'merged')

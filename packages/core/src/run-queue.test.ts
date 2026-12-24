@@ -108,13 +108,13 @@ describe('the claim order', () => {
       work('new-normal-older', { priority: 3, rootRunCreatedAt: hoursAgo(6) }),
       work('new-normal', { priority: 3, rootRunCreatedAt: hoursAgo(4) }),
       work('new-urgent', { priority: 1, rootRunCreatedAt: hoursAgo(1) }),
-      work('shepherd', { rank: 'finishing', rootRunCreatedAt: hoursAgo(0.5) }),
+      work('conductor', { rank: 'finishing', rootRunCreatedAt: hoursAgo(0.5) }),
       work('review-step', { rank: 'in_progress', priority: 4, rootRunCreatedAt: hoursAgo(0.2) })
     ]
 
     expect(ordered(queue).map(entry => entry.id)).toEqual([
       'review-step',
-      'shepherd',
+      'conductor',
       'new-urgent',
       'new-normal-older',
       'new-normal',
@@ -122,20 +122,20 @@ describe('the claim order', () => {
     ])
   })
 
-  test('serves work of Runs shipping merged work, a Release or a Shepherd holding the merge turn, ahead of every Build', () => {
+  test('serves work of Runs shipping merged work, a Release or a Conductor holding the merge turn, ahead of every Build', () => {
     const queue = [
       work('build-step', { rank: 'in_progress', priority: 1, rootRunCreatedAt: hoursAgo(9) }),
-      work('shepherd-waiting', { rank: 'finishing', priority: 1 }),
+      work('conductor-waiting', { rank: 'finishing', priority: 1 }),
       work('new-build', { priority: 1, rootRunCreatedAt: hoursAgo(9) }),
       work('release', { rank: 'shipping', rootRunCreatedAt: hoursAgo(0.5) }),
-      work('merging-shepherd', { rank: 'shipping', priority: 4, rootRunCreatedAt: hoursAgo(0.2) })
+      work('merging-conductor', { rank: 'shipping', priority: 4, rootRunCreatedAt: hoursAgo(0.2) })
     ]
 
     expect(ordered(queue).map(entry => entry.id)).toEqual([
-      'merging-shepherd',
+      'merging-conductor',
       'release',
       'build-step',
-      'shepherd-waiting',
+      'conductor-waiting',
       'new-build'
     ])
     expect(queuePlaces(now, queue).get('build-step')).toEqual({
@@ -150,8 +150,8 @@ describe('the claim order', () => {
       work(id, { rank: 'in_progress', hoursPerPriorityLevel: 1, ...fields })
 
     const queue = [
-      step('kit-725-shepherd', { priority: 5, rootRunCreatedAt: hoursAgo(6), createdAt: hoursAgo(4.5) }),
-      step('kit-702-shepherd', { priority: 5, rootRunCreatedAt: hoursAgo(7), createdAt: hoursAgo(4.2) }),
+      step('kit-725-conductor', { priority: 5, rootRunCreatedAt: hoursAgo(6), createdAt: hoursAgo(4.5) }),
+      step('kit-702-conductor', { priority: 5, rootRunCreatedAt: hoursAgo(7), createdAt: hoursAgo(4.2) }),
       step('kit-795-build', { priority: 4, rootRunCreatedAt: hoursAgo(5), createdAt: hoursAgo(3.2) }),
       step('kit-899-verify', { priority: 1, rootRunCreatedAt: hoursAgo(3.4), createdAt: hoursAgo(0.1) })
     ]
@@ -178,8 +178,8 @@ describe('the claim order', () => {
     })
   })
 
-  test('admits a no-priority Shepherd verify Step within 7 h while high-priority Runs keep arriving as slots free', () => {
-    // KIT-1015: KIT-937's Shepherd waited over 7 h at verify while new high-priority Bugs kept going ahead of it.
+  test('admits a no-priority Conductor verify Step within 7 h while high-priority Runs keep arriving as slots free', () => {
+    // KIT-1015: KIT-937's Conductor waited over 7 h at verify while new high-priority Bugs kept going ahead of it.
     const tickMinutes = 10
     const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
 
@@ -192,10 +192,10 @@ describe('the claim order', () => {
         createdAt: queuedAt
       })
 
-    const shepherdVerify = step('kit-937-shepherd-verify', 5, now, hoursAgo(3))
+    const conductorVerify = step('kit-937-conductor-verify', 5, now, hoursAgo(3))
 
     const queue = [
-      shepherdVerify,
+      conductorVerify,
       ...Array.from({ length: 7 }, (_, index) => step(`bug-backlog-${index}`, 2, at(-index)))
     ]
 
@@ -213,7 +213,7 @@ describe('the claim order', () => {
         1
       )
 
-      if (admitted === shepherdVerify.id) admittedAt = time
+      if (admitted === conductorVerify.id) admittedAt = time
     }
 
     expect(admittedAt).toBeDefined()
@@ -407,19 +407,19 @@ describe('overdue work and Runs in progress', () => {
       inProgress('step-2', { priority: 2 }),
       inProgress('step-3', { priority: 3 }),
       work('new', recorded(2)),
-      work('shepherd', { rank: 'finishing', ...recorded(1) }),
-      work('fresh-shepherd', { rank: 'finishing', priority: 1, throughput }),
+      work('conductor', { rank: 'finishing', ...recorded(1) }),
+      work('fresh-conductor', { rank: 'finishing', priority: 1, throughput }),
       work('fresh-new', { priority: 1, throughput })
     ]
 
-    expect(order(queue)).toEqual(['new', 'step-1', 'shepherd', 'step-2', 'step-3', 'fresh-shepherd', 'fresh-new'])
+    expect(order(queue)).toEqual(['new', 'step-1', 'conductor', 'step-2', 'step-3', 'fresh-conductor', 'fresh-new'])
     expect(order(queue, 'in_progress')).toEqual([
       'step-1',
       'new',
       'step-2',
-      'shepherd',
+      'conductor',
       'step-3',
-      'fresh-shepherd',
+      'fresh-conductor',
       'fresh-new'
     ])
   })
@@ -455,7 +455,7 @@ describe('overdue work and Runs in progress', () => {
 
   test('passes the turn on only when overdue work crosses, and back only when work in progress is claimed', () => {
     expect(nextClaimTurn('overdue', work('new', recorded(1)))).toBe('in_progress')
-    expect(nextClaimTurn('overdue', work('shepherd', { rank: 'finishing', ...recorded(1) }))).toBe('in_progress')
+    expect(nextClaimTurn('overdue', work('conductor', { rank: 'finishing', ...recorded(1) }))).toBe('in_progress')
     expect(nextClaimTurn('overdue', inProgress('step', recorded(1)))).toBe('overdue')
     expect(nextClaimTurn('in_progress', inProgress('step'))).toBe('overdue')
     expect(nextClaimTurn('in_progress', work('fresh'))).toBe('in_progress')
@@ -491,8 +491,8 @@ describe('overdue work and Runs in progress', () => {
     return claimed
   }
 
-  test('starts a new Run and a Shepherd within their bound while two Plans keep starting Builds', () => {
-    // KIT-1261: a new Plan and a Shepherd waited nine and six hours behind two Plans' waves of urgent Builds.
+  test('starts a new Run and a Conductor within their bound while two Plans keep starting Builds', () => {
+    // KIT-1261: a new Plan and a Conductor waited nine and six hours behind two Plans' waves of urgent Builds.
     const build = (plan: string, minutes: number) =>
       inProgress(`${plan}-build-${minutes}`, {
         priority: 1,
@@ -505,7 +505,7 @@ describe('overdue work and Runs in progress', () => {
 
     const waiting = [
       work('new-plan', { createdAt: at(-30), ...queued }),
-      work('shepherd', { rank: 'finishing', createdAt: at(-60), ...queued }),
+      work('conductor', { rank: 'finishing', createdAt: at(-60), ...queued }),
       ...['plan-a', 'plan-b'].flatMap(plan => [-3, -2, -1].map(minutes => build(plan, minutes)))
     ]
 
@@ -515,16 +515,16 @@ describe('overdue work and Runs in progress', () => {
     const startOf = (id: string) => claimed.find(entry => entry.id === id)?.minutes
 
     // Each starts at its own bound, 160 min after it was queued, as its place said.
-    expect(startOf('shepherd')).toBe(100)
+    expect(startOf('conductor')).toBe(100)
     expect(startOf('new-plan')).toBe(130)
-    expect(places.get('shepherd')?.slotByAgingAt).toEqual(at(100))
+    expect(places.get('conductor')?.slotByAgingAt).toEqual(at(100))
     expect(places.get('new-plan')?.slotByAgingAt).toEqual(at(130))
   })
 
   test('starts the second of two Runs overdue at once two claims after the first, as its place says', () => {
     const waiting = [
       work('new', { createdAt: now, throughput }),
-      work('shepherd', { rank: 'finishing', createdAt: now, throughput }),
+      work('conductor', { rank: 'finishing', createdAt: now, throughput }),
       inProgress('step')
     ]
 
@@ -532,10 +532,10 @@ describe('overdue work and Runs in progress', () => {
     const claimed = serve(waiting, minutes => [inProgress(`step-${minutes}`, { createdAt: at(minutes) })], 4)
 
     expect(claimed.filter(entry => !entry.id.startsWith('step'))).toEqual([
-      { id: 'shepherd', minutes: 160 },
+      { id: 'conductor', minutes: 160 },
       { id: 'new', minutes: 180 }
     ])
-    expect(places.get('shepherd')?.slotByAgingAt).toEqual(at(160))
+    expect(places.get('conductor')?.slotByAgingAt).toEqual(at(160))
     expect(places.get('new')?.slotByAgingAt).toEqual(at(180))
   })
 
@@ -577,7 +577,7 @@ describe('overdue work and Runs in progress', () => {
       inProgress('step-1', { createdAt: now }),
       inProgress('step-2', { createdAt: now }),
       work('new', { createdAt: at(-60), throughput }),
-      work('shepherd', { rank: 'finishing', createdAt: at(-30), throughput })
+      work('conductor', { rank: 'finishing', createdAt: at(-30), throughput })
     ]
 
     expect(queuePlaces(now, queue).get('new')).toEqual({
@@ -588,7 +588,7 @@ describe('overdue work and Runs in progress', () => {
       slotByAgingAt: at(100)
     })
     // The new Run is overdue first, and a Run in progress is claimed between the two.
-    expect(queuePlaces(now, queue).get('shepherd')).toMatchObject({
+    expect(queuePlaces(now, queue).get('conductor')).toMatchObject({
       reason:
         'behind 2 Runs already in progress; in 2 h 10 min its bound takes it ahead of Runs in progress not past theirs; aging gives it a slot in 2 h 10 min, after the Run overdue before it',
       slotByAgingAt: at(130)
@@ -674,7 +674,7 @@ describe('a place in the queue', () => {
       work('mine', { priority: 3, rootRunCreatedAt: hoursAgo(2) }),
       work('older-same', { priority: 3, rootRunCreatedAt: hoursAgo(5) }),
       work('urgent', { priority: 1 }),
-      work('shepherd', { rank: 'finishing' }),
+      work('conductor', { rank: 'finishing' }),
       work('step-1', { rank: 'in_progress' }),
       work('step-2', { rank: 'in_progress', createdAt: hoursAgo(0.5) })
     ])
@@ -914,30 +914,30 @@ describe('work waiting while its Runners hold it back under host pressure', () =
     )
   })
 
-  test('says only checks are held back when the Runner still takes other work', () => {
+  test('says only compute work is held back when the Runner still takes other work', () => {
     expect(
       hostPressureWords([
         {
           name: 'mk-desktop',
-          holds: 'checks',
+          holds: 'compute work',
           pressure: [
             { code: 'host_overloaded', reading: 'other processes use 62% of the host CPU, CPU PSI some=31.0%' }
           ]
         }
       ])
     ).toBe(
-      'Runner "mk-desktop" is online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host CPU, CPU PSI some=31.0%)'
+      'Runner "mk-desktop" is online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host CPU, CPU PSI some=31.0%)'
     )
   })
 
   test('says what each Runner holds back, and names a pressure reported without a reading', () => {
     expect(
       hostPressureWords([
-        { name: 'mk-desktop', holds: 'checks', pressure: [{ code: 'host_overloaded' }] },
+        { name: 'mk-desktop', holds: 'compute work', pressure: [{ code: 'host_overloaded' }] },
         { name: 'mk-laptop', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '4% RAM free' }] }
       ])
     ).toBe(
-      'Runner "mk-desktop" is online but holds back checks because other processes contend for its host CPU; Runner "mk-laptop" is online but holds back new work because its host is under memory pressure (4% RAM free)'
+      'Runner "mk-desktop" is online but holds back compute work because other processes contend for its host CPU; Runner "mk-laptop" is online but holds back new work because its host is under memory pressure (4% RAM free)'
     )
   })
 })
@@ -965,29 +965,33 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
     expect(
       queueWords({
         position: 2,
-        reason: reasonWithSlotsHeld('behind 1 Run already in progress', [{ name: 'mk-desktop', slots: 8, runs: 5 }])
+        reason: reasonWithSlotsHeld('behind 1 Run already in progress', [
+          { name: 'mk-desktop', slots: 8, runs: 5, pool: 'io' }
+        ])
       })
-    ).toBe('#2 in the queue, behind 1 Run already in progress; the 8 slots of Runner "mk-desktop" are held by 5 Runs')
+    ).toBe(
+      '#2 in the queue, behind 1 Run already in progress; the 8 io slots of Runner "mk-desktop" are held by 5 Runs'
+    )
   })
 
   test('names each full Runner, and leaves the reason alone when none is full', () => {
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [
-        { name: 'laptop', slots: 1, runs: 1 },
-        { name: 'ci', slots: 2, runs: 2 }
+        { name: 'laptop', slots: 1, runs: 1, pool: 'io' },
+        { name: 'ci', slots: 2, runs: 2, pool: 'io' }
       ])
     ).toBe(
-      'next in line for a free Runner slot; the 1 slot of Runner "laptop" is held by 1 Run and the 2 slots of Runner "ci" are held by 2 Runs'
+      'next in line for a free Runner slot; the 1 io slot of Runner "laptop" is held by 1 Run and the 2 io slots of Runner "ci" are held by 2 Runs'
     )
     expect(reasonWithSlotsHeld('behind 1 Run queued earlier', [])).toBe('behind 1 Run queued earlier')
   })
 
-  test('says Verification slots when a Verification waits for the ones its Runner may run', () => {
+  test('says compute slots when compute work waits for them', () => {
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [
-        { name: 'mk-desktop', slots: 2, runs: 2, verifications: true }
+        { name: 'mk-desktop', slots: 2, runs: 2, pool: 'compute' }
       ])
-    ).toBe('next in line for a free Runner slot; the 2 Verification slots of Runner "mk-desktop" are held by 2 Runs')
+    ).toBe('next in line for a free Runner slot; the 2 compute slots of Runner "mk-desktop" are held by 2 Runs')
   })
 
   test('names the Runs holding the slots that the reader may see, and counts the rest', () => {
@@ -1001,34 +1005,40 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
             { runId: 'run-1', loopId: 'build', taskKey: 'KIT-974' },
             { runId: 'run-2', loopId: 'land' }
           ],
-          verifications: true
+          pool: 'compute'
         }
       ])
     ).toBe(
-      'next in line for a free Runner slot; the 3 Verification slots of Runner "mk-desktop" are held by 3 Runs: KIT-974 build, land and 1 other Run'
+      'next in line for a free Runner slot; the 3 compute slots of Runner "mk-desktop" are held by 3 Runs: KIT-974 build, land and 1 other Run'
     )
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [
-        { name: 'laptop', slots: 1, runs: 1, heldBy: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-981' }] }
+        {
+          name: 'laptop',
+          slots: 1,
+          runs: 1,
+          pool: 'io',
+          heldBy: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-981' }]
+        }
       ])
-    ).toBe('next in line for a free Runner slot; the 1 slot of Runner "laptop" is held by 1 Run: KIT-981 build')
+    ).toBe('next in line for a free Runner slot; the 1 io slot of Runner "laptop" is held by 1 Run: KIT-981 build')
   })
 })
 
-describe('the slots of a Runner that work could take, while its accepting replicas have none free', () => {
-  const replica = (
-    slots: number | undefined,
-    runs: readonly string[],
-    more: { readonly verificationSlots?: number; readonly verificationRuns?: readonly string[] } = {}
-  ) => ({
-    slots,
-    verificationSlots: more.verificationSlots,
-    runs,
-    verificationRuns: more.verificationRuns ?? []
-  })
+describe('the slots of a pool that work could take, while its Runner’s accepting replicas have none free', () => {
+  const replica = (pools: {
+    readonly io?: readonly [slots: number | undefined, runs: readonly string[]]
+    readonly compute?: readonly [slots: number | undefined, runs: readonly string[]]
+  }) => {
+    const [ioSlots, ioRuns] = pools.io ?? [8, []]
+    const [computeSlots, computeRuns] = pools.compute ?? [2, []]
+
+    return { pools: { io: { slots: ioSlots, runs: ioRuns }, compute: { slots: computeSlots, runs: computeRuns } } }
+  }
 
   test('counts each replica as full on its own, and the distinct Runs across them', () => {
-    expect(slotsHeld([replica(2, ['a', 'b']), replica(1, ['a'])], false)).toEqual({
+    expect(slotsHeld([replica({ io: [2, ['a', 'b']] }), replica({ io: [1, ['a']] })], 'io')).toEqual({
+      pool: 'io',
       slots: 3,
       runs: 2,
       runIds: ['a', 'b']
@@ -1036,40 +1046,35 @@ describe('the slots of a Runner that work could take, while its accepting replic
   })
 
   test('is undefined while one replica has room, though another holds more than a lowered limit', () => {
-    expect(slotsHeld([replica(1, ['a', 'b', 'c']), replica(2, ['d'])], false)).toBeUndefined()
+    expect(slotsHeld([replica({ io: [1, ['a', 'b', 'c']] }), replica({ io: [2, ['d']] })], 'io')).toBeUndefined()
   })
 
   test('is undefined for a replica with no limit, and for a Runner with no accepting replica', () => {
-    expect(slotsHeld([replica(undefined, ['a', 'b'])], false)).toBeUndefined()
-    expect(slotsHeld([], false)).toBeUndefined()
+    expect(slotsHeld([replica({ io: [undefined, ['a', 'b']] })], 'io')).toBeUndefined()
+    expect(slotsHeld([], 'io')).toBeUndefined()
   })
 
-  test('counts a Verification held back by the Verifications its replicas run, but not other work', () => {
-    const verifying = replica(8, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a', 'b'] })
+  test('counts each pool apart: full compute slots leave room for io work, and the other way round', () => {
+    const verifying = replica({ compute: [2, ['a', 'b']] })
+    const thinking = replica({ io: [2, ['a', 'b']] })
 
-    expect(slotsHeld([verifying], true)).toEqual({ slots: 2, runs: 2, runIds: ['a', 'b'], verifications: true })
-    expect(slotsHeld([verifying], false)).toBeUndefined()
-    expect(slotsHeld([{ ...verifying, verificationRuns: ['a'] }], true)).toBeUndefined()
-    expect(slotsHeld([replica(3, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a'] })], true)).toEqual({
-      slots: 3,
-      runs: 3,
-      runIds: ['a', 'b', 'c']
-    })
+    expect(slotsHeld([verifying], 'compute')).toEqual({ pool: 'compute', slots: 2, runs: 2, runIds: ['a', 'b'] })
+    expect(slotsHeld([verifying], 'io')).toBeUndefined()
+    expect(slotsHeld([thinking], 'io')).toMatchObject({ slots: 2 })
+    expect(slotsHeld([thinking], 'compute')).toBeUndefined()
   })
 
-  test('marks Verification slots full only because CPU contention lowered them', () => {
-    const throttled = {
-      ...replica(8, ['a'], { verificationSlots: 1, verificationRuns: ['a'] }),
-      cpuThrottled: true as const
-    }
+  test('counts exclusive work as holding every compute slot, and no io slot', () => {
+    const measuring = { ...replica({ compute: [4, ['a']] }), exclusive: true as const }
 
-    expect(slotsHeld([throttled], true)).toEqual({
-      slots: 1,
-      runs: 1,
-      runIds: ['a'],
-      verifications: true,
-      cpuThrottled: true
-    })
-    expect(slotsHeld([{ ...throttled, slots: 1 }], true)).toEqual({ slots: 1, runs: 1, runIds: ['a'] })
+    expect(slotsHeld([measuring], 'compute')).toEqual({ pool: 'compute', slots: 4, runs: 1, runIds: ['a'] })
+    expect(slotsHeld([measuring], 'io')).toBeUndefined()
+  })
+
+  test('marks compute slots lowered by CPU contention, and never io slots', () => {
+    const throttled = { ...replica({ io: [1, ['b']], compute: [1, ['a']] }), cpuThrottled: true as const }
+
+    expect(slotsHeld([throttled], 'compute')).toMatchObject({ slots: 1, cpuThrottled: true })
+    expect(slotsHeld([throttled], 'io')).not.toHaveProperty('cpuThrottled')
   })
 })

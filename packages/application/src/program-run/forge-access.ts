@@ -27,6 +27,7 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => ({
           kind: workUnits.kind,
           stepCheckout: stepAttempts.checkout,
           commandBranch: sql<string | null>`${runVerifications.commandJson} ->> 'branch'`,
+          train: runVerifications.trainJson,
           repoBinding: repoBindings
         })
         .from(workUnits)
@@ -49,9 +50,9 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => ({
       if (held === undefined)
         return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
 
-      // A verification only reads, unless its command's change goes to the Run's branch.
-      const checkout =
-        held.kind === 'verification' ? (held.commandBranch === null ? 'read' : 'write') : held.stepCheckout
+      // A verification only reads, unless its command's change goes to the Run's branch or it pushes a train.
+      const verificationCheckout = held.commandBranch === null && held.train === null ? 'read' : 'write'
+      const checkout = held.kind === 'verification' ? verificationCheckout : held.stepCheckout
 
       if (held.repoBinding === null || (checkout !== 'read' && checkout !== 'write'))
         return yield* new ApplicationError('capability_denied', 'This Work Unit has no repository checkout')

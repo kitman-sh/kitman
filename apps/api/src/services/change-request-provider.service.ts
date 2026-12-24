@@ -134,6 +134,8 @@ interface NormalizedChangeRequestWebhook {
   readonly providerMetadata: ChangeRequestProviderMetadata
   /** The commit a merge the delivery reports left on the target branch, where the delivery names it. */
   readonly mergeRevision?: string
+  /** Why the forge took it out of its merge queue, when this delivery says it did. */
+  readonly dequeued?: string
   /** When a merge the delivery reports happened, where the delivery says. */
   readonly mergedAt?: Date
   /** By when a merge the delivery reports had happened, where it dates only its report of it. */
@@ -566,6 +568,9 @@ function normalizeGithubWebhook<PayloadType>(
     providerMetadata,
     ...(mergeRevision === undefined ? undefined : { mergeRevision }),
     ...(mergedAt === undefined ? undefined : { mergedAt: toDate(mergedAt) }),
+    ...(stringProperty(root, 'action') === 'dequeued'
+      ? { dequeued: stringProperty(root, 'reason') ?? 'unknown' }
+      : undefined),
     ...(reviewer === undefined ? undefined : { reviewer }),
     feedback: providerFeedback(
       root,
@@ -965,6 +970,129 @@ function normalizeForgeEvents<PayloadType>(
   }
 }
 
+type BranchPipelineDelivery = {
+  readonly owner: string
+  readonly name: string
+  readonly branch: string
+  readonly head: string
+  readonly status: 'success' | 'failed' | 'canceled'
+}
+
+/** The pipeline a delivery says ended on a branch, for no ChangeRequest; undefined for any other delivery. */
+function branchPipelineOf<PayloadType>(
+  provider: ChangeRequestProvider,
+  payload: PayloadType
+): BranchPipelineDelivery | undefined {
+  const root = objectValue(payload)
+  const suite = provider === 'github' ? objectValue(property(root, 'check_suite')) : undefined
+
+  const pipeline =
+    provider === 'gitlab' && stringProperty(root, 'object_kind') === 'pipeline'
+      ? objectValue(property(root, 'object_attributes'))
+      : undefined
+
+  const pullRequests = property(suite, 'pull_requests')
+
+  const ofChangeRequest =
+    objectValue(property(root, 'merge_request')) !== undefined ||
+    (Array.isArray(pullRequests) && pullRequests.length > 0)
+
+  if (ofChangeRequest || booleanProperty(pipeline, 'tag') === true) return undefined
+
+  const parts = repositoryParts(
+    stringProperty(objectValue(property(root, 'repository')), 'full_name') ??
+      stringProperty(objectValue(property(root, 'project')), 'path_with_namespace')
+  )
+
+  const branch = stringProperty(suite, 'head_branch') ?? stringProperty(pipeline, 'ref')
+  const head = normalizeSha(stringProperty(suite, 'head_sha') ?? stringProperty(pipeline, 'sha'))
+  const state = githubCheckState(suite) ?? stringProperty(pipeline, 'status')
+  const status = state === undefined ? 'running' : pipelineStatus(state)
+
+  if (parts === undefined || branch === undefined || head === undefined || status === 'running') return undefined
+
+  return { owner: parts.owner, name: parts.repositoryName, branch, head, status }
+}
+
+function branchPipelineIngress(input: {
+  readonly repository: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null }
+  readonly integration: IntegrationRow
+  readonly provider: ChangeRequestProvider
+  readonly host: string
+  readonly delivery: BranchPipelineDelivery
+  readonly deliveryId?: string
+  readonly receivedAt: Date
+  readonly bodyBytes: Uint8Array
+}): TriggerIngress {
+  const { repository, delivery } = input
+  const bodyDigest = digestSha256(input.bodyBytes, 'hex')
+  const at = input.receivedAt.toISOString()
+  const key = `${repository.id}:${input.deliveryId ?? bodyDigest}`
+
+  const data = {
+    repository: repository.id,
+    branch: delivery.branch,
+    head: delivery.head,
+    status: delivery.status,
+    passed: delivery.status === 'success'
+  }
+
+  const signature = {
+    scheme: 'provider_verified' as const,
+    keyRef: `integration:${input.integration.id}:webhook`,
+    verified: true as const,
+    verifiedAt: at,
+    bodyDigest,
+    replayWindowSeconds: 300
+  }
+
+  return {
+    event: {
+      contractVersion: 'run.v1',
+      id: `branch.pipeline:${canonicalSha256(key)}`,
+      workspaceId: repository.workspaceId,
+      ...(repository.teamId === null ? undefined : { teamId: repository.teamId }),
+      sourceKind: 'webhook',
+      eventType: 'branch.pipeline',
+      source: {
+        kind: 'webhook',
+        integrationId: input.integration.id,
+        provider: input.provider,
+        host: input.host,
+        ...(input.deliveryId === undefined ? undefined : { deliveryId: input.deliveryId }),
+        normalizedEventName: 'branch.pipeline',
+        bodyDigest,
+        signature
+      },
+      auth: { mode: 'verified_signature', signature },
+      correlation: {
+        provider: input.provider,
+        ...(input.deliveryId === undefined ? undefined : { deliveryId: input.deliveryId })
+      },
+      occurredAt: at,
+      receivedAt: at,
+      ordering: { key: `repository:${repository.id}`, guarantee: 'arrival', gapPolicy: 'process_arrival' },
+      payload: {
+        schema: {
+          kind: 'typebox_ref',
+          name: 'BranchPipeline',
+          version: 'v1',
+          sha256: canonicalSha256('BranchPipeline.v1')
+        },
+        data,
+        digest: canonicalSha256(data)
+      },
+      deduplication: {
+        scope: `repository:${repository.id}:branch_pipeline`,
+        keyDigest: canonicalSha256({ key }),
+        basis: input.deliveryId === undefined ? 'provider_body_digest' : 'provider_delivery'
+      },
+      createdAt: at
+    },
+    idempotencyKey: `provider-webhook:${input.integration.id}:${key}`
+  }
+}
+
 function normalizeWebhook(input: ChangeRequestProviderWebhookInput, host: string) {
   if (input.provider === 'github') return normalizeGithubWebhook(input.payload, host)
 
@@ -1177,7 +1305,10 @@ export function changeRequestWatchEvents(
     ChangeRequestRow,
     'id' | 'providerMetadataJson' | 'repoBindingId' | 'sourceBranch' | 'targetBranch' | 'mergeRevision'
   >,
-  normalized: Pick<NormalizedChangeRequestWebhook, 'providerMetadata' | 'checkScope' | 'status' | 'mergeRevision'>,
+  normalized: Pick<
+    NormalizedChangeRequestWebhook,
+    'providerMetadata' | 'checkScope' | 'status' | 'mergeRevision' | 'dequeued'
+  >,
   taskIds: readonly string[] = []
 ): readonly { readonly type: string; readonly data: Record<string, string | boolean | null> }[] {
   const metadata = normalized.providerMetadata
@@ -1224,6 +1355,10 @@ export function changeRequestWatchEvents(
       type: 'change_request.mergeable',
       data: { ...about, mergeable: metadata.mergeable ?? null, mergeState: metadata.mergeState ?? null }
     })
+
+  // One the queue merged leaves it too, which its closing says.
+  if (normalized.dequeued !== undefined && normalized.status === 'open')
+    watched.push({ type: 'change_request.dequeued', data: { ...about, reason: normalized.dequeued } })
 
   if (review === 'commented' || review === 'discussion_open' || review === 'changes_requested')
     watched.push({ type: 'change_request.comment', data: { ...about, state: review } })
@@ -2137,10 +2272,56 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
             )
 
           if (normalized === undefined) {
+            const delivery = branchPipelineOf(input.provider, input.payload)
+
+            const repositories =
+              delivery === undefined
+                ? []
+                : yield* db
+                    .select({ id: repoBindings.id, workspaceId: repoBindings.workspaceId, teamId: repoBindings.teamId })
+                    .from(repoBindings)
+                    .where(
+                      and(
+                        eq(repoBindings.workspaceId, input.workspaceId),
+                        eq(repoBindings.provider, input.provider),
+                        eq(repoBindings.host, host),
+                        sql`lower(${repoBindings.owner}) = ${delivery.owner.toLowerCase()}`,
+                        sql`lower(${repoBindings.name}) = ${delivery.name.toLowerCase()}`,
+                        input.repoBindingId === undefined ? undefined : eq(repoBindings.id, input.repoBindingId)
+                      )
+                    )
+
+            const admitted = yield* Effect.forEach(repositories, repository =>
+              Effect.gen(function* () {
+                if (delivery === undefined) return []
+
+                return [
+                  yield* events.ingest({
+                    ingress: branchPipelineIngress({
+                      repository,
+                      integration,
+                      provider: input.provider,
+                      host,
+                      delivery,
+                      ...(deliveryId === undefined ? undefined : { deliveryId }),
+                      receivedAt: yield* currentDate,
+                      bodyBytes: input.bodyBytes
+                    }),
+                    authorization: {
+                      workspaceId: repository.workspaceId,
+                      ...(repository.teamId === null ? undefined : { teamId: repository.teamId }),
+                      trustedSource: true,
+                      canWrite: true
+                    }
+                  })
+                ]
+              })
+            )
+
             providerWebhookTelemetry.histogram(
               'change_request_activity_latency_seconds',
               Math.max(0, (providerWebhookTelemetry.now() - activityStartedAt) / 1_000),
-              { provider: input.provider, outcome: 'ignored' }
+              { provider: input.provider, outcome: repositories.length === 0 ? 'ignored' : 'recorded' }
             )
 
             return {
@@ -2148,7 +2329,7 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
               eventName,
               ...(deliveryId === undefined ? undefined : { deliveryId }),
               changeRequestCount: 0,
-              admittedLoopDispatchCount: 0
+              admittedLoopDispatchCount: startedIn(admitted.flat())
             }
           }
 

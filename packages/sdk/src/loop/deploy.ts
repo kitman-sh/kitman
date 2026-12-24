@@ -1,7 +1,7 @@
 import { DeployOutcome } from '@kitman/core/work-unit'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
-import { launch, StepFailed, takeStep } from './steps'
+import { launch, resourceClassSent, StepFailed, takeStep } from './steps'
 
 export { DeployOutcome }
 
@@ -20,6 +20,7 @@ export const runDeploy = (name: string, request: { readonly tag: string; readonl
   takeStep(name, 'verify', 'publish_release', name =>
     Effect.gen(function* () {
       const deferred = deployDeferred(name)
+      const inClass = yield* resourceClassSent()
 
       yield* launch(deferred, (host, token) =>
         host.startVerification({
@@ -28,6 +29,7 @@ export const runDeploy = (name: string, request: { readonly tag: string; readonl
             tag: request.tag,
             ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag })
           },
+          ...inClass,
           token
         })
       )

@@ -426,8 +426,8 @@ describe('release', () => {
         })
 
         expect(run.verifyLaunches).toEqual([
-          { step: 'gate/verify', revision: 'master', rerunFailed: true },
-          { step: 'gate/retry', revision: 'abc123', checks: ['test'], rerunFailed: true, isolated: true }
+          { step: 'gate/verify', revision: 'master', rerunFailed: true, reuseProof: true },
+          { step: 'gate/retry', revision: 'abc123', checks: ['test'], rerunFailed: true, resourceClass: 'exclusive' }
         ])
       })
     ))
@@ -1469,6 +1469,13 @@ describe('release', () => {
           description: expect.stringContaining('Mission once its Tasks are done')
         },
         {
+          name: 'drain',
+          event: 'release.due',
+          filter: { drain: true },
+          input: { repoBindingId: 'repoBindingId' },
+          description: expect.stringContaining('merges that waited')
+        },
+        {
           event: 'change_request.ready',
           filter: { busy: false },
           // The ChangeRequest's own repository, over its Task's or its Team's.
@@ -2000,6 +2007,40 @@ describe('release', () => {
           })
 
           expect(value(run.result)).toMatchObject({ status: 'deployed', releaseWhen })
+          expect(released.map(entry => entry.tag)).toEqual(['v1.4.0'])
+        })
+      ))
+
+    it('releases the merges that waited under a drain trigger, and nothing a ready ChangeRequest starts', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+          const releaseWhen = { trigger: 'drain', layer: 'team' } as const
+
+          const ready = yield* testLoop(release, {
+            context: { releaseTrigger: releaseWhen },
+            input: { branch: 'feature/x', land: 'main', taskId: 'task-1', readyHead: 'h1' },
+            activities
+          })
+
+          expect(value(ready.result)).toEqual({
+            status: 'not_due',
+            reason:
+              'Release runs once for the merges that wait, when no Run is landing work any more, as its Team says; a ready ChangeRequest does not',
+            releaseWhen
+          })
+          expect(released).toEqual([])
+
+          const drained = yield* releaseRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { repoBindingId: 'repo-1' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(drained.result)).toMatchObject({ status: 'deployed', releaseWhen })
           expect(released.map(entry => entry.tag)).toEqual(['v1.4.0'])
         })
       ))

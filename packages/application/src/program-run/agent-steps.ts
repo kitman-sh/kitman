@@ -25,6 +25,7 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
@@ -97,6 +98,7 @@ import {
   claimOrderBy,
   reachedWorkUnit,
   heldByClaim,
+  inPool,
   lapsedLease,
   type TeamReach
 } from './shared'
@@ -169,6 +171,8 @@ export interface AgentStepsStore {
       readonly questions?: 'refuse'
       /** Explicit work domain override for dynamic model routing. */
       readonly domain?: WorkDomain
+      /** `io` when left out, since an agent mostly waits on its model. */
+      readonly resourceClass?: ResourceClass
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
@@ -182,6 +186,8 @@ export interface AgentStepsStore {
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
     readonly runnerReplicaId: string
+    /** The pool of the slot that claims. */
+    readonly pool: ResourcePool
     readonly capacitySlot: string
     readonly idempotencyKey: string
     /** Harnesses the Runner has; a Step whose Agent needs another is left for a Runner that has it. */
@@ -292,6 +298,7 @@ export interface AgentStepsStore {
 }
 
 type StepClaimant = TeamReach & {
+  readonly pool?: ResourcePool | undefined
   readonly runnerId: string
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
@@ -308,10 +315,17 @@ type StepClaimant = TeamReach & {
  */
 export const baselineBranchIn = (tx: Transaction, work: { readonly runId: string; readonly repoBindingId: string }) =>
   Effect.gen(function* () {
-    const [run] = yield* tx.select({ baseBranch: runs.baseBranch }).from(runs).where(eq(runs.id, work.runId)).limit(1)
+    const [run] = yield* tx
+      .select({ baseBranch: runs.baseBranch, repoBindingId: runs.repoBindingId })
+      .from(runs)
+      .where(eq(runs.id, work.runId))
+      .limit(1)
+
+    // The Run's base branch is one of its own repository; another's baseline is that repository's default branch.
+    if (run?.repoBindingId !== work.repoBindingId) return null
 
     const seen = new Set<string>()
-    let branch = run?.baseBranch ?? null
+    let branch = run.baseBranch
 
     while (branch !== null && !seen.has(branch)) {
       seen.add(branch)
@@ -400,6 +414,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
+    inPool(input.pool),
     reachedWorkUnit(q, input, true),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     notExists(parkedOnQuestion(q)),
@@ -612,6 +627,7 @@ export const agentStepsStore = ({
             role: launch.role,
             agentId: launch.agentId,
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
             ...(domain === undefined ? undefined : { domain }),
@@ -649,6 +665,7 @@ export const agentStepsStore = ({
           workspaceId: run.workspaceId,
           teamId: run.teamId,
           runId: run.id,
+          launchJson: launch,
           createdAt: now
         })
 
@@ -1187,15 +1204,20 @@ export const agentStepsStore = ({
 })
 
 /**
- * A base sync's Output with only the Runner's catch-up report and merged target, never ones the agent wrote. A merge
+ * A base sync's Output with only the Runner's catch-up report, merged target and head, never ones the agent wrote. A merge
  * the Runner made cleanly is already committed, so the Runner's account of it stands whatever the agent answered.
  */
 const withSyncReport = (
   output: JsonValue,
-  runner: { readonly catchUp?: CatchUp; readonly syncedTarget?: string; readonly cleanSync?: 'up_to_date' | 'merged' }
+  runner: {
+    readonly catchUp?: CatchUp
+    readonly syncedTarget?: string
+    readonly cleanSync?: 'up_to_date' | 'merged'
+    readonly revision?: string
+  }
 ): JsonValue => {
   if (!RuntimeType.isJsonObject(output)) return output
-  const { catchUp: _claimed, base: _claimedBase, ...answered } = output
+  const { catchUp: _claimed, base: _claimedBase, head: _claimedHead, ...answered } = output
 
   const clean =
     runner.cleanSync === undefined
@@ -1207,7 +1229,8 @@ const withSyncReport = (
   return {
     ...clean,
     ...(runner.catchUp === undefined ? undefined : { catchUp: runner.catchUp }),
-    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget })
+    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget }),
+    ...(runner.revision === undefined ? undefined : { head: runner.revision })
   }
 }
 

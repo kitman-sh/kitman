@@ -64,7 +64,7 @@ export const waitedChangeRequest = (filter: JsonValue | null | undefined) => {
 
 /**
  * Whether a wait asks a person to approve a ChangeRequest. A wait narrowed to `source: 'kitman'` is a short look for an
- * approval already on its way, as Shepherd's before it asks, so it asks no one.
+ * approval already on its way, as Conductor's before it asks, so it asks no one.
  */
 export const awaitsPersonApproval = (wait: { readonly eventType: string; readonly filterJson: JsonValue | null }) =>
   wait.eventType === 'change_request.approval' &&

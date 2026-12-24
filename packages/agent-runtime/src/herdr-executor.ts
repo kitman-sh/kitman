@@ -7,7 +7,7 @@ import {
 } from '@kitman/core'
 import { repositoryClone } from './agent-step-executor'
 import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
-import { runnerPackageCacheEnvironment } from './package-cache'
+import { runnerPackageCacheEnvironment, workspacePackageCache } from './package-cache'
 
 /** Where a Runner keeps what its Steps must not read. */
 export type RunnerStatePaths = {
@@ -19,7 +19,7 @@ export type RunnerStatePaths = {
   readonly authStore: string
   /** Home directories readable as toolchains: those on the Runner's `PATH` and its `kitman` install. */
   readonly toolchain?: readonly string[]
-  /** Runner-scoped package manager cache directory shared across Steps and verifications. */
+  /** Where the Runner keeps each Workspace's package cache, which its Steps and Verifications share. */
   readonly packageCache?: string
 }
 
@@ -56,20 +56,23 @@ export const agentStepSandboxPolicy = (
   apiUrl: string,
   runner: RunnerStatePaths
 ): AgentSandboxPolicy => {
+  const packageCache =
+    runner.packageCache === undefined ? undefined : workspacePackageCache(runner.packageCache, work.workspaceId)
+
   const base = runnerStateSandboxPolicy(runner, [
     ...(work.checkout === 'none' || work.repoBinding === undefined
       ? []
       : [repositoryClone(runner.workRoot, work.repoBinding.id)]),
-    ...(runner.packageCache === undefined ? [] : [runner.packageCache])
+    ...(packageCache === undefined ? [] : [packageCache])
   ])
 
   return {
     ...base,
-    ...(runner.packageCache === undefined
+    ...(packageCache === undefined
       ? undefined
       : {
-          writablePaths: [...new Set([...base.writablePaths, runner.packageCache])],
-          environment: { ...base.environment, ...runnerPackageCacheEnvironment(runner.packageCache) }
+          writablePaths: [...new Set([...base.writablePaths, packageCache])],
+          environment: { ...base.environment, ...runnerPackageCacheEnvironment(packageCache) }
         }),
     network: agentNetworkAllowlist({
       apiUrl,

@@ -690,7 +690,7 @@ const exactRoleByAgentId = new Map<string, RoutingRole>([
   ['triager', 'investigator'],
   ['releaser', 'releaser'],
   ['deployer', 'releaser'],
-  ['shepherd', 'releaser'],
+  ['conductor', 'releaser'],
   ['researcher', 'researcher'],
   ['surveyor', 'researcher'],
   ['explorer', 'researcher'],
@@ -726,7 +726,7 @@ export const resolveRoutingRole = (agentId?: string, explicitRole?: RoutingRole)
 
   if (normalized.includes('investigat') || normalized.includes('debug')) return 'investigator'
 
-  if (normalized.includes('release') || normalized.includes('deploy') || normalized.includes('shepherd'))
+  if (normalized.includes('release') || normalized.includes('deploy') || normalized.includes('conductor'))
     return 'releaser'
 
   if (normalized.includes('research') || normalized.includes('survey')) return 'researcher'

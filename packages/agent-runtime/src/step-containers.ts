@@ -117,6 +117,7 @@ const HostConfigLimits = Schema.Struct({
   CpuQuota: Schema.optionalKey(NumberField),
   CpuPeriod: Schema.optionalKey(NumberField),
   NanoCpus: Schema.optionalKey(NumberField),
+  CpuShares: Schema.optionalKey(NumberField),
   Memory: Schema.optionalKey(NumberField)
 })
 
@@ -132,6 +133,8 @@ const nanoCpusPerCore = 1_000_000_000
 export type ContainerResourceLimits = {
   /** CPU limit in nanocpus (1 CPU = 1e9). */
   readonly nanoCpus?: number | undefined
+  /** Share of a contended CPU, over a higher one or none; applied beside a limit. */
+  readonly cpuShares?: number | undefined
   /** Memory limit in bytes. */
   readonly memoryBytes?: number | undefined
 }
@@ -145,6 +148,7 @@ type HostConfigPatch = {
   CgroupParent?: string
   CpuQuota?: number
   NanoCpus?: number
+  CpuShares?: number
   Memory?: number
 }
 
@@ -184,6 +188,19 @@ const boundedHostConfig = (
     ) {
       patches.NanoCpus = budgetNanoCpus
     }
+  }
+
+  if (resourceLimits?.cpuShares !== undefined) {
+    const existingShares = limits.value.CpuShares
+
+    // Docker reads 0 as its default.
+    if (
+      existingShares === undefined ||
+      existingShares === null ||
+      existingShares <= 0 ||
+      existingShares > resourceLimits.cpuShares
+    )
+      patches.CpuShares = resourceLimits.cpuShares
   }
 
   if (resourceLimits?.memoryBytes !== undefined && resourceLimits.memoryBytes > 0) {
@@ -228,6 +245,7 @@ const labelledAndPlaced = (
         (hasResourceLimits(resourceLimits) &&
           (!Schema.is(NumberField)(hostConfig.value?.['NanoCpus']) ||
             !Schema.is(NumberField)(hostConfig.value?.['Memory']) ||
+            !Schema.is(NumberField)(hostConfig.value?.['CpuShares']) ||
             !Schema.is(NumberField)(hostConfig.value?.['CpuQuota']) ||
             !Schema.is(NumberField)(hostConfig.value?.['CpuPeriod'])))))
 
