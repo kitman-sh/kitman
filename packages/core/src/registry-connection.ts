@@ -26,7 +26,6 @@ export const RegistryRepository = Schema.String.check(
   Schema.isMaxLength(255)
 )
 
-/** Whether `repository` is `pathPrefix` or below it. */
 export const isUnderPathPrefix = (repository: string, pathPrefix: string) =>
   repository === pathPrefix || repository.startsWith(`${pathPrefix}/`)
 

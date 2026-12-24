@@ -1,4 +1,4 @@
-import { NetworkHostStore, type NetworkHostActor } from '@kitman/application'
+import { NetworkHostStore } from '@kitman/application'
 import {
   NetworkHost,
   networkHostRefused,
@@ -9,14 +9,14 @@ import {
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
-import * as Match from 'effect/Match'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import { BadRequestError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
-import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { teamResourceActor } from '../services/team-resource-actor'
+import type { WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type NetworkHostRouteContext = {
@@ -25,26 +25,6 @@ type NetworkHostRouteContext = {
 }
 
 const parseContext = createAuthenticatedRouteContextParser<NetworkHostRouteContext>()
-
-/** The actor with their person, Workspace role and the Private Teams hidden from them. */
-export const teamResourceActor = (actor: ActorContext, workspaceId: string) =>
-  Effect.gen(function* () {
-    const snapshot = yield* WorkspaceAccessService.use(access => access.requireWorkspaceMember(actor, workspaceId))
-
-    const userId = Match.value(actor).pipe(
-      Match.when({ actorType: 'human' }, human => human.userId),
-      Match.when({ actorType: 'delegated_agent' }, delegated => delegated.delegatedByUserId),
-      Match.orElse(() => undefined)
-    )
-
-    return {
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      ...(userId === undefined ? undefined : { userId }),
-      ...(snapshot.workspaceRole === undefined ? undefined : { workspaceRole: snapshot.workspaceRole }),
-      ...(snapshot.hiddenTeamIds === undefined ? undefined : { hiddenTeamIds: snapshot.hiddenTeamIds })
-    } satisfies NetworkHostActor
-  })
 
 /** A Team or a RepoBinding, named by exactly one of the two. */
 const oneScope = (query: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> =>
