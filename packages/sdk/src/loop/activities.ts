@@ -554,7 +554,7 @@ export const PipelineStatus = Schema.Struct({
    */
   runnerChecks: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
-   * The approved checks that read the target branch, as a migration history test does: their evidence is never reused,
+   * The checks that read the target branch, as a migration history test does: their evidence is never reused,
    * so a `verify` that names them runs them against the target as it is then.
    */
   targetChecks: Schema.optionalKey(Schema.Array(Schema.String)),

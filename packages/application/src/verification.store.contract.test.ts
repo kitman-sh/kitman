@@ -12,7 +12,6 @@ import {
   journalSuccess,
   redactSecretValues,
   type ProfileChecks,
-  type RepositoryCheck,
   missingDirectoryOutput,
   storableTestId,
   type TreeEvidence,
@@ -25,8 +24,6 @@ import {
   agentHosts,
   agents,
   changeRequests,
-  approvedVerifications,
-  auditEvents,
   members,
   notifications,
   organizations,
@@ -75,10 +72,10 @@ import {
 } from './program-run.store'
 import { runBaseRevisionIn } from './program-run/agent-steps'
 import { offeredVerification } from './program-run/verifications'
+import { repositoryProfileChecksAt } from './repository-profile-checks'
 import { RunFileStore, runFileStoreLayer, type RunFileScope } from './run-file.store'
 import { RunOperations, RunOperationsLive } from './run-operations'
 import { deployedLoop } from './deployed-loop.test-support'
-import { VerificationStore, VerificationStoreLive } from './verification.store'
 import { SecretStore } from './secret.store'
 import { makeWorkspaceStorage, WorkspaceStorage } from './workspace-storage'
 
@@ -96,7 +93,7 @@ const replica = `${id}-replica`
 
 const repoBindingId = `${id}-repo`
 
-/** A repository nobody has approved checks for. */
+/** A repository with no checks. */
 const bareRepoBindingId = `${id}-bare-repo`
 
 const loopSlug = `${id}-verifier`
@@ -122,6 +119,12 @@ const unverifiedSlug = `${id}-unverified`
 const unverifiedDigest = digestSha256(`${id}:unverified`, 'hex')
 
 const human = { actorType: 'human' as const, actorId: 'user-1' }
+
+/** The checks of the base branch's `kitman.config.ts` a Runner reads for this repository. */
+const repositoryProfile: ProfileChecks = {
+  file: 'kitman.config.ts',
+  checks: ['lint', 'test', 'typecheck'].map(name => ({ name, command: `bun run ${name}` }))
+}
 
 const seed = Effect.gen(function* () {
   const db = yield* KitmanDb
@@ -277,11 +280,11 @@ contract('Evidence against Postgres', () => {
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(
       Layer.merge(RunOperationsLive, files),
-      Layer.provideMerge(Layer.merge(ProgramRunStoreLive, VerificationStoreLive), Layer.merge(database, secretStore))
+      Layer.provideMerge(ProgramRunStoreLive, Layer.merge(database, secretStore))
     )
   )
 
-  type Services = ProgramRunStore | VerificationStore | RunOperations | RunFileStore | KitmanDb
+  type Services = ProgramRunStore | RunOperations | RunFileStore | KitmanDb
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
 
@@ -388,6 +391,9 @@ contract('Evidence against Postgres', () => {
 
   const claimVerification = claimVerificationAs(true)
 
+  const resolvedFromProfile = (lease: ProgramLease) =>
+    run(Effect.flatMap(ProgramRunStore, store => store.resolveChecks(lease, repositoryProfile)))
+
   /** Claims the Run's verification and asks Kitman for its checks, as its Runner does once it has read the base's Profile. */
   const resolvedChecksOf = (runId: string, profile?: ProfileChecks) =>
     Effect.gen(function* () {
@@ -404,29 +410,6 @@ contract('Evidence against Postgres', () => {
 
       return yield* Effect.flatMap(ProgramRunStore, store => store.resolveChecks(verificationLease(found), profile))
     })
-
-  const approve = (name: string, command: string, workingDirectory?: string) =>
-    Effect.gen(function* () {
-      const verifications = yield* VerificationStore
-
-      return yield* verifications.approve({
-        workspaceId,
-        teamId,
-        repoBindingId,
-        check: { name, command, ...(workingDirectory === undefined ? undefined : { workingDirectory }) },
-        actor: human
-      })
-    })
-
-  const audit = Effect.gen(function* () {
-    const db = yield* KitmanDb
-
-    return yield* db
-      .select({ action: auditEvents.action, metadata: auditEvents.metadataJson })
-      .from(auditEvents)
-      .where(and(eq(auditEvents.entityType, 'repo_binding'), eq(auditEvents.entityId, repoBindingId)))
-      .orderBy(auditEvents.createdAt)
-  })
 
   const evidence = (revision: string, treeId: string, checks: TreeEvidence['checks']): TreeEvidence => ({
     revision,
@@ -465,100 +448,71 @@ contract('Evidence against Postgres', () => {
     outputTail: 'FAIL'
   })
 
-  it.live('keeps the approved set in Kitman and audits every change', () =>
-    Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
-      yield* run(approve('lint', 'bun run lint --fix'))
-      yield* run(approve('lint', 'bun run lint'))
-      yield* run(approve('typecheck', 'bun run typecheck', 'apps/api'))
-      yield* run(approve('scratch', 'true'))
-      yield* run(
-        Effect.flatMap(VerificationStore, store => store.remove({ repoBindingId, name: 'scratch', actor: human }))
-      )
+  it.live(
+    "a verify Step is a Work Unit any Runner may claim, with the checks it names of the base branch's Profile",
+    () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
 
-      const listed = yield* run(Effect.flatMap(VerificationStore, store => store.list(repoBindingId)))
-
-      expect(listed.map(check => [check.name, check.command, check.workingDirectory])).toEqual([
-        ['lint', 'bun run lint', undefined],
-        ['test', 'bun run test', undefined],
-        ['typecheck', 'bun run typecheck', 'apps/api']
-      ])
-      expect((yield* run(audit)).map(event => [event.action, event.metadata.name])).toEqual([
-        ['verification.approved', 'test'],
-        ['verification.approved', 'lint'],
-        ['verification.approved', 'lint'],
-        ['verification.approved', 'typecheck'],
-        ['verification.approved', 'scratch'],
-        ['verification.removed', 'scratch']
-      ])
-      expect(
-        yield* failure(
-          Effect.flatMap(VerificationStore, store => store.remove({ repoBindingId, name: 'scratch', actor: human }))
+        const started = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'verify-head',
+              deferredName: 'verify/verify-head',
+              revision: 'abc123',
+              checks: ['test', 'lint']
+            })
+          )
         )
-      ).toBe('not_found')
-    })
-  )
 
-  it.live('a verify Step snapshots the approved checks into a Work Unit any Runner may claim', () =>
-    Effect.gen(function* () {
-      const { run: admitted, lease } = yield* run(orchestrate())
-
-      const started = yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(lease, {
-            step: 'verify-head',
-            deferredName: 'verify/verify-head',
-            revision: 'abc123',
-            checks: ['test', 'lint']
-          })
+        const again = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'verify-head',
+              deferredName: 'verify/verify-head',
+              revision: 'abc123'
+            })
+          )
         )
-      )
 
-      const again = yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(lease, {
-            step: 'verify-head',
-            deferredName: 'verify/verify-head',
-            revision: 'abc123'
-          })
-        )
-      )
+        expect(again).toEqual(started)
 
-      expect(again).toEqual(started)
+        const claimed = yield* run(claimVerification)
 
-      const claimed = yield* run(claimVerification)
+        expect(claimed?.verification).toMatchObject({
+          id: started.verificationId,
+          runId: admitted.id,
+          revision: 'abc123',
+          checksJson: []
+        })
+        expect(claimed?.repoBinding.id).toBe(repoBindingId)
+        expect(claimed?.baselineBranch).toBeNull()
+        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(admitted.id)))).toContainEqual({
+          kind: 'verification',
+          name: 'verify-head',
+          verificationId: started.verificationId
+        })
 
-      expect(claimed?.verification).toMatchObject({
-        id: started.verificationId,
-        runId: admitted.id,
-        revision: 'abc123',
-        checksJson: [
-          { name: 'lint', command: 'bun run lint' },
-          { name: 'test', command: 'bun run test' }
-        ]
+        if (claimed === undefined) return
+
+        expect(yield* resolvedFromProfile(verificationLease(claimed))).toEqual({
+          checks: [
+            { name: 'lint', command: 'bun run lint' },
+            { name: 'test', command: 'bun run test' }
+          ]
+        })
+
+        const heartbeat = (held: ProgramLease) =>
+          Effect.flatMap(ProgramRunStore, store => store.heartbeatVerification(held))
+
+        expect(yield* run(heartbeat(verificationLease(claimed)))).toEqual({ settled: false })
+        // A fenced-out lease renews nothing.
+        expect(yield* failure(heartbeat({ ...verificationLease(claimed), fencingToken: '0' }))).toBe('stale_lease')
       })
-      expect(claimed?.repoBinding.id).toBe(repoBindingId)
-      expect(claimed?.baselineBranch).toBeNull()
-      expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(admitted.id)))).toContainEqual({
-        kind: 'verification',
-        name: 'verify-head',
-        verificationId: started.verificationId
-      })
-
-      if (claimed === undefined) return
-
-      const heartbeat = (held: ProgramLease) =>
-        Effect.flatMap(ProgramRunStore, store => store.heartbeatVerification(held))
-
-      expect(yield* run(heartbeat(verificationLease(claimed)))).toEqual({ settled: false })
-      // A fenced-out lease renews nothing.
-      expect(yield* failure(heartbeat({ ...verificationLease(claimed), fencingToken: '0' }))).toBe('stale_lease')
-    })
   )
 
   it.live('stops a Run while its verification settles, each taking the verification and then the Run', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -621,7 +575,6 @@ contract('Evidence against Postgres', () => {
 
   it.live('offers a verification again however often its Runners stop, outside its attempts', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -665,7 +618,6 @@ contract('Evidence against Postgres', () => {
 
   it.live('fails a verification that three different Runners stopped responding in, as it may be what stops them', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -711,7 +663,7 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live('measures with no approved checks against the base branch head, and resolves the Step with the samples', () =>
+  it.live('measures with no checks against the base branch head, and resolves the Step with the samples', () =>
     Effect.gen(function* () {
       const plan = {
         command: 'bun bench.ts',
@@ -1456,7 +1408,7 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live('runs agent-suggested checks, labelled as such, only on a repository with none approved', () =>
+  it.live('runs agent-suggested checks, labelled as such, only on a repository with no checks', () =>
     Effect.gen(function* () {
       const suggested = [{ name: 'test', command: 'bun test' }]
       const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId: bareRepoBindingId }))
@@ -1483,7 +1435,11 @@ contract('Evidence against Postgres', () => {
 
       if (claimed === undefined) return yield* Effect.die('no verification claimed')
 
-      expect(claimed.verification.checksJson).toEqual([{ name: 'test', command: 'bun test', suggested: true }])
+      const found = claimed
+
+      expect(
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.resolveChecks(verificationLease(found), undefined)))
+      ).toEqual({ checks: [{ name: 'test', command: 'bun test', suggested: true }] })
 
       yield* run(
         Effect.flatMap(ProgramRunStore, store =>
@@ -1510,13 +1466,12 @@ contract('Evidence against Postgres', () => {
         checks: [{ name: 'test', command: 'bun test', status: 'passed', suggested: true }]
       })
 
-      // Where checks are approved, a suggestion runs nothing of its own.
-      yield* run(approve('test', 'bun run test'))
-      const approvedRun = yield* run(orchestrate())
+      // Where the repository has checks, a suggestion runs nothing of its own.
+      const checkedRun = yield* run(orchestrate())
 
       yield* run(
         Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(approvedRun.lease, {
+          store.startVerification(checkedRun.lease, {
             step: 'verify',
             deferredName: 'verify/verify',
             revision: 'head-a',
@@ -1524,28 +1479,34 @@ contract('Evidence against Postgres', () => {
           })
         )
       )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(checkedRun.lease)))
 
-      const [launched] = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db.select().from(runVerifications).where(eq(runVerifications.runId, approvedRun.run.id))
+      expect(
+        yield* run(
+          resolvedChecksOf(checkedRun.run.id, {
+            file: 'kitman.config.ts',
+            checks: [{ name: 'test', command: 'bun run test' }]
+          })
         )
-      )
-
-      expect(launched?.checksJson.map(check => check.name)).not.toContain('smoke')
-      expect(launched?.checksJson.some(check => check.suggested === true)).toBe(false)
-      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(approvedRun.run.id)))
+      ).toEqual({ checks: [{ name: 'test', command: 'bun run test' }] })
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(checkedRun.run.id)))
       yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
     })
   )
 
   it.live(
-    'runs extra checks besides the approved ones, labelled as suggested, and refuses one that renames an approved command',
+    "runs extra checks besides the repository's, labelled as suggested, and refuses one that renames its check",
     () =>
       Effect.gen(function* () {
-        const approvedTest = { name: 'test', command: 'bun run test' }
+        const repositoryTest = { name: 'test', command: 'bun run test' }
         const regression = { name: 'regression', command: 'bun run test:vitest src/regression.test.ts' }
+        const profile: ProfileChecks = { file: 'kitman.config.ts', checks: [repositoryTest] }
 
-        const launch = (step: string, extra: readonly { readonly name: string; readonly command: string }[]) =>
+        const launch = (
+          step: string,
+          extra: readonly { readonly name: string; readonly command: string }[],
+          at: ProfileChecks | undefined
+        ) =>
           Effect.gen(function* () {
             const admitted = yield* orchestrate(loopSlug, { repoBindingId: bareRepoBindingId })
 
@@ -1560,7 +1521,7 @@ contract('Evidence against Postgres', () => {
               )
             )
 
-            const resolved = Exit.isSuccess(started) ? yield* resolvedChecksOf(admitted.run.id) : undefined
+            const resolved = Exit.isSuccess(started) ? yield* resolvedChecksOf(admitted.run.id, at) : undefined
 
             yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
 
@@ -1571,46 +1532,74 @@ contract('Evidence against Postgres', () => {
                 : resolved.refused
           })
 
-        // With none approved, the extra check is the verification's only one.
-        expect(yield* run(launch('alone', [regression]))).toEqual([{ ...regression, suggested: true }])
+        // With no checks, the extra check is the verification's only one.
+        expect(yield* run(launch('alone', [regression], undefined))).toEqual([{ ...regression, suggested: true }])
 
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check: approvedTest, actor: human })
-          )
-        )
-
-        expect(yield* run(launch('besides', [regression, approvedTest]))).toEqual([
-          approvedTest,
+        expect(yield* run(launch('besides', [regression, repositoryTest], profile))).toEqual([
+          repositoryTest,
           { ...regression, suggested: true }
         ])
-        expect(yield* run(launch('clash', [{ name: 'test', command: 'bun test' }]))).toContain(
+        expect(yield* run(launch('clash', [{ name: 'test', command: 'bun test' }], profile))).toContain(
           'Already a check of this repository with another command: test. Its checks are test: `bun run test`'
         )
         expect(
           yield* run(
-            launch('twice', [regression, { name: 'regression', command: 'bun run test:vitest src/other.test.ts' }])
+            launch(
+              'twice',
+              [regression, { name: 'regression', command: 'bun run test:vitest src/other.test.ts' }],
+              profile
+            )
           )
         ).toContain('Two checks named with different commands: regression; give each check its own name')
-        expect(yield* run(launch('repeated', [regression, regression]))).toEqual([
-          approvedTest,
+        expect(yield* run(launch('repeated', [regression, regression], profile))).toEqual([
+          repositoryTest,
           { ...regression, suggested: true }
         ])
-
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.remove({ repoBindingId: bareRepoBindingId, name: approvedTest.name, actor: human })
-          )
-        )
       })
   )
 
   it.live(
-    'refuses every clash of the checks an agent named at once, and runs an exact match of an approved pipeline check as that check (KIT-444)',
+    "keeps where its Runner read the Repository Profile, which only that branch's head at that commit reads back",
+    () =>
+      Effect.gen(function* () {
+        const branch = `release/profile-${wallClockMillis()}`
+        const revision = 'abcdef1234567890abcdef1234567890abcdef12'
+        const checks = [{ name: 'test', command: 'bun run test' }]
+        const admitted = yield* run(orchestrate(loopSlug, { repoBindingId: bareRepoBindingId }))
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(admitted.lease, {
+              step: 'profiled',
+              deferredName: 'verify/profiled',
+              revision: 'head-x'
+            })
+          )
+        )
+        yield* run(resolvedChecksOf(admitted.run.id, { file: 'kitman.config.ts', checks, branch, revision }))
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id)))
+
+        const at = (where: { readonly branch: string; readonly revision: string }) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              repositoryProfileChecksAt(db, { repoBindingId: bareRepoBindingId, ...where })
+            )
+          )
+
+        expect(yield* at({ branch, revision })).toEqual(checks)
+        expect(yield* at({ branch, revision: 'ABCDEF1' })).toEqual(checks)
+        expect(yield* at({ branch: 'main', revision })).toBeUndefined()
+        expect(yield* at({ branch, revision: '1234567890abcdef1234567890abcdef12345678' })).toBeUndefined()
+      })
+  )
+
+  it.live(
+    'refuses every clash of the checks an agent named, and runs an exact match of a pipeline check as that check (KIT-444)',
     () =>
       Effect.gen(function* () {
         const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
         const suggested = { name: 'unit', command: 'bun test' }
+        const profile: ProfileChecks = { file: 'kitman.config.ts', checks: [pipeline] }
 
         const launch = (
           step: string,
@@ -1634,22 +1623,18 @@ contract('Evidence against Postgres', () => {
               )
             )
 
-            const [launched] = yield* Effect.flatMap(KitmanDb, db =>
-              db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.run.id))
-            )
+            const resolved = Exit.isSuccess(started) ? yield* resolvedChecksOf(admitted.run.id, profile) : undefined
 
             yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
 
-            return Exit.isSuccess(started) ? launched?.checksJson : Cause.pretty(started.cause)
+            return resolved === undefined
+              ? Cause.pretty(Exit.isFailure(started) ? started.cause : Cause.empty)
+              : 'checks' in resolved
+                ? resolved.checks
+                : resolved.refused
           })
 
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check: pipeline, actor: human })
-          )
-        )
-
-        // The approved pipeline runs in place of the agent's suggestions, and an exact pipeline proof is that check.
+        // The repository's pipeline runs in place of the agent's suggestions, and an exact pipeline proof is that check.
         expect(
           yield* run(
             launch('pipeline', { suggested: [suggested], extra: [{ name: pipeline.name, command: pipeline.command }] })
@@ -1659,42 +1644,33 @@ contract('Evidence against Postgres', () => {
           yield* run(launch('proof', { checks: [], extra: [{ name: pipeline.name, command: pipeline.command }] }))
         ).toEqual([pipeline])
 
-        const refused = yield* run(
-          launch('clashes', {
-            checks: [],
-            suggested: [suggested],
-            extra: [
-              { name: 'unit', command: 'bun test src/unit' },
-              { name: 'docs', command: 'bun run docs' },
-              { name: 'docs', command: 'bun run docs:links' },
-              { name: pipeline.name, command: 'bun run quality' }
-            ]
-          })
-        )
-
-        expect(refused).toContain(
-          'Already a check of this repository with another command: platform-quality. Two checks named with different commands: unit, docs; give each check its own name. Its checks are platform-quality: `scripts/check.sh`'
-        )
-
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.remove({ repoBindingId: bareRepoBindingId, name: pipeline.name, actor: human })
+        expect(
+          yield* run(
+            launch('twice', {
+              checks: [],
+              suggested: [suggested],
+              extra: [
+                { name: 'unit', command: 'bun test src/unit' },
+                { name: 'docs', command: 'bun run docs' },
+                { name: 'docs', command: 'bun run docs:links' }
+              ]
+            })
           )
+        ).toContain('Two checks named with different commands: unit, docs; give each check its own name')
+
+        expect(
+          yield* run(launch('clash', { checks: [], extra: [{ name: pipeline.name, command: 'bun run quality' }] }))
+        ).toBe(
+          'Already a check of this repository with another command: platform-quality. Its checks are platform-quality: `scripts/check.sh`'
         )
       })
   )
 
   it.live(
-    "keeps a check's evidence apart for each working directory, and lists the approved checks when one an agent named did not start (KIT-444)",
+    "keeps a check's evidence apart for each working directory, and lists the repository's checks when one an agent named did not start (KIT-444)",
     () =>
       Effect.gen(function* () {
-        const approvedTest = { name: 'test', command: 'bun run test' }
-
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId, check: approvedTest, actor: human })
-          )
-        )
+        const repositoryTest = { name: 'test', command: 'bun run test' }
 
         const extraAt = (
           step: string,
@@ -1731,6 +1707,12 @@ contract('Evidence against Postgres', () => {
 
             if (claimed === undefined) return yield* Effect.die('no verification claimed')
             const verifying = verificationLease(claimed)
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [repositoryTest] })
+              )
+            )
 
             const known = yield* run(
               Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('example-1')]))
@@ -1837,7 +1819,7 @@ contract('Evidence against Postgres', () => {
 
         expect(unstarted.result).toMatchObject({
           checks: [{ name: 'missing', status: 'failed', suggested: true, notStarted: true, couldNotStart: true }],
-          runnable: expect.arrayContaining([approvedTest])
+          runnable: [repositoryTest]
         })
 
         // A check that could not start shows nothing of its tree: it runs again, and what it shows then is recorded (KIT-1238).
@@ -1929,12 +1911,6 @@ contract('Evidence against Postgres', () => {
 
         expect(setUpWorse.known).toMatchObject([{ name: prepared.name, setup: 'setup-b' }])
         expect(setUpWorse.result).toMatchObject({ checks: [{ status: 'failed' }] })
-
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.remove({ repoBindingId, name: approvedTest.name, actor: human })
-          )
-        )
       })
   )
 
@@ -1973,6 +1949,7 @@ contract('Evidence against Postgres', () => {
 
           if (claimed === undefined) return yield* Effect.die(`no verification claimed for ${step}`)
           const verifying = verificationLease(claimed)
+          yield* resolvedFromProfile(verifying)
 
           yield* run(
             Effect.flatMap(ProgramRunStore, store =>
@@ -1997,14 +1974,6 @@ contract('Evidence against Postgres', () => {
     Effect.gen(function* () {
       const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
 
-      const approved = yield* run(
-        Effect.flatMap(VerificationStore, store =>
-          store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check: pipeline, actor: human })
-        )
-      )
-
-      expect(approved).toMatchObject(pipeline)
-
       const launch = (step: string, request: { readonly checks?: readonly string[] }) =>
         Effect.gen(function* () {
           const admitted = yield* orchestrate(loopSlug, { repoBindingId: bareRepoBindingId })
@@ -2022,60 +1991,22 @@ contract('Evidence against Postgres', () => {
             })
           )
 
-          const [launched] = yield* Effect.flatMap(KitmanDb, db =>
-            db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.run.id))
-          )
+          const resolved = yield* resolvedChecksOf(admitted.run.id, { file: 'kitman.config.ts', checks: [pipeline] })
 
           yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
 
-          return launched?.checksJson
+          return 'checks' in resolved ? resolved.checks : resolved.refused
         })
 
       // A Build's checks cover what the ChangeRequest's pipeline runs, so the agent's suggestions give way to it.
       expect(yield* run(launch('verify', {}))).toEqual([pipeline])
       expect(yield* run(launch('pipeline', { checks: ['platform-quality'] }))).toEqual([pipeline])
-
-      // Beside a plain check and one Conductor runs at the target, they cover every check Conductor runs.
-      const plain = { name: 'integration', command: 'bun run test:integration' }
-      const atTarget = { name: 'migrations', command: 'bun run test:migrations', readsTarget: true }
-
-      for (const check of [plain, atTarget])
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check, actor: human })
-          )
-        )
-
-      const conductorRuns = yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          Effect.all([store.runnerPipeline(bareRepoBindingId), store.targetChecks(bareRepoBindingId)])
-        )
-      )
-
-      expect(conductorRuns.flat()).toEqual(['platform-quality', 'migrations'])
-      expect((yield* run(launch('covering', {})))?.map(check => check.name)).toEqual(
-        expect.arrayContaining(conductorRuns.flat())
-      )
-
-      yield* run(
-        Effect.forEach([pipeline, plain, atTarget], check =>
-          Effect.flatMap(VerificationStore, store =>
-            store.remove({ repoBindingId: bareRepoBindingId, name: check.name, actor: human })
-          )
-        )
-      )
     })
   )
 
   it.live("runs a pipeline check's failure at a tree again, and keeps the new result", () =>
     Effect.gen(function* () {
       const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
-
-      yield* run(
-        Effect.flatMap(VerificationStore, store =>
-          store.approve({ workspaceId, teamId, repoBindingId, check: pipeline, actor: human })
-        )
-      )
 
       const pipelineAt = (step: string, result: TreeEvidence['checks'][number]) =>
         Effect.gen(function* () {
@@ -2103,6 +2034,12 @@ contract('Evidence against Postgres', () => {
 
           if (claimed === undefined) return yield* Effect.die('no verification claimed')
           const verifying = verificationLease(claimed)
+
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [pipeline] })
+            )
+          )
 
           const known = yield* run(
             Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('pipeline-1')]))
@@ -2143,10 +2080,6 @@ contract('Evidence against Postgres', () => {
       expect(yield* pipelineAt('pipeline-3', passed(pipeline.name, pipeline.command))).toEqual([
         { tree: tree('pipeline-1'), name: pipeline.name, command: pipeline.command }
       ])
-
-      yield* run(
-        Effect.flatMap(VerificationStore, store => store.remove({ repoBindingId, name: pipeline.name, actor: human }))
-      )
     })
   )
 
@@ -2384,12 +2317,6 @@ contract('Evidence against Postgres', () => {
       Effect.gen(function* () {
         const history = { name: 'migration-history', command: 'bun run test:migration-history', readsTarget: true }
 
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId, check: history, actor: human })
-          )
-        )
-
         const historyAt = (step: string, result: TreeEvidence['checks'][number]) =>
           Effect.gen(function* () {
             const { run: admitted, lease } = yield* run(orchestrate())
@@ -2419,6 +2346,12 @@ contract('Evidence against Postgres', () => {
             if (claimed === undefined) return yield* Effect.die('no verification claimed')
             const verifying = verificationLease(claimed)
 
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [history] })
+              )
+            )
+
             const known = yield* run(
               Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('history-1')]))
             )
@@ -2440,10 +2373,6 @@ contract('Evidence against Postgres', () => {
 
             return { known, result: settled?.resultJson, verificationId: claimed.verification.id }
           })
-
-        expect(yield* run(Effect.flatMap(VerificationStore, store => store.list(repoBindingId)))).toContainEqual(
-          expect.objectContaining({ name: history.name, readsTarget: true })
-        )
 
         const first = yield* historyAt('history-1', passed(history.name, history.command))
         expect(first.known).toEqual([])
@@ -2481,10 +2410,6 @@ contract('Evidence against Postgres', () => {
             { verificationId: again.verificationId, status: 'passed' }
           ])
         )
-
-        yield* run(
-          Effect.flatMap(VerificationStore, store => store.remove({ repoBindingId, name: history.name, actor: human }))
-        )
       })
   )
 
@@ -2492,8 +2417,6 @@ contract('Evidence against Postgres', () => {
     "reuses a check's failure at a tree, unless the verify asks to rerun failures, which keeps the new result",
     () =>
       Effect.gen(function* () {
-        yield* run(approve('test', 'bun run test'))
-
         const testAt = (
           step: string,
           result: TreeEvidence['checks'][number],
@@ -2529,6 +2452,7 @@ contract('Evidence against Postgres', () => {
 
             if (claimed === undefined) return yield* Effect.die('no verification claimed')
             const verifying = verificationLease(claimed)
+            yield* resolvedFromProfile(verifying)
 
             const known = yield* run(Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [at])))
 
@@ -2586,169 +2510,143 @@ contract('Evidence against Postgres', () => {
       })
   )
 
-  it.live("keeps a check's pipeline flag when it is approved again without one", () =>
-    Effect.gen(function* () {
-      const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
+  it.live(
+    'refuses the checks of a verify Step that names one the repository does not have, or without the capability',
+    () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
 
-      const approve = (check: RepositoryCheck) =>
-        run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check, actor: human })
-          )
-        )
-
-      yield* approve(pipeline)
-      expect(yield* approve({ name: pipeline.name, command: pipeline.command })).toMatchObject({ pipeline: true })
-      expect(yield* approve({ ...pipeline, pipeline: false })).not.toHaveProperty('pipeline')
-
-      yield* run(
-        Effect.flatMap(VerificationStore, store =>
-          store.remove({ repoBindingId: bareRepoBindingId, name: pipeline.name, actor: human })
-        )
-      )
-    })
-  )
-
-  it.live('refuses the checks of a verify Step that names one not approved, or without the capability', () =>
-    Effect.gen(function* () {
-      const { run: admitted, lease } = yield* run(orchestrate())
-
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(lease, {
-            step: 'verify-e2e',
-            deferredName: 'verify/verify-e2e',
-            revision: 'abc123',
-            checks: ['e2e']
-          })
-        )
-      )
-      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
-
-      // Without a kitman.config.ts on the base branch, the approved checks are the ones a verify may name.
-      expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not approved for this repository: e2e' })
-      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
-
-      const unverified = yield* run(orchestrate(unverifiedSlug))
-
-      expect(
-        yield* failure(
+        yield* run(
           Effect.flatMap(ProgramRunStore, store =>
-            store.startVerification(unverified.lease, {
-              step: 'verify',
-              deferredName: 'verify/verify',
-              revision: 'abc123'
+            store.startVerification(lease, {
+              step: 'verify-e2e',
+              deferredName: 'verify/verify-e2e',
+              revision: 'abc123',
+              checks: ['e2e']
             })
           )
         )
-      ).toBe('capability_denied')
-    })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        // Without a kitman.config.ts or conventional checks on the base branch, a verify may name none.
+        expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not a check of this repository: e2e' })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+
+        const unverified = yield* run(orchestrate(unverifiedSlug))
+
+        expect(
+          yield* failure(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(unverified.lease, {
+                step: 'verify',
+                deferredName: 'verify/verify',
+                revision: 'abc123'
+              })
+            )
+          )
+        ).toBe('capability_denied')
+      })
   )
 
-  it.live(
-    "selects a verify Step's checks from the base branch's Repository Profile in place of the approved ones",
-    () =>
-      Effect.gen(function* () {
-        const profile: ProfileChecks = {
-          file: 'kitman.config.ts',
+  it.live("selects a verify Step's checks from the base branch's Repository Profile", () =>
+    Effect.gen(function* () {
+      const profile: ProfileChecks = {
+        file: 'kitman.config.ts',
+        checks: [
+          { name: 'test', command: 'go test ./...', secrets: ['GO_PROXY_TOKEN'] },
+          { name: 'lint', command: 'golangci-lint run', workingDirectory: 'service' },
+          { name: 'pipeline', command: 'gitlab-ci-local', pipeline: true }
+        ]
+      }
+
+      const resolving = (
+        step: string,
+        request: { readonly checks?: readonly string[]; readonly tier?: 'inner' | 'gate' },
+        at?: ProfileChecks
+      ) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* run(orchestrate())
+
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(lease, { step, deferredName: `verify/${step}`, revision: 'head-p', ...request })
+            )
+          )
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+          const resolved = yield* run(resolvedChecksOf(admitted.id, at))
+
+          const [stored] = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+            )
+          )
+
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+
+          return { resolved, stored: stored?.checksJson }
+        })
+
+      const tiered: ProfileChecks = {
+        ...profile,
+        checks: [{ name: 'test', command: 'go test ./...', affected: 'affected.sh' }, ...profile.checks.slice(2)]
+      }
+
+      const inner = yield* resolving('inner', { tier: 'inner' }, tiered)
+      const ranInner = [{ name: 'test', command: 'affected.sh', fullCommand: 'go test ./...' }]
+      expect(inner).toEqual({ resolved: { checks: ranInner }, stored: ranInner })
+      expect((yield* resolving('gate', { tier: 'gate' }, tiered)).resolved).toEqual({ checks: [profile.checks[2]] })
+
+      // Every check, its pipeline too, when none is named.
+      const all = yield* resolving('profile', {}, profile)
+      expect(all.resolved).toEqual({ checks: profile.checks })
+      expect(all.stored).toEqual(profile.checks)
+
+      expect((yield* resolving('named', { checks: ['pipeline'] }, profile)).resolved).toEqual({
+        checks: [profile.checks[2]]
+      })
+      expect((yield* resolving('missing', { checks: ['e2e'] }, profile)).resolved).toEqual({
+        refused: 'Not a check of kitman.config.ts: e2e'
+      })
+      expect((yield* resolving('empty', {}, { file: 'kitman.config.ts', checks: [] })).resolved).toEqual({
+        refused: 'kitman.config.ts declares no checks; add some to its checks'
+      })
+
+      const many: ProfileChecks = {
+        file: 'kitman.config.ts',
+        checks: Array.from({ length: 51 }, (_, index) => ({ name: `check-${index}`, command: 'true' }))
+      }
+
+      expect((yield* resolving('many', {}, many)).resolved).toEqual({
+        refused: 'A verify runs at most 50 checks, and this one would run 51; name the ones to run'
+      })
+
+      expect((yield* resolving('none', {}, undefined)).resolved).toEqual({
+        refused:
+          'The repository has no kitman.config.ts and no conventional checks; add them to its kitman.config.ts or as conventional tasks'
+      })
+
+      // Conventional tasks are the checks of a repository without a kitman.config.ts.
+      const conventional = yield* resolving(
+        'conventional',
+        {},
+        {
+          file: 'package.json, justfile',
+          conventional: true,
           checks: [
-            { name: 'test', command: 'go test ./...', secrets: ['GO_PROXY_TOKEN'] },
-            { name: 'lint', command: 'golangci-lint run', workingDirectory: 'service' },
-            { name: 'pipeline', command: 'gitlab-ci-local', pipeline: true }
+            { name: 'test', command: 'npm run test' },
+            { name: 'check', command: 'just check' }
           ]
         }
+      )
 
-        const resolving = (
-          step: string,
-          request: { readonly checks?: readonly string[]; readonly tier?: 'inner' | 'gate' },
-          at?: ProfileChecks
-        ) =>
-          Effect.gen(function* () {
-            const { run: admitted, lease } = yield* run(orchestrate())
-
-            yield* run(
-              Effect.flatMap(ProgramRunStore, store =>
-                store.startVerification(lease, { step, deferredName: `verify/${step}`, revision: 'head-p', ...request })
-              )
-            )
-            yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
-
-            const resolved = yield* run(resolvedChecksOf(admitted.id, at))
-
-            const [stored] = yield* run(
-              Effect.flatMap(KitmanDb, db =>
-                db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
-              )
-            )
-
-            yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
-
-            return { resolved, stored: stored?.checksJson }
-          })
-
-        const tiered: ProfileChecks = {
-          ...profile,
-          checks: [{ name: 'test', command: 'go test ./...', affected: 'affected.sh' }, ...profile.checks.slice(2)]
-        }
-
-        const inner = yield* resolving('inner', { tier: 'inner' }, tiered)
-        const ranInner = [{ name: 'test', command: 'affected.sh', fullCommand: 'go test ./...' }]
-        expect(inner).toEqual({ resolved: { checks: ranInner }, stored: ranInner })
-        expect((yield* resolving('gate', { tier: 'gate' }, tiered)).resolved).toEqual({ checks: [profile.checks[2]] })
-
-        // The Profile's command, not the approved one, and every check, its pipeline too, when none is named.
-        const all = yield* resolving('profile', {}, profile)
-        expect(all.resolved).toEqual({ checks: profile.checks })
-        expect(all.stored).toEqual(profile.checks)
-
-        expect((yield* resolving('named', { checks: ['pipeline'] }, profile)).resolved).toEqual({
-          checks: [profile.checks[2]]
-        })
-        expect((yield* resolving('missing', { checks: ['e2e'] }, profile)).resolved).toEqual({
-          refused: 'Not a check of kitman.config.ts: e2e'
-        })
-        expect((yield* resolving('empty', {}, { file: 'kitman.config.ts', checks: [] })).resolved).toEqual({
-          refused: 'kitman.config.ts declares no checks; add some to its checks'
-        })
-
-        const many: ProfileChecks = {
-          file: 'kitman.config.ts',
-          checks: Array.from({ length: 51 }, (_, index) => ({ name: `check-${index}`, command: 'true' }))
-        }
-
-        expect((yield* resolving('many', {}, many)).resolved).toEqual({
-          refused: 'A verify runs at most 50 checks, and this one would run 51; name the ones to run'
-        })
-
-        // Without a Profile the approved checks run.
-        expect((yield* resolving('approved', {}, undefined)).resolved).toMatchObject({
-          checks: expect.arrayContaining([{ name: 'test', command: 'bun run test' }])
-        })
-
-        // Conventional tasks add to the approved checks, which keep the names they share.
-        const conventional = yield* resolving(
-          'conventional',
-          {},
-          {
-            file: 'package.json, justfile',
-            conventional: true,
-            checks: [
-              { name: 'test', command: 'npm run test' },
-              { name: 'check', command: 'just check' }
-            ]
-          }
-        )
-
-        expect(conventional.resolved).toMatchObject({
-          checks: expect.arrayContaining([
-            { name: 'test', command: 'bun run test' },
-            { name: 'check', command: 'just check' }
-          ])
-        })
-        expect(conventional.resolved).not.toMatchObject({
-          checks: expect.arrayContaining([{ name: 'test', command: 'npm run test' }])
-        })
+      expect(conventional.resolved).toEqual({
+        checks: [
+          { name: 'test', command: 'npm run test' },
+          { name: 'check', command: 'just check' }
+        ]
       })
+    })
   )
 
   it.live('offers a verify Kitman selects checks for only to a Runner that reads the Repository Profile', () =>
@@ -2792,7 +2690,7 @@ contract('Evidence against Postgres', () => {
       // An older Runner would run none of its checks and pass it.
       expect(yield* offeredTo(false)).toBe(0)
       expect(yield* offeredTo(true)).toBe(1)
-      expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not approved for this repository: tset' })
+      expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not a check of this repository: tset' })
       yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
     })
   )
@@ -2905,6 +2803,7 @@ contract('Evidence against Postgres', () => {
 
         if (claimed === undefined) return yield* Effect.die('no verification claimed')
         const verifying = verificationLease(claimed)
+        yield* resolvedFromProfile(verifying)
 
         expect(
           yield* run(Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('head-1')])))
@@ -3039,6 +2938,7 @@ contract('Evidence against Postgres', () => {
 
       if (claimed === undefined) return yield* Effect.die('no verification claimed')
       const verifying = verificationLease(claimed)
+      yield* resolvedFromProfile(verifying)
 
       const known = yield* run(
         Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('head-1'), tree('main-1')]))
@@ -3278,6 +3178,7 @@ contract('Evidence against Postgres', () => {
       expect(claimed.baselineBranch).toBe('release/1.x')
 
       const verifying = verificationLease(claimed)
+      yield* resolvedFromProfile(verifying)
 
       yield* run(
         Effect.flatMap(ProgramRunStore, store =>
@@ -3314,7 +3215,6 @@ contract('Evidence against Postgres', () => {
     "hands an exclusive verify only to a Runner that runs it alone, and gives the program the Runner's environment",
     () =>
       Effect.gen(function* () {
-        yield* run(approve('test', 'bun run test'))
         const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId }))
 
         yield* run(
@@ -3391,7 +3291,6 @@ contract('Evidence against Postgres', () => {
 
   it.live('records a check whose output and test ids hold NUL bytes, which Postgres cannot store', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId }))
 
       yield* run(
@@ -3415,6 +3314,7 @@ contract('Evidence against Postgres', () => {
       }
 
       if (claimed === undefined) return yield* Effect.die('no verification claimed')
+      yield* resolvedFromProfile(verificationLease(claimed))
 
       // A failing assertion that prints a gzip body, as KIT-287's reproducing test did.
       const gzipped = 'Received: "\u001f�\b\u0000\u0000\u0000"'
@@ -3473,113 +3373,6 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live('approving a suggested verification Question approves it for the repository', () =>
-    Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate())
-
-      const question = yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.putQuestion(lease, {
-            step: 'approve:e2e',
-            prompt: 'Approve e2e?',
-            options: ['Approve', 'Reject'],
-            verification: { name: 'e2e', command: 'bun run e2e' },
-            deferredName: 'ask/approve:e2e'
-          })
-        )
-      )
-
-      expect(
-        (yield* run(Effect.flatMap(VerificationStore, store => store.list(repoBindingId)))).map(check => check.name)
-      ).not.toContain('e2e')
-
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.answerQuestion({
-            questionId: question.id,
-            value: 'Approve',
-            answeredByUserId: 'user-2',
-            idempotencyKey: createId()
-          })
-        )
-      )
-
-      const [approved] = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .select()
-            .from(approvedVerifications)
-            .where(and(eq(approvedVerifications.repoBindingId, repoBindingId), eq(approvedVerifications.name, 'e2e')))
-        )
-      )
-
-      expect(approved).toMatchObject({ command: 'bun run e2e', approvedByUserId: 'user-2' })
-      expect((yield* run(audit)).at(-1)).toMatchObject({
-        action: 'verification.approved',
-        metadata: { name: 'e2e', via: 'question' }
-      })
-    })
-  )
-
-  it.live('a suggested verification Question never replaces an approved command, asked or answered', () =>
-    Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate())
-
-      const approveCommand = (name: string) =>
-        run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({
-              workspaceId,
-              teamId,
-              repoBindingId,
-              check: { name, command: `.kitman/${name}` },
-              kind: 'command',
-              actor: human
-            })
-          )
-        )
-
-      const suggest = (name: string) =>
-        Effect.flatMap(ProgramRunStore, store =>
-          store.putQuestion(lease, {
-            step: `approve:${name}`,
-            prompt: `Approve ${name}?`,
-            options: ['Approve', 'Reject'],
-            verification: { name, command: 'bun run other' },
-            deferredName: `ask/approve:${name}`
-          })
-        )
-
-      yield* approveCommand('release-notes')
-      expect(yield* failure(suggest('release-notes'))).toBe('verification_is_command')
-
-      const question = yield* run(suggest('bump-later'))
-      yield* approveCommand('bump-later')
-
-      expect(
-        yield* failure(
-          Effect.flatMap(ProgramRunStore, store =>
-            store.answerQuestion({
-              questionId: question.id,
-              value: 'Approve',
-              answeredByUserId: 'user-2',
-              idempotencyKey: createId()
-            })
-          )
-        )
-      ).toBe('verification_is_command')
-
-      const listed = yield* run(Effect.flatMap(VerificationStore, store => store.list(repoBindingId)))
-
-      expect(listed.filter(entry => entry.kind === 'command').map(entry => [entry.name, entry.command])).toEqual(
-        expect.arrayContaining([
-          ['release-notes', '.kitman/release-notes'],
-          ['bump-later', '.kitman/bump-later']
-        ])
-      )
-    })
-  )
-
   it.live('stopping a Run cancels its waiting verifications', () =>
     Effect.gen(function* () {
       const { run: admitted, lease } = yield* run(orchestrate())
@@ -3628,7 +3421,6 @@ contract('Evidence against Postgres', () => {
 
   it.live('stopping a Run cancels its orchestration and leased verification Work Units at the stop time', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -3659,7 +3451,6 @@ contract('Evidence against Postgres', () => {
 
   it.live("the worker's lease expiry offers an expired verification again, however often it expires", () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -3719,7 +3510,6 @@ contract('Evidence against Postgres', () => {
 
   it.live('offers a verification its Runner gives back unrun again, as a lost Runner, until it keeps coming back', () =>
     Effect.gen(function* () {
-      yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
       const { verificationId } = yield* run(
@@ -3841,6 +3631,7 @@ contract('Evidence against Postgres', () => {
 
       if (claimed === undefined) return yield* Effect.die('no verification claimed')
       const verifying = verificationLease(claimed)
+      yield* resolvedFromProfile(verifying)
       const kept = yield* run(log({ workspaceId, runId: admitted.id, verification: verifying }, 'test.log'))
 
       const [row] = yield* run(
@@ -3868,20 +3659,6 @@ contract('Evidence against Postgres', () => {
   )
 
   describe('a command Step', () => {
-    const approveIn = (name: string, command: string, kind?: 'check' | 'command') =>
-      run(
-        Effect.flatMap(VerificationStore, store =>
-          store.approve({
-            workspaceId,
-            teamId,
-            repoBindingId: commandRepoBindingId,
-            check: { name, command },
-            ...(kind === undefined ? undefined : { kind }),
-            actor: human
-          })
-        )
-      )
-
     const commander = () => run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
 
     const startCommand = (lease: ProgramLease, step: string, command: CommandSpec) =>
@@ -3946,38 +3723,35 @@ contract('Evidence against Postgres', () => {
       durationMs: 40
     }
 
-    it.live(
-      "leaves a name the repository has not approved as a command for its Runner to look up in the base branch's Repository Profile",
-      () =>
-        Effect.gen(function* () {
-          yield* approveIn('test', 'bun run test')
-          const { run: admitted, lease } = yield* commander()
+    it.live("leaves a command for its Runner to look up in the base branch's Repository Profile", () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* commander()
 
-          yield* startCommand(lease, 'unapproved', { run: 'changelog' })
-          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+        yield* startCommand(lease, 'unapproved', { run: 'changelog' })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
-          expect(yield* settledAs(admitted.id, 'command/unapproved')).toBeUndefined()
+        expect(yield* settledAs(admitted.id, 'command/unapproved')).toBeUndefined()
 
-          const claimed = yield* claimCommand(admitted.id)
+        const claimed = yield* claimCommand(admitted.id)
 
-          if (claimed === undefined) return yield* Effect.die('the command was not offered')
-          // A check of that name is no command, so Kitman gives no command line.
-          expect(claimed.verification.checksJson).toEqual([])
+        if (claimed === undefined) return yield* Effect.die('the command was not offered')
+        // Kitman holds no command line; the Runner reads it from the Profile.
+        expect(claimed.verification.checksJson).toEqual([])
 
-          yield* run(
-            Effect.flatMap(ProgramRunStore, store =>
-              store.completeVerification(verificationLease(claimed), {
-                status: 'completed',
-                evidence: {
-                  head: { revision: 'c'.repeat(40), tree: tree('command'), checks: [] },
-                  commanded: { status: 'missing' }
-                }
-              })
-            )
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(claimed), {
+              status: 'completed',
+              evidence: {
+                head: { revision: 'c'.repeat(40), tree: tree('command'), checks: [] },
+                commanded: { status: 'missing' }
+              }
+            })
           )
+        )
 
-          expect(yield* settledAs(admitted.id, 'command/unapproved')).toEqual(Exit.succeed({ status: 'missing' }))
-        })
+        expect(yield* settledAs(admitted.id, 'command/unapproved')).toEqual(Exit.succeed({ status: 'missing' }))
+      })
     )
 
     it.live(
@@ -4076,39 +3850,26 @@ contract('Evidence against Postgres', () => {
       })
     )
 
-    it.live("runs the repository's .kitman/deploy as its deploy command until it approves another", () =>
-      Effect.gen(function* () {
-        const { run: admitted, lease } = yield* commander()
+    it.live(
+      "gives the deploy command no command line, for the Runner to read from the base branch's Repository Profile",
+      () =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
 
-        yield* startCommand(lease, 'deploy', { run: 'deploy', args: ['v1.4.0'] })
-        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+          yield* startCommand(lease, 'deploy', { run: 'deploy', args: ['v1.4.0'] })
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
-        const claimed = yield* claimCommand(admitted.id, true, 'user-1')
+          const claimed = yield* claimCommand(admitted.id, true, 'user-1')
 
-        if (claimed === undefined) return yield* Effect.die('the deploy command was not offered')
-        expect(claimed.verification.checksJson).toEqual([{ name: 'deploy', command: '.kitman/deploy' }])
-
-        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(claimed))))
-        yield* approveIn('deploy', 'scripts/deploy.sh', 'command')
-        const next = yield* commander()
-
-        yield* startCommand(next.lease, 'deploy', { run: 'deploy', args: ['v1.4.0'] })
-        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(next.lease)))
-
-        const approved = yield* claimCommand(next.run.id, true, 'user-1')
-
-        if (approved === undefined) return yield* Effect.die('the approved deploy command was not offered')
-        expect(approved.verification.checksJson).toEqual([{ name: 'deploy', command: 'scripts/deploy.sh' }])
-      })
+          if (claimed === undefined) return yield* Effect.die('the deploy command was not offered')
+          expect(claimed.verification.checksJson).toEqual([])
+          expect(claimed.verification.commandJson).toEqual({ run: 'deploy', args: ['v1.4.0'] })
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(claimed))))
+        })
     )
 
-    it.live('runs an approved command once, on a Runner that runs commands, and verify never runs it as a check', () =>
+    it.live('runs a command once, on a Runner that runs commands, and verify never runs it as a check', () =>
       Effect.gen(function* () {
-        yield* approveIn('changelog', '.kitman/changelog', 'command')
-        const listed = yield* run(Effect.flatMap(VerificationStore, store => store.list(commandRepoBindingId)))
-
-        expect(listed.find(entry => entry.name === 'changelog')).toMatchObject({ kind: 'command' })
-
         const { run: admitted, lease } = yield* commander()
         const args = ['since v1.0.0', 'a; rm -rf /']
 
@@ -4127,21 +3888,26 @@ contract('Evidence against Postgres', () => {
           )
         )
         yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(verifier.lease)))
-        expect(yield* run(resolvedChecksOf(verifier.run.id))).toEqual({
-          refused: 'Not approved for this repository: changelog'
-        })
+        expect(
+          yield* run(
+            resolvedChecksOf(verifier.run.id, {
+              file: 'kitman.config.ts',
+              checks: [{ name: 'test', command: 'bun run test' }]
+            })
+          )
+        ).toEqual({ refused: 'Not a check of kitman.config.ts: changelog' })
         yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(verifier.run.id)))
         yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
         expect(yield* claimCommand(admitted.id, false)).toBeUndefined()
-        // An older Runner would run the approved command, not the base branch's Repository Profile's.
+        // An older Runner would not read the command from the base branch's Repository Profile.
         expect(yield* claimCommand(admitted.id, true, undefined, false)).toBeUndefined()
 
         const claimed = yield* claimCommand(admitted.id)
 
         if (claimed === undefined) return yield* Effect.die('the command was not offered')
         expect(claimed.verification.commandJson).toEqual({ run: 'changelog', args })
-        expect(claimed.verification.checksJson).toEqual([{ name: 'changelog', command: '.kitman/changelog' }])
+        expect(claimed.verification.checksJson).toEqual([])
 
         yield* run(
           Effect.flatMap(ProgramRunStore, store =>
@@ -4158,7 +3924,6 @@ contract('Evidence against Postgres', () => {
 
     it.live('is offered again, not ended, when its Runner gives it back unstarted', () =>
       Effect.gen(function* () {
-        yield* approveIn('unstarted', './unstarted.sh', 'command')
         const { run: admitted, lease } = yield* commander()
 
         yield* startCommand(lease, 'unstarted', { run: 'unstarted' })
@@ -4181,7 +3946,6 @@ contract('Evidence against Postgres', () => {
 
     it.live('ends interrupted, and is not offered again, when its Runner stops while it runs', () =>
       Effect.gen(function* () {
-        yield* approveIn('smoke', './smoke.sh', 'command')
         const { run: admitted, lease } = yield* commander()
 
         yield* startCommand(lease, 'lapsed', { run: 'smoke' })
@@ -4310,7 +4074,6 @@ contract('Evidence against Postgres', () => {
       'refuses on the server a Secret the Loop does not declare, and a Secret value passed in env or args, storing none',
       () =>
         Effect.gen(function* () {
-          yield* approveIn('deploy-smoke', '.kitman/smoke', 'command')
           const { run: admitted, lease } = yield* commander()
 
           const refused = (step: string, command: CommandSpec) =>
@@ -4345,7 +4108,6 @@ contract('Evidence against Postgres', () => {
 
     it.live('pushes to the Run’s branch only in a Loop that writes its checkout, and moves the Run’s head', () =>
       Effect.gen(function* () {
-        yield* approveIn('bump', '.kitman/bump', 'command')
         const writer = yield* run(orchestrate(writerSlug, { repoBindingId: commandRepoBindingId }))
         const reader = yield* commander()
 
@@ -4433,7 +4195,6 @@ contract('Evidence against Postgres', () => {
 
     it.live('begins the Run’s change where a command that pushed before its first agent Step began', () =>
       Effect.gen(function* () {
-        yield* approveIn('codegen', '.kitman/codegen', 'command')
         const writer = yield* run(orchestrate(writerSlug, { repoBindingId: commandRepoBindingId }))
 
         const runOf = run(
@@ -4510,7 +4271,6 @@ contract('Evidence against Postgres', () => {
 
     it.live('redacts a settled result of the Run’s Secrets and keeps it within its limits', () =>
       Effect.gen(function* () {
-        yield* approveIn('printer', '.kitman/print', 'command')
         const { run: admitted, lease } = yield* commander()
 
         yield* startCommand(lease, 'printer', { run: 'printer' })
@@ -4545,30 +4305,6 @@ contract('Evidence against Postgres', () => {
         expect(result.outputTail).toHaveLength(commandTextLimit)
         expect(result.outputTail.endsWith('[Secret API_TOKEN]')).toBe(true)
         expect(result.lastLine).not.toContain(apiToken)
-      })
-    )
-
-    it.live('keeps a command a command when a person approves it again without a kind', () =>
-      Effect.gen(function* () {
-        yield* approveIn('kept', '.kitman/kept', 'command')
-        yield* run(
-          Effect.flatMap(VerificationStore, store =>
-            store.approve({
-              workspaceId,
-              teamId,
-              repoBindingId: commandRepoBindingId,
-              check: { name: 'kept', command: '.kitman/kept --v2', pipeline: true, readsTarget: true },
-              actor: human
-            })
-          )
-        )
-
-        const listed = yield* run(Effect.flatMap(VerificationStore, store => store.list(commandRepoBindingId)))
-        const kept = listed.find(entry => entry.name === 'kept')
-
-        expect(kept).toMatchObject({ command: '.kitman/kept --v2', kind: 'command' })
-        expect(kept?.pipeline).toBeUndefined()
-        expect(kept?.readsTarget).toBeUndefined()
       })
     )
   })

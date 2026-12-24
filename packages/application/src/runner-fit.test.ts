@@ -163,7 +163,7 @@ describe('why no online Runner can run a Work Unit', () => {
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+      "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
   })
 

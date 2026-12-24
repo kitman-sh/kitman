@@ -320,8 +320,10 @@ const capabilityWords: Record<RunnerCapability, string> = {
 }
 
 const noRunnerWords: Record<NoRunner, string> = {
-  requester_runner_offline: "only its requester's personal Runner runs its .kitman/deploy, and none is online",
-  no_requester: "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+  requester_runner_offline:
+    "only its requester's personal Runner runs its repository's deploy command, and none is online",
+  no_requester:
+    "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
 }
 
 const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>

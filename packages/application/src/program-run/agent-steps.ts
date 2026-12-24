@@ -1,5 +1,4 @@
 import {
-  afterMergeCommandName,
   harnessesThatCanRun,
   JudgementNeeds,
   choiceLaunch,
@@ -29,7 +28,6 @@ import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequests,
   questions,
   repoBindings,
@@ -580,25 +578,6 @@ export const agentStepsStore = ({
 
         const stepAttemptId = createId()
 
-        // The approved command as it was when the Step launched.
-        const [afterMerge] =
-          launch.mergeTarget === undefined || run.repoBindingId === null
-            ? []
-            : yield* tx
-                .select({
-                  command: approvedVerifications.command,
-                  workingDirectory: approvedVerifications.workingDirectory
-                })
-                .from(approvedVerifications)
-                .where(
-                  and(
-                    eq(approvedVerifications.repoBindingId, run.repoBindingId),
-                    eq(approvedVerifications.kind, 'command'),
-                    eq(approvedVerifications.name, afterMergeCommandName)
-                  )
-                )
-                .limit(1)
-
         yield* tx.insert(stepAttempts).values({
           id: stepAttemptId,
           workspaceId: run.workspaceId,
@@ -645,17 +624,7 @@ export const agentStepsStore = ({
             outputSchema: launch.outputSchema,
             ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(applyChange === undefined ? undefined : { applyChange }),
-            ...(afterMerge === undefined
-              ? undefined
-              : {
-                  afterMerge: {
-                    command: afterMerge.command,
-                    ...(afterMerge.workingDirectory === null
-                      ? undefined
-                      : { workingDirectory: afterMerge.workingDirectory })
-                  }
-                })
+            ...(applyChange === undefined ? undefined : { applyChange })
           },
           createdAt: now,
           updatedAt: now

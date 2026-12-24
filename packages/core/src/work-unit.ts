@@ -125,22 +125,22 @@ export const CheckName = Schema.String.check(
   Schema.isPattern(new RegExp('^[A-Za-z0-9][A-Za-z0-9._:-]*$', 'u'))
 )
 
-/** An approved verification as Kitman holds it for a RepoBinding; never read from the branch. */
+/** A check as a verification names it: the repository's, or one an agent suggested. */
 export const ApprovedCheck = Schema.Struct({
   name: CheckName,
   command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
   workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
-  /** An agent suggested it for a repository with none approved; a Run sets it, never an approval. */
+  /** An agent suggested it, to run besides or in place of the repository's checks; only a Run sets it. */
   suggested: Schema.optionalKey(Schema.Boolean)
 })
 
-/** The command every repository approves as `deploy` until it approves its own: its `.kitman/deploy` script. */
-export const defaultDeployCommand = { name: 'deploy', command: '.kitman/deploy' } as const
+/** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
+export const deployCommandName = 'deploy'
 
-/** The approval name of the command a base sync runs after a clean merge, with the target commit as its argument. */
+/** The Repository Command a base sync runs after a clean merge, with the target commit as its argument. */
 export const afterMergeCommandName = 'after-merge'
 
-/** The repository's approved `after-merge` command line and directory, as a base sync's Step launched. */
+/** The repository's `after-merge` command line and directory, as its Repository Profile gives them. */
 export const AfterMergeCommand = Schema.Struct({
   command: ApprovedCheck.fields.command,
   workingDirectory: ApprovedCheck.fields.workingDirectory
@@ -188,8 +188,6 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
-  /** Run after a clean merge of `mergeTarget`; the agent starts only when it fails or the merge conflicts. */
-  afterMerge: Schema.optionalKey(AfterMergeCommand),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -298,6 +296,8 @@ export const VerifyRequest = Schema.Struct({
   reuseProof: Schema.optionalKey(Schema.Boolean)
 })
 
+const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+
 /** How long a pass at a tree proves it to a gate: dependencies, services and images a check uses drift past that. */
 export const gateProofHours = 24
 
@@ -315,8 +315,12 @@ export type GateProof = (typeof GateProof)['Type']
 export const ProfileChecks = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200)),
-  /** Read from the repository's task runners: they add to the checks approved in Kitman, which keep the names they share. */
-  conventional: Schema.optionalKey(Schema.Literal(true))
+  /** Read from the repository's task runners, as it has no kitman.config.ts. */
+  conventional: Schema.optionalKey(Schema.Literal(true)),
+  /** The branch whose head it was read at, which a ChangeRequest into that branch takes its checks from. */
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** The commit it was read at. */
+  revision: Schema.optionalKey(FullCommitSha)
 })
 
 /** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
@@ -406,7 +410,7 @@ export const ResolvedRevisions = Schema.Struct({
 
 const ReleaseTag = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
-/** A release tag to deploy with the repository's own `.kitman/deploy <tag> [previousTag]`, running no checks. */
+/** A release tag to deploy with the repository's own `deploy` command, given `<tag> [previousTag]`, running no checks. */
 export const DeploySpec = Schema.Struct({
   tag: ReleaseTag,
   previousTag: Schema.optionalKey(ReleaseTag)
@@ -420,10 +424,10 @@ export const DeployWork = Schema.Struct({
 })
 
 /**
- * What `.kitman/deploy` did, by its exit code: 0 deployed, or published a release candidate without deploying it when
- * its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3 failed and the
- * rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any other exit, or
- * none, is failed. none: the base branch head and the tag both lack an executable `.kitman/deploy`.
+ * What the repository's `deploy` command did, by its exit code: 0 deployed, or published a release candidate without
+ * deploying it when its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3
+ * failed and the rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any
+ * other exit, or none, is failed. none: the base branch head's Repository Profile gives no `deploy` command.
  */
 export const DeployOutcome = Schema.Struct({
   status: Schema.Literals([
@@ -497,8 +501,6 @@ export const TagVersions = Schema.Struct({
 })
 
 const CompareRevision = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
-
-const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
 
 /** Where a train may be pushed: only here does Kitman replace what a branch held. */
 export const trainBranchPrefix = 'kitman/train/'
@@ -624,7 +626,7 @@ export const commandTimeoutMillisDefault = 30 * 60 * 1000
 
 const CommandEnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u))
 
-/** A `command` Step's request: the approved command `run` with `args` appended, each one argument, never through a shell. */
+/** A `command` Step's request: the repository's command `run` with `args` appended, each one argument, never through a shell. */
 export const CommandSpec = Schema.Struct({
   run: CheckName,
   args: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(100))),
@@ -648,12 +650,12 @@ export const CommandLaunched = Schema.Struct({
 })
 
 /**
- * A command as a Runner is given it: the approved command line and directory, its Secrets' values and, for each,
+ * A command as a Runner is given it: its request, its Secrets' values and, for each,
  * where its reference may be swapped for its value.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
-  /** The approved command line; left out when Kitman approves none of that name, which the Repository Profile may give. */
+  /** The command line; Kitman leaves it out, and the Runner reads it from the base branch's Repository Profile. */
   command: Schema.optionalKey(ApprovedCheck.fields.command),
   workingDirectory: ApprovedCheck.fields.workingDirectory,
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -669,7 +671,7 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
- * its full log the Run File `logFileId`. missing: the repository approves no command of that name, or the file it runs
+ * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
  * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
@@ -686,11 +688,11 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs approved checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
+ * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
  * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * approved command at the revision.
+ * of the repository's commands at the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),

@@ -54,7 +54,7 @@ type Claimant = TeamReach & {
   readonly readsVersions?: boolean
   /** The Runner compares revisions' histories. */
   readonly compares?: boolean
-  /** The Runner runs a repository's approved commands. */
+  /** The Runner runs a repository's commands. */
   readonly runsCommands?: boolean
   /** The Runner reads the Repository Profile at a Run's base branch head. */
   readonly readsProfiles?: boolean
