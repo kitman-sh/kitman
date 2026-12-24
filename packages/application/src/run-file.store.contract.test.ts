@@ -189,6 +189,7 @@ contract('RunFileStore against Postgres', () => {
   const crowdedRunA = `${id}-run-a-crowded`
   const racingRunA = `${id}-run-a-racing`
   const quotaRunA = `${id}-run-a-quota`
+  const pageRunA = `${id}-run-a-page`
   const runB = `${id}-run-b`
   const expiring = `${id}-expiring`
   const keeping = `${id}-keeping`
@@ -264,7 +265,7 @@ contract('RunFileStore against Postgres', () => {
   beforeAll(() =>
     runtime.runPromise(
       Effect.gen(function* () {
-        a = yield* seedWorkspace(workspaceA, [runA, settlingRunA, crowdedRunA, racingRunA, quotaRunA])
+        a = yield* seedWorkspace(workspaceA, [runA, settlingRunA, crowdedRunA, racingRunA, quotaRunA, pageRunA])
         b = yield* seedWorkspace(workspaceB, [runB])
 
         for (const workspaceId of [expiring, keeping, unset, removing, counting])
@@ -1393,6 +1394,155 @@ contract('RunFileStore against Postgres', () => {
         [`${removing}-8-days-checkpoint`, 'available'],
         [`${removing}-8-days-evidence`, 'available']
       ])
+    })
+  )
+
+  /** An available file of `runId`, kept as a program keeps one. */
+  const kept = (runId: string, file: { readonly name: string; readonly bytes: Uint8Array }, contentType: string) =>
+    Effect.gen(function* () {
+      const slotted = yield* run(slot(scope(a, runId), file, { contentType }))
+
+      if (slotted.upload?.kind !== 'single') return expect.fail('A small file uploads in one PUT')
+      yield* run(upload(slotted.upload.url, file.bytes, contentType))
+
+      return yield* run(RunFileStore.use(store => store.complete(scope(a, runId), { fileId: slotted.file.id })))
+    })
+
+  const sectionsOf = (runId: string, fileId: string) =>
+    RunFileStore.use(store => store.pageSections({ workspaceId: a.workspaceId, runId }, { fileId }))
+
+  const designPage = text(`<!doctype html><title>Design</title>
+    <section id="list"><h2>List</h2></section>
+    <section id="detail"><p>Now with <b data-changed>totals</b></p></section>
+    <section id="list"><h2>List, empty</h2></section>
+    <section id="settings" data-changed><h2>Settings</h2></section>`)
+
+  it.live("reads an HTML file's section ids in order, repeats kept, and which of them changed", () =>
+    Effect.gen(function* () {
+      const page = yield* kept(runA, { name: 'design.html', bytes: designPage }, 'text/html')
+
+      expect(yield* run(sectionsOf(runA, page.id))).toEqual({
+        page: true,
+        ids: ['list', 'detail', 'list', 'settings'],
+        changed: ['detail', 'settings']
+      })
+    })
+  )
+
+  it.live('says a PNG is no page', () =>
+    Effect.gen(function* () {
+      const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+      const image = yield* kept(runA, { name: 'design.png', bytes: png }, 'image/png')
+
+      expect(yield* run(sectionsOf(runA, image.id))).toEqual({ page: false })
+    })
+  )
+
+  it.live("reads the page of a Run below, and refuses an unrelated Run's, one above it and another Workspace's", () =>
+    Effect.gen(function* () {
+      const setParent = (runId: string, parentRunId: string | null) =>
+        run(KitmanDb.use(kitman => kitman.update(runs).set({ parentRunId }).where(eq(runs.id, runId))))
+
+      const page = yield* kept(pageRunA, { name: 'design.html', bytes: designPage }, 'text/html')
+      const unrelated = yield* failure(sectionsOf(runA, page.id))
+
+      expect(unrelated).toBeInstanceOf(ApplicationError)
+      expect(unrelated).toMatchObject({
+        code: 'run_file_not_found',
+        message: `Neither this Run nor a Run below it has a Run File "${page.id}"`
+      })
+
+      yield* setParent(pageRunA, quotaRunA)
+      yield* setParent(quotaRunA, runA)
+
+      expect(yield* run(sectionsOf(runA, page.id))).toMatchObject({ page: true, changed: ['detail', 'settings'] })
+
+      const above = yield* kept(runA, { name: 'above.html', bytes: designPage }, 'text/html')
+
+      expect(yield* failure(sectionsOf(pageRunA, above.id))).toMatchObject({ code: 'run_file_not_found' })
+      expect(
+        yield* failure(
+          RunFileStore.use(store =>
+            store.pageSections({ workspaceId: b.workspaceId, runId: runB }, { fileId: page.id })
+          )
+        )
+      ).toMatchObject({ code: 'run_file_not_found' })
+
+      yield* setParent(pageRunA, null)
+      yield* setParent(quotaRunA, null)
+    })
+  )
+
+  it.live('refuses a file no longer available, saying why, and a page too large to read', () =>
+    Effect.gen(function* () {
+      const page = yield* kept(runA, { name: 'gone.html', bytes: designPage }, 'text/html')
+
+      const refusedOnce = (row: Partial<typeof runFiles.$inferInsert>) =>
+        Effect.andThen(
+          run(KitmanDb.use(kitman => kitman.update(runFiles).set(row).where(eq(runFiles.id, page.id)))),
+          failure(sectionsOf(runA, page.id))
+        )
+
+      expect(yield* refusedOnce({ status: 'expired', reason: 'retention' })).toMatchObject({
+        code: 'run_file_unavailable',
+        message: 'Run File "gone.html" expired with the Workspace\'s retention for Run Files.'
+      })
+      expect(yield* refusedOnce({ status: 'removed', reason: null, removedBy: remover.id })).toMatchObject({
+        code: 'run_file_unavailable',
+        message: 'Run File "gone.html" was removed.'
+      })
+      expect(
+        yield* refusedOnce({
+          status: 'refused',
+          reason: 'too_large',
+          removedBy: null,
+          refusedLimit: 2 * mib,
+          refusedActual: 3 * mib
+        })
+      ).toMatchObject({
+        code: 'run_file_unavailable',
+        message: expect.stringMatching(/^Kitman did not keep Run File "gone.html": Over .*2 MiB.*: 3 MiB\.$/)
+      })
+      expect(yield* refusedOnce({ status: 'rejected', reason: 'discarded' })).toMatchObject({
+        code: 'run_file_unavailable',
+        message: 'Kitman did not keep Run File "gone.html": its Run settled before the upload finished.'
+      })
+      expect(yield* refusedOnce({ status: 'available', reason: null, byteSize: 33 * mib })).toMatchObject({
+        code: 'run_file_page_too_large'
+      })
+
+      yield* run(
+        KitmanDb.use(kitman =>
+          kitman
+            .update(runFiles)
+            .set({ byteSize: designPage.byteLength, refusedLimit: null, refusedActual: null })
+            .where(eq(runFiles.id, page.id))
+        )
+      )
+    })
+  )
+
+  it.live('reads a compressed page, and refuses one that decompresses past the cap whatever size it declared', () =>
+    Effect.gen(function* () {
+      const compressedPage = (name: string, content: Uint8Array) =>
+        Effect.gen(function* () {
+          const stored = yield* framed(content, mib)
+          const page = yield* kept(runA, { name, bytes: stored }, 'text/html')
+
+          yield* run(
+            KitmanDb.use(kitman =>
+              kitman.update(runFiles).set({ encoding: 'zstd', contentBytes: 100 }).where(eq(runFiles.id, page.id))
+            )
+          )
+
+          return page
+        })
+
+      const small = yield* compressedPage('small.html', designPage)
+      const swollen = yield* compressedPage('swollen.html', text(' '.repeat(33 * mib)))
+
+      expect(yield* run(sectionsOf(runA, small.id))).toMatchObject({ page: true, changed: ['detail', 'settings'] })
+      expect(yield* failure(sectionsOf(runA, swollen.id))).toMatchObject({ code: 'run_file_page_too_large' })
     })
   )
 

@@ -16,6 +16,7 @@ import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
 import { defineStep } from './host-step'
 import { stepName, waitFor } from './steps'
+import { testPages } from './test-pages'
 import {
   ChildRunsStep,
   PauseChildStep,
@@ -134,6 +135,23 @@ export const RunFile = Schema.Struct({ runFile: Schema.String }).pipe(
 )
 
 export type RunFile = typeof RunFile.Type
+
+export const PageSectionsRequest = Schema.Struct({ file: RunFile })
+
+/**
+ * The ids of a page's `section` elements in document order, repeats kept, and of those with `data-changed` on
+ * themselves or anything inside; a section with no id is left out. A file that is not HTML is no page.
+ */
+export const PageSections = Schema.Union([
+  Schema.Struct({
+    page: Schema.Literal(true),
+    ids: Schema.Array(Schema.String),
+    changed: Schema.Array(Schema.String)
+  }),
+  Schema.Struct({ page: Schema.Literal(false) })
+])
+
+export type PageSections = typeof PageSections.Type
 
 /** A file the program wrote, by its path from the program's working directory. */
 export const FileRequest = Schema.Struct({ path: Schema.String, caption: Schema.optional(Schema.String) })
@@ -1036,6 +1054,24 @@ export const FileStep = defineStep({
   request: FileRequest,
   result: RunFile,
   double: (_request, step) => Effect.succeed({ id: `file-${step}` })
+})
+
+export const PageSectionsStep = defineStep({
+  id: 'pageSections',
+  kind: 'page_sections',
+  capability: undefined,
+  request: PageSectionsRequest,
+  result: PageSections,
+  doubleEachRun: shared => {
+    const pages = shared(testPages)
+
+    return ({ file: { id } }) =>
+      Effect.sync(() => {
+        const page = pages.get(id)
+
+        return page === undefined ? { page: false } : { page: true, ids: [...page.ids], changed: [...page.changed] }
+      })
+  }
 })
 
 export const NoteStep = defineStep({
@@ -1995,6 +2031,7 @@ export const hostSteps = [
   WriteBackStep,
   ArtifactStep,
   FileStep,
+  PageSectionsStep,
   NoteStep,
   CommentStep,
   CreateTasksStep,
@@ -2112,6 +2149,12 @@ export const artifact = ArtifactStep.step
  * File it kept.
  */
 export const file = FileStep.step
+
+/**
+ * Reads which sections an HTML Run File of this Run or a Run below it has, and which of them are marked as changed.
+ * Fails for another Run's file, or one no longer available.
+ */
+export const pageSections = PageSectionsStep.step
 
 /** Adds an entry to the thread of the Run's Task. */
 export const note = NoteStep.step

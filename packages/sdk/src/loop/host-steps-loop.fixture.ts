@@ -17,6 +17,7 @@ import {
   draftUpdate,
   recordMeasure,
   file,
+  pageSections,
   integrationBranch,
   claimOffers,
   liveBranches,
@@ -126,6 +127,7 @@ export const hostStepsLoop = defineLoop({
       const ticket = { key: 'api', title: 'API', body: 'Build it', acceptanceCriteria: ['works'], blockedBy: [] }
 
       return {
+        page: yield* pageSections('page', { file: shown }),
         tasks: yield* createTasks('tasks', { tickets: [ticket] }),
         alert: yield* alertTask('alert', { fingerprint: 'fp', title: 'Alert', windowHours: 1 }),
         integration: yield* integrationBranch('integration', {}),
