@@ -897,9 +897,10 @@ const conflictOf = (
   })
 
 /**
- * Commits what the Step left and pushes it to the Run's branch; the revision is what the next Step starts from. A
- * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
- * meanwhile are merged in instead, and a conflict fails with `BranchConflict`.
+ * Commits what the Step left and pushes it to the Run's branch; the revision is what the next Step starts from. The
+ * commit is signed off, since a repository may refuse a ChangeRequest with one that is not. A branch the Run took over
+ * (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed meanwhile are merged in
+ * instead, and a conflict fails with `BranchConflict`.
  */
 export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
   Effect.gen(function* () {
@@ -914,6 +915,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         '-c',
         'user.email=runner@kitman.invalid',
         'commit',
+        '--signoff',
         '--no-verify',
         '-m',
         `Step ${step}`
@@ -1681,7 +1683,7 @@ const applyChange = <R>(
     }
 
     if (clean) {
-      yield* git('commit', '--quiet', '--no-verify', ...author, '-m', message)
+      yield* git('commit', '--quiet', '--signoff', '--no-verify', ...author, '-m', message)
 
       const revision = (yield* git('rev-parse', 'HEAD')).trim()
 
@@ -1745,7 +1747,7 @@ const concludeApply = (
       return { kind: 'already' as const }
     }
 
-    yield* git('commit', '--quiet', '--no-verify', ...opened.author, '-m', opened.message)
+    yield* git('commit', '--quiet', '--signoff', '--no-verify', ...opened.author, '-m', opened.message)
 
     return { kind: 'applied' as const, revision: (yield* git('rev-parse', 'HEAD')).trim() }
   })

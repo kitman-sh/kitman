@@ -231,6 +231,9 @@ describe('agentStepExecutor', () => {
       const pushed = yield* runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1'])
 
       expect(pushed.trim()).toBe(first.revision)
+      expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%B', first.revision])).toContain(
+        'Signed-off-by: Kitman <runner@kitman.invalid>'
+      )
 
       const second = yield* agentStepExecutor({
         rootDir: secondRoot,
@@ -1878,6 +1881,16 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%an <%ae>', applied.revision])).toBe(
             'Else <else@example.test>\n'
           )
+          expect(
+            yield* runCommand('git', [
+              '-C',
+              origin,
+              'log',
+              '-1',
+              '--format=%(trailers:key=Signed-off-by)',
+              applied.revision
+            ])
+          ).toContain('Signed-off-by: Kitman <runner@kitman.invalid>')
         }).pipe(Effect.scoped, Effect.provide(services))
     )
 
