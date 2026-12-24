@@ -36,6 +36,14 @@ export const EvidenceCheck = Schema.Struct({
       /** Failed only on the fresh service, having passed on the first run, so not charged to the change. */
       retryFailedTests: Schema.optionalKey(Schema.Array(Schema.String))
     })
+  ),
+  /** What a rerun found for tests that skipped on this tree after running on the baseline. */
+  skippedRerun: Schema.optionalKey(
+    Schema.Struct({
+      skippedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+      failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+      rerunFailed: Schema.optionalKey(Schema.Boolean)
+    })
   )
 })
 
@@ -128,9 +136,62 @@ export const failsOn = (
 ) =>
   `${check.name} fails on the ${side} tree ${tree}${check.failedTests === undefined || check.failedTests.length === 0 ? '' : `: ${testList(check.failedTests.map(codeSpan))}`}`
 
+const joinClauses = (clauses: readonly string[]) =>
+  clauses.length <= 1 ? (clauses[0] ?? '') : `${clauses.slice(0, -1).join(', ')} and ${clauses[clauses.length - 1]}`
+
+const skippedSinceBaselineReason = (check: EvidenceCheck, tree: string): readonly string[] => {
+  const skipped = check.skippedSinceBaseline ?? []
+  const rerunSkipped = check.skippedRerun?.skippedTests ?? []
+  const rerunFailed = check.skippedRerun?.failedTests ?? []
+  const rerunCouldNotRun = check.skippedRerun?.rerunFailed === true
+  const rerunSkippedSet = new Set(rerunSkipped)
+  const remaining = skipped.filter(id => !rerunSkippedSet.has(id))
+  const missed = rerunCouldNotRun ? remaining : []
+  const unaccounted = rerunCouldNotRun ? [] : remaining
+
+  const clauses = [
+    ...(rerunSkipped.length === 0 ? [] : [`still skipped ${rerunSkipped.length} (${testList(rerunSkipped)})`]),
+    ...(rerunFailed.length === 0 ? [] : [`failed ${rerunFailed.length} (${testList(rerunFailed)})`]),
+    ...(missed.length === 0 ? [] : [`could not run ${missed.length} (${testList(missed)})`])
+  ]
+
+  if (clauses.length > 1)
+    return [
+      `${check.name} skipped tests on the tree ${tree} that ran on the baseline${unaccounted.length === 0 ? '' : ` (${testList(unaccounted)})`}; the rerun ${joinClauses(clauses)}`
+    ]
+
+  if (unaccounted.length === 0) {
+    if (rerunFailed.length > 0)
+      return [
+        `${check.name} skipped ${rerunFailed.length} test${rerunFailed.length === 1 ? '' : 's'} on the tree ${tree} that ran on the baseline, and the rerun failed ${rerunFailed.length === 1 ? 'it' : 'them'}: ${testList(rerunFailed)}`
+      ]
+
+    if (rerunSkipped.length > 0)
+      return [
+        `${check.name} skipped ${rerunSkipped.length} test${rerunSkipped.length === 1 ? '' : 's'} on the tree ${tree} that ran on the baseline, and the rerun still skipped ${rerunSkipped.length === 1 ? 'it' : 'them'}: ${testList(rerunSkipped)}`
+      ]
+
+    if (missed.length > 0)
+      return [
+        `${check.name} skipped ${missed.length} test${missed.length === 1 ? '' : 's'} on the tree ${tree} that ran on the baseline, and the rerun could not run ${missed.length === 1 ? 'it' : 'them'}: ${testList(missed)}`
+      ]
+
+    return []
+  }
+
+  if (clauses.length === 1)
+    return [
+      `${check.name} skipped ${unaccounted.length} test${unaccounted.length === 1 ? '' : 's'} on the tree ${tree} that ran on the baseline (${testList(unaccounted)}); the rerun ${clauses[0]}`
+    ]
+
+  return [
+    `${check.name} skipped ${unaccounted.length} test${unaccounted.length === 1 ? '' : 's'} on the tree ${tree} that ran on the baseline: ${testList(unaccounted)}`
+  ]
+}
+
 /**
  * Each check's tests that verify never ran on the tree, which a passing check does not vouch for: new tests it skipped,
- * and tests the baseline ran that it skipped.
+ * and tests the baseline ran that it skipped (with what a rerun found when verify reran them).
  */
 export const testsNotRunReasons = (result: VerifyResult) =>
   result.checks.flatMap(check => [
@@ -139,11 +200,7 @@ export const testsNotRunReasons = (result: VerifyResult) =>
       : [
           `${check.name} skipped ${check.newNotRun.length} new test${check.newNotRun.length === 1 ? '' : 's'} on the tree ${result.tree}, so verify never ran them: ${testList(check.newNotRun)}`
         ]),
-    ...(check.skippedSinceBaseline === undefined || check.skippedSinceBaseline.length === 0
-      ? []
-      : [
-          `${check.name} skipped ${check.skippedSinceBaseline.length} test${check.skippedSinceBaseline.length === 1 ? '' : 's'} on the tree ${result.tree} that ran on the baseline: ${testList(check.skippedSinceBaseline)}`
-        ])
+    ...skippedSinceBaselineReason(check, result.tree)
   ])
 
 const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {

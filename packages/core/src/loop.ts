@@ -20,7 +20,7 @@ import { redactCredentialText } from './redaction'
 import { storableText } from './json'
 import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
-import { EnvironmentFailure } from './test-report'
+import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 
@@ -923,6 +923,8 @@ export const RunEvidence = Schema.Struct({
   newNotRun: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Its first run's failure that a run again on a fresh service showed was the environment's. */
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
+  /** What a rerun found for tests that skipped on this tree after running on the baseline. */
+  skippedRerun: Schema.optionalKey(SkippedRerun),
   recordedAt: Timestamp
 })
 

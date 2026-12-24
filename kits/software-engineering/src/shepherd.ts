@@ -2871,6 +2871,7 @@ export const looked = step('looked', {
 
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
+      const rerunFailedOnly = notRun.length > 0 && notRun.every(item => item.includes('and the rerun failed'))
 
       // A head with tests verify never ran merges only on a person's say.
       const merge =
@@ -2880,7 +2881,7 @@ export const looked = step('looked', {
               prompt:
                 notRun.length === 0
                   ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                  : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+                  : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${rerunFailedOnly ? 'rerunning tests that skipped on the first run failed' : 'verify never ran some of its tests'}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
               options: [
                 { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
                 { value: 'Wait', description: 'Leaves the merge to a person.' }
@@ -2889,7 +2890,9 @@ export const looked = step('looked', {
               recommendationReason:
                 notRun.length === 0
                   ? 'It is approved, green and mergeable, which is everything a merge waits for.'
-                  : 'Nobody has seen those tests pass, so run them by hand before it lands.',
+                  : rerunFailedOnly
+                    ? 'The rerun failed tests that skipped on the first run, so check them before it lands.'
+                    : 'Nobody has seen those tests pass, so run them by hand before it lands.',
               default: 'Wait',
               // A full-auto Team merges what its Review approved and its checks passed.
               ...(notRun.length === 0

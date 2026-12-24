@@ -185,6 +185,8 @@ export interface VerificationsStore {
       readonly name: string
       readonly command: string
       readonly unjudgedFailure?: boolean
+      readonly skippedTests?: readonly string[]
+      readonly ranDigests?: readonly string[]
     }[],
     Error
   >
@@ -899,7 +901,13 @@ export const verificationsStore = ({
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
             status: verificationEvidence.status,
-            environmentJudged: sql<boolean>`coalesce((${verificationEvidence.testsJson}->>'environmentJudged')::boolean, false)`
+            environmentJudged: sql<boolean>`coalesce((${verificationEvidence.testsJson}->>'environmentJudged')::boolean, false)`,
+            skippedTests: sql<
+              readonly string[] | null
+            >`CASE WHEN coalesce((${verificationEvidence.testsJson}->>'reports')::int, 0) > 0 AND coalesce(jsonb_array_length(${verificationEvidence.testsJson}->'ranDigests'), 0) > 0 THEN ${verificationEvidence.testsJson}->'skippedTests' ELSE NULL END`,
+            ranDigests: sql<
+              readonly string[] | null
+            >`CASE WHEN coalesce((${verificationEvidence.testsJson}->>'reports')::int, 0) > 0 AND coalesce(jsonb_array_length(${verificationEvidence.testsJson}->'ranDigests'), 0) > 0 THEN ${verificationEvidence.testsJson}->'ranDigests' ELSE NULL END`
           })
           .from(verificationEvidence)
           .where(
@@ -912,12 +920,19 @@ export const verificationsStore = ({
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
-        return known.flatMap(({ status, environmentJudged, workingDirectory, ...entry }) =>
+        return known.flatMap(({ status, environmentJudged, skippedTests, ranDigests, workingDirectory, ...entry }) =>
           readsTarget(verification, entry) ||
           (status === 'failed' && reruns(verification, entry)) ||
           workingDirectory !== directoryOf(verification, entry)
             ? []
-            : [status === 'failed' && !environmentJudged ? { ...entry, unjudgedFailure: true } : entry]
+            : [
+                {
+                  ...entry,
+                  ...(status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined),
+                  ...(skippedTests === null ? undefined : { skippedTests }),
+                  ...(ranDigests === null ? undefined : { ranDigests })
+                }
+              ]
         )
       })
     ),
@@ -1715,7 +1730,8 @@ const verifyResult = (
               ...(check.suggested === true && notStarted(head)
                 ? { notStarted: true, outputTail: head.outputTail }
                 : undefined),
-              ...notRunFields(notRun)
+              ...notRunFields(notRun),
+              ...skippedRerunField(head, notRun)
             }
           ]
     )
@@ -1766,3 +1782,27 @@ export const notRunFields = (notRun: TestsNotRun | undefined) => ({
     : { skippedSinceBaseline: notRun.skippedSinceBaseline }),
   ...(notRun === undefined || notRun.newNotRun.length === 0 ? undefined : { newNotRun: notRun.newNotRun })
 })
+
+/** What a rerun found for tests that skipped on the head after running on the baseline; left out when empty. */
+export const skippedRerunField = (
+  evidence: Pick<typeof verificationEvidence.$inferSelect, 'testsJson'>,
+  notRun: TestsNotRun | undefined
+) => {
+  const rerun = evidence.testsJson?.skippedRerun
+
+  if (rerun === undefined) return undefined
+  const skippedBaseline = new Set(notRun?.skippedSinceBaseline ?? [])
+  const skippedTests = rerun.skippedTests?.filter(id => skippedBaseline.has(id)) ?? []
+  const failedTests = rerun.failedTests ?? []
+  const rerunFailed = rerun.rerunFailed === true && skippedBaseline.size > skippedTests.length
+
+  if (skippedTests.length === 0 && failedTests.length === 0 && !rerunFailed) return undefined
+
+  return {
+    skippedRerun: {
+      ...(skippedTests.length === 0 ? undefined : { skippedTests }),
+      ...(failedTests.length === 0 ? undefined : { failedTests }),
+      ...(rerunFailed ? { rerunFailed: true } : undefined)
+    }
+  }
+}

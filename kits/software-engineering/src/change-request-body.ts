@@ -153,12 +153,21 @@ export const unsettledItems = (settled: SettledRound) =>
 
 /** The tests the checks skipped on the head where the baseline ran them or did not have them. */
 export const notVerifiedSection = (head: VerifyResult) => {
-  const listed = head.checks.flatMap(entry => [
-    ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
-    ...(entry.skippedSinceBaseline ?? []).map(
-      test => `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch`
-    )
-  ])
+  const listed = head.checks.flatMap(entry => {
+    const rerunSkipped = new Set(entry.skippedRerun?.skippedTests ?? [])
+    const rerunCouldNotRun = entry.skippedRerun?.rerunFailed === true
+
+    return [
+      ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
+      ...(entry.skippedSinceBaseline ?? []).map(
+        test =>
+          `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch${rerunSkipped.has(test) ? ' (the rerun still skipped it)' : rerunCouldNotRun ? ' (the rerun could not run it)' : ''}`
+      ),
+      ...(entry.skippedRerun?.failedTests ?? []).map(
+        test => `- ${entry.name}: \`${test}\` was skipped on the first run and failed on the rerun`
+      )
+    ]
+  })
 
   return listed.length === 0
     ? undefined

@@ -8,9 +8,11 @@ import {
 import {
   checkTests,
   PackageRegistryHosts,
+  ranNoTests,
   RunFileRefused,
   testDigest,
   testOutcomes,
+  testsNotRun,
   type AgentStepWorkUnit,
   type ProfileChecks,
   type ProfileConstraints,
@@ -1503,7 +1505,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs no check again for a skip it shares with the baseline, or for a skip alone', () =>
+    it.effect('runs no check again for a skip it shares with the baseline, or for a new skipped test', () =>
       Effect.gen(function* () {
         const sharedSetupFailure = yield* verifyWith(
           reportingOn(
@@ -1523,15 +1525,319 @@ describe('verificationExecutor', () => {
 
         expect(sharedSkip.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
 
-        const skipAlone = yield* verifyWith(
-          reportingOn({ [head]: { a: 'passed', b: 'skipped' }, [atBaseline]: { a: 'passed', b: 'passed' } })
+        const newSkip = yield* verifyWith(
+          reportingOn({ [head]: { a: 'passed', b: 'skipped' }, [atBaseline]: { a: 'passed' } })
         )
 
-        expect(skipAlone.outcome.evidence?.head.checks).toMatchObject([
+        expect(newSkip.outcome.evidence?.head.checks).toMatchObject([
           { status: 'passed', tests: { skippedTests: ['db > b'] } }
         ])
-        expect(skipAlone.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+        expect(newSkip.outcome.evidence?.head.checks[0]?.tests?.skippedRerun).toBeUndefined()
+        expect(newSkip.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('runs a check again when the head skips contract tests the baseline ran', () =>
+      Effect.gen(function* () {
+        const { outcome, fake } = yield* verifyWith(
+          reportingOn(
+            {
+              [head]: {
+                'my-teams > reads': 'skipped',
+                'runner-eligibility > claims': 'skipped',
+                'other > passes': 'passed'
+              },
+              [atBaseline]: {
+                'my-teams > reads': 'passed',
+                'runner-eligibility > claims': 'passed',
+                'other > passes': 'passed'
+              },
+              [firstRerun]: {
+                'my-teams > reads': 'passed',
+                'runner-eligibility > claims': 'passed',
+                'other > passes': 'passed'
+              }
+            },
+            vitestJunitOf
+          )
+        )
+
+        const [check] = outcome.evidence?.head.checks ?? []
+        const [baseline] = outcome.evidence?.baseline?.checks ?? []
+
+        expect(check?.status).toBe('passed')
+        expect(check?.tests?.skippedTests).toEqual([])
+        expect(testsNotRun(check?.tests, baseline?.tests)).toEqual({
+          skippedSinceBaseline: [],
+          newNotRun: []
+        })
+        expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        expect(fake.stopped).toEqual(fake.started)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('records skippedRerun when rerunning skipped baseline tests still skips or fails them', () =>
+      Effect.gen(function* () {
+        const stillSkipped = yield* verifyWith(
+          reportingOn(
+            {
+              [head]: { 'my-teams > reads': 'skipped', 'other > passes': 'passed' },
+              [atBaseline]: { 'my-teams > reads': 'passed', 'other > passes': 'passed' },
+              [firstRerun]: { 'my-teams > reads': 'skipped', 'other > passes': 'passed' }
+            },
+            vitestJunitOf
+          )
+        )
+
+        const [skippedCheck] = stillSkipped.outcome.evidence?.head.checks ?? []
+
+        expect(skippedCheck?.status).toBe('passed')
+        expect(skippedCheck?.tests?.skippedTests).toEqual(['db > my-teams > reads'])
+        expect(skippedCheck?.tests?.skippedRerun).toEqual({ skippedTests: ['db > my-teams > reads'] })
+        expect(skippedCheck?.tests?.environmentFailure).toBeUndefined()
+        expect(stillSkipped.fake.started).toEqual([
+          'verification-1',
+          'verification-1-baseline',
+          'verification-1-rerun-1'
+        ])
+
+        const rerunFailed = yield* verifyWith(
+          reportingOn(
+            {
+              [head]: { 'my-teams > reads': 'skipped', 'other > passes': 'passed' },
+              [atBaseline]: { 'my-teams > reads': 'passed', 'other > passes': 'passed' },
+              [firstRerun]: { 'my-teams > reads': 'failed', 'other > passes': 'passed' }
+            },
+            vitestJunitOf
+          )
+        )
+
+        const [failedCheck] = rerunFailed.outcome.evidence?.head.checks ?? []
+
+        expect(failedCheck?.status).toBe('failed')
+        expect(failedCheck?.tests?.skippedTests).toEqual([])
+        expect(failedCheck?.tests?.failedTests).toEqual(['db > my-teams > reads'])
+        expect(failedCheck?.tests?.skippedRerun).toEqual({ failedTests: ['db > my-teams > reads'] })
+        expect(failedCheck?.tests?.environmentJudged).toBe(true)
+        expect(failedCheck?.tests?.environmentFailure).toBeUndefined()
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('reruns only baseline-run skipped tests when the baseline is cached, not newly added skips', () =>
+      Effect.gen(function* () {
+        const droppedCheck = reportingOn(
+          {
+            [head]: { 'my-teams > reads': 'skipped', 'other > passes': 'passed' },
+            // With the baseline cached, the rerun is the second Postgres started.
+            [atBaseline]: { 'my-teams > reads': 'passed', 'other > passes': 'passed' }
+          },
+          vitestJunitOf
+        )
+
+        const { outcome, fake } = yield* verifyWith(droppedCheck, {
+          known: ({ baselineTree }) => [
+            {
+              tree: baselineTree,
+              name: droppedCheck.name,
+              command: droppedCheck.command,
+              skippedTests: [],
+              ranDigests: [testDigest('db > my-teams > reads'), testDigest('db > other > passes')].sort()
+            }
+          ]
+        })
+
+        const [headCheck] = outcome.evidence?.head.checks ?? []
+
+        expect(headCheck?.status).toBe('passed')
+        expect(headCheck?.tests?.skippedTests).toEqual([])
+        expect(headCheck?.tests?.skippedRerun).toBeUndefined()
+        expect(fake.started).toEqual(['verification-1', 'verification-1-rerun-1'])
+
+        const newSkipCheck = reportingOn(
+          {
+            [head]: { 'new-feature > todo': 'skipped', 'other > passes': 'passed' }
+          },
+          vitestJunitOf
+        )
+
+        const newSkip = yield* verifyWith(newSkipCheck, {
+          known: ({ baselineTree }) => [
+            {
+              tree: baselineTree,
+              name: newSkipCheck.name,
+              command: newSkipCheck.command,
+              skippedTests: [],
+              ranDigests: [testDigest('db > other > passes')]
+            }
+          ]
+        })
+
+        const [newSkipHead] = newSkip.outcome.evidence?.head.checks ?? []
+
+        expect(newSkipHead?.status).toBe('passed')
+        expect(newSkipHead?.tests?.skippedTests).toEqual(['db > new-feature > todo'])
+        expect(newSkipHead?.tests?.skippedRerun).toBeUndefined()
+        expect(newSkip.fake.started).toEqual(['verification-1'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'keeps a passing head check passed when a skipped-only rerun fails without naming a failed test or cannot start its service',
+      () =>
+        Effect.gen(function* () {
+          const crashedRerun = yield* verifyWith({
+            name: 'db',
+            command: `case "$POSTGRES_URL" in
+            *:${head}/*) printf '%s' '${vitestJunitOf({ 'my-teams > reads': 'skipped', 'other > passes': 'passed' })}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; echo ok;;
+            *:${atBaseline}/*) printf '%s' '${vitestJunitOf({ 'my-teams > reads': 'passed', 'other > passes': 'passed' })}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; echo ok;;
+            *:${firstRerun}/*) echo 'unhandled crash before junit'; exit 1;;
+          esac`
+          })
+
+          expect(crashedRerun.outcome.status).toBe('completed')
+
+          const [crashedCheck] = crashedRerun.outcome.evidence?.head.checks ?? []
+
+          expect(crashedCheck?.status).toBe('passed')
+          expect(crashedCheck?.exitCode).toBe(0)
+          expect(crashedCheck?.outputTail).toBe('ok\n')
+          expect(crashedCheck?.tests?.skippedTests).toEqual(['db > my-teams > reads'])
+          expect(crashedCheck?.tests?.skippedRerun).toEqual({ rerunFailed: true })
+          expect(crashedCheck?.tests?.failedTests).toBeUndefined()
+
+          const unavailableRerun = yield* verifyWith(
+            reportingOn(
+              {
+                [head]: { 'my-teams > reads': 'skipped', 'other > passes': 'passed' },
+                [atBaseline]: { 'my-teams > reads': 'passed', 'other > passes': 'passed' }
+              },
+              vitestJunitOf
+            ),
+            { refuses: 'verification-1-rerun-1' }
+          )
+
+          expect(unavailableRerun.outcome.status).toBe('completed')
+
+          const [unavailableCheck] = unavailableRerun.outcome.evidence?.head.checks ?? []
+
+          expect(unavailableCheck?.status).toBe('passed')
+          expect(unavailableCheck?.tests?.skippedTests).toEqual(['db > my-teams > reads'])
+          expect(unavailableCheck?.tests?.skippedRerun).toEqual({ rerunFailed: true })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'enforces baseline Postgres on the cached-baseline path and records skippedRerun when the head cannot get Postgres',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* withManifest(onServices)
+          const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-drop-services-' })
+          const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+          yield* runCommand('git', ['clone', host.origin, clone])
+          yield* git('checkout', 'feature')
+          yield* fs.remove(`${clone}/.kitman/checks.json`)
+          yield* git('add', '--all')
+          yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'drop services')
+          yield* git('push', 'origin', 'feature')
+
+          const headRevision = (yield* git('rev-parse', 'HEAD')).trim()
+          const runs = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-runs-' })}/runs`
+
+          const check = {
+            name: 'db',
+            command: `echo "$POSTGRES_URL" >> '${runs}'; printf '%s' '${vitestJunitOf({ 'my-teams > reads': 'skipped', 'other > passes': 'passed' })}' > "$KITMAN_RUN_FILES_DIR/junit.xml"`
+          }
+
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const fake = fakePostgres()
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () =>
+              Effect.succeed([
+                {
+                  tree: host.baselineTree,
+                  name: check.name,
+                  command: check.command,
+                  skippedTests: [],
+                  ranDigests: [testDigest('db > my-teams > reads'), testDigest('db > other > passes')].sort()
+                }
+              ]),
+            postgres: fake.postgres
+          })({ ...work(host.origin, headRevision), checks: [check] })
+
+          const [headCheck] = outcome.evidence?.head.checks ?? []
+          const invocations = (yield* fs.readFileString(runs)).trimEnd().split('\n')
+
+          expect(outcome.status).toBe('completed')
+          expect(invocations).toHaveLength(1)
+          expect(fake.started).toEqual([])
+          expect(headCheck?.status).toBe('passed')
+          expect(headCheck?.tests?.skippedTests).toEqual(['db > my-teams > reads'])
+          expect(headCheck?.tests?.skippedRerun).toEqual({ rerunFailed: true })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'reruns a skipped test whose digest fell past the 100,000 digest cap on both cached and live baselines',
+      () =>
+        Effect.gen(function* () {
+          // For `db > test 0`..`db > test 100000`, `db > test 20882` sorts past the first 100,000 digests.
+          const truncatedCheck = reportingOn(
+            {
+              [head]: { 'test 20882': 'skipped', 'shared > skip': 'skipped', 'other > passes': 'passed' },
+              [atBaseline]: { 'test 20882': 'passed', 'shared > skip': 'skipped', 'other > passes': 'passed' }
+            },
+            vitestJunitOf
+          )
+
+          const cachedDigests = Array.from({ length: 100_000 }, (_, index) => index.toString(16).padStart(16, '0'))
+
+          const cached = yield* verifyWith(truncatedCheck, {
+            known: ({ baselineTree }) => [
+              {
+                tree: baselineTree,
+                name: truncatedCheck.name,
+                command: truncatedCheck.command,
+                skippedTests: ['db > shared > skip'],
+                ranDigests: cachedDigests
+              }
+            ]
+          })
+
+          const [cachedHead] = cached.outcome.evidence?.head.checks ?? []
+
+          expect(cachedHead?.status).toBe('passed')
+          expect(cachedHead?.tests?.skippedTests).toEqual(['db > shared > skip'])
+          expect(cachedHead?.tests?.skippedRerun).toBeUndefined()
+          expect(cached.fake.started).toEqual(['verification-1', 'verification-1-rerun-1'])
+
+          const liveScript = [
+            'const fs = require("node:fs");',
+            'const url = process.env.POSTGRES_URL || "";',
+            'const out = process.env.KITMAN_RUN_FILES_DIR + "/junit.xml";',
+            `if (url.includes(":${head}/")) {`,
+            '  fs.writeFileSync(out, "<testsuite><testcase classname=\\"db\\" name=\\"test 20882\\"><skipped/></testcase><testcase classname=\\"db\\" name=\\"test 0\\"/></testsuite>");',
+            '} else {',
+            '  const parts = ["<testsuite>"];',
+            '  for (let i = 0; i <= 100000; i++) parts.push(`<testcase classname="db" name="test ${i}"/>`);',
+            '  parts.push("</testsuite>");',
+            '  fs.writeFileSync(out, parts.join(""));',
+            '}'
+          ].join(' ')
+
+          const live = yield* verifyWith({ name: 'db', command: `bun -e '${liveScript}'` })
+          const [liveHead] = live.outcome.evidence?.head.checks ?? []
+
+          expect(liveHead?.status).toBe('passed')
+          expect(liveHead?.tests?.skippedTests).toEqual([])
+          expect(liveHead?.tests?.skippedRerun).toBeUndefined()
+          expect(liveHead?.tests?.ranDigests).toContain(testDigest('db > test 20882'))
+          expect(live.fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      60_000
     )
 
     /** At each run in turn, leaves a JUnit report as vitest writes one of these tests, and fails when one failed. */
@@ -2340,7 +2646,8 @@ describe('verificationExecutor', () => {
           failed: 0,
           skipped: 1,
           skippedTests: ['a.test.ts > needs docker'],
-          ranDigests: [testDigest('a.test.ts > runs')]
+          ranDigests: [testDigest('a.test.ts > runs')],
+          skippedRerun: { skippedTests: ['a.test.ts > needs docker'] }
         },
         // Not named as a test report, so not read as one.
         { reports: 0, passed: 0, failed: 0, skipped: 0, skippedTests: [], ranDigests: [] }
@@ -5003,6 +5310,311 @@ describe('a failed check run again on a fresh service', () => {
     expect(settled.tests.skippedTests).toEqual([])
     expect(settled.tests.skipped).toBe(0)
     expect(settled.tests.ranDigests).toContain(testDigest('db > b'))
+  })
+
+  it('clears skipped tests on rerun, or records skippedRerun when they still skip or fail', () => {
+    const cleared = afterFreshService(
+      ran({ a: 'skipped', b: 'passed' }),
+      ran({ a: 'passed', b: 'passed' }),
+      { reported: [], printed: [] },
+      ['db > a']
+    )
+
+    expect(cleared.status).toBe('passed')
+    expect(cleared.tests.skippedTests).toEqual([])
+    expect(cleared.tests.skippedRerun).toBeUndefined()
+    expect(cleared.tests.environmentFailure).toBeUndefined()
+
+    const flakedOther = afterFreshService(
+      ran({ a: 'skipped', b: 'passed' }),
+      ran({ a: 'passed', b: 'failed' }),
+      { reported: [], printed: [] },
+      ['db > a']
+    )
+
+    expect(flakedOther.status).toBe('passed')
+    expect(flakedOther.tests.skippedTests).toEqual([])
+    expect(flakedOther.tests.skippedRerun).toBeUndefined()
+    expect(flakedOther.tests.environmentFailure?.retryFailedTests).toEqual(['db > b'])
+
+    const stillSkipped = afterFreshService(
+      ran({ a: 'skipped', b: 'passed' }),
+      ran({ a: 'skipped', b: 'passed' }),
+      { reported: [], printed: [] },
+      ['db > a']
+    )
+
+    expect(stillSkipped.status).toBe('passed')
+    expect(stillSkipped.tests.skippedTests).toEqual(['db > a'])
+    expect(stillSkipped.tests.skippedRerun).toEqual({ skippedTests: ['db > a'] })
+
+    const failedOnRerun = afterFreshService(
+      ran({ a: 'skipped', b: 'passed' }),
+      ran({ a: 'failed', b: 'passed' }),
+      { reported: [], printed: [] },
+      ['db > a']
+    )
+
+    expect(failedOnRerun.status).toBe('failed')
+    expect(failedOnRerun.tests.failedTests).toEqual(['db > a'])
+    expect(failedOnRerun.tests.skippedTests).toEqual([])
+    expect(failedOnRerun.tests.skippedRerun).toEqual({ failedTests: ['db > a'] })
+
+    const failedFirstAndAgain = afterFreshService(
+      ran({ a: 'skipped', x: 'failed' }),
+      ran({ a: 'passed', x: 'failed' }),
+      { reported: ['db > x'], printed: [] },
+      ['db > a']
+    )
+
+    expect(failedFirstAndAgain.status).toBe('failed')
+    expect(failedFirstAndAgain.tests.skippedTests).toEqual([])
+    expect(failedFirstAndAgain.tests.skippedRerun).toBeUndefined()
+    expect(failedFirstAndAgain.tests.failedTests).toEqual(['db > x'])
+
+    const crashedWithoutReports = afterFreshService(
+      ran({ a: 'skipped', b: 'passed' }, { fileIds: ['first'] }),
+      ran({}, { passed: false, fileIds: ['again'] }),
+      { reported: [], printed: [] },
+      ['db > a']
+    )
+
+    expect(crashedWithoutReports.status).toBe('passed')
+    expect(crashedWithoutReports.exitCode).toBe(0)
+    expect(crashedWithoutReports.outputTail).toBe('ok')
+    expect(crashedWithoutReports.fileIds).toEqual(['first', 'again'])
+    expect(crashedWithoutReports.tests.skippedTests).toEqual(['db > a'])
+    expect(crashedWithoutReports.tests.skippedRerun).toEqual({ rerunFailed: true })
+    expect(crashedWithoutReports.tests.failedTests).toBeUndefined()
+    expect(crashedWithoutReports.tests.environmentFailure).toBeUndefined()
+
+    const partialCrashedReport = afterFreshService(
+      ran({ a: 'skipped', b: 'skipped', c: 'passed' }),
+      ran({ a: 'passed', c: 'passed' }, { passed: false }),
+      { reported: [], printed: [] },
+      ['db > a', 'db > b']
+    )
+
+    expect(partialCrashedReport.status).toBe('passed')
+    expect(partialCrashedReport.exitCode).toBe(0)
+    expect(partialCrashedReport.tests.skippedTests).toEqual(['db > b'])
+    expect(partialCrashedReport.tests.skippedRerun).toEqual({ rerunFailed: true })
+    expect(partialCrashedReport.tests.ranDigests).toContain(testDigest('db > a'))
+  })
+
+  it('records printed rerun failures for skipped tests as failed rather than missed, with or without JUnit reports', () => {
+    const withOtherReport = afterFreshService(
+      ran({ 'db.test.ts > reads': 'skipped', 'other.test.ts > broken': 'failed' }),
+      ran({ 'other.test.ts > broken': 'failed' }, { printed: ['db.test.ts > db > reads'] }),
+      { reported: [], printed: [] },
+      ['db.test.ts > db > reads']
+    )
+
+    expect(withOtherReport.status).toBe('failed')
+    expect(withOtherReport.tests.skippedTests).toEqual([])
+    expect(withOtherReport.tests.skipped).toBe(0)
+    expect(withOtherReport.tests.failedTests).toEqual(['other.test.ts > db > broken', 'db.test.ts > db > reads'])
+    expect(withOtherReport.tests.skippedRerun).toEqual({ failedTests: ['db.test.ts > db > reads'] })
+    expect(withOtherReport.tests.ranDigests).toContain(testDigest('db.test.ts > db > reads'))
+
+    const withoutReport = afterFreshService(
+      ran({ 'db.test.ts > reads': 'skipped', 'other.test.ts > passes': 'passed' }),
+      ran({}, { printed: ['db.test.ts > db > reads'], passed: false }),
+      { reported: [], printed: [] },
+      ['db.test.ts > db > reads']
+    )
+
+    expect(withoutReport.status).toBe('failed')
+    expect(withoutReport.tests.skippedTests).toEqual([])
+    expect(withoutReport.tests.skipped).toBe(0)
+    expect(withoutReport.tests.failedTests).toEqual(['db.test.ts > db > reads'])
+    expect(withoutReport.tests.skippedRerun).toEqual({ failedTests: ['db.test.ts > db > reads'] })
+    expect(withoutReport.tests.ranDigests).toContain(testDigest('db.test.ts > db > reads'))
+
+    const withoutReportPreExisting = afterFreshService(
+      ran({ 'db.test.ts > reads': 'skipped', 'other.test.ts > broken': 'failed' }),
+      ran({}, { printed: ['db.test.ts > db > reads'], passed: false }),
+      { reported: [], printed: [] },
+      ['db.test.ts > db > reads']
+    )
+
+    expect(withoutReportPreExisting.status).toBe('failed')
+    expect(withoutReportPreExisting.tests.skippedTests).toEqual([])
+    expect(withoutReportPreExisting.tests.skippedRerun).toEqual({ failedTests: ['db.test.ts > db > reads'] })
+    expect(withoutReportPreExisting.tests.failedTests).toEqual([
+      'other.test.ts > db > broken',
+      'db.test.ts > db > reads'
+    ])
+  })
+
+  it('clears a skipped test that passed in rerun statuses even when its digest sorted past the 100,000 digest cap', () => {
+    const statuses = new Map<string, 'passed' | 'failed' | 'skipped'>()
+    const digests: string[] = []
+
+    for (let i = 0; i <= 100_000; i++) {
+      const id = `db > test ${i}`
+
+      statuses.set(id, 'passed')
+      digests.push(testDigest(id))
+    }
+
+    const boundedDigests = digests.sort().slice(0, 100_000)
+
+    expect(boundedDigests).not.toContain(testDigest('db > test 20882'))
+
+    const rerunAll = {
+      evidence: {
+        name: 'test',
+        command: 'bun run test',
+        status: 'passed' as const,
+        exitCode: 0,
+        durationMs: 10,
+        outputTail: 'ok',
+        tests: {
+          reports: 1,
+          passed: 100_001,
+          failed: 0,
+          skipped: 0,
+          skippedTests: [],
+          ranDigests: boundedDigests
+        }
+      },
+      statuses,
+      printed: [],
+      onPostgres: true
+    }
+
+    const clearedPass = afterFreshService(
+      ran({ 'test 20882': 'skipped', 'test 0': 'passed' }),
+      rerunAll,
+      { reported: [], printed: [] },
+      ['db > test 20882']
+    )
+
+    expect(clearedPass.status).toBe('passed')
+    expect(clearedPass.tests.skippedTests).toEqual([])
+    expect(clearedPass.tests.skippedRerun).toBeUndefined()
+    expect(clearedPass.tests.ranDigests).toContain(testDigest('db > test 20882'))
+
+    const rerunWithPreExistingFailure = {
+      ...rerunAll,
+      evidence: {
+        ...rerunAll.evidence,
+        status: 'failed' as const,
+        exitCode: 1,
+        tests: { ...rerunAll.evidence.tests, failed: 1, failedTests: ['db > broken'] }
+      },
+      statuses: new Map([...statuses, ['db > broken', 'failed' as const]])
+    }
+
+    const clearedUnderFailure = afterFreshService(
+      ran({ 'test 20882': 'skipped', broken: 'failed' }),
+      rerunWithPreExistingFailure,
+      { reported: [], printed: [] },
+      ['db > test 20882']
+    )
+
+    expect(clearedUnderFailure.status).toBe('failed')
+    expect(clearedUnderFailure.tests.skippedTests).toEqual([])
+    expect(clearedUnderFailure.tests.skippedRerun).toBeUndefined()
+    expect(clearedUnderFailure.tests.ranDigests).toContain(testDigest('db > test 20882'))
+  })
+
+  it('keeps unresolved rerun skipped tests and overflow counts when the union of skipped tests exceeds 10,000', () => {
+    const bIds = Array.from({ length: 9_999 }, (_, index) => `db > b${String(index).padStart(4, '0')}`)
+
+    const firstStatuses = new Map<string, 'passed' | 'failed' | 'skipped'>([
+      ...bIds.map(id => [id, 'skipped' as const] as const),
+      ['db > z', 'skipped']
+    ])
+
+    const againStatuses = new Map<string, 'passed' | 'failed' | 'skipped'>([
+      ['db > a', 'skipped'],
+      ['db > z', 'skipped']
+    ])
+
+    const first = {
+      evidence: {
+        name: 'test',
+        command: 'bun run test',
+        status: 'passed' as const,
+        exitCode: 0,
+        durationMs: 10,
+        outputTail: 'ok',
+        tests: {
+          reports: 1,
+          passed: 1,
+          failed: 0,
+          skipped: 10_000,
+          skippedTests: [...bIds, 'db > z'].sort(),
+          ranDigests: [testDigest('db > ok')]
+        }
+      },
+      statuses: firstStatuses,
+      printed: [],
+      onPostgres: true
+    }
+
+    const again = {
+      evidence: {
+        name: 'test',
+        command: 'bun run test',
+        status: 'passed' as const,
+        exitCode: 0,
+        durationMs: 10,
+        outputTail: 'ok',
+        tests: {
+          reports: 1,
+          passed: 1,
+          failed: 0,
+          skipped: 2,
+          skippedTests: ['db > a', 'db > z'],
+          ranDigests: [testDigest('db > ok')]
+        }
+      },
+      statuses: againStatuses,
+      printed: [],
+      onPostgres: true
+    }
+
+    const settled = afterFreshService(first, again, { reported: [], printed: [] }, ['db > z'])
+
+    expect(settled.tests.skippedTests).toHaveLength(10_000)
+    expect(settled.tests.skippedTests).toContain('db > z')
+    expect(settled.tests.skipped).toBe(10_001)
+    expect(settled.tests.skippedRerun).toEqual({ skippedTests: ['db > z'] })
+
+    const baseline = {
+      reports: 1,
+      passed: 2,
+      failed: 0,
+      skipped: 10_000,
+      skippedTests: ['db > a', ...bIds].sort(),
+      ranDigests: [testDigest('db > ok'), testDigest('db > z')].sort()
+    }
+
+    expect(testsNotRun(settled.tests, baseline)).toEqual({
+      skippedSinceBaseline: ['db > z'],
+      newNotRun: []
+    })
+  })
+
+  it('credits rerun passes in counts when keepFirst preserves a first run that skipped its only test', () => {
+    const settled = afterFreshService(
+      ran({ only: 'skipped' }),
+      ran({ only: 'passed' }, { passed: false }),
+      { reported: [], printed: [] },
+      ['db > only']
+    )
+
+    expect(settled.status).toBe('passed')
+    expect(settled.exitCode).toBe(0)
+    expect(settled.tests.passed).toBe(1)
+    expect(settled.tests.failed).toBe(0)
+    expect(settled.tests.skipped).toBe(0)
+    expect(settled.tests.skippedTests).toEqual([])
+    expect(settled.tests.ranDigests).toContain(testDigest('db > only'))
+    expect(ranNoTests({ outputTail: settled.outputTail, tests: settled.tests })).toBe(false)
   })
 })
 

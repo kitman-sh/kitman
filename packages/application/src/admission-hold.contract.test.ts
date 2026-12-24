@@ -1,5 +1,5 @@
 import { PgClient } from '@effect/sql-pg'
-import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vitest'
 import { canonicalSha256, createId, type Event } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -106,7 +106,14 @@ const actor = { actorType: 'human', actorId: ownerId } as const
 
 const drainManifest = { id: 'drain', capabilities: ['call'], checkout: 'none', input: { type: 'object' }, when: [] }
 
-const childManifest = { id: 'child', capabilities: [], checkout: 'none', input: { type: 'object' }, when: [] }
+const childManifest = {
+  id: 'child',
+  capabilities: [],
+  checkout: 'none',
+  input: { type: 'object' },
+  when: [],
+  offers: [{ id: 'retry', title: 'Retry', loop: 'child' }]
+}
 
 const releaseManifest = {
   id: 'release',
@@ -285,6 +292,7 @@ const releaseDue = (
 
 contract('holding Run admissions on a control plane', () => {
   beforeAll(() => Effect.runPromise(seed), 120_000)
+  afterEach(() => Effect.runPromise(release))
   afterAll(() => runtime.dispose())
 
   it.live(
@@ -380,6 +388,42 @@ contract('holding Run admissions on a control plane', () => {
         yield* release
         yield* run(Effect.flatMap(RunOperations, operations => operations.resume(failed.id)))
         expect((yield* runsOf('child')).find(child => child.id === failed.id)?.status).toBe('running')
+      }),
+    120_000
+  )
+
+  it.live(
+    'refuses to retry a failed Run while held, and retries it once released',
+    () =>
+      Effect.gen(function* () {
+        const failed = yield* run(
+          Effect.flatMap(ProgramRunStore, programs =>
+            programs.admit({ workspaceId, teamId, loop: 'child', input: {}, actor, requestedByUserId: ownerId })
+          )
+        )
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'failed' }).where(eq(runs.id, failed.id)))
+        )
+        yield* hold('cutover to 0.61.0')
+
+        const retry = Effect.flatMap(RunOperations, operations =>
+          operations.action({ runId: failed.id, actionId: 'retry', actor, requestedByUserId: ownerId })
+        )
+
+        const before = (yield* runsOf('child')).length
+        const refused = yield* refusal(retry)
+
+        expect(refused).toBeInstanceOf(AdmissionsHeld)
+        expect(refused).toMatchObject({ reason: 'cutover to 0.61.0' })
+        expect(yield* runsOf('child')).toHaveLength(before)
+
+        yield* release
+
+        const retried = yield* run(retry)
+
+        expect(retried.run.id).not.toBe(failed.id)
+        expect(yield* runsOf('child')).toHaveLength(before + 1)
       }),
     120_000
   )

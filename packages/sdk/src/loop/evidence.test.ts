@@ -139,6 +139,121 @@ describe('evidenceGate', () => {
     })
   )
 
+  it.effect('states what the rerun found when baseline tests skipped on the head are rerun', () =>
+    Effect.gen(function* () {
+      const stillSkipped = result('head', {
+        ...check('test', 'passed'),
+        skippedSinceBaseline: ['db > my-teams > reads'],
+        skippedRerun: { skippedTests: ['db > my-teams > reads'] }
+      })
+
+      expect(yield* gate('feature', { ...green, head: stillSkipped }, { scope: { met: true, unmet: [] } })).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped 1 test on the tree tree-head that ran on the baseline, and the rerun still skipped it: db > my-teams > reads'
+        ]
+      })
+
+      const rerunFailed = result('head', {
+        ...check('test', 'failed'),
+        preExisting: true,
+        skippedRerun: { failedTests: ['db > my-teams > reads', 'db > runner-eligibility > claims'] }
+      })
+
+      expect(yield* gate('feature', { ...green, head: rerunFailed }, { scope: { met: true, unmet: [] } })).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped 2 tests on the tree tree-head that ran on the baseline, and the rerun failed them: db > my-teams > reads; db > runner-eligibility > claims'
+        ]
+      })
+
+      const mixed = result('head', {
+        ...check('test', 'failed'),
+        preExisting: true,
+        skippedSinceBaseline: ['db > my-teams > reads'],
+        skippedRerun: {
+          skippedTests: ['db > my-teams > reads'],
+          failedTests: ['db > runner-eligibility > claims']
+        }
+      })
+
+      expect(yield* gate('feature', { ...green, head: mixed }, { scope: { met: true, unmet: [] } })).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped tests on the tree tree-head that ran on the baseline; the rerun still skipped 1 (db > my-teams > reads) and failed 1 (db > runner-eligibility > claims)'
+        ]
+      })
+
+      const couldNotRun = result('head', {
+        ...check('test', 'passed'),
+        skippedSinceBaseline: ['db > my-teams > reads'],
+        skippedRerun: { rerunFailed: true }
+      })
+
+      expect(yield* gate('feature', { ...green, head: couldNotRun }, { scope: { met: true, unmet: [] } })).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped 1 test on the tree tree-head that ran on the baseline, and the rerun could not run it: db > my-teams > reads'
+        ]
+      })
+
+      const skippedFailedAndMissed = result('head', {
+        ...check('test', 'failed'),
+        preExisting: true,
+        skippedSinceBaseline: ['db > a', 'db > c'],
+        skippedRerun: {
+          skippedTests: ['db > a'],
+          failedTests: ['db > b'],
+          rerunFailed: true
+        }
+      })
+
+      expect(
+        yield* gate('feature', { ...green, head: skippedFailedAndMissed }, { scope: { met: true, unmet: [] } })
+      ).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped tests on the tree tree-head that ran on the baseline; the rerun still skipped 1 (db > a), failed 1 (db > b) and could not run 1 (db > c)'
+        ]
+      })
+
+      const failedAndMissed = result('head', {
+        ...check('test', 'failed'),
+        preExisting: true,
+        skippedSinceBaseline: ['db > c'],
+        skippedRerun: {
+          failedTests: ['db > b'],
+          rerunFailed: true
+        }
+      })
+
+      expect(yield* gate('feature', { ...green, head: failedAndMissed }, { scope: { met: true, unmet: [] } })).toEqual({
+        settled: false,
+        reasons: [
+          'test skipped tests on the tree tree-head that ran on the baseline; the rerun failed 1 (db > b) and could not run 1 (db > c)'
+        ]
+      })
+
+      const skippedAndMissed = result('head', {
+        ...check('test', 'passed'),
+        skippedSinceBaseline: ['db > a', 'db > c'],
+        skippedRerun: {
+          skippedTests: ['db > a'],
+          rerunFailed: true
+        }
+      })
+
+      expect(yield* gate('feature', { ...green, head: skippedAndMissed }, { scope: { met: true, unmet: [] } })).toEqual(
+        {
+          settled: false,
+          reasons: [
+            'test skipped tests on the tree tree-head that ran on the baseline; the rerun still skipped 1 (db > a) and could not run 1 (db > c)'
+          ]
+        }
+      )
+    })
+  )
+
   it.effect('bug does not settle on a reproducing check that ran no test on the base', () =>
     Effect.gen(function* () {
       expect(

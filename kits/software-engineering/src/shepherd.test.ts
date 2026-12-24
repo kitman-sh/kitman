@@ -1757,6 +1757,155 @@ describe('shepherd', () => {
       expect(merged.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
     })
 
+    it('merges without asking when verify reran skipped baseline tests and they passed, and asks with what the rerun found when it still skips or fails them', async () => {
+      const checkAt = (
+        extra: {
+          readonly skippedSinceBaseline?: readonly string[]
+          readonly skippedRerun?: {
+            readonly skippedTests?: readonly string[]
+            readonly failedTests?: readonly string[]
+            readonly rerunFailed?: boolean
+          }
+        },
+        status: 'passed' | 'failed' = 'passed'
+      ) => ({
+        revision: before,
+        tree: 't',
+        passed: true,
+        checks: [
+          {
+            name: 'test',
+            command: 'bun run test',
+            status,
+            preExisting: status === 'failed',
+            durationMs: 1,
+            evidenceId: 'e-1',
+            ...extra
+          }
+        ]
+      })
+
+      const cleared = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          verifications: { 'looked/headReviewed/approved/verify': checkAt({}) },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(cleared.result)).toMatchObject({ status: 'merged' })
+      expect(cleared.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
+      expect(cleared.answers).toContainEqual(
+        expect.objectContaining({ step: 'looked/merge', value: 'Merge', byAuto: true })
+      )
+
+      const stillSkipped = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt({
+              skippedSinceBaseline: ['db > my-teams > reads', 'db > runner-eligibility > claims'],
+              skippedRerun: { skippedTests: ['db > my-teams > reads', 'db > runner-eligibility > claims'] }
+            })
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const skippedQuestion = stillSkipped.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(stillSkipped.result)).toMatchObject({ status: 'ready' })
+      expect(stillSkipped.merges).toEqual([])
+      expect(stillSkipped.answers.find(answer => answer.step === 'looked/merge')).toEqual({
+        step: 'looked/merge',
+        value: 'Wait'
+      })
+      expect(skippedQuestion?.prompt).toContain(
+        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun still skipped them: db > my-teams > reads; db > runner-eligibility > claims'
+      )
+
+      const rerunFailed = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt(
+              {
+                skippedRerun: { failedTests: ['db > my-teams > reads', 'db > runner-eligibility > claims'] }
+              },
+              'failed'
+            )
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const failedQuestion = rerunFailed.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(rerunFailed.result)).toMatchObject({ status: 'ready' })
+      expect(rerunFailed.merges).toEqual([])
+      expect(rerunFailed.answers.find(answer => answer.step === 'looked/merge')).toEqual({
+        step: 'looked/merge',
+        value: 'Wait'
+      })
+      expect(failedQuestion?.prompt).toContain('rerunning tests that skipped on the first run failed')
+      expect(failedQuestion?.prompt).toContain(
+        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun failed them: db > my-teams > reads; db > runner-eligibility > claims'
+      )
+
+      const couldNotRerun = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt({
+              skippedSinceBaseline: ['db > my-teams > reads'],
+              skippedRerun: { rerunFailed: true }
+            })
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const couldNotRerunQuestion = couldNotRerun.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(couldNotRerun.result)).toMatchObject({ status: 'ready' })
+      expect(couldNotRerunQuestion?.prompt).toContain('verify never ran some of its tests')
+      expect(couldNotRerunQuestion?.prompt).toContain(
+        'test skipped 1 test on the tree t that ran on the baseline, and the rerun could not run it: db > my-teams > reads'
+      )
+
+      const partialMixed = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt(
+              {
+                skippedSinceBaseline: ['db > a', 'db > c'],
+                skippedRerun: {
+                  skippedTests: ['db > a'],
+                  failedTests: ['db > b'],
+                  rerunFailed: true
+                }
+              },
+              'failed'
+            )
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const partialMixedQuestion = partialMixed.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(partialMixed.result)).toMatchObject({ status: 'ready' })
+      expect(partialMixedQuestion?.prompt).toContain(
+        'test skipped tests on the tree t that ran on the baseline; the rerun still skipped 1 (db > a), failed 1 (db > b) and could not run 1 (db > c)'
+      )
+    })
+
     it('reviews a head it pushed itself in full auto, approves it and merges with nobody asked', async () => {
       const run = await Effect.runPromise(
         shepherdOn([red(before), green(fixed)], {

@@ -33,6 +33,19 @@ export const EnvironmentFailure = Schema.Struct({
 
 export type EnvironmentFailure = typeof EnvironmentFailure.Type
 
+/**
+ * What a rerun on a fresh service found for tests that skipped on the head after running on the baseline: any it still
+ * skipped, any it failed, or `rerunFailed` when the rerun could not run them. Left out when every skipped test ran and
+ * passed on the rerun.
+ */
+export const SkippedRerun = Schema.Struct({
+  skippedTests: Schema.optionalKey(Schema.Array(TestId).check(Schema.isMaxLength(maxSkippedTests))),
+  failedTests: Schema.optionalKey(FailedTests),
+  rerunFailed: Schema.optionalKey(Schema.Boolean)
+})
+
+export type SkippedRerun = typeof SkippedRerun.Type
+
 /** What a check's JUnit reports say about its tests at one tree. */
 export const CheckTests = Schema.Struct({
   /** How many reports were read; none means the check left no report, so nothing is known of its tests. */
@@ -47,6 +60,8 @@ export const CheckTests = Schema.Struct({
   /** The failed tests its reports and its output name, the first `maxFailedTests`; left out when they name none. */
   failedTests: Schema.optionalKey(FailedTests),
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
+  /** What a rerun found for tests that skipped on the head after running on the baseline. */
+  skippedRerun: Schema.optionalKey(SkippedRerun),
   /** Evidence a run again on a fresh service settled; a failure without it runs again at a head whose baseline passes. */
   environmentJudged: Schema.optionalKey(Schema.Boolean)
 })
@@ -322,7 +337,15 @@ export const failedTestsOf = (reported: readonly string[], printed: readonly str
 /** `tests` with each skipped test's id made storable; its digests are of the ids as reported. */
 export const storableTests = (tests: CheckTests): CheckTests => ({
   ...tests,
-  skippedTests: tests.skippedTests.map(storableTestId)
+  skippedTests: tests.skippedTests.map(storableTestId),
+  ...(tests.skippedRerun?.skippedTests === undefined
+    ? undefined
+    : {
+        skippedRerun: {
+          ...tests.skippedRerun,
+          skippedTests: tests.skippedRerun.skippedTests.map(storableTestId)
+        }
+      })
 })
 
 /** Each test of a check's JUnit reports by its full id; a test reported twice counts once, failed over skipped over passed. */

@@ -544,6 +544,18 @@ describe('testsNotRun', () => {
     expect(storableTestId('s > ab')).toBe('s > ab')
     expect(storableTestId('s > \u{1f600}')).toBe('s > \u{1f600}')
   })
+
+  test('storableTests escapes skippedRerun skippedTests as well as skippedTests', () => {
+    const tests = {
+      ...checkTests([`<testcase classname="s.test.ts" name="a&#0;b"><skipped/></testcase>`]),
+      skippedRerun: { skippedTests: ['s.test.ts > a\u0000b'], failedTests: ['s.test.ts > c'] }
+    }
+
+    expect(storableTests(tests)).toMatchObject({
+      skippedTests: [storableTestId('s.test.ts > a\u0000b')],
+      skippedRerun: { skippedTests: [storableTestId('s.test.ts > a\u0000b')], failedTests: ['s.test.ts > c'] }
+    })
+  })
 })
 
 describe('ranNoTests', () => {

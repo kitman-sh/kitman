@@ -41,7 +41,6 @@ import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
-  admissionHolds,
   agentHosts,
   approvedVerifications,
   agents,
@@ -123,7 +122,6 @@ import { JudgeLauncher } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { PmNotAllowed } from '@kitman/tasks/domain'
 import type { Notifications, TaskProgress } from '@kitman/tasks/application'
-import { AdmissionsHeld } from './admission-hold'
 import { ApplicationError } from './errors'
 import {
   ProgramRunStore,
@@ -10540,12 +10538,6 @@ contract('ProgramRunStore journal against Postgres', () => {
       yield* stopped(unawaited.run.id)
 
       yield* awaits(awaitedAs)
-      yield* run(withDb(db => db.insert(admissionHolds).values({ reason: 'cutover', heldBy: 'operator' })))
-
-      const held = yield* run(Effect.flip(retry(greeted)))
-
-      yield* run(withDb(db => db.delete(admissionHolds)))
-      expect(held).toBeInstanceOf(AdmissionsHeld)
 
       const retried = yield* run(retry(greeted))
 
