@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reads /proc synchronously in a single pass without per-PID Effect fibers
 import { readdirSync, readFileSync } from 'node:fs'
 import type { RunnerExecutionBackend, RunnerProblemReport } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
@@ -11,6 +12,7 @@ import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { cpuWeight } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import {
   dockerStepContainers,
@@ -254,7 +256,12 @@ export const systemProcessTable: Effect.Effect<
 /** A cgroup per StepAttempt, which holds every process its agent starts whatever it does to its environment. */
 export type StepScopes = {
   /** Runs `argv` in a new scope of the attempt's. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The processes in the attempt's scopes, or in every scope of the Runner's attempts. */
   readonly processes: (runnerId: string, attemptId?: string) => Effect.Effect<readonly StepProcess[]>
 }
@@ -321,7 +328,7 @@ export const systemdScopes: Effect.Effect<
     })
 
   return {
-    contain: (runnerId, attemptId, argv) =>
+    contain: (runnerId, attemptId, argv, pool) =>
       Effect.map(stepScopeUnit(runnerId, attemptId), unit => {
         const scoped = [
           'systemd-run',
@@ -331,6 +338,7 @@ export const systemdScopes: Effect.Effect<
           '--collect',
           `--unit=${unit}`,
           `--slice=${runnerSliceName(runnerId)}`,
+          `--property=CPUWeight=${cpuWeight[pool]}`,
           `--description=Kitman StepAttempt ${attemptId}`,
           '--',
           ...argv
@@ -375,7 +383,12 @@ export type StepProcessesValue = {
   /** Whether each attempt runs in a scope that holds every process it starts. */
   readonly scoped: boolean
   /** Runs an attempt's terminal `argv` so that every process it starts can be found once the attempt ends. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The environment that labels what the attempt's agent creates through Docker, so its end removes it. */
   readonly dockerEnvironment: (
     runnerId: string,
@@ -564,8 +577,8 @@ export const makeStepProcesses = (
 
   return {
     scoped: scopes !== undefined,
-    contain: (runnerId, attemptId, argv) =>
-      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv),
+    contain: (runnerId, attemptId, argv, pool) =>
+      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv, pool),
     dockerEnvironment: (runnerId, attemptId) =>
       containers === undefined
         ? Effect.succeed({})

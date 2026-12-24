@@ -316,9 +316,9 @@ const causeSentences: CauseSentences = {
     'they failed on the infrastructure they ran on'
   ),
   again: agreeing('it ended the same way again after the PM acted', 'they ended the same way again after the PM acted'),
-  'shepherd-failed': agreeing(
-    'the Shepherd the PM started for it failed',
-    'the Shepherds the PM started for them failed'
+  'conductor-failed': agreeing(
+    'the Conductor the PM started for it failed',
+    'the Conductors the PM started for them failed'
   ),
   'person-only': agreeing('only a person can resolve why it failed', 'only a person can resolve why they failed'),
   'not-automatic': agreeing('the PM does not act on this on its own', 'the PM does not act on these on its own'),

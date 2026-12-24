@@ -1,4 +1,4 @@
-import { SkippedCheck, VerificationEnvironment } from '@kitman/core/work-unit'
+import { GateProof, SkippedCheck, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
@@ -52,6 +52,8 @@ export const VerifyResult = Schema.Struct({
   /** The tree is the baseline's, so no baseline ran: a failure here is the baseline's, though not `preExisting`. */
   unchanged: Schema.optionalKey(Schema.Boolean),
   checks: Schema.Array(EvidenceCheck),
+  /** The pipeline that passed on this tree already, and the checks it covers, which did not run and `checks` leaves out. */
+  proof: Schema.optionalKey(GateProof),
   /** The Runner's load and other work while the checks ran; absent from older Runners. */
   environment: Schema.optionalKey(VerificationEnvironment),
   /** The checks a change-scoped verify did not run, with why: `paths`, their globs matched no file it changed. */

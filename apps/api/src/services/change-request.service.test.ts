@@ -182,6 +182,7 @@ function teamDeliverySettingsRow(
     delivery: 'gated',
     agentsStateScope: false,
     releaseTrigger: null,
+    drainMaxWaitMinutes: null,
     deliveryTarget: null,
     standardBranchTemplate: 'feature/{taskKey}',
     epicBranchTemplate: 'feature/{epicTaskKey}',

@@ -53,7 +53,7 @@ const capabilities: RunnerCapabilities = {
   deliveryTools: [],
   bun: { available: true },
   secretProviderTypes: [],
-  resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 3_600 }
+  resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
 }
 
 const runtime = ManagedRuntime.make(
@@ -296,7 +296,12 @@ const claim = (workspace: Workspace, credential: Credential) =>
     const rpc = yield* runnerRpc
 
     return yield* RpcClient.withHeaders(
-      rpc.Claim({ runnerReplicaId: workspace.replicaId, capacitySlot: 'slot-1', idempotencyKey: createId() }),
+      rpc.Claim({
+        runnerReplicaId: workspace.replicaId,
+        capacitySlot: 'slot-1',
+        pool: 'io',
+        idempotencyKey: createId()
+      }),
       { authorization: yield* bearer(credential), [RunnerHeaders.runnerId]: workspace.runnerId, ...protocol }
     )
   })

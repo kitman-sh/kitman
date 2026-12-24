@@ -10,6 +10,7 @@ import {
 } from '@kitman/application'
 import {
   conversationDeferred,
+  ClaimOffersStep,
   DeployTargetStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
@@ -19,6 +20,7 @@ import {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RecoverRunStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,
@@ -231,6 +233,12 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       withHostEffects(options, lease, effects => effects.integrationBranch(lease, undefined, true)),
     mergeChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.merge(lease, { step, ...request })),
+    branchPipeline: ({ branch }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.branchPipeline(lease, { branch })),
+    mergeQueue: ({ changeRequestId }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.mergeQueue(lease, { changeRequestId })),
+    enqueueChangeRequest: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.enqueue(lease, request)),
     approveChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.approveChangeRequest(lease, { step, ...request })),
     closeChangeRequest: (request, { lease, step, options }) =>
@@ -365,6 +373,13 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       Effect.flatMap(checked(LiveBranchesStep.request, request), ({ changeRequestId }) =>
         journal(options.clientId, lease, store => store.liveBranches(lease, changeRequestId))
       ),
+    claimOffers: (request, { lease, options }) =>
+      Effect.flatMap(checked(ClaimOffersStep.request, request), ({ resource }) =>
+        Effect.map(
+          journal(options.clientId, lease, store => store.claimOffers(lease, resource)),
+          waiting => ({ waiting })
+        )
+      ),
     recordRevert: (request, { lease, step, options }) =>
       Effect.flatMap(checked(RecordRevertStep.request, request), ({ reason, ...revert }) =>
         journal(options.clientId, lease, store =>
@@ -396,6 +411,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.getMission(lease, request.missionId)),
     claimMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
+    recoverRun: (request, { lease, options }) =>
+      Effect.flatMap(checked(RecoverRunStep.request, request), recovery =>
+        journal(options.clientId, lease, store => store.recoverRun(lease, recovery))
+      ),
     releaseMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
     retryRun: (request, { lease, options }) =>

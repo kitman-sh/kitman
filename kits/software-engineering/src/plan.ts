@@ -31,7 +31,8 @@ import {
   IntegrationBranch,
   PlanTicket,
   retriedChildStep,
-  step
+  step,
+  verify
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -53,7 +54,7 @@ import {
   ticketText,
   type DisputedConcern
 } from './plan-review'
-import shepherd from './shepherd'
+import conductor from './conductor'
 
 const planner = agent('planner')
 
@@ -682,7 +683,9 @@ const unmerged = {
 export class Merged extends Schema.TaggedClass<Merged>()('Merged', {
   repoBindingId: Schema.String,
   changeRequest: Schema.optionalKey(ChangeRequestResult),
-  reason: Schema.optionalKey(Schema.String)
+  reason: Schema.optionalKey(Schema.String),
+  /** Its checks ran on top of what had merged before it, so its merge broke nothing they cover. */
+  caughtUp: Schema.optionalKey(Schema.Literal(true))
 }) {}
 
 /** A failed Build's Child Run, which a person may retry for the plan to follow. */
@@ -852,7 +855,7 @@ const rebuild = {
 
 const skip = { value: 'Skip', description: 'Leaves it and the tickets it blocks undelivered.' } as const
 
-/** Shepherd ended without merging it, or could not start. */
+/** Conductor ended without merging it, or could not start. */
 export class NotCaughtUp extends Schema.TaggedClass<NotCaughtUp>()('NotCaughtUp', { reason: Schema.String }) {}
 
 const acceptedNotRun = Schema.optional(Schema.Array(Schema.String)).annotate({
@@ -872,7 +875,7 @@ export const ticketCaughtUp = step('ticketCaughtUp', {
   },
   success: Schema.Union([Merged, NotCaughtUp]),
   run: ({ head, changeRequest: open, taskId, acceptedNotRun: notRun }) =>
-    call('shepherd', shepherd, {
+    call('conductor', conductor, {
       changeRequestId: open.id,
       ...(taskId === undefined ? undefined : { taskId }),
       branch: head.branch,
@@ -884,7 +887,7 @@ export const ticketCaughtUp = step('ticketCaughtUp', {
     }).pipe(
       Effect.map(({ status, reason }) =>
         status === 'merged'
-          ? new Merged({ repoBindingId: head.repoBindingId, changeRequest: open })
+          ? new Merged({ repoBindingId: head.repoBindingId, changeRequest: open, caughtUp: true })
           : new NotCaughtUp({ reason })
       ),
       Effect.catchTags({
@@ -1171,6 +1174,157 @@ export const retried = step('retried', {
     })
 })
 
+/** The checks pass on the integration branch at `revision`. */
+export class BranchVerified extends Schema.TaggedClass<BranchVerified>()('BranchVerified', {
+  revision: Schema.String
+}) {}
+
+/** The checks could not run on the integration branch, so nothing says whether it is broken. */
+export class BranchUnverified extends Schema.TaggedClass<BranchUnverified>()('BranchUnverified', {
+  reason: Schema.String
+}) {}
+
+/** The checks fail on the integration branch, and a person stopped the plan there. */
+export class BranchBroken extends Schema.TaggedClass<BranchBroken>()('BranchBroken', { reason: Schema.String }) {}
+
+const FailingCheck = Schema.Struct({
+  name: Schema.String,
+  command: Schema.String,
+  failedTests: Schema.Array(Schema.String)
+})
+
+/** The checks that fail on the integration branch and not on the branch it delivers to. */
+export class BranchFailing extends Schema.TaggedClass<BranchFailing>()('BranchFailing', {
+  checks: Schema.Array(FailingCheck)
+}) {}
+
+export class RepairTried extends Schema.TaggedClass<RepairTried>()('RepairTried', {}) {}
+
+/** Runs the repository's `inner` checks once at the head of its integration branch. */
+export const branchChecked = step('branchChecked', {
+  payload: {
+    head: IntegrationBranch,
+    again: Schema.Boolean.annotate({
+      description: 'After a repair, which may have found the failure a flake and changed nothing: failures run again.'
+    })
+  },
+  success: Schema.Union([BranchVerified, BranchUnverified, BranchFailing]),
+  run: ({ head: { repoBindingId, revision }, again }) =>
+    verify('verify', { revision, repoBindingId, tier: 'inner', ...(again ? { rerunFailed: true } : undefined) }).pipe(
+      Effect.map(({ passed, checks }) =>
+        passed
+          ? new BranchVerified({ revision })
+          : new BranchFailing({
+              checks: checks.flatMap(({ name, command, status, preExisting, failedTests = [] }) =>
+                status === 'failed' && !preExisting ? [{ name, command, failedTests }] : []
+              )
+            })
+      ),
+      Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed(new BranchUnverified({ reason })))
+    )
+})
+
+/** How often a broken integration branch is repaired before a person says whether to go on. */
+const branchRepairs = 2
+
+const mergedSince = Schema.Array(Schema.String).annotate({
+  description: 'The keys of the tickets merged since the last verified head.'
+})
+
+/** One Build that repairs the integration branch, once a person said so when `tried` repairs did not mend it. */
+export const branchRepaired = step('branchRepaired', {
+  payload: {
+    head: IntegrationBranch,
+    merged: mergedSince,
+    checks: Schema.Array(FailingCheck),
+    tried: Schema.Int
+  },
+  success: Schema.Union([RepairTried, BranchBroken]),
+  run: ({ head, merged, checks, tried }) =>
+    Effect.gen(function* () {
+      const tickets = merged.join(', ')
+      const names = checks.map(check => check.name).join(', ')
+      const reason = `${head.branch} fails ${names} since ${tickets} merged`
+
+      if (tried >= branchRepairs) {
+        const next = yield* ask('broken', {
+          prompt: `${reason}, and ${tried} repairs did not mend it. Repair it again, or stop here?`,
+          options: [
+            { value: 'Repair it again', description: 'Builds another fix on the integration branch as it is now.' },
+            { value: 'Stop here', description: 'Builds no more tickets and delivers what merged, checks failing.' }
+          ],
+          recommended: 'Repair it again',
+          recommendationReason: 'Every ticket still to come builds on this branch, and so on what is broken in it.',
+          default: null
+        })
+
+        if (next === 'Stop here') return new BranchBroken({ reason })
+      }
+
+      // A repair that failed leaves the branch as it was, which its next check finds failing again.
+      yield* ticketBuilt({
+        ticket: {
+          key: 'repair',
+          title: `Repair ${head.branch}`,
+          body: [
+            `The checks fail on \`${head.branch}\` at ${head.revision}. Each of these tickets passed them alone, and they merged without being checked together: ${tickets}.`,
+            checks
+              .map(({ name, command, failedTests }) =>
+                [`- ${name}: \`${command}\``, ...failedTests.slice(0, 20).map(test => `  - ${test}`)].join('\n')
+              )
+              .join('\n'),
+            'Find what broke between them and fix it, keeping what each ticket delivered.'
+          ].join('\n\n'),
+          acceptanceCriteria: [`These checks pass on ${head.branch}: ${names}`],
+          blockedBy: [],
+          repoBindingId: head.repoBindingId
+        },
+        head
+      })
+
+      return new RepairTried({})
+    })
+})
+
+/**
+ * Verifies an integration branch once for all the tickets that merged since its last verified head, each of which its
+ * Build verified without the others. One they broke together is repaired by a Build before anything else merges.
+ */
+export const branchVerified = step('branchVerified', {
+  payload: {
+    repoBindingId: Schema.String,
+    merged: mergedSince,
+    verified: Schema.optional(Schema.String).annotate({
+      description: 'The last verified head, which is not verified again.'
+    })
+  },
+  success: Schema.Union([BranchVerified, BranchUnverified, BranchBroken]),
+  key: ({ repoBindingId }) => repoBindingId,
+  run: ({ repoBindingId, merged, verified }) =>
+    Effect.gen(function* () {
+      for (let tried = 0; ; tried++) {
+        const head = yield* integrated({ repoBindingId })
+
+        if (head.revision === verified) return new BranchVerified({ revision: head.revision })
+
+        const checked = yield* branchChecked({ head, again: tried > 0 })
+
+        if (checked._tag !== 'BranchFailing') return checked
+
+        const repaired = yield* branchRepaired({ head, merged, checks: checked.checks, tried })
+
+        if (repaired._tag === 'BranchBroken') return repaired
+      }
+    })
+})
+
+/**
+ * The tickets of a batch of merges into one repository that no run of the checks covers. The first to merge landed on
+ * the head its Build verified it on, and one caught up was checked on those before it; any other was not.
+ */
+const unverifiedMerges = (merged: readonly { readonly key: string; readonly outcome: Merged }[]) =>
+  merged.filter(({ outcome }) => outcome.caughtUp !== true).length > 1 ? merged.map(({ key }) => key) : []
+
 const deliveryBody = (title: string, results: readonly TicketResult[]) => {
   const line = (result: TicketResult) =>
     result.status === 'merged' && result.changeRequest !== undefined
@@ -1263,6 +1417,7 @@ const approvedDraft = (first: Drafted, implement: boolean) =>
  * Builds the tickets in waves on an integration branch per repository: a wave starts from the integration heads once
  * its blockers' ChangeRequests are merged, so each Build contains its blockers' code. A failed ticket is retried,
  * skipped with its dependents, or stops the rest, as a person says; a retry a person starts of its Build is its Build.
+ * Tickets that merged into one branch without being checked together are verified there once, before more is built on it.
  */
 const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks']) =>
   Effect.gen(function* () {
@@ -1271,6 +1426,9 @@ const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks'
     const branches = new Map<string, string>()
     const repoOf = (ticket: PlanTicket) => ticket.repoBindingId ?? input.repoBindingId
     const waves = yield* planWaves(plan.tickets)
+    /** Each repository's last verified integration head, and the tickets merged since that nothing verified together. */
+    const verified = new Map<string, string>()
+    const unverified = new Map<string, readonly string[]>()
     let stopped: string | undefined
 
     for (const wave of waves) {
@@ -1304,6 +1462,35 @@ const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks'
         start => Effect.map(ticketBuilt(start), outcome => ({ ...start, outcome })),
         { concurrency: 'unbounded' }
       )
+
+      const landed = built.flatMap(({ ticket, outcome }) =>
+        outcome._tag === 'Merged' && outcome.changeRequest !== undefined ? [{ key: ticket.key, outcome }] : []
+      )
+
+      const checking = [...new Set(landed.map(({ outcome }) => outcome.repoBindingId))].flatMap(repoBindingId => {
+        const merged = landed.filter(({ outcome }) => outcome.repoBindingId === repoBindingId)
+        const earlier = unverified.get(repoBindingId) ?? []
+
+        const since = earlier.length === 0 ? unverifiedMerges(merged) : [...earlier, ...merged.map(({ key }) => key)]
+
+        return since.length === 0 ? [] : [{ repoBindingId, merged: since, verified: verified.get(repoBindingId) }]
+      })
+
+      // Before any retry or later wave builds on them.
+      const checked = yield* Effect.forEach(
+        checking,
+        batch => Effect.map(branchVerified(batch), outcome => ({ ...batch, outcome })),
+        { concurrency: 'unbounded' }
+      )
+
+      for (const { repoBindingId, merged, outcome } of checked) {
+        if (outcome._tag === 'BranchVerified') {
+          verified.set(repoBindingId, outcome.revision)
+          unverified.delete(repoBindingId)
+        } else unverified.set(repoBindingId, merged)
+
+        if (outcome._tag === 'BranchBroken') stopped = `Stopped because ${outcome.reason}`
+      }
 
       for (const { ticket, taskId, outcome } of built) {
         const ended =
@@ -1498,7 +1685,7 @@ const filedUnattended = (input: typeof Input.Type) =>
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.6.0',
+  version: '5.7.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
@@ -1528,7 +1715,7 @@ export default defineLoop({
     'read_change_request',
     'post_comment'
   ],
-  calls: () => [build, shepherd],
+  calls: () => [build, conductor],
   run: input => {
     const { missionId, implement = false, words } = input
     const held: Held = new Map()

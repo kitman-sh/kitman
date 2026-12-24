@@ -26,8 +26,8 @@ const plainCauses = [
   'infrastructure',
   /** It ended the same way again after the PM acted on it. */
   'again',
-  /** The Shepherd the PM started for it failed too. */
-  'shepherd-failed',
+  /** The Conductor the PM started for it failed too. */
+  'conductor-failed',
   /** Only a person can resolve how it failed. */
   'person-only',
   /** The PM does not act on its own on this kind of failure or Run. */

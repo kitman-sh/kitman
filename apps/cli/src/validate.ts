@@ -73,6 +73,8 @@ const commandLine = (command: RepositoryCommand | RepositoryCheck) => {
     ...('directory' in command && command.directory !== undefined ? [`in ${command.directory}`] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
+    ...('tier' in command && command.tier !== undefined ? [`${command.tier} tier`] : []),
+    ...('affected' in command && command.affected !== undefined ? [`affected: ${command.affected}`] : []),
     ...('secrets' in command && command.secrets !== undefined && command.secrets.length > 0
       ? [`secrets ${command.secrets.join(', ')}`]
       : [])

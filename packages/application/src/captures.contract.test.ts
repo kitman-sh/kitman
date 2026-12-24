@@ -193,6 +193,7 @@ contract('Captures of a Surface against Postgres', () => {
 
   const onSurfaces = () => ({
     ...claimant,
+    pool: 'io' as const,
     capacitySlot: `slot-${createId()}`,
     idempotencyKey: createId(),
     bringsUpSurfaces: true,
@@ -439,7 +440,7 @@ contract('Captures of a Surface against Postgres', () => {
       expect(yield* run(store.workWaitingOnRunner(sandboxed))).toEqual([])
 
       expect((yield* run(store.claimOrder(able))).kinds).toEqual(['capture'])
-      expect((yield* run(store.claimOrder({ ...able, takesAgentSteps: false }))).kinds).toEqual([])
+      expect((yield* run(store.claimOrder({ ...able, pool: 'compute' }))).kinds).toEqual([])
       expect(yield* run(store.claimAgentStep(able))).toBeUndefined()
 
       const claimed = yield* run(store.claimCapture(able))

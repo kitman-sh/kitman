@@ -315,7 +315,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               status: 'active',
               healthStatus: 'healthy',
               drainState: 'accepting',
-              capacityJson: { maxConcurrentRuns: slots },
+              capacityJson: { ioConcurrency: slots, computeConcurrency: slots },
               lastHeartbeatAt: at(0),
               createdAt: now,
               updatedAt: now
@@ -331,7 +331,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             status: 'active',
             healthStatus: 'healthy',
             drainState: 'accepting',
-            capacityJson: { maxConcurrentRuns: 1 },
+            capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
             lastHeartbeatAt: at(-600),
             createdAt: now,
             updatedAt: now
@@ -471,7 +471,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               { runId: run, task: onTask },
               { runId: run, stepKey: 'build', task: onTask }
             ],
-            capacitySlots: 2
+            capacitySlots: 4
           },
           {
             runnerId: ci,
@@ -479,7 +479,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               { runId: run, stepKey: 'verify', task: onTask },
               { runId: run, stepKey: 'pin-in-slot', task: onTask }
             ],
-            capacitySlots: 1
+            capacitySlots: 2
           }
         ])
       )
@@ -487,7 +487,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
       expect((yield* as(olive).listRunnerActivity(workspace)).items).toContainEqual({
         runnerId: othersLaptop,
         working: [{ runId: run, stepKey: 'verify', task: onTask }],
-        capacitySlots: 1
+        capacitySlots: 2
       })
     })
   )

@@ -10,7 +10,7 @@ import * as Schema from 'effect/Schema'
 import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
-import { verificationBudget } from './resource-budget'
+import { cpuWeight, verificationBudget } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
 import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
@@ -346,7 +346,11 @@ describe('Step processes', () => {
 
       const processes = makeStepProcesses(table, { ...options, scopes })
 
-      expect(yield* processes.contain('runner-1', 'attempt-1', ['claude'])).toEqual(['scoped', 'attempt-1', 'claude'])
+      expect(yield* processes.contain('runner-1', 'attempt-1', ['claude'], 'io')).toEqual([
+        'scoped',
+        'attempt-1',
+        'claude'
+      ])
       expect(yield* processes.reapAttempt('runner-1', 'attempt-1')).toEqual([])
       expect(signals.toSorted()).toEqual(['10 SIGTERM', '11 SIGTERM'])
     })
@@ -468,11 +472,12 @@ describe('Step processes', () => {
 
         const processes = makeStepProcesses(yield* systemProcessTable, { scopes })
 
-        const [command = '', ...args] = yield* processes.contain(runnerId, attemptId, [
-          process.execPath,
-          '-e',
-          startsBareSleep
-        ])
+        const [command = '', ...args] = yield* processes.contain(
+          runnerId,
+          attemptId,
+          [process.execPath, '-e', startsBareSleep],
+          'io'
+        )
 
         const pid = Number(
           (yield* (yield* ChildProcessSpawner.ChildProcessSpawner).string(ChildProcess.make(command, args))).trim()
@@ -485,6 +490,13 @@ describe('Step processes', () => {
         expect(readFileSync(`/proc/${pid}/cgroup`, 'utf8')).toMatch(
           new RegExp(`/user@\\d+\\.service/${escapeRegExp(runnerSliceName(runnerId))}/[^/]+\\.scope\\n`, 'u')
         )
+        // An io Step's shell gives way to compute work on a busy machine.
+        expect(
+          readFileSync(
+            `/sys/fs/cgroup${readFileSync(`/proc/${pid}/cgroup`, 'utf8').trim().replace('0::', '')}/cpu.weight`,
+            'utf8'
+          ).trim()
+        ).toBe(String(cpuWeight.io))
         expect(yield* scopes.processes(runnerId, attemptId)).toEqual([
           { pid, command: expect.stringMatching(/sleep 300$/) }
         ])
@@ -513,7 +525,7 @@ describe('Step processes', () => {
             network: [],
             secrets: {},
             repositoryHost: undefined,
-            budget: verificationBudget({ verificationConcurrency: 1 }),
+            budget: verificationBudget({ computeConcurrency: 1 }),
             systemdScope: { scoped: true, runnerId },
             reapProcesses: id => Effect.asVoid(processes.reapAttempt(runnerId, id))
           })

@@ -114,7 +114,7 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
-import { occupiedIn } from './run-idle'
+import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
@@ -154,7 +154,7 @@ import {
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
-import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
+import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
 import { programClaimed, recordRunDisplays } from './run-display-record'
 import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
@@ -609,53 +609,6 @@ export const renewEffectWindows = (
         ne(externalEffects.state, 'confirmed_applied')
       )
     )
-
-/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
-const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
-
-    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
-
-    if (programDigest(run) === null)
-      return yield* new ApplicationError('not_a_program_run', 'Only a program Run can be recovered')
-    yield* refuseClosed(run)
-
-    if (run.status !== 'running')
-      return yield* new ApplicationError(
-        'run_not_recoverable',
-        `A ${run.status} Run is not idle; resume it to retry its unfinished Steps`
-      )
-
-    if (run.pausedAt !== null)
-      return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle; resume it instead')
-
-    const now = yield* currentDate
-
-    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
-
-    yield* tx
-      .update(workUnits)
-      .set({ status: 'canceled', settledAt: now, updatedAt: now })
-      .where(
-        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
-      )
-    yield* insertOrchestration(tx, run, now)
-
-    const [recovered] = yield* tx
-      .update(runs)
-      .set({ idleReportedAt: null, resumeRequested: false, updatedAt: now })
-      .where(eq(runs.id, runId))
-      .returning()
-
-    yield* recordRunDisplays(tx, [runId], now)
-    yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
-    yield* tx.execute(
-      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
-    )
-
-    return { outcome: 'recovered' as const, run: recovered ?? run }
-  })
 
 /** The journal Activity a defined Step's visit records its outcome in. */
 const visitOutcome = 'step/'

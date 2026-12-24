@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261025105347_own_identity_per_runner'
 
 contract('Own identity per Runner migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'gives a Runner on the disabled shared personal identity its own active one, and leaves a provisioned Runner be',
       () =>

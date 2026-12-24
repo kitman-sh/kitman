@@ -1,7 +1,7 @@
 # Give a Step Secret references and swap the values outside its sandbox
 
 - Status: Accepted
-- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (the program of a Loop an agent wrote holds references too, and reaches Kitman's API by one unopened route beside the proxy), [ADR-0117](0117-pass-a-claude-subscription-login-unchanged-to-claude-code-alone.md) (a Claude subscription login goes to Claude Code unchanged and is never copied, swapped or renewed)
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (the program of a Loop an agent wrote holds references too, and reaches Kitman's API by one unopened route beside the proxy), [ADR-0117](0117-pass-a-claude-subscription-login-unchanged-to-claude-code-alone.md) (a Claude subscription login goes to Claude Code unchanged and is never copied, swapped or renewed), [ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md) (in `vm`, Egress swaps the references)
 - Date: 2026-11-08
 - Amends: [ADR-0061](0061-keep-secrets-in-kitman-under-an-envelope-keyring.md) (a Secret names its hosts), [ADR-0088](0088-keep-a-steps-agent-to-its-own-credential.md) (an srt agent's provider keys and Claude Code login are references)
 

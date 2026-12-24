@@ -1,6 +1,7 @@
 # Describe a repository to Kitman with `defineRepository`
 
 - Status: Accepted
+- Amended by: [ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md) (what `sandbox` holds)
 - Date: 2026-12-07
 - Amended by: [ADR-0116](0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md) (`surfaces` replace the reserved `start` command and its conventional task; `sandbox.services` may name surfaces)
 - Amends: [ADR-0066](0066-connect-code-hosts-in-one-click.md) (choosing a repository no longer approves the check scripts it declares) and [ADR-0093](0093-ship-one-kit-per-domain-and-no-shipped-layer.md) (the official Kit's Loops assume no stack)
@@ -15,7 +16,7 @@ What a repository does declare is spread over five places: checks and named comm
 
 1. **Kits carry process, repositories carry their facts, the model carries stack knowledge.** A Loop calls a repository's checks and Repository Commands by name and never a stack's own tools. A Kit may ship stack skills, matched to a repository by `appliesTo`.
 2. **A repository describes itself in `kitman.config.ts`.** Its default export is `defineRepository` from `@kitman-sh/sdk/repository`, which tells it apart from a Kit's `defineKit`. It holds:
-   - `checks`, each a command or `{ command, directory, pipeline, readsTarget, secrets }`;
+   - `checks`, each a command or `{ command, directory, pipeline, readsTarget, secrets }` ([ADR-0128](0128-verify-in-an-inner-and-a-gate-tier.md) adds `tier` and `affected`);
    - `commands`, with `setup`, `after-merge` and `deploy` reserved, and any other name a command for a Loop's `command` Step;
    - `surfaces`, what people see and how to bring it up ([ADR-0116](0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md));
    - `constraints`, the repository's standing constraints;

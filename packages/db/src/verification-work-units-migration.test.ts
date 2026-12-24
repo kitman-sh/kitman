@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261028120000_verification_work_units'
 
 contract('Verification Work Units migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       "gives every verification a Work Unit of its id that holds its lease, and the Run's orchestration beside it",
       () =>

@@ -22,12 +22,38 @@ export const packageCacheMaxBytesFromEnv = Config.String('KITMAN_RUNNER_CACHE_MA
   })
 )
 
-/** Package-manager cache environment variables rooted inside the Runner's single data directory/subvolume. */
+/**
+ * The package cache of one Workspace under the Runner's `cacheDir`. Whatever runs in a Workspace can write to its cache,
+ * so no other Workspace installs from it.
+ */
+export const workspacePackageCache = (cacheDir: string, workspaceId: string) =>
+  `${cacheDir.replace(/\/+$/u, '')}/${workspaceId}`
+
+/** Makes a Workspace's package cache, which a sandbox can mount only once it is there, and gives its path. */
+export const openWorkspacePackageCache = (cacheDir: string, workspaceId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const dir = workspacePackageCache(cacheDir, workspaceId)
+
+    yield* fs.makeDirectory(dir, { recursive: true })
+
+    return dir
+  })
+
+/**
+ * Has every `bun install` copy packages out of its cache, those an agent or a check's own script runs included. Bun
+ * hardlinks them by default, so an edit under one checkout's `node_modules` would change the cache and every other
+ * checkout. It reads no such setting from `bunfig.toml`. A copy shares its blocks where the filesystem has reflinks.
+ */
+const bunCopiesPackages = '--backend=copyfile'
+
+/** The package managers' caches inside one Workspace's cache directory, and how Bun installs from its own. */
 export const runnerPackageCacheEnvironment = (cacheDir: string) => {
   const root = cacheDir.replace(/\/+$/u, '') || '/'
 
   return {
     BUN_INSTALL_CACHE_DIR: `${root}/bun`,
+    BUN_OPTIONS: bunCopiesPackages,
     npm_config_cache: `${root}/npm`,
     PNPM_STORE_DIR: `${root}/pnpm`,
     YARN_CACHE_FOLDER: `${root}/yarn`,
@@ -82,40 +108,36 @@ const measureTree = (
     return { bytes, mtimeMs }
   })
 
+/** The packages in each manager's cache of each Workspace, and whatever else is in `cacheDir`, each removed whole. */
 const collectRemovableEntries = (cacheDir: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
-    const topLevel = yield* fs.readDirectory(cacheDir).pipe(Effect.option)
+    const childrenOf = (directory: string) =>
+      fs.readDirectory(directory).pipe(
+        Effect.map(names => names.map(name => path.join(directory, name))),
+        Effect.orElseSucceed((): readonly string[] => [])
+      )
 
-    if (Option.isNone(topLevel)) return undefined
+    if (!(yield* fs.exists(cacheDir).pipe(Effect.orElseSucceed(() => false)))) return undefined
 
-    const entries: CacheEntry[] = []
+    const removable: string[] = []
 
-    for (const name of topLevel.value) {
-      const full = path.join(cacheDir, name)
-      const info = yield* fs.stat(full).pipe(Effect.option)
-
-      if (Option.isNone(info)) continue
-
-      if (info.value.type === 'Directory' && knownManagers.has(name)) {
-        const children = yield* fs.readDirectory(full).pipe(Effect.orElseSucceed((): readonly string[] => []))
-
-        for (const child of children) {
-          const childPath = path.join(full, child)
-          const measured = yield* measureTree(childPath)
-
-          entries.push({ path: childPath, bytes: measured.bytes, mtimeMs: measured.mtimeMs })
-        }
-      } else {
-        const measured = yield* measureTree(full)
-
-        entries.push({ path: full, bytes: measured.bytes, mtimeMs: measured.mtimeMs })
+    for (const workspace of yield* childrenOf(cacheDir)) {
+      // A manager's cache from before each Workspace had its own, which nothing installs from any more.
+      if (knownManagers.has(path.basename(workspace))) {
+        removable.push(workspace)
+        continue
       }
+
+      for (const manager of yield* childrenOf(workspace))
+        removable.push(...(knownManagers.has(path.basename(manager)) ? yield* childrenOf(manager) : [manager]))
     }
 
-    return entries
+    return yield* Effect.forEach(removable, entry =>
+      Effect.map(measureTree(entry), ({ bytes, mtimeMs }): CacheEntry => ({ path: entry, bytes, mtimeMs }))
+    )
   })
 
 /** Measures total bytes currently stored in `cacheDir`. */

@@ -1,8 +1,9 @@
+import type { ResourceClass } from '@kitman/core/resource-class'
 import { MeasureEvidence, MeasurePlan } from '@kitman/core/work-unit'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred } from 'effect/workflow'
-import { launch, LoopRun, StepFailed, takeStep } from './steps'
+import { launch, LoopRun, resourceClassSent, StepFailed, takeStep } from './steps'
 
 export { MeasurePlan }
 
@@ -197,6 +198,8 @@ export const measure = (
     readonly samples?: number
     readonly threshold?: number
     readonly tolerance?: number
+    /** `exclusive` keeps other compute work from skewing the samples; `compute` when left out. */
+    readonly resourceClass?: ResourceClass
   }
 ) =>
   takeStep(name, 'measure', 'measure', name =>
@@ -204,6 +207,7 @@ export const measure = (
       const run = yield* LoopRun
       const known = floors.get(run)
       const deferred = measureDeferred(name)
+      const inClass = yield* resourceClassSent(request.resourceClass)
 
       yield* launch(deferred, (host, token) =>
         host.startVerification({
@@ -215,6 +219,7 @@ export const measure = (
             samples: request.samples ?? 5,
             calibrate: known === undefined
           },
+          ...inClass,
           token
         })
       )

@@ -110,7 +110,7 @@ const planner = { slug: `${id}-planner`, digest: digestSha256(`${id}:planner`, '
 
 const releaser = { slug: `${id}-release`, digest: digestSha256(`${id}:release`, 'hex') }
 
-const shepherd = { slug: `${id}-shepherd`, digest: digestSha256(`${id}:shepherd`, 'hex') }
+const conductor = { slug: `${id}-conductor`, digest: digestSha256(`${id}:conductor`, 'hex') }
 
 const tidier = { slug: `${id}-tidy`, digest: digestSha256(`${id}:tidy`, 'hex') }
 
@@ -302,6 +302,9 @@ const forge = () => {
   const heads = new Map<string, string>()
   const reran: string[] = []
 
+  /** The heads in the forge's merge queue, by number. */
+  const enqueued = new Map<string, string>()
+
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
     string,
@@ -362,6 +365,13 @@ const forge = () => {
         )
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
+      }),
+    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number) })),
+    enqueue: ({ number, head }) =>
+      Effect.sync(() => {
+        enqueued.set(number, head)
+
+        return { status: 'queued' }
       }),
     rerunFailed: input =>
       Effect.sync(() => {
@@ -499,7 +509,7 @@ const forge = () => {
       }),
     pipelineAt: input =>
       Effect.sync(() => {
-        const head = branches.get(input.branch)
+        const head = 'revision' in input ? input.revision : branches.get(input.branch)
 
         return head === undefined ? null : { head, jobs: commitChecks.get(head) ?? [] }
       }),
@@ -586,6 +596,7 @@ const forge = () => {
     closed,
     heads,
     reran,
+    enqueued,
     pipelines,
     commitChecks,
     reviews,
@@ -724,7 +735,7 @@ const seed = Effect.gen(function* () {
       'read'
     ],
     [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
-    [shepherd, ['read_change_request', 'verify'], 'none'],
+    [conductor, ['read_change_request', 'verify'], 'none'],
     [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write'],
     [lander, ['create_branch', 'change_request'], 'none'],
     [looker, ['agent_work', 'verify', 'surfaces'], 'read']
@@ -1312,13 +1323,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       yield* fail(taskless.lease)
 
-      const shepherded = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
+      const conducted = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
 
-      expect((yield* runRow(shepherded.runId))?.contextJson).toMatchObject({
+      expect((yield* runRow(conducted.runId))?.contextJson).toMatchObject({
         continuing: { changeRequestId: opened?.id }
       })
 
-      yield* fail(shepherded.lease)
+      yield* fail(conducted.lease)
     })
   )
 
@@ -1414,7 +1425,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
   )
 
   it.effect(
-    "records a Run's ChangeRequest in the Run's Team, not its RepoBinding's, and Shepherd reaches its wait",
+    "records a Run's ChangeRequest in the Run's Team, not its RepoBinding's, and Conductor reaches its wait",
     () =>
       Effect.gen(function* () {
         const borrowing = `${id}-borrowing`
@@ -1452,10 +1463,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         expect(target.teamId).toBe(borrowing)
 
-        const shepherds = yield* run(orchestrate(shepherd, { input: { changeRequestId: openedId }, team: borrowing }))
+        const conducts = yield* run(orchestrate(conductor, { input: { changeRequestId: openedId }, team: borrowing }))
 
         const read = yield* run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: openedId }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: openedId }))
         )
 
         expect(read.status).toBe('none')
@@ -1464,7 +1475,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         yield* run(
           Effect.flatMap(ProgramRunStore, store =>
-            store.awaitEvent(shepherds.lease, {
+            store.awaitEvent(conducts.lease, {
               step: 'wait:1',
               deferredName: 'wait_for/wait:1',
               event: 'change_request.pipeline',
@@ -1475,7 +1486,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(shepherds.runId)))).toContainEqual(
+        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(conducts.runId)))).toContainEqual(
           expect.objectContaining({ kind: 'event', name: 'wait:1', event: 'change_request.pipeline' })
         )
       })
@@ -4178,7 +4189,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "reads a ChangeRequest's pipeline with failed jobs' log tails, else a reported result, and its open threads",
     () =>
       Effect.gen(function* () {
-        const { lease } = yield* run(orchestrate(shepherd))
+        const { lease } = yield* run(orchestrate(conductor))
 
         const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
@@ -4288,7 +4299,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
   it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>
     Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate(shepherd))
+      const { lease } = yield* run(orchestrate(conductor))
       const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
       const check = {
@@ -4333,7 +4344,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "names the repository's pipeline checks where the forge runs none, and reports a Run's verification of them",
     () =>
       Effect.gen(function* () {
-        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const { runId, lease } = yield* run(orchestrate(conductor))
         const head = 'aaa0001'
         const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
@@ -4516,7 +4527,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "reports a failed pipeline check whose output fills the evidence's tail, keeping the command, the parallel commands that failed and the output's end",
     () =>
       Effect.gen(function* () {
-        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const { runId, lease } = yield* run(orchestrate(conductor))
         const head = 'aaa0042'
         const tree = 'tree-long-tail'
 
@@ -4622,7 +4633,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       host.byAuthor.push(bump, { ...bump, number: '9008', author: 'ana' })
 
-      const reading = yield* run(orchestrate(shepherd))
+      const reading = yield* run(orchestrate(conductor))
 
       const listed = yield* run(
         Effect.flatMap(HostEffects, effects =>
@@ -4690,6 +4701,103 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("reads a branch's head and the forge's checks on it, and says when it has none", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(conductor))
+      const branch = 'kitman/train/main'
+      const read = run(Effect.flatMap(HostEffects, effects => effects.branchPipeline(lease, { branch })))
+
+      expect(yield* read).toMatchObject({ status: 'none', jobs: [] })
+      host.branches.set(branch, 'train-1')
+      expect(yield* read).toMatchObject({ head: 'train-1', status: 'none' })
+      host.commitChecks.set('train-1', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'running' }
+      ])
+      expect(yield* read).toMatchObject({ head: 'train-1', status: 'running', readAt: expect.any(String) })
+    })
+  )
+
+  it.effect("finds the commit whose whole pipeline is green on a verification's forge now, and none without one", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(conductor))
+
+      const claimed = yield* run(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* store.startVerification(lease, {
+            step: 'gate',
+            deferredName: 'verify/gate',
+            revision: 'main',
+            suggested: [{ name: 'test', command: 'true' }]
+          })
+          yield* store.suspend(lease)
+
+          return yield* store.claimVerification({
+            workspaceId,
+            pool: 'compute',
+            teamIds: [teamId],
+            runnerId,
+            runnerReplicaId: replica,
+            capacitySlot: 'slot-1',
+            idempotencyKey: createId(),
+            readsProfiles: true
+          })
+        })
+      )
+
+      if (claimed === undefined || claimed.verification.runId !== runId)
+        return yield* Effect.die('another verification was claimed')
+
+      const verifying: ProgramLease = {
+        workUnitId: claimed.verification.id,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.verification.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-1'
+      }
+
+      const green = (...revisions: readonly string[]) =>
+        run(Effect.flatMap(HostEffects, effects => effects.greenRevision(verifying, revisions)))
+
+      host.commitChecks.set('half', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'running' }
+      ])
+      host.commitChecks.set('red', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'failed' }
+      ])
+      host.commitChecks.set('skipped', [{ name: 'test', status: 'skipped' }])
+      host.commitChecks.set('green', [
+        { name: 'test', status: 'success' },
+        { name: 'docs', status: 'skipped' }
+      ])
+
+      expect(yield* green('half', 'red', 'skipped', 'no pipeline')).toBeUndefined()
+      expect(yield* green('half', 'green')).toBe('green')
+    })
+  )
+
+  it.effect("puts a ChangeRequest in its forge's merge queue for a Run granted merge_change_request, only", () =>
+    Effect.gen(function* () {
+      const enqueue = (lease: ProgramLease) =>
+        Effect.flatMap(HostEffects, effects => effects.enqueue(lease, { changeRequestId, head: 'abc' }))
+
+      const { lease } = yield* run(orchestrate(planner))
+
+      expect(yield* run(enqueue(lease))).toEqual({ status: 'queued' })
+      expect(host.enqueued.get('123')).toBe('abc')
+
+      const refused = yield* run(Effect.flip(enqueue((yield* run(orchestrate(reviewer))).lease)))
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
   const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>
     run(
       Effect.flatMap(HostEffects, effects =>
@@ -4722,7 +4830,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
     )
 
-  it.effect("records a Run's approval of the head it reviewed once, as the Event Shepherd waits on", () =>
+  it.effect("records a Run's approval of the head it reviewed once, as the Event Conductor waits on", () =>
     Effect.gen(function* () {
       const { runId, lease } = yield* run(orchestrate(approver))
       const head = 'A'.repeat(40)
@@ -4979,17 +5087,17 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         if (!first.approved) return yield* Effect.die('not approved')
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { from, conflicted: [], rewritten: [], changed: [], truncated: false }
-        yield* synced(shepherds.runId, 'sync:1', { ...report, head: clean })
-        yield* synced(shepherds.runId, 'sync:2', { ...report, head: changed, changed: ['src/b.ts'] })
-        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, head: clean })
-        yield* synced(shepherds.runId, 'sync:4', { ...report, head: clean, conflicted: ['src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:1', { ...report, head: clean })
+        yield* synced(conducts.runId, 'sync:2', { ...report, head: changed, changed: ['src/b.ts'] })
+        yield* synced(conducts.runId, 'sync:3', { ...report, from: unapproved, head: clean })
+        yield* synced(conducts.runId, 'sync:4', { ...report, head: clean, conflicted: ['src/a.ts'] })
 
         const carry = (sync: string, head: string = clean) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `carry:${sync}`,
                 changeRequestId: own,
                 head,
@@ -5071,10 +5179,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { conflicted: [], rewritten: [], changed: [], truncated: false, head: caughtUp }
-        yield* synced(shepherds.runId, 'sync:run', { ...report, from: byRun })
-        yield* synced(shepherds.runId, 'sync:person', { ...report, from: byPerson })
+        yield* synced(conducts.runId, 'sync:run', { ...report, from: byRun })
+        yield* synced(conducts.runId, 'sync:person', { ...report, from: byPerson })
 
         host.changedPaths.set(caughtUp, ['kitman.config.ts'])
         host.texts.set(
@@ -5085,7 +5193,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const carry = (sync: string) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `carry:${sync}`,
                 changeRequestId: own,
                 head: caughtUp,
@@ -5763,25 +5871,25 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         if (!first.approved) return yield* Effect.die('not approved')
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { from, head, conflicted: ['src/a.ts'], rewritten: ['mig/2.sql'], truncated: false }
-        yield* synced(shepherds.runId, 'sync:1', { ...report, changed: ['mig/2.sql', 'src/a.ts'] })
-        yield* synced(shepherds.runId, 'sync:2', { ...report, changed: ['src/a.ts', 'src/b.ts'] })
-        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, changed: ['src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:1', { ...report, changed: ['mig/2.sql', 'src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:2', { ...report, changed: ['src/a.ts', 'src/b.ts'] })
+        yield* synced(conducts.runId, 'sync:3', { ...report, from: unapproved, changed: ['src/a.ts'] })
 
         const passing = { blocking: false, findings: [] }
         const both = ['src/a.ts', 'mig/2.sql']
-        yield* reviewChild(shepherds.runId, 'review:1', head, passing, ['src/a.ts'])
-        yield* reviewChild(shepherds.runId, 'review:2', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:3', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:4', head, passing, both)
-        const passed = yield* reviewChild(shepherds.runId, 'review:5', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:6', head, passing)
+        yield* reviewChild(conducts.runId, 'review:1', head, passing, ['src/a.ts'])
+        yield* reviewChild(conducts.runId, 'review:2', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:3', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:4', head, passing, both)
+        const passed = yield* reviewChild(conducts.runId, 'review:5', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:6', head, passing)
 
         const byReview = (review: string, carries?: string) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `approve:${review}`,
                 changeRequestId: own,
                 head,
@@ -5831,10 +5939,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const own = opened?.id ?? ''
         const [approved, head, unapproved] = ['8'.repeat(40), '9'.repeat(40), '0'.repeat(40)] as const
 
-        const shepherds = yield* run(orchestrate(shepherd))
+        const conducts = yield* run(orchestrate(conductor))
 
         const readApproved = run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         ).pipe(Effect.map(read => read.approved))
 
         expect(yield* readApproved).toBeUndefined()
@@ -5967,10 +6075,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
 
         // A Run off the ChangeRequest's branch diffing against a commit the target may not hold covers too little.
-        const elsewhere = yield* reviewChild(shepherds.runId, 'review:elsewhere', head, passing)
+        const elsewhere = yield* reviewChild(conducts.runId, 'review:elsewhere', head, passing)
 
         yield* run(
           Effect.flatMap(KitmanDb, db =>
@@ -6005,7 +6113,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
 
         const read = run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         )
 
         expect((yield* read).reviewed).toEqual({ review: passed, notRun })
@@ -6013,7 +6121,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const reusing = (step: string, reuses: string, approvedHead = head) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step,
                 changeRequestId: own,
                 head: approvedHead,
@@ -6031,7 +6139,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const mixed = yield* run(
           Effect.flip(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: 'reuse:mixed',
                 changeRequestId: own,
                 head,
@@ -6238,15 +6346,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         yield* setRun(older, { completedAt: toDate(wallClockMillis() - 60_000) })
         yield* setRun(newer, { taskId: unrelated, completedAt: toDate(wallClockMillis()) })
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         host.pipelines.set(opened?.number ?? '', { head: passedHead, jobs: [] })
 
         const status = yield* run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         )
 
         expect(status.reviewed).toEqual({ review: older })
-        expect(yield* approveWith(shepherds.lease, own, passedHead, { reuses: newer })).toMatchObject({
+        expect(yield* approveWith(conducts.lease, own, passedHead, { reuses: newer })).toMatchObject({
           approved: false,
           reason: expect.stringContaining('does not deliver')
         })
@@ -6260,7 +6368,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const own = opened?.id ?? ''
       const [first, head, elsewhere] = [revision('c21'), revision('c22'), revision('c23')] as const
       const { findings } = blockedOn('src/a.ts')
-      const shepherds = yield* run(orchestrate(approver))
+      const conducts = yield* run(orchestrate(approver))
 
       yield* reviewGiven(builds.runId, 'review:1', first, blockedOn('src/a.ts'), {})
       yield* reviewGiven(builds.runId, 'review:elsewhere', elsewhere, passing, { base: 'pinned' })
@@ -6272,13 +6380,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
 
       const read = run(
-        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
       )
 
       expect((yield* read).reviewed).toBeUndefined()
 
       for (const reuses of [started, onElsewhere])
-        expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
+        expect(yield* approveWith(conducts.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
 
       const reviews = yield* run(orchestrate(approver))
       yield* setRun(reviews.runId, { ...reviewRole, inputJson: { changeRequestId: own, reviewed: first } })
@@ -6288,7 +6396,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const passed = yield* reviewGiven(builds.runId, 'review:2', head, passing, { reviewed: first, earlier: findings })
 
       expect((yield* read).reviewed).toEqual({ review: passed })
-      expect(yield* approveWith(shepherds.lease, own, head, { reuses: passed })).toMatchObject({ approved: true })
+      expect(yield* approveWith(conducts.lease, own, head, { reuses: passed })).toMatchObject({ approved: true })
     })
   )
 
@@ -6357,7 +6465,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
         const own = opened?.id ?? ''
         const head = revision('c61')
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
 
         const passedBy = (loop: typeof reviewer) =>
           Effect.gen(function* () {
@@ -6380,15 +6488,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         expect((yield* runRow(declared))?.role).toBe('review')
         expect((yield* runRow(beforeRoles))?.role).toBe('review')
-        expect((yield* runRow(shepherds.runId))?.role).toBeNull()
+        expect((yield* runRow(conducts.runId))?.role).toBeNull()
 
-        expect(yield* approveWith(shepherds.lease, own, head, { reuses: byIdAlone })).toMatchObject({
+        expect(yield* approveWith(conducts.lease, own, head, { reuses: byIdAlone })).toMatchObject({
           approved: false,
           reason: expect.stringContaining('no Review')
         })
 
         for (const reuses of [declared, beforeRoles])
-          expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject({ approved: true })
+          expect(yield* approveWith(conducts.lease, own, head, { reuses })).toMatchObject({ approved: true })
 
         const [first, fixed] = [revision('c62'), revision('c63')] as const
         const caller = (yield* run(orchestrate(unroledReview))).runId
@@ -6417,20 +6525,20 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const own = opened?.id ?? ''
       const [from, merged, again, head] = [revision('c41'), revision('c42'), revision('c43'), revision('c44')] as const
       const { findings } = blockedOn('src/a.ts')
-      const shepherds = yield* run(orchestrate(approver))
+      const conducts = yield* run(orchestrate(approver))
       const report = { rewritten: [], truncated: false }
       const handedBack = { reviewed: again, earlier: findings }
       const byReview = (review: string) => approveWith(builds.lease, own, head, { review })
 
-      yield* synced(shepherds.runId, 'sync:1', {
+      yield* synced(conducts.runId, 'sync:1', {
         ...report,
         from,
         head: merged,
         conflicted: ['src/a.ts'],
         changed: ['src/a.ts']
       })
-      yield* synced(shepherds.runId, 'sync:2', { ...report, from: merged, head: again, conflicted: [], changed: [] })
-      const files = yield* reviewChild(shepherds.runId, 'review:1', again, blockedOn('src/a.ts'), ['src/a.ts'])
+      yield* synced(conducts.runId, 'sync:2', { ...report, from: merged, head: again, conflicted: [], changed: [] })
+      const files = yield* reviewChild(conducts.runId, 'review:1', again, blockedOn('src/a.ts'), ['src/a.ts'])
       yield* reviewGiven(builds.runId, 'review:1', head, passing, handedBack)
 
       expect(yield* byReview('review:1')).toMatchObject(onlyTheFix)
@@ -6561,7 +6669,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "liveBranches lists open Projects' and Milestones' branches and released branches, past the merged ChangeRequest's own",
     () =>
       Effect.gen(function* () {
-        const { lease } = yield* run(orchestrate(shepherd, { fresh: true }))
+        const { lease } = yield* run(orchestrate(conductor, { fresh: true }))
         const merged = `${id}-live-merged`
         const at = (minutes: number) => toDate(Date.UTC(2026, 10, 1, 0, minutes))
 
@@ -6924,13 +7032,19 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
     yield* store.suspend(lease)
 
-    const before = yield* store.claimVerification({ ...claimant, capacitySlot: 'slot-2', idempotencyKey: createId() })
+    const before = yield* store.claimVerification({
+      ...claimant,
+      pool: 'io',
+      capacitySlot: 'slot-2',
+      idempotencyKey: createId()
+    })
 
     if (before?.verification.runId === runId)
       return yield* Effect.die('a Runner that brings up no Surfaces claimed the read of them')
 
     const claimed = yield* store.claimVerification({
       ...claimant,
+      pool: 'io',
       capacitySlot: 'slot-2',
       idempotencyKey: createId(),
       bringsUpSurfaces: true
@@ -6978,11 +7092,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
-      const orchestration = yield* store.claimOrchestration({
-        ...claimant,
-        capacitySlot: 'slot-1',
-        idempotencyKey: createId()
-      })
+      const next = () => store.claimOrchestration({ ...claimant, capacitySlot: 'slot-1', idempotencyKey: createId() })
+
+      let orchestration = yield* next()
+
+      // On a slow host the lease of an earlier test's Run may have run out, which puts that Run first.
+      for (let tries = 0; tries < 20 && orchestration !== undefined && orchestration.runId !== runId; tries++) {
+        yield* store.suspend(leaseOf(orchestration))
+        orchestration = yield* next()
+      }
 
       if (orchestration?.runId !== runId) return yield* Effect.die('the Run does not go on')
 
@@ -7001,6 +7119,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const claim = (bringsUpSurfaces: boolean) =>
         store.claimAgentStep({
           ...claimant,
+          pool: 'io',
           capacitySlot: 'slot-3',
           idempotencyKey: createId(),
           harnesses: ['pi'],

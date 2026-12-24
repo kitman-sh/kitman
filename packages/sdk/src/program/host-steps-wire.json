@@ -2865,6 +2865,55 @@
       "definitions": {}
     }
   },
+  "claimOffers": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._:-]*$",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": ["resource"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "waiting": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "changeRequestId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "offer": {}
+              },
+              "required": ["runId"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["waiting"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "taskCriteria": {
     "request": {
       "dialect": "draft-2020-12",
@@ -3861,6 +3910,44 @@
         "not": {
           "type": "null"
         }
+      },
+      "definitions": {}
+    }
+  },
+  "recoverRun": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["missionId", "runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["recovered", "not_idle", "already_recovered"]
+          }
+        },
+        "required": ["outcome"],
+        "additionalProperties": true
       },
       "definitions": {}
     }
@@ -5401,7 +5488,7 @@
               },
               "releaseTrigger": {
                 "type": "string",
-                "enum": ["merge", "milestone", "mission", "manual"]
+                "enum": ["merge", "milestone", "mission", "drain", "manual"]
               },
               "targetBranch": {
                 "type": "string"
@@ -5602,6 +5689,182 @@
           }
         },
         "required": ["files"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "mergeQueue": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "boolean"
+          },
+          "readAt": {
+            "type": "string"
+          }
+        },
+        "required": ["available", "queued"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "enqueueChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId", "head"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["queued", "merged"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["moved"]
+              },
+              "head": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "head"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["refused"]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "reason"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "branchPipeline": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string"
+          }
+        },
+        "required": ["branch"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["none", "running", "success", "failed"]
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["running", "success", "failed", "skipped"]
+                },
+                "url": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "logTail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["name", "status"],
+              "additionalProperties": true
+            }
+          },
+          "readAt": {
+            "type": "string"
+          }
+        },
+        "required": ["status", "jobs"],
         "additionalProperties": true
       },
       "definitions": {}

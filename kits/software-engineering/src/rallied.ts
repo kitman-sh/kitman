@@ -293,6 +293,13 @@ const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyR
 
 type Check = typeof SuggestedCheck.Type
 
+/** What a Review is told of the checks on its head: what they found, or that they run beside it. */
+type Checked = {
+  readonly failing?: readonly string[]
+  readonly notRun?: readonly string[]
+  readonly verifying?: true
+}
+
 /**
  * The head with its reproducing check re-bound by the fixer to its one test, or verified again with its `others` once
  * set up, when it ran no test there.
@@ -307,7 +314,7 @@ const reboundHead = (
     if (!ranNoTest(verifiedHead, reproducing)) return { head: verifiedHead, rebound: undefined }
 
     let head = verifiedHead
-    const setUpHead = setUpWith({ revision: head.revision, ...others })
+    const setUpHead = setUpWith({ tier: 'inner', revision: head.revision, ...others })
 
     const { check, verified } = yield* relocated(
       'reviewed',
@@ -333,7 +340,12 @@ const reboundHead = (
     }
   })
 
-/** One round of a rally before its fix: merges the target in, verifies the head and has it reviewed. */
+/**
+ * One round of a rally before its fix: merges the target in, then verifies the head and has it reviewed side by side.
+ * The Review waits for the checks only on a head the Runner did not name, or that the last round read, whose evidence
+ * decides whether there is anything to review. It runs the repository's `inner` checks alone: its pipeline and other
+ * `gate` checks run once, before the change lands.
+ */
 export const reviewed = step('reviewed', {
   payload: {
     ...given,
@@ -367,66 +379,24 @@ export const reviewed = step('reviewed', {
         judgedCriteria
       } = payload
 
-      const checked = yield* phase(
-        'Verify',
-        Effect.gen(function* () {
-          // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
-          const synced =
+      // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
+      const synced =
+        verified === undefined
+          ? yield* syncBase('sync', { agent: fixer, ...(target === undefined ? undefined : { target }) })
+          : undefined
+
+      // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
+      const reviewBase = base ?? synced?.base
+
+      if (reviewBase === undefined)
+        return yield* new BaseUnpinned({
+          message:
             verified === undefined
-              ? yield* syncBase('sync', { agent: fixer, ...(target === undefined ? undefined : { target }) })
-              : undefined
-
-          // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
-          const reviewBase = base ?? synced?.base
-
-          if (reviewBase === undefined)
-            return yield* new BaseUnpinned({
-              message:
-                verified === undefined
-                  ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
-                  : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
-            })
-
-          const verifiedHead =
-            verified ??
-            (yield* verify('verify', {
-              suggested,
-              ...(extra === undefined ? undefined : { extra }),
-              changedSince: reviewBase
-            }))
-
-          // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
-          if (verifiedHead.revision === reviewBase) return { isUnchanged: true as const, head: verifiedHead }
-
-          const { head, rebound } =
-            verified === undefined && reproducing !== undefined
-              ? yield* reboundHead(verifiedHead, reproducing, fixer, {
-                  suggested,
-                  ...(extra === undefined ? undefined : { extra })
-                })
-              : { head: verifiedHead, rebound: undefined }
-
-          return { isUnchanged: false as const, reviewBase, synced, head, rebound }
+              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
+              : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
-      )
 
-      if (checked.isUnchanged) return new Unchanged({ head: checked.head, reverted: payload.round > 1 })
-
-      const { reviewBase, synced, head, rebound } = checked
-
-      const found = {
-        head,
-        ...(rebound === undefined ? undefined : { rebound }),
-        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
-      }
-
-      if (payload.known !== undefined && isSameEvidence(payload.known, head)) return new SameEvidence(found)
-
-      const failing = brokenChecks(head).map(check => check.name)
-      const notRun = testsNotRunReasons(head)
-
-      return yield* phase(
-        'Review',
+      const reviewing = (head: string, checked: Checked) =>
         Effect.gen(function* () {
           // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
           const criteria =
@@ -451,7 +421,7 @@ export const reviewed = step('reviewed', {
 
           const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
             base: reviewBase,
-            head: head.revision,
+            head,
             ...(deliveredBy === undefined ? undefined : { deliveredBy }),
             ...(rebuttals.length === 0 ? undefined : { rebuttals }),
             ...(earlier.length === 0 ? undefined : { earlier }),
@@ -464,23 +434,99 @@ export const reviewed = step('reviewed', {
             ...(judged === undefined ? undefined : { scope: judged }),
             ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
             ...(outcome === undefined ? undefined : { outcome }),
-            ...(failing.length === 0 ? undefined : { failing }),
-            ...(notRun.length === 0 ? undefined : { notRun }),
+            ...checked,
             claims
           })
 
-          return new Reviewed({
-            ...found,
+          return {
             findings,
             verdicts,
             ...(scope === undefined ? undefined : { scope }),
             ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
-            ...(criteria === undefined ? undefined : { criteria }),
-            review: yield* stepName('review')
-          })
-        }),
+            ...(criteria === undefined ? undefined : { criteria })
+          }
+        })
+
+      const verifying = () =>
+        verify('verify', {
+          tier: 'inner',
+          ...(synced?.head === undefined ? undefined : { revision: synced.head }),
+          suggested,
+          ...(extra === undefined ? undefined : { extra }),
+          changedSince: reviewBase
+        })
+
+      const provenOn = (verifiedHead: VerifyResult) =>
+        verified === undefined && reproducing !== undefined
+          ? reboundHead(verifiedHead, reproducing, fixer, {
+              suggested,
+              ...(extra === undefined ? undefined : { extra })
+            })
+          : Effect.succeed({ head: verifiedHead, rebound: undefined })
+
+      const foundOn = ({ head, rebound }: Effect.Success<ReturnType<typeof provenOn>>) => ({
+        head,
+        ...(rebound === undefined ? undefined : { rebound }),
+        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
+      })
+
+      const seenBefore = (head: VerifyResult) => payload.known !== undefined && isSameEvidence(payload.known, head)
+
+      const reviewsBeside =
+        synced?.head !== undefined && synced.head !== reviewBase && synced.head !== payload.known?.head.revision
+
+      const rounds =
         payload.maxRounds === undefined ? undefined : { round: payload.round, maxRounds: payload.maxRounds }
+
+      // The checks and the Review read one commit, so neither waits for the other, and one fix round gets what both find.
+      if (reviewsBeside) {
+        const [proven, judged] = yield* Effect.all(
+          [
+            Effect.result(phase('Verify', Effect.flatMap(verifying(), provenOn))),
+            Effect.result(phase('Review', reviewing(synced.head, { verifying: true }), rounds))
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        const found = foundOn(yield* Effect.fromResult(proven))
+
+        // A new commit with the tree the last round reviewed.
+        if (seenBefore(found.head)) return new SameEvidence(found)
+
+        return new Reviewed({ ...found, ...(yield* Effect.fromResult(judged)), review: yield* stepName('review') })
+      }
+
+      const checked = yield* phase(
+        'Verify',
+        Effect.gen(function* () {
+          const verifiedHead = verified ?? (yield* verifying())
+
+          // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
+          if (verifiedHead.revision === reviewBase) return { isUnchanged: true as const, head: verifiedHead }
+
+          return { isUnchanged: false as const, found: foundOn(yield* provenOn(verifiedHead)) }
+        })
       )
+
+      if (checked.isUnchanged) return new Unchanged({ head: checked.head, reverted: payload.round > 1 })
+
+      const { found } = checked
+
+      if (seenBefore(found.head)) return new SameEvidence(found)
+
+      const failing = brokenChecks(found.head).map(check => check.name)
+      const notRun = testsNotRunReasons(found.head)
+
+      const judged = yield* phase(
+        'Review',
+        reviewing(found.head.revision, {
+          ...(failing.length === 0 ? undefined : { failing }),
+          ...(notRun.length === 0 ? undefined : { notRun })
+        }),
+        rounds
+      )
+
+      return new Reviewed({ ...found, ...judged, review: yield* stepName('review') })
     })
 })
 

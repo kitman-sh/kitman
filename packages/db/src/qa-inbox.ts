@@ -7,7 +7,7 @@ import { id, owner, runId, runnerId, workspaceId } from './qa-fixtures'
 import { questionPrompt, questionWait } from './qa-runs'
 import { notifications, runners, runs, tasks } from './schema'
 
-/** What Kitman told the owner of the seeded Runs and Runners. The Shepherd's failure stays beside its later success. */
+/** What Kitman told the owner of the seeded Runs and Runners. The Conductor's failure stays beside its later success. */
 export const seedInbox = (now: Date) =>
   Effect.gen(function* () {
     const db = yield* TasksDb
@@ -38,8 +38,8 @@ export const seedInbox = (now: Date) =>
       ['failed', 'Build', 'run_failed', 'failed:2', 'failed', 400],
       ['partial', 'Build', 'run_finished', 'completed:2', 'completed', 1060],
       ['succeeded', 'Build', 'run_finished', 'completed:2', 'completed', 1460],
-      ['shepherd', 'Shepherd', 'run_failed', 'failed:2', 'failed', 1295],
-      ['shepherd', 'Shepherd', 'run_finished', 'completed:4', 'completed', 1290]
+      ['conductor', 'Conductor', 'run_failed', 'failed:2', 'failed', 1295],
+      ['conductor', 'Conductor', 'run_finished', 'completed:4', 'completed', 1290]
     ] as const) {
       const [task] = yield* db
         .select({ taskKey: tasks.taskKey, taskTitle: tasks.title })

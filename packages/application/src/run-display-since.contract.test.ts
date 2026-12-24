@@ -455,6 +455,7 @@ contract('When a Run entered its display state, against Postgres', () => {
               teamIds: [space.teamId],
               runnerId: space.runnerId,
               runnerReplicaId: `${space.id}-first`,
+              pool: 'io',
               capacitySlot: `slot-${createId()}`,
               idempotencyKey: createId(),
               harnesses: ['pi'],
@@ -881,7 +882,7 @@ contract('When a Run entered its display state, against Postgres', () => {
   )
 })
 
-const migration = '20261224011838_run_display_since'
+const migration = '20261224180303_capture_step'
 
 /** Runs, one of them claimed, from before Kitman recorded when a Run entered its display state. */
 const earlier = [

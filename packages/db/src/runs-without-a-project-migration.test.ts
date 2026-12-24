@@ -18,7 +18,7 @@ const rows = Effect.gen(function* () {
 })
 
 contract('Runs without a Project migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('leaves existing Runs and their Questions as they were, and then admits a Run in no Project', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

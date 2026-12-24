@@ -11,6 +11,7 @@ export {
   type ClaimLaunch,
   type CommandLaunch,
   type CompareLaunch,
+  type TrainLaunch,
   type ConversationLaunch,
   type DeployLaunch,
   effectUnconfirmed,
@@ -69,6 +70,8 @@ export { compareDeferred } from './compare'
 export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
 
 export { captureDeferred, captureVariants } from './capture'
+
+export { trainDeferred } from './train'
 
 export { firstDeferred } from './first'
 

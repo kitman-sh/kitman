@@ -1,6 +1,7 @@
 # Run agents only through an Agent Backend, sandboxed by srt or docker
 
 - Status: Accepted
+- Amended by: [ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md) (a fourth SandboxBackend, `vm`)
 - Amended by: [ADR-0088](0088-keep-a-steps-agent-to-its-own-credential.md) (a personal Runner uses `srt` unless set otherwise, for its agents and its checks)
 - Date: 2026-10-12
 - Supersedes: [ADR-0010](0010-use-kit-backed-agent-environments-and-user-hosted-sandboxes.md) where `secure-exec` is the first verified sandbox backend, and the SandboxBackend set of `just-bash`, `secure-exec`, `docker`, `k8s-agent-sandbox` and trusted runner profiles

@@ -1,7 +1,6 @@
 import type {
   AttemptTokens,
   ProgramCrash,
-  VerificationWorkUnit,
   WorkUnit,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -11,6 +10,7 @@ import type {
   WorkUnitOutcome
 } from '@kitman/core'
 import { createId } from '@kitman/core/id'
+import { ResourcePools, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { WorkAvailable, type RunnerSignal } from '@kitman/live/rpc/runner'
 import * as Cause from 'effect/Cause'
@@ -117,18 +117,12 @@ export const failedWhenUnrun =
     )
   }
 
-/** What a claim asks of the control plane besides a slot's work. */
-export type ClaimOptions = Pick<
-  WorkUnitClaimInput,
-  'takesVerifications' | 'takesAgentSteps' | 'heldOnly' | 'resolveOnly'
->
-
-/** A Kitman from before `resolveOnly` ignores it, so the claim also turns down checks and agent Steps. */
-const resolveClaim: ClaimOptions = { resolveOnly: true, takesVerifications: false, takesAgentSteps: false }
+/** What a claim asks of the control plane: work for a slot of its pool, less what the options hold back. */
+export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly'>
 
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
-  readonly claim: (idempotencyKey: string, options?: ClaimOptions) => Effect.Effect<WorkUnitClaimResult, Error>
+  readonly claim: (idempotencyKey: string, options: ClaimOptions) => Effect.Effect<WorkUnitClaimResult, Error>
   readonly heartbeatReplica: () => Effect.Effect<void, Error>
   /** Resolves `{ settled: true }` once the control plane has recorded the Work Unit's outcome. */
   readonly heartbeatWork: (
@@ -363,7 +357,8 @@ const retryTransient = <Value, E extends RunnerReplicaError | RunnerReplicaCance
 export function runReplica(
   control: RunnerReplicaControl,
   executor: WorkExecutor,
-  signals?: ReplicaSignals
+  signals?: ReplicaSignals,
+  pool: ResourcePool = 'io'
 ): Effect.Effect<RunReplicaResult, RunnerReplicaError | RunnerReplicaCancellation> {
   const call = <Value>(operation: RunnerReplicaError['operation'], effect: () => Effect.Effect<Value, Error>) =>
     retryTransient(
@@ -380,7 +375,7 @@ export function runReplica(
     Effect.gen(function* () {
       const idempotencyKey = createId()
       const askedAt = yield* Clock.currentTimeMillis
-      const claimed = yield* call('claim', () => control.claim(idempotencyKey))
+      const claimed = yield* call('claim', () => control.claim(idempotencyKey, { pool }))
       const claimTook = (yield* Clock.currentTimeMillis) - askedAt
       const work = claimed.workUnit
 
@@ -611,7 +606,7 @@ const ConcurrencyRecheck = Duration.seconds(1)
 /** How a slot started for work tells its replica when it is busy, and whether it should stop. */
 type SlotDemand = {
   /** What a claim may ask for within the concurrency; undefined when it may ask for nothing. */
-  readonly admit: (idempotencyKey: string, options?: ClaimOptions) => Effect.Effect<ClaimOptions | undefined>
+  readonly admit: (idempotencyKey: string, options: ClaimOptions) => Effect.Effect<ClaimOptions | undefined>
   /** The slot took the claim's answer. */
   readonly answered: (claimed: WorkUnitClaimResult) => Effect.Effect<void>
   readonly free: Effect.Effect<void>
@@ -626,49 +621,40 @@ export const IdleRecheck = Duration.seconds(60)
 
 const idleBackoff = (idleIterations: number) => Duration.millis(Math.min(1_000 * 2 ** idleIterations, 30_000))
 
-/** The permits for the Verifications one Runner process runs at once, as many as its verification concurrency. */
-export type VerificationPermits = {
+/** The permits for the compute work one Runner process runs at once, as many as its compute concurrency. */
+export type ComputePermits = {
   /**
-   * Every permit is held, or an isolated Verification waits or runs, or host pressure holds Verifications back: this
-   * process takes no Verifications now.
+   * Every permit is held, or exclusive work waits or runs, or host pressure holds compute work back: this process takes
+   * none now.
    */
   readonly full: Effect.Effect<boolean>
-  /** An isolated Verification waits or runs: this process claims no new work for its slots. */
+  /** Exclusive work waits or runs: this process claims no new compute work. */
   readonly isolating: Effect.Effect<boolean>
-  /** Takes a permit for a claim that may take a Verification, when one is free. */
-  readonly take: Effect.Effect<VerificationPermit | undefined>
+  /** Takes a permit for a claim of a compute slot, when one is free. */
+  readonly take: Effect.Effect<ComputePermit | undefined>
+  /** Waits until a permit is free. */
+  readonly available: Effect.Effect<void>
   /** Wakes queued waiters (for example, when host backpressure subsides). */
   readonly notify: Effect.Effect<void>
-  /** Waits for a permit (respecting `verificationConcurrency`, isolated Verifications, and host backpressure), runs `work`, then releases it. */
+  /** Waits for a permit, runs `work` beside other compute work, then releases it. */
   readonly withPermit: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
-  /** Runs a Verification or agent Step beside others; it waits while an isolated Verification waits or runs. */
+  /** Runs claimed compute work beside others; it waits while exclusive work waits or runs. */
   readonly shared: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
-  /**
-   * Runs a Verification alone: it waits for the Verifications and agent Steps running to end, and none starts or is
-   * claimed until it ends.
-   */
-  readonly isolated: <A, E, R>(verification: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /** Runs exclusive work: it waits for the compute work running to end, and none starts or is claimed until it ends. */
+  readonly exclusive: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
-/** A permit `take` gave a claim; it ends once, by `give` or `untake`. */
-export type VerificationPermit = {
-  /** The Verification the claim took has stopped. */
-  readonly give: Effect.Effect<void>
-  /** The claim took no Verification. */
-  readonly untake: Effect.Effect<void>
-}
+/** A permit `take` gave a claim; it ends once. */
+export type ComputePermit = { readonly give: Effect.Effect<void> }
 
-export type VerificationPermitOptions = {
-  /** Host pressure holds every Verification back, with no bound. */
+export type ComputePermitOptions = {
+  /** Host pressure holds all compute work back, with no bound. */
   readonly paused?: Effect.Effect<boolean>
-  /** How many Verifications start at once under host pressure, fewer than the cap. */
+  /** How much compute work starts at once under host pressure, less than the cap. */
   readonly throttle?: Effect.Effect<number>
 }
 
-export const verificationPermits = (
-  cap: Effect.Effect<number>,
-  options?: VerificationPermitOptions
-): VerificationPermits => {
+export const computePermits = (cap: Effect.Effect<number>, options?: ComputePermitOptions): ComputePermits => {
   let held = 0
   let running = 0
   let isolating = 0
@@ -691,6 +677,10 @@ export const verificationPermits = (
   // Waits in the interruptible part, so a revoked lease or a stopping Runner interrupts a waiting Work Unit at once.
   const until = (ready: () => boolean): Effect.Effect<void> =>
     Effect.suspend(() => (ready() ? Effect.void : Effect.andThen(Deferred.await(changed), until(ready))))
+
+  const available: Effect.Effect<void> = Effect.flatMap(hasRoom, room =>
+    room ? Effect.void : Effect.andThen(Deferred.await(changed), available)
+  )
 
   const shared = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.acquireUseRelease(
@@ -730,38 +720,39 @@ export const verificationPermits = (
   const withHeld = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.acquireUseRelease(
       enter,
-      entered => (entered ? work : Effect.andThen(Deferred.await(changed), withHeld(work))),
+      entered => (entered ? shared(work) : Effect.andThen(Deferred.await(changed), withHeld(work))),
       entered => (entered ? release : Effect.void)
     )
 
-  const permit = (): VerificationPermit => {
+  const permit = (): ComputePermit => {
     let ended = false
 
-    const end = Effect.suspend(() => {
-      if (ended) return Effect.void
-      ended = true
+    return {
+      give: Effect.suspend(() => {
+        if (ended) return Effect.void
+        ended = true
 
-      return release
-    })
-
-    return { give: end, untake: end }
+        return release
+      })
+    }
   }
 
   return {
     full: Effect.map(hasRoom, room => !room),
     isolating: Effect.sync(() => isolating > 0),
     take: Effect.map(enter, entered => (entered ? permit() : undefined)),
+    available,
     notify: change,
     withPermit: withHeld,
     shared,
-    isolated: verification =>
+    exclusive: work =>
       oneAlone.withPermit(
         Effect.acquireUseRelease(
           Effect.sync(() => (isolating += 1)),
           () =>
             Effect.andThen(
               until(() => running === 0),
-              verification
+              work
             ),
           () =>
             Effect.andThen(
@@ -773,15 +764,19 @@ export const verificationPermits = (
   }
 }
 
-/** Runs a claimed Verification among the others: an isolated one alone, and a resolve at once, whatever else runs. */
-export const runVerificationAmong =
-  (permits: VerificationPermits, work: Pick<VerificationWorkUnit, 'resolve' | 'isolated'>) =>
-  <A, E, R>(verification: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    work.resolve !== undefined
-      ? verification
-      : work.isolated === true
-        ? permits.isolated(verification)
-        : permits.shared(verification)
+/** Runs claimed work as its resource class asks: `io` at once, `compute` beside other compute, `exclusive` with none. */
+export const runInClass =
+  (permits: ComputePermits, resourceClass: ResourceClass) =>
+  <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+    switch (resourceClass) {
+      case 'io':
+        return work
+      case 'compute':
+        return permits.shared(work)
+      case 'exclusive':
+        return permits.exclusive(work)
+    }
+  }
 
 /**
  * Runs every capacity slot until interrupted. A slot that is idle or fails
@@ -793,73 +788,84 @@ export function superviseReplica(
     readonly executor: WorkExecutor
     /** With pushed signals an idle slot waits for work instead of polling. */
     readonly signals?: ReplicaSignals
-    /** The Verifications this process runs at once; any number without it. */
-    readonly verifications?: VerificationPermits
-    /** Also claims `resolveRevisions` Steps, several at a time, outside its slots and `verifications`. */
+    /** The permits its compute slots claim with, shared with whatever else runs compute work; none needed without it. */
+    readonly permits?: ComputePermits
+    /** Also claims `resolveRevisions` Steps, several at a time, outside its slots. */
     readonly resolvesBesideSlots?: boolean
   } & (
-    | { readonly slots: readonly string[]; readonly concurrency?: undefined }
+    | {
+        /** A fixed set of slots of `pool`, `io` when left out. */
+        readonly slots: readonly string[]
+        readonly pool?: ResourcePool
+        readonly concurrency?: undefined
+      }
     | {
         readonly slots?: undefined
-        /** How many slots claim work now, created as it rises; a slot past it finishes its work first. */
-        readonly concurrency: Effect.Effect<number>
+        /** How many slots of each pool claim work now, created as it rises; a slot past it finishes its work first. */
+        readonly concurrency: Effect.Effect<Readonly<Record<ResourcePool, number>>>
       }
   )
 ): Effect.Effect<never, RunnerReplicaError> {
   const { signals } = input
 
-  // A slot holds a permit from a claim that may take a Verification until that Verification has stopped.
-  const verificationGate = (permits: VerificationPermits) => {
-    let held: VerificationPermit | undefined
+  // A compute slot holds a permit from before it claims until the work it claimed has stopped.
+  const computeGate = (permits: ComputePermits) => {
+    let held: ComputePermit | undefined
+    let lastAsked: string | undefined
+    let refused = false
 
-    const release = (end: (permit: VerificationPermit) => Effect.Effect<void>) =>
-      Effect.suspend(() => {
-        const permit = held
-        held = undefined
+    const free = Effect.suspend(() => {
+      const permit = held
+      held = undefined
 
-        return permit === undefined ? Effect.void : end(permit)
-      })
+      return permit === undefined ? Effect.void : permit.give
+    })
 
-    const free = release(permit => permit.give)
-
-    const ask = (options?: ClaimOptions) =>
+    /** What the claim may ask for; without a permit only a lease an earlier request of it was granted, else nothing. */
+    const ask = (idempotencyKey: string, options: ClaimOptions) =>
       Effect.flatMap(permits.isolating, isolating =>
         Effect.map(held === undefined ? permits.take : Effect.succeed(held), (taken): ClaimOptions | undefined => {
+          const askedBefore = lastAsked === idempotencyKey
+          lastAsked = idempotencyKey
           held = taken
+          refused = taken === undefined
 
-          const asked = taken === undefined ? { ...options, takesVerifications: false } : options
+          if (taken !== undefined && !isolating) return options
 
-          return isolating ? { ...asked, heldOnly: true } : asked
+          return askedBefore ? { ...options, heldOnly: true } : undefined
         })
       )
 
-    const settle = (claimed: WorkUnitClaimResult) =>
-      claimed.workUnit?.kind === 'verification' ? Effect.void : release(permit => permit.untake)
+    const settle = (claimed: WorkUnitClaimResult) => (claimed.workUnit === undefined ? free : Effect.void)
 
-    return { ask, settle, free }
+    return { ask, settle, free, refused: () => refused }
   }
 
-  type VerificationGate = ReturnType<typeof verificationGate>
+  type ComputeGate = ReturnType<typeof computeGate>
 
-  type SentClaim = { readonly claimed: WorkUnitClaimResult; readonly asked: ClaimOptions | undefined }
+  type SentClaim = { readonly claimed: WorkUnitClaimResult; readonly asked: ClaimOptions }
 
   /** A slot's way to claim once: its requests, and the permit and place in the concurrency they share. */
   type ClaimPath = {
     readonly control: RunnerReplicaControl
-    readonly gate: VerificationGate | undefined
+    readonly pool: ResourcePool
+    readonly gate: ComputeGate | undefined
     readonly demand: SlotDemand | undefined
     readonly claims: OverlappingClaims<SentClaim, Error>
   }
 
   // Each request asks for what the slot may take as it is sent: a permit or a place may have come free, or gone.
-  const claimThrough = (path: ClaimPath, idempotencyKey: string, options?: ClaimOptions) => {
+  const claimThrough = (path: ClaimPath, idempotencyKey: string, options: ClaimOptions) => {
     const { control, gate, demand, claims } = path
 
     const request = Effect.gen(function* () {
-      const gated = gate === undefined ? options : yield* gate.ask(options)
-      const asked = demand === undefined ? gated : yield* demand.admit(idempotencyKey, gated ?? {})
+      const nothing: SentClaim = { claimed: {}, asked: { ...options, heldOnly: true } }
+      const gated = gate === undefined ? options : yield* gate.ask(idempotencyKey, options)
 
-      if (demand !== undefined && asked === undefined) return { claimed: {}, asked: { ...gated, heldOnly: true } }
+      if (gated === undefined) return nothing
+      const asked = demand === undefined ? gated : yield* demand.admit(idempotencyKey, gated)
+
+      if (asked === undefined) return nothing
 
       return { claimed: yield* control.claim(idempotencyKey, asked), asked }
     })
@@ -877,34 +883,33 @@ export function superviseReplica(
 
   // Slots a signal wakes claim one at a time, and once one finds nothing at a signal's generation the rest go back to
   // waiting: a signal costs a claim per Work Unit plus one, not one per idle slot.
-  const claimTurn = Semaphore.makeUnsafe(1)
-  let emptyAt = -1
+  // Each pool's slots look for work of their own.
+  const woken: Record<ResourcePool, { readonly turn: Semaphore.Semaphore; emptyAt: number }> = {
+    io: { turn: Semaphore.makeUnsafe(1), emptyAt: -1 },
+    compute: { turn: Semaphore.makeUnsafe(1), emptyAt: -1 }
+  }
 
   const wokenControl = (path: ClaimPath, signals: ReplicaSignals): RunnerReplicaControl => {
     let lastAsked: string | undefined
+    const pool = woken[path.pool]
 
     return {
       ...path.control,
       claim: (idempotencyKey, options) =>
-        claimTurn.withPermit(
+        pool.turn.withPermit(
           Effect.gen(function* () {
             const generation = yield* signals.generation
             // A retry may take back a lease granted to a reply that was lost.
             const retry = lastAsked === idempotencyKey
             lastAsked = idempotencyKey
 
-            if (!retry && generation <= emptyAt) return {}
+            if (!retry && generation <= pool.emptyAt) return {}
 
             const { claimed, asked } = yield* claimThrough(path, idempotencyKey, options)
 
-            // A claim that took no Verifications or agent Steps, or no new work, says nothing about whether any waits.
-            if (
-              claimed.workUnit === undefined &&
-              asked?.takesVerifications !== false &&
-              asked?.takesAgentSteps !== false &&
-              asked?.heldOnly !== true
-            )
-              emptyAt = Math.max(emptyAt, generation)
+            // A claim that took no new work says nothing about whether any waits.
+            if (claimed.workUnit === undefined && asked.heldOnly !== true)
+              pool.emptyAt = Math.max(pool.emptyAt, generation)
 
             return claimed
           })
@@ -914,10 +919,11 @@ export function superviseReplica(
 
   const resolveControl = (path: ClaimPath): RunnerReplicaControl => ({
     ...path.control,
-    claim: idempotencyKey => Effect.map(claimThrough(path, idempotencyKey, resolveClaim), ({ claimed }) => claimed)
+    claim: (idempotencyKey, options) =>
+      Effect.map(claimThrough(path, idempotencyKey, { ...options, resolveOnly: true }), ({ claimed }) => claimed)
   })
 
-  const runSlot = (capacitySlot: string, demand?: SlotDemand, resolves = false) =>
+  const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, resolves = false) =>
     Effect.gen(function* () {
       let idleIterations = 0
       // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
@@ -930,9 +936,10 @@ export function superviseReplica(
         const seen = signals === undefined ? 0 : yield* signals.generation
 
         const control = input.control(capacitySlot)
-        const gate = input.verifications === undefined || resolves ? undefined : verificationGate(input.verifications)
+        const permits = pool === 'compute' ? input.permits : undefined
+        const gate = permits === undefined ? undefined : computeGate(permits)
         const claims = yield* overlappingClaims<SentClaim, Error>(lateLease(control))
-        const path: ClaimPath = { control, gate, demand, claims }
+        const path: ClaimPath = { control, pool, gate, demand, claims }
 
         const claiming = resolves
           ? resolveControl(path)
@@ -941,7 +948,7 @@ export function superviseReplica(
             : gatedControl(path)
 
         const exit = yield* Effect.exit(
-          runReplica(claiming, input.executor, signals).pipe(
+          runReplica(claiming, input.executor, signals, pool).pipe(
             Effect.ensuring(claims.end),
             Effect.ensuring(gate?.free ?? Effect.void)
           )
@@ -967,7 +974,13 @@ export function superviseReplica(
         // A signal lost anywhere between Postgres, the API and this socket must not leave the slot idle for good
         // (KIT-372): without one in IdleRecheck the slot claims anyway, past the woken slots' empty-generation check.
         if (Exit.isSuccess(exit) && signals !== undefined) {
-          woken = Option.isSome(yield* signals.workSignalledAfter(seen).pipe(Effect.timeoutOption(IdleRecheck)))
+          // A compute slot without a permit asked for nothing: it looks again once one is free, whatever was signalled.
+          const wait =
+            permits !== undefined && gate?.refused() === true
+              ? Effect.as(permits.available, false)
+              : Effect.as(signals.workSignalledAfter(seen), true)
+
+          woken = Option.getOrElse(yield* Effect.timeoutOption(wait, IdleRecheck), () => false)
           continue
         }
 
@@ -985,9 +998,7 @@ export function superviseReplica(
 
   // One heartbeat for the process, idle or busy: the replica stays fresh (lease calls need it within 120 s, and
   // it is shown as last seen) while its slots wait for work, and N busy slots do not each renew the same row.
-  const slotName = (index: number) => input.slots?.[index] ?? `slot-${index + 1}`
-
-  const heartbeat = input.control(slotName(0)).heartbeatReplica
+  const heartbeat = input.control(input.slots?.[0] ?? 'io-1').heartbeatReplica
 
   let wakeAfterHeartbeat = false
 
@@ -1015,17 +1026,27 @@ export function superviseReplica(
 
   const slots =
     input.concurrency === undefined
-      ? Effect.forEach(input.slots, slot => runSlot(slot), { concurrency: 'unbounded', discard: true })
-      : slotsOnDemand({ concurrency: input.concurrency, nameOf: slotName })
+      ? Effect.forEach(input.slots, slot => runSlot(slot, input.pool ?? 'io'), {
+          concurrency: 'unbounded',
+          discard: true
+        })
+      : Effect.forEach(
+          ResourcePools,
+          pool => slotsOnDemand({ concurrency: Effect.map(input.concurrency, slots => slots[pool]), pool }),
+          {
+            concurrency: 'unbounded',
+            discard: true
+          }
+        )
 
-  // One idle slot looks for work at a time; a slot that claims some starts the next.
+  // One idle slot of each pool looks for work at a time; a slot that claims some starts the next.
   function slotsOnDemand({
     concurrency,
-    nameOf,
+    pool,
     resolves = false
   }: {
     readonly concurrency: Effect.Effect<number>
-    readonly nameOf: (index: number) => string
+    readonly pool: ResourcePool
     readonly resolves?: boolean
   }) {
     return Effect.scoped(
@@ -1051,7 +1072,7 @@ export function superviseReplica(
 
           yield* FiberSet.run(
             fibers,
-            runSlot(nameOf(index), slotDemand(index), resolves).pipe(
+            runSlot(`${resolves ? 'resolve' : pool}-${index + 1}`, pool, slotDemand(index), resolves).pipe(
               Effect.ensuring(Effect.sync(() => started.delete(index)))
             )
           )
@@ -1138,10 +1159,13 @@ export function superviseReplica(
   const resolving =
     input.resolvesBesideSlots === true
       ? slotsOnDemand({
-          concurrency: Effect.map(input.concurrency ?? Effect.succeed(input.slots.length), slotCount =>
-            Math.max(MinResolvesAtOnce, slotCount)
+          concurrency: Effect.map(
+            input.concurrency === undefined
+              ? Effect.succeed(input.slots.length)
+              : Effect.map(input.concurrency, ({ io, compute }) => io + compute),
+            slotCount => Math.max(MinResolvesAtOnce, slotCount)
           ),
-          nameOf: index => `resolve-${index + 1}`,
+          pool: 'io',
           resolves: true
         })
       : Effect.void

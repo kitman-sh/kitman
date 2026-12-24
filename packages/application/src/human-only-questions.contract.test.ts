@@ -289,6 +289,7 @@ contract('Human-only Questions, against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId, privateTeamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,

@@ -28,7 +28,7 @@ import {
   recorded,
   revisionOf,
   reviewingBuild,
-  shepherded,
+  conducted,
   type AttemptFixture,
   type BuildFixture,
   type OpenedChangeRequest,
@@ -415,7 +415,7 @@ export const seedRuns = (now: Date, kit: QaKit) =>
       }
     }
 
-    const shepherdedRequest = changeRequestOf(openedTasks.succeeded)
+    const conductedRequest = changeRequestOf(openedTasks.succeeded)
 
     const fixtures: readonly RunFixture[] = [
       build({
@@ -493,14 +493,14 @@ export const seedRuns = (now: Date, kit: QaKit) =>
         ...opened(openedTasks.partial, 'Highlights each match in the results.', [completed], [unsettledFinding])
       }),
       {
-        name: 'shepherd',
-        loop: 'shepherd',
+        name: 'conductor',
+        loop: 'conductor',
         status: 'completed',
         minutesAgo: 1300,
         task: openedTasks.succeeded,
-        input: { changeRequestId: shepherdedRequest.id, taskId: taskId(openedTasks.succeeded), merge: false },
+        input: { changeRequestId: conductedRequest.id, taskId: taskId(openedTasks.succeeded), merge: false },
         output: { status: 'ready', reason: 'Its pipeline is green and its threads are answered' },
-        steps: shepherded(shepherdedRequest, revisionOf(titles.get(openedTasks.succeeded) ?? '')),
+        steps: conducted(conductedRequest, revisionOf(titles.get(openedTasks.succeeded) ?? '')),
         set: { attempt: 2, resourceVersion: 4 }
       },
       {

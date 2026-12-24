@@ -12,7 +12,7 @@ const keptApart = { outOfScopeFindings: Schema.optionalKey(Schema.Array(OutOfSco
 const kept = (findings: readonly OutOfScopeFinding[] | undefined) =>
   findings === undefined || findings.length === 0 ? undefined : { outOfScopeFindings: findings }
 
-/** Review, by its schemas: Review calls Build, which calls Shepherd, which uses this Step. */
+/** Review, by its schemas: Review calls Build, which calls Conductor, which uses this Step. */
 const reviewLoop = () => ({ id: 'review', input: ReviewInput, output: ReviewOutput })
 
 /** Kitman approved the head. */

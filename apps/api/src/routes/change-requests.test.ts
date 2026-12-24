@@ -305,61 +305,67 @@ describe('ChangeRequest routes', () => {
     })
   )
 
-  it.effect('takes an independent approval of a head as the Event Shepherd waits on, and the author’s as nothing', () =>
-    Effect.gen(function* () {
-      const ingested: TriggerIngress[] = []
-      const head = 'a'.repeat(40)
+  it.effect(
+    'takes an independent approval of a head as the Event Conductor waits on, and the author’s as nothing',
+    () =>
+      Effect.gen(function* () {
+        const ingested: TriggerIngress[] = []
+        const head = 'a'.repeat(40)
 
-      const approve = (createdByActorId: string) =>
-        Effect.gen(function* () {
-          const app = yield* createTestApp([], false, true, ingested, { createdByActorId })
+        const approve = (createdByActorId: string) =>
+          Effect.gen(function* () {
+            const app = yield* createTestApp([], false, true, ingested, { createdByActorId })
 
-          return yield* Effect.promise(() =>
-            app.handle(
-              new Request('http://localhost/v1/change-requests/cr-1/reviews', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: encodeJsonStringSync({ outcome: 'approved', summary: 'Reviewed the head.', headCommitSha: head })
-              })
+            return yield* Effect.promise(() =>
+              app.handle(
+                new Request('http://localhost/v1/change-requests/cr-1/reviews', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: encodeJsonStringSync({
+                    outcome: 'approved',
+                    summary: 'Reviewed the head.',
+                    headCommitSha: head
+                  })
+                })
+              )
             )
-          )
-        })
-
-      expect((yield* approve('user-1')).status).toBe(200)
-      expect(ingested).toEqual([])
-
-      // A delegated tool may be a Step's Code Mode working in the Run that opened it.
-      const app = yield* createTestApp(
-        [],
-        false,
-        true,
-        ingested,
-        { createdByActorId: 'run:build-1' },
-        {
-          reviewerActorType: 'delegated_agent',
-          reviewerActorId: 'tool-1'
-        }
-      )
-
-      yield* Effect.promise(() =>
-        app.handle(
-          new Request('http://localhost/v1/change-requests/cr-1/reviews', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: encodeJsonStringSync({ outcome: 'approved', summary: 'Reviewed the head.', headCommitSha: head })
           })
-        )
-      )
-      expect(ingested).toEqual([])
 
-      expect((yield* approve('run:build-1')).status).toBe(200)
-      expect(ingested.map(ingress => [ingress.event.eventType, ingress.event.payload.data])).toEqual([
-        [
-          'change_request.approval',
-          expect.objectContaining({ changeRequestId: 'cr-1', head, approved: true, source: 'kitman' })
-        ]
-      ])
-    })
+        expect((yield* approve('user-1')).status).toBe(200)
+        expect(ingested).toEqual([])
+
+        // A delegated tool may be a Step's Code Mode working in the Run that opened it.
+        const app = yield* createTestApp(
+          [],
+          false,
+          true,
+          ingested,
+          { createdByActorId: 'run:build-1' },
+          {
+            reviewerActorType: 'delegated_agent',
+            reviewerActorId: 'tool-1'
+          }
+        )
+
+        yield* Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/change-requests/cr-1/reviews', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({ outcome: 'approved', summary: 'Reviewed the head.', headCommitSha: head })
+            })
+          )
+        )
+        expect(ingested).toEqual([])
+
+        expect((yield* approve('run:build-1')).status).toBe(200)
+        expect(ingested.map(ingress => [ingress.event.eventType, ingress.event.payload.data])).toEqual([
+          [
+            'change_request.approval',
+            expect.objectContaining({ changeRequestId: 'cr-1', head, approved: true, source: 'kitman' })
+          ]
+        ])
+      })
   )
 
   it.effect("lists a ChangeRequest's files only to someone who may read its repository's content", () =>

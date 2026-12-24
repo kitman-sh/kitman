@@ -370,7 +370,7 @@ const declaredIntents = {
       "The Output's `summary` and `findings` give the review, and `blocking` says whether anything blocks the change."
     ]
   },
-  shepherd: {
+  conductor: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
       "The Output's `status` is one of `merged`, `ready`, `needs_you` and `handed_back`, and its `reason` says why it stopped there."
@@ -452,7 +452,7 @@ const endedWith = (field: 'reason' | 'summary'): Condition => [
 
 const changeRequest = { id: 'cr-1', number: '12', url: 'https://forge.example/mr/12' }
 
-const shepherded = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
+const conducted = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
 
 const fileTasksHolds: Condition = [
   '`concerns` is empty or `tasks` is empty',
@@ -480,7 +480,7 @@ const endings = {
       reverted: { status: 'reverted', reason: 'The change was reverted' },
       nothing_to_do: { status: 'nothing_to_do', reason: 'The branch already has it' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
-      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: shepherded }
+      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: conducted }
     }
   }),
   deploy: endingsOf({
@@ -586,7 +586,7 @@ const endings = {
     outputs: {
       not_epic: { status: 'not_epic', reason: 'The Task has no epic' },
       synced: { status: 'synced', reason: 'Merged main into the epic branch' },
-      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: shepherded },
+      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: conducted },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
       opened: { status: 'opened', reason: 'Opened the epic’s ChangeRequest', changeRequest }
     }
@@ -805,7 +805,7 @@ const endings = {
       }
     }
   }),
-  shepherd: endingsOf({
+  conductor: endingsOf({
     conditions: [endedWith('reason')],
     outputs: Object.fromEntries(
       ['merged', 'ready', 'needs_you', 'handed_back'].map(status => [
@@ -967,10 +967,10 @@ describe("each Loop's own Intent", () => {
     expect(JSON.stringify(intent)).not.toMatch(/ENG-9|sign in|SSO/)
   })
 
-  it('seeds a top-level Shepherd started with launch words with the words as its goal and no done-when', () => {
+  it('seeds a top-level Conductor started with launch words with the words as its goal and no done-when', () => {
     const intent = seedIntent({
-      loop: 'shepherd',
-      declared: declaredOf('shepherd'),
+      loop: 'conductor',
+      declared: declaredOf('conductor'),
       launchWords: 'Get !12 merged today',
       launchConstraints: []
     })

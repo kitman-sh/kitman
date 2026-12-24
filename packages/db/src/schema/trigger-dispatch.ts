@@ -47,6 +47,10 @@ export const events = pgTable(
     index('events_mission_idx')
       .on(table.workspaceId, sql`(${table.correlationJson}->>'missionId')`, table.sequence)
       .where(sql`(${table.correlationJson}->>'missionId') is not null`),
+    // The commits a repository's pipeline passed at lately, which prove a tree to a gate.
+    index('events_pipeline_idx')
+      .on(table.workspaceId, table.receivedAt)
+      .where(sql`${table.eventType} IN ('branch.pipeline', 'change_request.pipeline')`),
     check('events_payload_digest_chk', sql`${table.payloadDigest} ~ '^[a-f0-9]{64}$'`),
     check('events_dedupe_digest_chk', sql`${table.dedupeKeyDigest} ~ '^[a-f0-9]{64}$'`),
     check(

@@ -190,6 +190,7 @@ type ClaimRequest = {
   readonly takeOverOwnLoop?: boolean
   readonly changeRequestId?: string
   readonly keep?: ClaimKeep
+  readonly offer?: Schema.Json
 }
 
 const claimOnce = (name: string, request: ClaimRequest, action: 'claim' | 'take_over') =>
@@ -197,7 +198,7 @@ const claimOnce = (name: string, request: ClaimRequest, action: 'claim' | 'take_
     Effect.gen(function* () {
       const holding = holdingOf(yield* LoopRun)
       const deferred = claimDeferred(step)
-      const { resource, changeRequestId } = request
+      const { resource, changeRequestId, offer } = request
       const current = request.keep === 'run' ? undefined : yield* CurrentVisit
       const visit = request.keep === 'caller' ? current?.calledIn : current
       const open: OpenClaim = { step, resource, visit: visit?.state === 'running' ? visit : undefined }
@@ -213,7 +214,8 @@ const claimOnce = (name: string, request: ClaimRequest, action: 'claim' | 'take_
           resource,
           action,
           token,
-          ...(changeRequestId === undefined ? undefined : { changeRequestId })
+          ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+          ...(offer === undefined ? undefined : { offer })
         })
       ).pipe(
         Effect.andThen(DurableDeferred.await(deferred)),
@@ -241,7 +243,8 @@ const holderName = (holder: ClaimHolder) =>
  * crashing, is offered as a takeover: asked when the Loop may ask, by default taken when the holder is the same Loop on
  * the same repository. `takeOverOwnLoop` takes it from such a holder without asking. A resource a person holds is waited
  * for until they let it go, or let through `changeRequestId`. `changeRequestId` must be the Run's input
- * `changeRequestId`; any other is refused, whether or not the resource is held.
+ * `changeRequestId`; any other is refused, whether or not the resource is held. While the Run waits, the Run holding
+ * the resource reads its `offer` with `claimOffers`; what that Run handed over as it let go is the grant's `handed`.
  */
 export const claim = (name: string, request: ClaimRequest) =>
   Effect.gen(function* () {
@@ -284,8 +287,11 @@ const claimOf = (holding: Holding, held: Claim) => {
   return [...holding.open.values()].findLast(open => open.resource === held.resource)?.step
 }
 
-/** Lets go of a claim before its Step or Run ends; once the Run has no other claim on it, the oldest waiting Run gets it. */
-export const letGo = (name: string, held: Claim) =>
+/**
+ * Lets go of a claim before its Step or Run ends; once the Run has no other claim on it, the oldest waiting Run gets it,
+ * with `hand` as its grant's `handed`. `hand` is dropped when no Run waits.
+ */
+export const letGo = (name: string, held: Claim, options: { readonly hand?: Schema.Json } = {}) =>
   takeStep(name, 'let_go', 'claim', step =>
     Effect.gen(function* () {
       const holding = holdingOf(yield* LoopRun)
@@ -298,7 +304,8 @@ export const letGo = (name: string, held: Claim) =>
           resource: held.resource,
           action: 'let_go',
           token,
-          claims: ended === undefined ? [] : [ended]
+          claims: ended === undefined ? [] : [ended],
+          ...(options.hand === undefined ? undefined : { hand: options.hand })
         })
       )
 

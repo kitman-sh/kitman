@@ -148,7 +148,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.reached === undefined || input.reached.length === 0
       ? undefined
       : { repoBindings: input.reached.map(reportedRepoBinding) }),
-    resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 86400 },
+    resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
     resolveBesideSlots: true,
@@ -160,8 +160,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     command: true,
     profile: true,
     isolate: true,
-    applyChange: true,
-    readsAutoSettings: true
+    applyChange: true
   }
 }
 

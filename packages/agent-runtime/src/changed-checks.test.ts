@@ -28,6 +28,15 @@ describe('selectChangedChecks', () => {
     expect(selected.skipped.map(check => check.name)).toEqual(['web'])
   })
 
+  it('runs what the change affects when a check has no changedCommand', () => {
+    const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
+
+    expect(selectChangedChecks([test], ['a.ts']).run).toMatchObject([{ command: 'bun run test:affected' }])
+    expect(selectChangedChecks([{ ...test, changedCommand: 'bun run test --changed' }], ['a.ts']).run).toMatchObject([
+      { command: 'bun run test --changed' }
+    ])
+  })
+
   it('falls back to the normal command when a check has no changedCommand', () => {
     const checks = [{ name: 'typecheck', command: 'bun run typecheck', paths: ['packages/**'] }] as const
 

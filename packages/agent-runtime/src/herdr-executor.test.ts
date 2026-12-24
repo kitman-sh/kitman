@@ -4,6 +4,8 @@ import { agentStepExecutionLimit, agentStepSandboxPolicy, homeDirectories } from
 
 const work: AgentStepWorkUnit = {
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',
@@ -50,6 +52,28 @@ describe('agentStepSandboxPolicy', () => {
     expect(policy.readAllowedPaths).not.toContain('/usr/bin')
     expect(policy.readAllowedPaths).not.toContain('/home/me')
     expect(policy.readAllowedPaths).not.toContain('/home/meow/bin')
+  })
+
+  it("lets the agent use its own Workspace's package cache, and no other's", () => {
+    const policy = agentStepSandboxPolicy(work, 'https://kitman.test', {
+      workRoot: '/runner/.kitman',
+      bundleCache: '/opt/kitman/.bundles',
+      kitmanConfigDir: '/srv/xdg/kitman',
+      authStore: '/srv/xdg/kitman/auth.json',
+      packageCache: '/runner/.kitman/cache'
+    })
+
+    const own = '/runner/.kitman/cache/workspace-1'
+
+    expect(policy.readDeniedPaths).toContain('/runner/.kitman')
+    expect(policy.readAllowedPaths).toContain(own)
+    expect(policy.readAllowedPaths).not.toContain('/runner/.kitman/cache')
+    expect(policy.writablePaths).toContain(own)
+    expect(policy.writablePaths).not.toContain('/runner/.kitman/cache')
+    expect(policy.environment).toMatchObject({
+      BUN_INSTALL_CACHE_DIR: `${own}/bun`,
+      BUN_OPTIONS: '--backend=copyfile'
+    })
   })
 })
 

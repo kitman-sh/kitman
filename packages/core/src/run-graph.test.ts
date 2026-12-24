@@ -713,7 +713,7 @@ const phasedOutline: LoopOutline = [
     ],
     at: at0
   },
-  inPhase('Land', { kind: 'call', names: ['land'], loop: 'shepherd', at: at0 })
+  inPhase('Land', { kind: 'call', names: ['land'], loop: 'conductor', at: at0 })
 ]
 
 const stepsOf = ({ steps = [] }: RunGraph) => steps.map(({ title, state, attempts }) => [title, state, attempts])

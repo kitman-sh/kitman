@@ -1815,11 +1815,11 @@ export const RunHeader = Schema.Struct({
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),
-  /** When Release runs for a Shepherd or Release Run, and the layer that said so. */
+  /** When Release runs for a Conductor or Release Run, and the layer that said so. */
   releaseWhen: Schema.optionalKey(ResolvedReleaseTrigger),
   /** The Milestone or Project whose completion started a Release Run, and the Tasks it ships. */
   releaseScope: Schema.optionalKey(ReleaseScope),
-  /** Where a Build, Review, Shepherd, Release or Land epic Run's delivery lands, and the layer that said so. */
+  /** Where a Build, Review, Conductor, Release or Land epic Run's delivery lands, and the layer that said so. */
   deliversTo: Schema.optionalKey(ResolvedDeliveryTarget),
   /** The epic the Run's Task delivers through under epic delivery. */
   epic: Schema.optionalKey(EpicDelivery),

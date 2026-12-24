@@ -8,6 +8,7 @@ import {
   type RunnerCapabilities,
   type RunnerPresence
 } from '@kitman/core'
+import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
   unrunnableWords,
   type DrainWaitRun,
@@ -16,7 +17,7 @@ import {
   type RunnerCapability,
   type ReplicaHolding,
   type RunnerLack,
-  verificationSlotsUnderCpuContention
+  computeSlotsUnderCpuContention
 } from '@kitman/core/run-queue'
 import {
   members,
@@ -40,13 +41,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
-import {
-  attachedToWorkspace,
-  ownerReadsTeam,
-  runsBesideSlots,
-  takesVerifications,
-  takesWork
-} from './runner-eligibility'
+import { attachedToWorkspace, ownerReadsTeam, runsBesideSlots, takesCompute, takesWork } from './runner-eligibility'
 import { liveReplica, presenceColumns, presenceFrom, presencesOf } from './runner-presence'
 
 /** The work a Runner reaches, as the claim's `reachedWorkUnit` reads it. */
@@ -74,8 +69,8 @@ export interface OnlineRunner {
   readonly reach: Reach
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
-  /** A claim of it may take a Verification: one under host pressure takes none. */
-  readonly takesVerifications: boolean
+  /** A claim of it may take compute work: one under host pressure takes none. */
+  readonly takesCompute: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
   readonly updateDrain?: RunnerUpdateDrainReport
@@ -183,7 +178,7 @@ export const onlineRunnersOf = (
         preferredHarness: runners.preferredHarness,
         settings: runners.settingsJson,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
-        takesVerifications: sql<boolean>`bool_or(${takesVerifications(input.now)})`,
+        takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
         updateDrain: runners.updateDrainJson,
         problems: runners.problemsJson
       })
@@ -210,7 +205,7 @@ export const onlineRunnersOf = (
           ...(disabledHarnesses && disabledHarnesses.length > 0 ? { disabledHarnesses } : undefined),
           ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
           takesWork: runner.takesWork,
-          takesVerifications: runner.takesVerifications,
+          takesCompute: runner.takesCompute,
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
           ...hostPressureOf(runner.problems)
@@ -420,25 +415,29 @@ export const servingRun = <Runner extends ReachingRunner>(
 export const servesRun = (online: readonly OnlineRunner[], run: Parameters<typeof servingRun>[1]) =>
   servingRun(online, run).length > 0
 
-/** What a Work Unit needs of a Runner that reaches it. */
-export type WorkNeed =
+/** What a Work Unit needs of a Runner that reaches it, and the pool it takes a slot of, `io` when left out. */
+export type WorkNeed = { readonly pool?: ResourcePool } &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
-  | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-  /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
-  | {
-      readonly kind: 'agent_step'
-      readonly harnesses: readonly (string | null)[]
-      readonly sandbox: string | null
-      readonly capability?: RunnerCapability
-    }
-  /** A `capture` Step, which launches no Harness. */
-  | { readonly kind: 'capture'; readonly capability: 'surfaces' }
-  /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
-  | {
-      readonly kind: 'verification'
-      readonly capability?: RunnerCapability
-      readonly personalOf?: string | null
-    }
+  (
+    | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
+    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
+    | {
+        readonly kind: 'agent_step'
+        readonly harnesses: readonly (string | null)[]
+        readonly sandbox: string | null
+        readonly capability?: RunnerCapability
+      }
+    /** A `capture` Step, which launches no Harness. */
+    | { readonly kind: 'capture'; readonly capability: 'surfaces' }
+    /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
+    | {
+        readonly kind: 'verification'
+        readonly capability?: RunnerCapability
+        readonly personalOf?: string | null
+      }
+  )
+
+export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 
 /** Whether a Step's launch asks for what only some Runners do; null where the row has no StepAttempt. */
 export const launchHas = (part: 'applyChange' | 'surfaces') =>
@@ -457,7 +456,7 @@ export const stepCapability = (step: {
       ? { capability: 'surfaces' }
       : {}
 
-/** What `verificationNeed` reads of a verification, joined with its Run. */
+/** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
   deployScriptFound: sql<boolean>`${runVerifications.deployScriptFoundAt} IS NOT NULL`,
@@ -468,12 +467,11 @@ export const verificationNeedColumns = {
   surfaces: sql<boolean>`${runVerifications.surfacesJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
-  isolated: sql<boolean>`coalesce((${runVerifications.requestJson} ->> 'isolated') = 'true', false)`,
+  resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester
 }
 
-/** What a verification needs of its Runner beyond running checks, from what it carries. */
-export const verificationNeed = (verification: {
+type VerificationNeeds = {
   readonly deploy: boolean
   readonly deployScriptFound: boolean
   readonly measure: boolean
@@ -483,32 +481,43 @@ export const verificationNeed = (verification: {
   readonly surfaces: boolean
   readonly command: boolean
   readonly profile: boolean
-  readonly isolated: boolean
+  readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
-}): WorkNeed & { readonly kind: 'verification' } =>
-  verification.deploy
-    ? verification.deployScriptFound
-      ? { kind: 'verification', capability: 'deploy', personalOf: verification.requestedByUserId }
-      : { kind: 'verification', capability: 'deploy' }
-    : verification.measure
-      ? { kind: 'verification', capability: 'measure' }
-      : verification.resolve
-        ? { kind: 'verification', capability: 'resolve' }
-        : verification.versions
-          ? { kind: 'verification', capability: 'versions' }
-          : verification.compare
-            ? { kind: 'verification', capability: 'compare' }
-            : verification.surfaces
-              ? { kind: 'verification', capability: 'surfaces' }
-              : verification.command
-                ? verification.deployScriptFound
-                  ? { kind: 'verification', capability: 'command', personalOf: verification.requestedByUserId }
-                  : { kind: 'verification', capability: 'command' }
-                : verification.isolated
-                  ? { kind: 'verification', capability: 'isolate' }
-                  : verification.profile
-                    ? { kind: 'verification', capability: 'profile' }
-                    : { kind: 'verification' }
+}
+
+const verificationCapability = (verification: VerificationNeeds): RunnerCapability | undefined => {
+  if (verification.deploy) return 'deploy'
+
+  if (verification.measure) return 'measure'
+
+  if (verification.resolve) return 'resolve'
+
+  if (verification.versions) return 'versions'
+
+  if (verification.compare) return 'compare'
+
+  if (verification.surfaces) return 'surfaces'
+
+  if (verification.command) return 'command'
+
+  if (verification.resourceClass === 'exclusive') return 'isolate'
+
+  return verification.profile ? 'profile' : undefined
+}
+
+/** What a verification needs of its Runner beyond running checks, from what it carries. */
+export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => {
+  const capability = verificationCapability(verification)
+
+  return {
+    kind: 'verification',
+    pool: resourcePool(verification.resourceClass),
+    ...(capability === undefined ? undefined : { capability }),
+    ...(verification.deployScriptFound && (capability === 'deploy' || capability === 'command')
+      ? { personalOf: verification.requestedByUserId }
+      : undefined)
+  }
+}
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -648,7 +657,7 @@ export const pausedForDiskLow = (
 
 /**
  * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
- * could run it takes it, those under pressure; while every one that takes it is full, those whose Verification slots
+ * could run it takes it, those under pressure; while every one that takes it is full, those whose compute slots
  * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside.
  */
 export const heldBackByHostPressure = (
@@ -670,9 +679,9 @@ export const heldBackByHostPressure = (
 export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
   need.kind === 'verification' && need.capability === 'resolve' && runner.capabilities.resolveBesideSlots === true
 
-/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back Verifications alone. */
+/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  need.kind === 'verification' && !takesBesideSlots(runner, need) ? runner.takesVerifications : runner.takesWork
+  poolOf(need) === 'compute' ? runner.takesCompute : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -709,7 +718,7 @@ export const acceptingReplicasOf = (
             runnerId: runnerReplicas.runnerId,
             capacity: runnerReplicas.capacityJson,
             turn: runnerReplicas.claimTurn,
-            settings: runners.appliedSettingsJson,
+            computeTurn: runnerReplicas.computeClaimTurn,
             problems: runners.problemsJson
           })
           .from(runnerReplicas)
@@ -720,7 +729,11 @@ export const acceptingReplicasOf = (
           replicas.length === 0
             ? []
             : yield* db
-                .select({ replicaId: workUnits.leaseRunnerReplicaId, runId: workUnits.runId, kind: workUnits.kind })
+                .select({
+                  replicaId: workUnits.leaseRunnerReplicaId,
+                  runId: workUnits.runId,
+                  resourceClass: workUnits.resourceClass
+                })
                 .from(workUnits)
                 .where(
                   and(
@@ -739,19 +752,25 @@ export const acceptingReplicasOf = (
 
         for (const replica of replicas) {
           const held = leases.filter(lease => lease.replicaId === replica.id)
-          const configured = replica.settings?.verificationConcurrency
+
+          const heldIn = (pool: ResourcePool) =>
+            held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
+
+          const configured = replica.capacity?.computeConcurrency
           const cpuContended = replica.problems.some(problem => problem.code === 'host_overloaded')
-          const verificationSlots = cpuContended ? verificationSlotsUnderCpuContention(configured) : configured
+
+          const computeSlots =
+            cpuContended && configured !== undefined ? computeSlotsUnderCpuContention(configured) : configured
 
           byRunner.set(replica.runnerId, [
             ...(byRunner.get(replica.runnerId) ?? []),
             {
-              slots: replica.capacity?.maxConcurrentRuns,
-              verificationSlots,
-              ...(verificationSlots !== configured ? { cpuThrottled: true as const } : undefined),
-              runs: held.map(lease => lease.runId),
-              turn: replica.turn,
-              verificationRuns: held.flatMap(lease => (lease.kind === 'verification' ? [lease.runId] : []))
+              pools: {
+                io: { slots: replica.capacity?.ioConcurrency, runs: heldIn('io'), turn: replica.turn },
+                compute: { slots: computeSlots, runs: heldIn('compute'), turn: replica.computeTurn }
+              },
+              ...(held.some(lease => lease.resourceClass === 'exclusive') ? { exclusive: true as const } : undefined),
+              ...(computeSlots !== configured ? { cpuThrottled: true as const } : undefined)
             }
           ])
         }

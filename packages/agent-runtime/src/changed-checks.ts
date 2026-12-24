@@ -4,13 +4,13 @@ import * as Effect from 'effect/Effect'
 import { runCommand } from './command'
 
 export type ChangedCheckSelection<C extends RepositoryCheck> = {
-  /** Checks to run, with `changedCommand` substituted for `command` when defined. */
+  /** Checks to run, with `changedCommand`, else `affected`, substituted for `command` when defined. */
   readonly run: readonly C[]
   /** Checks skipped because their `paths` globs matched no changed files. */
   readonly skipped: readonly C[]
 }
 
-/** Filters `checks` to those affected by `changedFiles` and swaps in each check's `changedCommand` when present. */
+/** Filters `checks` to those affected by `changedFiles` and swaps in each check's `changedCommand`, else `affected`, when present. */
 export function selectChangedChecks<C extends RepositoryCheck>(
   checks: readonly C[],
   changedFiles: readonly string[]
@@ -24,7 +24,7 @@ export function selectChangedChecks<C extends RepositoryCheck>(
       continue
     }
 
-    run.push(check.changedCommand === undefined ? check : { ...check, command: check.changedCommand })
+    run.push({ ...check, command: check.changedCommand ?? check.affected ?? check.command })
   }
 
   return { run, skipped }

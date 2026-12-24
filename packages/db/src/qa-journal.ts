@@ -256,8 +256,8 @@ export const buildOutput = (
   }
 }
 
-/** A Shepherd that found its ChangeRequest's pipeline green and its threads answered. */
-export const shepherded = (changeRequest: OpenedChangeRequest, head: string): StepFixture[] => {
+/** A Conductor that found its ChangeRequest's pipeline green and its threads answered. */
+export const conducted = (changeRequest: OpenedChangeRequest, head: string): StepFixture[] => {
   const pipeline = { head, status: 'success', source: 'forge', jobs: [] }
 
   return [

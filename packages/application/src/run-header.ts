@@ -82,7 +82,7 @@ const readableScope = (db: KitmanDb['Service'], scope: ReleaseScope) =>
       : { ...scope, tasks: tasksShown }
   })
 
-/** A Loop whose Output reports the release trigger it used, as Shepherd's and Release's do. */
+/** A Loop whose Output reports the release trigger it used, as Conductor's and Release's do. */
 const reportsReleaseWhen = (manifest: JsonValue | undefined) => {
   const output = RuntimeType.isJsonObject(manifest) ? manifest.output : undefined
   const properties = RuntimeType.isJsonObject(output) ? output.properties : undefined

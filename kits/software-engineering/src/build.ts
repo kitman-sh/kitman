@@ -49,7 +49,7 @@ import { rallied, type Unchanged } from './rallied'
 import { needsProofFromBefore, reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
-import shepherd from './shepherd'
+import conductor from './conductor'
 import { BuildBlocked, standing } from './standing'
 import { SuggestedCheck } from './suggested-check'
 import { movedCriteria, splitOffTo, splitRefusals, TaskSplitEntry } from './task-split'
@@ -466,8 +466,8 @@ const gated = ({
 
   return {
     body,
-    // The last round's Review passed on the head that ships, so it is the independent approval Shepherd waits for.
-    // Without one, Shepherd waits for a person's.
+    // The last round's Review passed on the head that ships, so it is the independent approval Conductor waits for.
+    // Without one, Conductor waits for a person's.
     approves:
       unsettled.length === 0
         ? {
@@ -576,7 +576,7 @@ const outputOf = (
 /**
  * Implements a Task or words, reviews and fixes until the rally stops, gates on the evidence for the head, and opens the
  * Run's ChangeRequest with the evidence, the claims and whatever it could not settle (ADR-0051). Nothing unsettled
- * reaches Shepherd. It writes the Run's milestones to its Task: started, ChangeRequest opened, and failed, or blocked
+ * reaches Conductor. It writes the Run's milestones to its Task: started, ChangeRequest opened, and failed, or blocked
  * instead of failed when it ends as `BuildBlocked`.
  */
 const build = defineLoop({
@@ -591,7 +591,7 @@ const build = defineLoop({
   agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer' },
   checkout: 'write',
   offers: [
-    { id: 'shepherd', title: 'Shepherd it to merge', loop: 'shepherd', from: 'next' },
+    { id: 'conductor', title: 'Conductor it to merge', loop: 'conductor', from: 'next' },
     { id: 'review', title: 'Review again', loop: 'review', from: 'next' },
     { id: 'tidy', title: 'Tidy', loop: 'tidy' },
     { id: 'retry', title: 'Retry with a steer', loop: 'build' }
@@ -607,7 +607,7 @@ const build = defineLoop({
     'call',
     'ask'
   ],
-  calls: (): readonly CalledLoop[] => [review, shepherd, build],
+  calls: (): readonly CalledLoop[] => [review, conductor, build],
   run: input =>
     Effect.gen(function* () {
       if (input.words === undefined && input.taskId === undefined)
@@ -899,7 +899,7 @@ const build = defineLoop({
             }
           }
 
-          const shepherded = yield* landed({
+          const conducted = yield* landed({
             changeRequestId: changeRequest.id,
             notRun: built.notRun,
             taskId,
@@ -908,15 +908,15 @@ const build = defineLoop({
           })
 
           const showTasks =
-            shepherded.status === 'merged' && taskId !== undefined
-              ? yield* shown(changeRequest.url, built, shepherded.revision)
+            conducted.status === 'merged' && taskId !== undefined
+              ? yield* shown(changeRequest.url, built, conducted.revision)
               : []
 
           return {
             status: 'landed',
             output: {
               ...outputOf(input, changeRequest, built),
-              landed: shepherded,
+              landed: conducted,
               ...(showTasks.length === 0 ? undefined : { showTasks })
             }
           }

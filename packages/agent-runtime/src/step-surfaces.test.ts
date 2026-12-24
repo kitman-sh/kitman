@@ -56,6 +56,8 @@ const step = (origin: string, refs: readonly SurfaceRef[], overrides: Partial<Ag
   ({
     kind: 'agent_step',
     id: 'attempt-1',
+    workspaceId: 'workspace-1',
+    resourceClass: 'io',
     teamId: 'team-1',
     runId: 'run-1',
     stepKey: 'look',
