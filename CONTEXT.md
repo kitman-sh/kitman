@@ -652,11 +652,45 @@ A Runner supplies the runtime host. Authentication is resolved privately by the 
 
 An Orchestrator Agent is a reusable Agent invoked by a Loop, such as the [PM](#pm) for the Runs in its Missions, to answer eligible questions, request context, delegate work, or escalate uncertainty to a human. It is event-driven rather than an immortal harness session. Policy, responder authority, evidence sufficiency, and response-schema validation decide whether its answer may resume waiting work; confidence alone is not sufficient, and human-only approvals or authority expansion cannot be delegated to it.
 
+## Model Profile
+
+A named Harness, model and optional effort that a Workspace or a Team keeps, such as `opus`, `neon`, `sol` or `astra`, so that moving to a new model version is one edit. Every edit is a revision. A Profile is checked against the models Runners report for its Harness; one that no online Runner offers is kept with a warning, not refused. Agent Rules and Experiment arms name Profiles, and a [Choice Record](#choice-record) names the Profile revision it expanded ([ADR-0113](docs/adr/0113-choose-among-declared-choices-by-typed-rules-and-record-why.md)).
+_Avoid_: model alias, preset
+
+## Agent Rule
+
+A Workspace's or a Team's change to how its Agents run, kept in Kitman rather than in a Kit: a `match` that selects Steps by Agent, role or Loop and by [Facts](#fact), and a `set` that patches the Agent's candidates (Model Profiles or full choices), effort, skills and instruction sections. A rule whose match names no Agent applies to every Agent in every Loop; one whose match names no Facts is unconditional. A rule never changes an Agent's network, sandbox or tools, which stay with Kits. At Step start every matching rule applies in a fixed order: the Kit's Agent, the Workspace's unconditional then conditional rules, the Team's unconditional then conditional rules, then an active [Experiment](#experiment)'s arm; a later field wins, and no rule wins by being more specific. A Kit upgrade never removes a rule; one that names an Agent or skill the Owner's Kits no longer provide is flagged. Every edit is a revision. An Agent's fallbacks are candidates written in its Kit.
+_Avoid_: override, routing rule, Router
+
+## Fact
+
+A typed, namespaced value Kitman knows about a Step, such as `task.type`, `step.attempt`, `work.paths.planned` or a [Classifier](#classifier)'s tag, or `unknown` when Kitman does not know it. Agent Rules and Experiments match on Facts with a closed set of typed operators; a predicate on an unknown Fact is false unless it asks for `unknown`. Facts decide the preferred order of an Agent's choices when its Step starts; quota, logins and what a Runner offers only skip choices when it is claimed.
+
+## Classifier
+
+A Workspace's or a Team's mapping from [Facts](#fact) to a closed set of tags, such as `area: frontend | backend | devops | design` or `complexity: trivial | normal | deep`, which Agent Rules then match. It says whether a Step gets one tag or many and describes each tag in a line. Its stages are tried in order and the first that does not answer `unknown` decides: `human`, a person's tag on the Task or a correction; `static`, patterns over paths, Task Types and labels; `model`, a toolless `classifier` Agent that reads the inputs the Classifier declares and answers from its tag set. A model stage is `live`, where its tags route, or `shadow`, where they are only recorded. It may be shown human-tagged related Tasks as examples, but nearest neighbours never decide a tag. An answer of `unsure`, an invalid answer, or a classification that could not finish while its Step waited is `unknown`, and the [Choice Record](#choice-record) says why.
+_Avoid_: router, tagger
+
+## Experiment
+
+A Workspace's or a Team's trial of two or more arms on the Steps its match selects, each arm an Agent patch such as another Model Profile, effort, skill, instruction section or Classifier revision. Its design is `replay`, which reruns recorded attempts on their stored prompts and heads; `paired` or `shadow`, a second attempt on the same input that no Loop waits on, that gives way to live work, and whose Output never enters the Run; `split` or `canary`, which divide live work between arms; or `bandit`, which shifts live work between arms by fast [Signals](#signal). Its unit is a Step, a Run or a Task, and a unit keeps its arm. It has its own error rate, 5% unless the person who starts it chooses another, at which its verdicts hold across all its measures, arms and looks. It stops by itself when its verdict is known. A verdict opens a [Proposal](#proposal) to revise an Agent Rule or a Model Profile; an Experiment never changes them itself. An Owner runs one Experiment at a time over any Step; where a Team's and its Workspace's overlap, the Team's applies.
+_Avoid_: A/B test, trial
+
+## Signal
+
+A typed measurement attached to a StepAttempt, Step, Run or Task once it is known, such as tokens, price, latency, whether a choice served, holds hit, attempts to serve, rounds to green, a CI result, an [Alignment](#alignment) verdict, a ChangeRequest merged or reverted, rework, a Review finding fixed or dismissed, or a Classifier's agreement with a person's correction. Experiments and Agent reports compare Signals by Harness, model and effort. A Signal is not an [Outcome](#outcome), which is the kind of result a Run has to prove.
+_Avoid_: outcome, metric, score
+
+## Choice Record
+
+The immutable receipt on a StepAttempt of how its Harness, model and effort were chosen: the concrete choice, the Agent Rules and Model Profile revisions that applied, the Facts seen, each Classifier's provenance (its revision, the stage that decided, and for a model stage the model, the tentative tags and how long the Step waited), the Experiment arm, and the choices skipped at claim and why. `kitman run explain` and a Run's "why this model" read it.
+_Avoid_: selection log, routing trace
+
 ## Harness
 
 The coding agent selected for an agent-backed Step, such as Pi, Codex, Claude Code, OpenCode, or Antigravity. A Harness is responsible for running model-facing work under Kitman's Step contract and returning a stable typed result. Harness-native sessions, runs, and traces are implementation details unless Kitman explicitly stores safe references to them.
 
-A Runner offers each supported Harness it finds installed and logged in: Pi, Claude Code, Codex and Antigravity. An Agent that names a Harness runs only where it is offered; an Agent that names none, as most of the software-engineering Kit's Agents do, runs on the claiming Runner's default Harness ([ADR-0067](docs/adr/0067-run-agents-on-the-harness-the-runner-has.md)). An Agent may list ordered fallbacks, each a Harness with an optional model and effort: its Step launches the first choice the claiming Runner offers, and the StepAttempt records the choices it skipped and why. Kitman's shipped Agents list Pi, on its own model, so a Step whose default Harness is held, such as Claude Code out of quota, moves to Pi; its implementers list Antigravity with Gemini 4 Neon instead, and its reviewers list Neon before Opus; an Agent that extends one inherits that fallback, even when it names a Harness, unless it sets `fallbacks: []`. Each new attempt chooses again; an attempt that resumes stays on what it launched.
+A Runner offers each supported Harness it finds installed and logged in: Pi, Claude Code, Codex and Antigravity. An Agent that names a Harness runs only where it is offered; an Agent that names none, as most of the software-engineering Kit's Agents do, runs on the claiming Runner's default Harness ([ADR-0067](docs/adr/0067-run-agents-on-the-harness-the-runner-has.md)). An Agent may list ordered fallbacks, each a Harness with an optional model and effort: its Step launches the first choice the claiming Runner offers, and the StepAttempt records the choices it skipped and why. Kitman's shipped Agents list Pi, on its own model, so a Step whose default Harness is held, such as Claude Code out of quota, moves to Pi; its implementers list Antigravity with Gemini 4 Neon instead, and its reviewers list Neon before Opus; an Agent that extends one inherits that fallback, even when it names a Harness, unless it sets `fallbacks: []`. Each new attempt chooses again; an attempt that resumes stays on what it launched. A Workspace or a Team changes an Agent's choices, and their order for the work at hand, with [Agent Rules](#agent-rule) instead of a Kit, and each attempt keeps a [Choice Record](#choice-record) of why it ran where it did.
 
 A Step gets the Run's Kit setup, not the operator's. Pi runs each attempt in an agent directory of its own under the attempt's config directory: it holds Kitman's MCP servers, the operator's login, copies of their model lists, and their default model, per-model thinking levels and proxy. The skills, extensions, MCP servers and instructions in the operator's Pi directory stay out, and so do the repository's `.pi` files. Under `docker` the attempt carries none of the operator's files, only Kitman's MCP servers, and under `srt` it carries no login, only references to the Runner's provider keys. Nothing Kitman launches Pi with is written to the worktree.
 
@@ -708,7 +742,7 @@ TaskDependencies are not Proposal targets: they change as Task Relations on thei
 
 Agents may propose durable changes by default where authorized, but autonomous execution cannot approve its own Proposals or use Proposals to grant itself broader capabilities.
 
-Loops and Agents are not Proposal targets: they change when a Kit is deployed or installed, and a deployed Kit's merge request is their review.
+Loops and Agents are not Proposal targets: they change when a Kit is deployed or installed, and a deployed Kit's merge request is their review. An Owner's [Agent Rules](#agent-rule) and [Model Profiles](#model-profile) are Proposal targets: an [Experiment](#experiment)'s verdict proposes a revision of one, which applying makes.
 
 A mission Proposal proposes a Mission for a [Vision](#vision): its name, Promise, scope in and out, rationale naming the Vision's measures it serves, rank and Team. Anyone who can see the Vision proposes one; only its owner or a Workspace admin who can see it, as a person, accepts or rejects it, whatever approval policy it asks for. Applying it creates the planned Mission once, which records the accepted ProposalRevision as the durable source of its scope, rationale and Team. One a [PM](#pm) files has its Vision's PM as author, beside the PM Run that filed it: the Vision's current PM Run may revise or withdraw it, whichever PM Run filed it, and no PM Run may revise or withdraw any other.
 
