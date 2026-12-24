@@ -3,6 +3,7 @@
 - Status: Accepted
 - Amended by: [ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md) (what `sandbox` holds)
 - Date: 2026-12-07
+- Amended by: [ADR-0116](0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md) (`surfaces` replace the reserved `start` command and its conventional task)
 - Amends: [ADR-0066](0066-connect-code-hosts-in-one-click.md) (choosing a repository no longer approves the check scripts it declares) and [ADR-0093](0093-ship-one-kit-per-domain-and-no-shipped-layer.md) (the official Kit's Loops assume no stack)
 
 ## Context

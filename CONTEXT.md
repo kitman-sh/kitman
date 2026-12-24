@@ -250,15 +250,51 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its [Surfaces](#surface), its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
 ## Repository Command
 
-A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Three names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. How the software comes up for someone to see is a [Surface](#surface), not a command. A Loop calls checks and Repository Commands by name, never a stack's own tools.
 
 _Avoid_: verb, script (for the purpose)
+
+## Surface
+
+Something a person sees in a repository's software, such as its web app or desktop app, and how to bring it up: how it starts, when it is ready, how to sign in and seed it, how to capture it, the files that change it, and the guide it is judged against. A repository declares its Surfaces in its [Repository Profile](#repository-profile); Kitman never chooses the tools that start or capture one. Without a Surface there is no [Look](#look) ([ADR-0116](docs/adr/0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)).
+
+_Avoid_: preview environment, app (for a Surface), start command
+
+## Capture
+
+A picture of one target of a [Surface](#surface), such as a page, in one of its variants, such as a phone width or the dark scheme, kept as a [Run File](#run-file); or the record that the target was missing. A baseline Capture is taken at the settled base head, for comparison with the change's head.
+
+_Avoid_: screenshot (for the domain record), walkthrough (that is a Step's captioned screenshots), snapshot
+
+## Look
+
+The part of a [Build](#build-loop)'s review rounds that captures the [Surfaces](#surface) a change touches, before and after, and judges the after against the before and the Surface's guide. Its findings are review findings; only an objective defect or a breach of the guide blocks, never taste.
+
+_Avoid_: visual review, visual QA, screenshot diff
+
+## UX Patrol Loop
+
+The software-engineering Kit's Loop that walks every page of a [Surface](#surface), or of a deployed address, captures each, and files a Task with its Captures as evidence for each problem it confirms, without refiling one an earlier patrol filed. A Team runs it on a [Schedule](#schedule).
+
+_Avoid_: Patrol (alone), crawler, audit Loop
+
+## Projected Status
+
+The one status Kitman computes on the server for a Runner, Run, Task, Mission or Release, which every page, client and decision shows as it is: its state, the word a person reads, why in words, since when, and the one action a person can take. No client derives a status of its own ([ADR-0117](docs/adr/0117-project-one-status-per-entity-on-the-server.md)).
+
+_Avoid_: health (for a status), display status, computed status
+
+## Narrator
+
+What turns Kitman's domain data into words a person reads: Events into sentences that name people, Tasks and Missions, a run of the same Event into one line, times into relative times, and step paths into named Steps. Raw identifiers, event types and times stay behind _Details_ ([ADR-0118](docs/adr/0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md)).
+
+_Avoid_: formatter, event log (for what a person reads)
 
 ## ForgeConnection
 
@@ -712,7 +748,7 @@ _Avoid_: LoopStepRuntime, agent runtime kind
 
 One execution of a Loop, started by an Event. A Run has a Task only when its starting Event refers to that Task; a Task cannot be attached later. A Run has a Mission when its Task is in that Mission, or when the Release scope it records is that Mission's; its repository plays no part, so a Run with no repository can have one and sharing a repository gives a Run none. Its orchestration journal lives in the control plane, so any eligible Runner can carry it on (see Loop Execution Boundary).
 
-A Run is shown as its [Loop Outline](#loop-outline), as a vertical list, with the Steps its journal says it has reached laid over it, so what is ahead shows too. Columns drawn from its journal remain for the dependencies between a Plan's Child Runs, and for a Run of a Loop built before outlines. A Plan Run that implements its plan shows each ticket once, in its wave's column. Every surface shows the same display state for it: queued, running, paused, needs you, blocked, failed, stopped, succeeded or partial ([ADR-0072](docs/adr/0072-draw-a-run-as-the-steps-it-reached.md), [ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)). A completed Run whose output lists `unsettled` items shows partial, whichever Loop it ran, and so does every Run above it, unless a later Child Run of the same parent and Loop on the same ChangeRequest supersedes it.
+A Run is shown as its [Loop Outline](#loop-outline), as a vertical list, with the Steps its journal says it has reached laid over it, so what is ahead shows too. Columns drawn from its journal remain for the dependencies between a Plan's Child Runs, and for a Run of a Loop built before outlines. A Plan Run that implements its plan shows each ticket once, in its wave's column. Every page and client shows the same display state for it, as part of its [Projected Status](#projected-status): queued, running, paused, needs you, blocked, failed, stopped, succeeded or partial ([ADR-0072](docs/adr/0072-draw-a-run-as-the-steps-it-reached.md), [ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)). A completed Run whose output lists `unsettled` items shows partial, whichever Loop it ran, and so does every Run above it, unless a later Child Run of the same parent and Loop on the same ChangeRequest supersedes it.
 
 A paused Run is still going: Runners are offered none of its or its Child Runs' work until it resumes, and nothing is canceled, so a live agent Step finishes and the journal is kept. A stopped Run is canceled, and resuming it retries its unfinished Steps from their checkpoints.
 
@@ -992,7 +1028,8 @@ offboarding or re-keying a Runner revokes only its identity; pairing again
 replaces a revoked identity rather than restoring it.
 
 Kitman, not the Runner, says whether a Runner is working: online, offline since
-its last heartbeat, or needing attention while a Runner Problem is open.
+its last heartbeat, slowed while its only open Runner Problems are host pressure,
+or needing attention while another Runner Problem is open.
 
 Selected access is represented by `RunnerTeamGrant` rows,
 one same-Workspace Team per unique runner/Team pair. A team-owned

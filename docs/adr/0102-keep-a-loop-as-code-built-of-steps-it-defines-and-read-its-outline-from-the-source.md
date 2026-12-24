@@ -1,7 +1,7 @@
 # Keep a Loop as code, built of Steps it defines, and read its outline from the source
 
 - Status: Accepted
-- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop a model wrote keeps its defined Steps in its own modules, not a Kit, runs in its own sandbox and within its parent's bounds, and its outline is drawn before its Run reaches it)
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop a model wrote keeps its defined Steps in its own modules, not a Kit, runs in its own sandbox and within its parent's bounds, and its outline is drawn before its Run reaches it) and by [ADR-0118](0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md) (the Run page opens on the Steps that ran, with the outline behind _Show Loop outline_)
 - Date: 2026-11-22
 - Amends: [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) (what static inspection covers), [ADR-0072](0072-draw-a-run-as-the-steps-it-reached.md) (what is drawn before a Run reaches it)
 
