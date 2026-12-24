@@ -5428,11 +5428,11 @@ contract('ProgramRunStore journal against Postgres', () => {
             fallbacks: [
               { harness: 'codex', model },
               { harness: 'pi', model },
-              { harness: 'opencode', model }
+              { harness: 'antigravity', model }
             ]
           })
 
-          const harnesses = ['claude', 'codex', 'pi', 'opencode']
+          const harnesses = ['claude', 'codex', 'pi', 'antigravity']
 
           for (let held = 0; held < 3; held++)
             yield* report(yield* run(claimStepOf(runId, { harnesses })), failedToStart)
@@ -5442,7 +5442,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             const claimed = yield* run(claimStepOf(runId, { harnesses, now: toDate(wallClockMillis() - 10 * 60_000) }))
 
             expect(claimed.attempt.attempt).toBe(4 + lost)
-            expect(claimed.launch.harness).toBe('opencode')
+            expect(claimed.launch.harness).toBe('antigravity')
             yield* reofferEveryExpiredLease
           }
 

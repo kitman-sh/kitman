@@ -18,7 +18,9 @@ import {
   familyOfChoice,
   RoutingPostures,
   ModelTiers,
+  type BuildRoutingPreviewInput,
   type CustomModelEntry,
+  type ModelRoutingChoice,
   type RouteModelChoicesInput,
   type ModelProvider,
   type RoutingPosture,
@@ -859,7 +861,7 @@ describe('designer', () => {
       policy,
       roles: ['designer'],
       domain: 'design',
-      fleetHarnesses: ['claude']
+      fleetRunners: [{ harnesses: ['claude'] }]
     }).cells
 
     expect(cell).toMatchObject({ choices: [], primary: {}, availability: 'unavailable' })
@@ -940,7 +942,7 @@ describe('buildRoutingPreview', () => {
         policy,
         roles: ['judge'],
         domain: 'backend',
-        fleetHarnesses: ['antigravity', 'pi']
+        fleetRunners: [{ harnesses: ['antigravity', 'pi'] }]
       }).cells[0]
 
     const onlyAntigravity = preview({ overrides: { judge: [{ harness: 'antigravity', model: 'gemini-4-neon' }] } })
@@ -965,7 +967,7 @@ describe('buildRoutingPreview', () => {
 
   test('computes complete role × domain matrix with fleet availability statuses', () => {
     const matrix = buildRoutingPreview({
-      fleetHarnesses: ['claude'],
+      fleetRunners: [{ harnesses: ['claude'] }],
       fleetHolds: [{ harness: 'claude', model: 'opus', reason: 'out_of_quota' }]
     })
 
@@ -985,7 +987,7 @@ describe('buildRoutingPreview', () => {
     const allHeld = buildRoutingPreview({
       domain: 'frontend',
       roles: ['implementer'],
-      fleetHarnesses: ['claude'],
+      fleetRunners: [{ harnesses: ['claude'] }],
       fleetHolds: [{ harness: 'claude', model: '', reason: 'out_of_quota' }]
     })
 
@@ -996,7 +998,7 @@ describe('buildRoutingPreview', () => {
     const noFleet = buildRoutingPreview({
       domain: 'backend',
       roles: ['implementer'],
-      fleetHarnesses: []
+      fleetRunners: []
     })
 
     expect(noFleet.cells[0]?.availability).toBe('unavailable')
@@ -1007,7 +1009,7 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { judge: [{ harness: 'antigravity' }, { harness: 'claude', model: 'opus' }] } },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'claude']
+      fleetRunners: [{ harnesses: ['antigravity', 'claude'] }]
     }).cells
 
     expect(cell?.provenance.source).toBe('workspace-override')
@@ -1022,7 +1024,7 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { judge: [{ harness: 'antigravity' }] } },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'claude']
+      fleetRunners: [{ harnesses: ['antigravity', 'claude'] }]
     }).cells
 
     expect(cell?.choices).toEqual([])
@@ -1036,7 +1038,7 @@ describe('buildRoutingPreview', () => {
       policy: { disabledHarnesses: ['claude', 'pi'] },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'codex']
+      fleetRunners: [{ harnesses: ['antigravity', 'codex'] }]
     }).cells
 
     expect(cell?.provenance.source).toBe('default')
@@ -1048,10 +1050,70 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { implementer: [{ harness: 'antigravity' }] } },
       roles: ['implementer'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity']
+      fleetRunners: [{ harnesses: ['antigravity'] }]
     }).cells
 
     expect(cell?.activeChoice).toEqual({ harness: 'antigravity' })
     expect(cell?.availability).toBe('available')
+  })
+
+  describe('for a model that names an OpenCode provider', () => {
+    const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+    const signIn = { harness: 'opencode', provider: 'google-ai-plan' }
+
+    const previewOn = (
+      fleetRunners: BuildRoutingPreviewInput['fleetRunners'],
+      choices: readonly ModelRoutingChoice[] = [google]
+    ) =>
+      buildRoutingPreview({
+        policy: { overrides: { implementer: [...choices] } },
+        roles: ['implementer'],
+        domain: 'backend',
+        fleetRunners
+      }).cells[0]
+
+    test('is unavailable, naming the provider, when no online Runner reports it', () => {
+      for (const fleet of [
+        [],
+        [{ harnesses: ['claude'] }],
+        [{ harnesses: ['opencode'] }],
+        [{ harnesses: ['opencode'], harnessProviders: { opencode: ['opencode-go'] } }]
+      ])
+        expect(previewOn(fleet)).toMatchObject({ availability: 'unavailable', missingSignIns: [signIn] })
+    })
+
+    test('counts only a Runner that offers OpenCode and is signed in to the provider itself', () => {
+      expect(
+        previewOn([
+          { harnesses: ['opencode'], harnessProviders: { opencode: ['opencode-go'] } },
+          { harnesses: ['claude'], harnessProviders: { opencode: ['google-ai-plan'] } }
+        ])
+      ).toMatchObject({ availability: 'unavailable', missingSignIns: [signIn] })
+
+      const served = previewOn([
+        { harnesses: ['opencode'] },
+        { harnesses: ['opencode'], harnessProviders: { opencode: ['google-ai-plan'] } }
+      ])
+
+      expect(served?.availability).toBe('available')
+      expect(served).not.toHaveProperty('missingSignIns')
+    })
+
+    test('names it once though a fallback serves the role, and names none for a fleet it does not know', () => {
+      const fallback = { harness: 'claude', model: 'opus' }
+
+      expect(
+        previewOn(
+          [{ harnesses: ['opencode', 'claude'] }],
+          [google, { ...google, model: 'google-ai-plan/other' }, fallback]
+        )
+      ).toMatchObject({
+        availability: 'available',
+        activeChoice: fallback,
+        activeChoiceIndex: 2,
+        missingSignIns: [signIn]
+      })
+      expect(previewOn(undefined)).not.toHaveProperty('missingSignIns')
+    })
   })
 })

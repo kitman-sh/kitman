@@ -25,6 +25,7 @@ import {
   LiveEventTypes,
   mintProgramCredential,
   mintStepCredential,
+  type HarnessProviders,
   type RunnerCapabilities
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
@@ -3013,6 +3014,80 @@ contract('Runner RPC group against Postgres', () => {
         const deadlineAt = workUnit?.kind === 'agent_step' ? workUnit.deadlineAt : undefined
 
         expect(Date.parse(deadlineAt ?? '') - (yield* Clock.currentTimeMillis)).toBeGreaterThan(3_500_000)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'claims an OpenCode Step for a Runner only once it reports being signed in to the model’s provider',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-provider`)
+
+        const reports = (harnessProviders?: HarnessProviders) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runners)
+                .set({
+                  capabilitiesJson: {
+                    ...capabilities,
+                    harnesses: ['opencode'],
+                    ...(harnessProviders === undefined ? undefined : { harnessProviders })
+                  }
+                })
+                .where(eq(runners.id, mine.runner.runnerId))
+            )
+          )
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            const choice = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+            yield* (yield* Db)
+              .update(stepAttempts)
+              .set({
+                launchJson: sql`${stepAttempts.launchJson} || ${encodeJsonStringSync({ ...choice, choices: [choice] })}::jsonb`
+              })
+              .where(eq(stepAttempts.id, started.stepAttemptId))
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const claim = (key: string) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: mine.runner.replicaId,
+                capacitySlot: 'slot-2',
+                idempotencyKey: `${id}-provider-${key}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => workUnit?.id
+          )
+
+        yield* reports()
+        expect(yield* claim('silent')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go'] })
+        expect(yield* claim('elsewhere')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go', 'google-ai-plan'] })
+        expect(yield* claim('signed-in')).toBe(stepAttemptId)
       }).pipe(Effect.scoped),
     30_000
   )

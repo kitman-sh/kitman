@@ -392,8 +392,18 @@ export const RunnerHarnessUnavailable = Schema.Struct({
 
 export type RunnerHarnessUnavailable = (typeof RunnerHarnessUnavailable)['Type']
 
+/** The provider ids each Harness is signed in to, in the Harness's own naming, and never anything of a credential. */
+export const HarnessProviders = Schema.Record(
+  RuntimeImplementationId,
+  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))).check(Schema.isMaxLength(100))
+).check(Schema.isMaxProperties(10))
+
+export type HarnessProviders = (typeof HarnessProviders)['Type']
+
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
+  /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
+  harnessProviders: Schema.optionalKey(HarnessProviders),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),

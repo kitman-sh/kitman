@@ -1,3 +1,4 @@
+import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 
 /**
@@ -292,8 +293,16 @@ export type RunnerLack =
   /** Its kitman is from before the capability. */
   | { readonly kind: 'capability'; readonly capability: RunnerCapability }
   | { readonly kind: 'agent_steps' }
-  /** None of the Harnesses the Step may launch on; an empty list is a Step that launches on the default Harness. */
-  | { readonly kind: 'harness'; readonly harnesses: readonly string[] }
+  /**
+   * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
+   * the name of `models`; with none of them, it launches on the default Harness.
+   */
+  | {
+      readonly kind: 'harness'
+      readonly harnesses: readonly string[]
+      readonly signIns?: readonly ProviderSignIn[]
+      readonly models?: readonly string[]
+    }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
 
 /** An online Runner that reaches a Work Unit and cannot run it, with the kitman it last reported. */
@@ -329,6 +338,26 @@ const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>
 const listed = (words: readonly string[]) =>
   words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
 
+/** The sign-ins missing for a choice, each as its provider on its Harness. */
+export const signInWords = (signIns: readonly ProviderSignIn[]) =>
+  listed(signIns.map(({ harness, provider }) => `${provider} on ${harness}`))
+
+const harnessLackWords = ({
+  harnesses,
+  signIns = [],
+  models = []
+}: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
+  const words = [
+    ...(harnesses.length === 0 ? [] : [`has none of its Harnesses (${listed(harnesses)})`]),
+    ...(signIns.length === 0 ? [] : [`is not signed in to ${signInWords(signIns)}`]),
+    ...(models.length === 0
+      ? []
+      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`])
+  ]
+
+  return words.length === 0 ? 'has no default Harness' : listed(words)
+}
+
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
     case 'capability':
@@ -336,9 +365,7 @@ const lackWords = (runner: LackingRunner) => {
     case 'agent_steps':
       return 'takes no agent Steps'
     case 'harness':
-      return runner.lack.harnesses.length === 0
-        ? 'has no default Harness'
-        : `has none of its Harnesses (${listed(runner.lack.harnesses)})`
+      return harnessLackWords(runner.lack)
     case 'sandbox':
       return `has no ${runner.lack.sandbox} sandbox`
   }

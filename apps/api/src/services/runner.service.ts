@@ -2777,6 +2777,9 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
+            ...(runner.capabilities.harnessProviders === undefined
+              ? undefined
+              : { harnessProviders: runner.capabilities.harnessProviders }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
             isolates: runner.capabilities.isolate === true

@@ -3,6 +3,7 @@ import type { Runner } from './runner'
 import {
   bestFleetChoiceIndex,
   harnessesThatCanRun,
+  choiceLack,
   choicesThatCanRun,
   claimCapabilities,
   evaluateRunnerEligibility,
@@ -431,5 +432,128 @@ describe('a tool-less Step', () => {
         { harness: 'claude', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }
       ]
     })
+  })
+})
+
+describe('a choice’s provider', () => {
+  const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+  const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
+  const claude = { harness: 'claude', model: 'opus' }
+
+  const signedIn = (...providers: readonly string[]) => ({
+    harnesses: ['opencode', 'claude'],
+    harnessProviders: { opencode: providers }
+  })
+
+  test('is one the Runner reports being signed in to, for the choice to be offered', () => {
+    expect(offeredChoice(signedIn('google-ai-plan'), [google, go])?.choice).toEqual(google)
+    expect(offeredChoice(signedIn('opencode-go'), [google, go])).toEqual({
+      choice: go,
+      skipped: [{ ...google, reason: 'not_on_runner' }]
+    })
+    expect(offeredChoice(signedIn(), [google, go])).toBeUndefined()
+  })
+
+  test('keeps an OpenCode choice from a Runner that reports no providers, which still offers its other Harnesses', () => {
+    const silent = { harnesses: ['opencode', 'claude'] }
+
+    expect(offeredChoice(silent, [google])).toBeUndefined()
+    expect(offeredChoice(silent, [google, claude])?.choice).toEqual(claude)
+    expect(offeredChoice(silent, [{ harness: 'opencode' }])?.choice).toEqual({ harness: 'opencode' })
+  })
+
+  test.each([
+    [
+      'an OpenCode model without a slash',
+      signedIn('google-ai-plan'),
+      { harness: 'opencode', model: 'gemini' },
+      'model'
+    ],
+    [
+      'an OpenCode model with an empty provider',
+      signedIn('google-ai-plan'),
+      { harness: 'opencode', model: '/x' },
+      'model'
+    ],
+    [
+      'a provider named only in part',
+      signedIn('google-ai-plan'),
+      { harness: 'opencode', model: 'google/x' },
+      'provider'
+    ],
+    [
+      'a model whose slash comes later',
+      signedIn('openrouter'),
+      { harness: 'opencode', model: 'openrouter/a/b' },
+      undefined
+    ],
+    ['a slash in a Pi model', { harnesses: ['pi'] }, { harness: 'pi', model: 'openai-codex/gpt-6.3-astra' }, undefined],
+    [
+      'a Pi model beside OpenCode’s providers',
+      { harnesses: ['pi', 'opencode'], harnessProviders: { opencode: ['opencode-go'] } },
+      { harness: 'pi', model: 'openai-codex/gpt-6.3-astra' },
+      undefined
+    ],
+    [
+      'another Harness that reports its providers',
+      { harnesses: ['pi'], harnessProviders: { pi: ['openai-codex'] } },
+      { harness: 'pi', model: 'deepseek/v4' },
+      'provider'
+    ],
+    [
+      'another such Harness’s model without a slash',
+      { harnesses: ['pi'], harnessProviders: { pi: ['openai-codex'] } },
+      { harness: 'pi', model: 'v4' },
+      undefined
+    ],
+    ['a Harness the Runner lacks', { harnesses: ['claude'] }, google, 'harness'],
+    ['no Harness on a Runner without a default', { harnesses: ['claude'] }, {}, 'default_harness']
+  ] as const)('judges %s', (_, capabilities, choice, kind) => {
+    expect(choiceLack(capabilities, choice)?.kind).toBe(kind)
+  })
+
+  test('is named by what a Runner lacks, whether or not it has the Harness', () => {
+    expect(choiceLack(signedIn('opencode-go'), google)).toEqual({
+      kind: 'provider',
+      signIn: { harness: 'opencode', provider: 'google-ai-plan' }
+    })
+    expect(choiceLack({ harnesses: ['claude'] }, google)).toEqual({
+      kind: 'harness',
+      harness: 'opencode',
+      signIn: { harness: 'opencode', provider: 'google-ai-plan' }
+    })
+    expect(choiceLack({ harnesses: ['claude'] }, { harness: 'pi', model: 'openai-codex/x' })).toEqual({
+      kind: 'harness',
+      harness: 'pi'
+    })
+  })
+
+  test('survives a Runner’s settings and a Step’s needs', () => {
+    const reported = {
+      ...runner({ kind: 'workspace', teamAccess: 'all' }).capabilities,
+      ...signedIn('google-ai-plan')
+    }
+
+    for (const needs of [{}, { toolless: true }])
+      expect(harnessesThatCanRun(claimCapabilities(reported, null, ['claude']), needs).harnessProviders).toEqual({
+        opencode: ['google-ai-plan']
+      })
+  })
+
+  test('decides the fleet’s best choice, so no Runner waits for one without the sign-in', () => {
+    const own = signedIn('opencode-go')
+    const withGoogle = signedIn('google-ai-plan')
+
+    expect(
+      runnerCanClaimAtFleetBest(own, [], [{ capabilities: own }, { capabilities: withGoogle }], [google, go])
+    ).toBe(false)
+    expect(runnerCanClaimAtFleetBest(own, [], [{ capabilities: own }, { capabilities: own }], [google, go])).toBe(true)
+  })
+
+  test('leaves a hold nothing to end on a Runner not signed in to it', () => {
+    const held = [{ ...google, reason: 'out_of_quota', until: '2026-12-24T00:00:00.000Z' }] as const
+
+    expect(firstHoldToEnd(signedIn('google-ai-plan'), [google], held)?.until).toBe('2026-12-24T00:00:00.000Z')
+    expect(firstHoldToEnd(signedIn('opencode-go'), [google], held)).toBeUndefined()
   })
 })

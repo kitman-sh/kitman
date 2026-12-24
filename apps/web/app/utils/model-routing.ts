@@ -308,6 +308,14 @@ export const availabilityBadge = (status: RoutingAvailabilityStatus): RoutingAva
   }
 }
 
+/** The provider sign-ins a role's choices need and no online Runner has; undefined when none is missing. */
+export const missingSignInsText = (cell: Pick<RoutingPreviewCell, 'missingSignIns'>): string | undefined =>
+  cell.missingSignIns === undefined || cell.missingSignIns.length === 0
+    ? undefined
+    : `No online Runner is signed in to ${cell.missingSignIns
+        .map(({ harness, provider }) => `${provider} on ${harnessLabel(harness)}`)
+        .join(' or ')}`
+
 export const livePreviewCells = (
   policy: NormalizedModelRoutingPolicy,
   fleet: WorkspaceModelRoutingFleet | undefined,
@@ -323,7 +331,7 @@ export const livePreviewCells = (
 
   const preview = buildRoutingPreview({
     policy,
-    fleetHarnesses: fleet?.harnesses,
+    fleetRunners: fleet?.runners,
     domain: domainFilter === 'all' ? undefined : domainFilter,
     roles: PreviewRoles
   })

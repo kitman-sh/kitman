@@ -2,7 +2,13 @@ import * as Schema from 'effect/Schema'
 import { Id, Slug, Timestamp } from './common'
 import { CatalogModel, RoutingPreviewMatrix, WorkDomain, WorkspaceModelRoutingPolicy } from './model-routing'
 import { ReleaseChannel } from './release-channel'
-import { RunnerCreate, RunnerCredentialProvisionInput, RunnerHarnessHoldEntry, RunnerOwnership } from './runner'
+import {
+  HarnessProviders,
+  RunnerCreate,
+  RunnerCredentialProvisionInput,
+  RunnerHarnessHoldEntry,
+  RunnerOwnership
+} from './runner'
 
 const WorkspacePlan = Schema.Union([Schema.Literal('free'), Schema.Literal('solo_pro'), Schema.Literal('team_starter')])
 
@@ -99,6 +105,7 @@ export const WorkspaceModelRoutingFleetRunner = Schema.Struct({
   id: Id,
   name: Schema.String,
   harnesses: Schema.Array(Schema.String),
+  harnessProviders: Schema.optionalKey(HarnessProviders),
   disabledHarnesses: Schema.Array(Schema.String),
   disabledModels: Schema.Array(Schema.String),
   holds: Schema.Array(RunnerHarnessHoldEntry)

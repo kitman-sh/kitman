@@ -701,4 +701,31 @@ describe('best-available-in-fleet claiming', () => {
       })
     ).toBe(true)
   })
+
+  test('waits for a Runner signed in to #0’s provider, and lets another take #1 at once when none is', () => {
+    const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+    const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
+
+    const signedIn = (id: string, ...providers: readonly string[]) =>
+      onlineRunner(id, { capabilities: { harnesses: ['opencode'], harnessProviders: { opencode: providers } } })
+
+    const withGoogle = signedIn('google-1', 'google-ai-plan')
+    const withGo = signedIn('go-1', 'opencode-go')
+    const silent = onlineRunner('silent-1', { capabilities: { harnesses: ['opencode'] } })
+
+    const claims = (runner: OnlineRunner, onlineRunners: readonly OnlineRunner[]) =>
+      canClaimAttemptAtFleetBest({
+        runner: { id: runner.id, capabilities: runner.capabilities, holds: [] },
+        onlineRunners,
+        holdsByRunner: new Map(),
+        work,
+        launch: baseLaunch({ ...google, choices: [google, go] }),
+        now
+      })
+
+    expect(claims(withGoogle, [withGoogle, withGo])).toBe(true)
+    expect(claims(withGo, [withGoogle, withGo])).toBe(false)
+    expect(claims(withGo, [withGo, silent])).toBe(true)
+    expect(claims(silent, [withGo, silent])).toBe(false)
+  })
 })

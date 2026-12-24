@@ -40,7 +40,7 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
 
-const codexStep = { kind: 'agent_step', harnesses: ['codex'], sandbox: null } as const
+const codexStep = { kind: 'agent_step', choices: [{ harness: 'codex' }], sandbox: null } as const
 
 describe('which online Runner reaches work in no Team', () => {
   test("another user's personal Runner neither hides the wait nor is named as its reason", () => {
@@ -72,7 +72,7 @@ describe('which online Runner reaches work in no Team', () => {
 })
 
 describe('which online Runner claims an agent Step', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const ada = personal('ada')
 
@@ -106,13 +106,56 @@ describe('which online Runner claims an agent Step', () => {
     expect(optedOut.capabilities.defaultHarness).toBe('claude')
     expect(optedOut.disabledHarnesses).toEqual(['antigravity'])
     expect(optedOut.disabledModels).toEqual(['claude/haiku'])
-    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })).toEqual([])
-    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['claude'], sandbox: null })).toEqual([
-      optedOut
-    ])
     expect(
-      unrunnable([optedOut], teamless, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })?.why
+      claimantsOf([optedOut], work, { kind: 'agent_step', choices: [{ harness: 'antigravity' }], sandbox: null })
+    ).toEqual([])
+    expect(
+      claimantsOf([optedOut], work, { kind: 'agent_step', choices: [{ harness: 'claude' }], sandbox: null })
+    ).toEqual([optedOut])
+    expect(
+      unrunnable([optedOut], teamless, { kind: 'agent_step', choices: [{ harness: 'antigravity' }], sandbox: null })
+        ?.why
     ).toBe('Runner "ada-laptop" has none of its Harnesses (antigravity)')
+  })
+})
+
+describe('which online Runner claims an OpenCode Step', () => {
+  const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+  const step = { kind: 'agent_step', choices: [google], sandbox: null } as const
+  const work = { ...teamless, heldIn: null }
+
+  const withProviders = (...providers: readonly string[]) =>
+    personal('ada', { harnesses: ['opencode'], harnessProviders: { opencode: providers } })
+
+  test('only one signed in to the choice’s provider', () => {
+    const signedIn = withProviders('google-ai-plan')
+
+    expect(claimantsOf([signedIn, withProviders('opencode-go'), personal('ada')], work, step)).toEqual([signedIn])
+    expect(unrunnable([signedIn, withProviders('opencode-go')], teamless, step)).toBeUndefined()
+  })
+
+  test('names the provider each Runner lacks, with the Harness when it lacks that too', () => {
+    expect(
+      unrunnable(
+        [withProviders('opencode-go'), personal('ada', { harnesses: ['opencode'] }), personal('ada')],
+        teamless,
+        {
+          ...step,
+          choices: [google, { ...google, model: 'google-ai-plan/other' }]
+        }
+      )?.why
+    ).toBe(
+      'Runner "ada-laptop" is not signed in to google-ai-plan on opencode; Runner "ada-laptop" is not signed in to google-ai-plan on opencode; Runner "ada-laptop" has none of its Harnesses (opencode) and is not signed in to google-ai-plan on opencode'
+    )
+  })
+
+  test('says when a model names no provider', () => {
+    expect(
+      unrunnable([withProviders('opencode-go')], teamless, {
+        ...step,
+        choices: [{ harness: 'opencode', model: 'deepseek-v4.1-flash' }]
+      })?.why
+    ).toBe('Runner "ada-laptop" cannot launch deepseek-v4.1-flash, which names no provider')
   })
 })
 
@@ -203,14 +246,14 @@ describe('why no online Runner can run a Work Unit', () => {
       takesVerifications: true
     }
 
-    expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
-      'Runner "ci" takes no agent Steps'
-    )
+    expect(
+      unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, choices: [{ harness: 'pi' }] })?.why
+    ).toBe('Runner "ci" takes no agent Steps')
   })
 })
 
 describe('which online Runners hold work back while they drain for an update', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const updateDrain = { version: '0.14.2', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
   const draining = { ...personal('ada'), takesWork: false, updateDrain }
@@ -228,7 +271,7 @@ describe('which online Runners hold work back while they drain for an update', (
 })
 
 describe('which online Runners paused claiming because their disk is low', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const paused = { ...personal('ada'), takesWork: false, diskLow: true }
 
@@ -245,7 +288,7 @@ describe('which online Runners paused claiming because their disk is low', () =>
 })
 
 describe('which online Runners hold work back under host pressure', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const check = { kind: 'verification' } as const
   const work = { ...teamless, heldIn: null }
   const cpu = [{ code: 'host_overloaded', reading: 'other processes use 62% of the host CPU' }] as const
@@ -303,7 +346,7 @@ describe('which online Runners hold work back under host pressure', () => {
 })
 
 describe('which online Runners could run a Work Unit, whether or not they take work now', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const ada = personal('ada')
   const attached = { ...ada, workspaceId: 'elsewhere', reach: { ...personalReach, ownRunsOnly: true } }
 

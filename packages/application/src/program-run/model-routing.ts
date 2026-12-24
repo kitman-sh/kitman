@@ -11,11 +11,11 @@ import {
   type AgentChoice,
   type CustomModelEntry,
   type FleetRunnerSupply,
+  type HarnessSupply,
   type ModelProvider,
   type ResolvedAgent,
   type RouteModelChoicesResult,
   type RoutingRole,
-  type RunnerCapabilities,
   type RunnerHarnessHold,
   type StepRoutingSource,
   type StepNeeds,
@@ -394,7 +394,7 @@ export const routedThatCanRun = (
 export const canClaimAttemptAtFleetBest = (input: {
   readonly runner: {
     readonly id: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly holds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
   }
@@ -411,7 +411,7 @@ export const canClaimAttemptAtFleetBest = (input: {
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
     kind: 'agent_step',
-    harnesses: choices.map(choice => choice.harness ?? null),
+    choices,
     sandbox: input.launch.sandbox ?? null,
     ...(input.launch.applyChange === undefined ? undefined : { capability: 'applyChange' as const })
   })
@@ -447,7 +447,7 @@ export const runnerMeetsFleetBestForAttempt = (
   tx: Transaction,
   input: {
     readonly runnerId: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly ownHolds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
     readonly runId: string

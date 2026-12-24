@@ -17,12 +17,14 @@ import {
   type AttemptTokens,
   type HarnessHold,
   type HarnessHoldReason,
+  type HarnessProviders,
   type PassOverReason,
   type SkippedChoice,
   type StepRestart,
   type WorkDomain,
   type WorkUnitFailureClass
 } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { ClaimTurn } from '@kitman/core/run-queue'
@@ -78,7 +80,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
-import { claimableRun, unpausedRun } from '../runner-eligibility'
+import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
   type ProgramLease,
@@ -188,6 +190,8 @@ export interface AgentStepsStore {
     readonly harnesses: readonly string[]
     /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
     readonly defaultHarness?: string
+    /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
+    readonly harnessProviders?: HarnessProviders
     /** Models opted out on this Runner; choices naming them are skipped. */
     readonly disabledModels?: readonly string[]
     /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
@@ -296,6 +300,7 @@ type StepClaimant = TeamReach & {
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string | undefined
+  readonly harnessProviders?: HarnessProviders | undefined
   readonly disabledModels?: readonly string[] | undefined
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -430,6 +435,11 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
       WHERE CASE WHEN ${toolless} THEN ${launchableOn(toollessRunner)} ELSE ${launchableOn(input)} END
+      AND ${launchesModel({
+        providers: sql`${encodeJsonStringSync(input.harnessProviders ?? {})}::jsonb`,
+        harness: sql`launch.harness`,
+        model: sql`launch.model`
+      })}
       ${
         input.disabledModels === undefined || input.disabledModels.length === 0
           ? sql``

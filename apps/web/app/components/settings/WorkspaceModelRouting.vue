@@ -10,6 +10,7 @@ import {
   groupModelsByHarness,
   harnessLabel,
   livePreviewCells,
+  missingSignInsText,
   normalizeModelRoutingPolicy,
   policiesEqual,
   postureOptions,
@@ -445,6 +446,9 @@ const savePolicy = async () => {
                     size="sm"
                     :label="availabilityBadge(cell.availability).label"
                   />
+                  <p v-if="missingSignInsText(cell) !== undefined" class="mt-1 text-xs text-muted">
+                    {{ missingSignInsText(cell) }}
+                  </p>
                 </td>
               </tr>
             </tbody>

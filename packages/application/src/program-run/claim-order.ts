@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import { claimedKinds, type WorkUnitClaimInput } from '@kitman/core'
+import { claimedKinds, type HarnessProviders, type WorkUnitClaimInput } from '@kitman/core'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -10,7 +10,7 @@ import { settleAgentStep, type Transaction } from '../program-journal'
 import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns, type WorkNeed } from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
 import { offeredOrchestration } from './lifecycle'
-import { stepHarnesses } from './queue'
+import { launchable } from './queue'
 import {
   claimOrderBy,
   claimOverdueRecorded,
@@ -45,6 +45,7 @@ type Claimant = TeamReach & {
   readonly personalOwnerUserId?: string
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string
+  readonly harnessProviders?: HarnessProviders
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean
@@ -309,7 +310,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .select({
                 ...unitColumns,
                 step: stepAttempts.stepKey,
-                harnesses: stepHarnesses,
+                choices: launchable,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
                 requestedByUserId: runRequester
               })
@@ -327,11 +328,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, ...step }) => ({
+        ...steps.map(({ choices, sandbox, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
-            harnesses: harnesses ?? [null],
+            choices,
             sandbox,
             capability: 'applyChange'
           } satisfies WorkNeed

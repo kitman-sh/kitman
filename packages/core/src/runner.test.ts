@@ -451,6 +451,22 @@ describe('Runner core contracts', () => {
     expect(guard(RunnerStepAttemptClaimInput)({ workflowRunId: 'legacy-run' })).toBe(false)
   })
 
+  test('takes the provider ids a Harness is signed in to, bounded, and nothing more about them', () => {
+    const validator = guard(RunnerCapabilities)
+
+    const reports = (harnessProviders: JsonValue) => validator({ ...capabilities(), harnessProviders })
+
+    expect(reports({ opencode: ['google-ai-plan', 'opencode-go'] })).toBe(true)
+    expect(reports({ opencode: [] })).toBe(true)
+    expect(reports({ opencode: [''] })).toBe(false)
+    expect(reports({ opencode: ['p'.repeat(161)] })).toBe(false)
+    expect(reports({ opencode: Array.from({ length: 101 }, (_, index) => `provider-${index}`) })).toBe(false)
+    expect(reports({ opencode: [{ id: 'google-ai-plan', token: 'secret' }] })).toBe(false)
+    expect(
+      reports(Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`harness-${index}`, ['provider']])))
+    ).toBe(false)
+  })
+
   test('validates known runner capability shapes', () => {
     const validator = guard(RunnerCapabilities)
 

@@ -830,6 +830,20 @@ describe('work no online Runner can run', () => {
     )
   })
 
+  test('names the provider sign-in a Runner lacks, beside any missing Harness, and a model that names no provider', () => {
+    const signIns = [{ harness: 'opencode', provider: 'google-ai-plan' }]
+
+    expect(
+      unrunnableWords([
+        { name: 'laptop', lack: { kind: 'harness', harnesses: [], signIns } },
+        { name: 'ci', lack: { kind: 'harness', harnesses: ['codex', 'opencode'], signIns } },
+        { name: 'box', lack: { kind: 'harness', harnesses: [], models: ['deepseek-v4.1-flash'] } }
+      ])
+    ).toBe(
+      'Runner "laptop" is not signed in to google-ai-plan on opencode; Runner "ci" has none of its Harnesses (codex and opencode) and is not signed in to google-ai-plan on opencode; Runner "box" cannot launch deepseek-v4.1-flash, which names no provider'
+    )
+  })
+
   test("says a found deploy script waits for its requester's own Runner, or for a requester the Run lacks", () => {
     expect(unrunnableWords([], 'requester_runner_offline')).toBe(
       "only its requester's personal Runner runs its .kitman/deploy, and none is online"

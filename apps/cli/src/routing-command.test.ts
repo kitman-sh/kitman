@@ -137,6 +137,20 @@ test('prints every choice of a role, in order', () => {
   )
 })
 
+test('names the provider no online Runner is signed in to beside the availability', () => {
+  const output = formatWorkspaceModelRouting({
+    ...sampleRouting,
+    preview: buildRoutingPreview({
+      policy: { overrides: { implementer: [{ harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }] } },
+      roles: ['implementer'],
+      domain: 'backend',
+      fleetRunners: [{ harnesses: ['opencode'] }]
+    })
+  })
+
+  expect(output).toContain('unavailable (no online Runner is signed in to google-ai-plan on opencode)')
+})
+
 describe('kitman routing', () => {
   it.live('fetches live model routing with optional --domain and supports --json', () =>
     cliTest(() =>
