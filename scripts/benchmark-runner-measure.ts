@@ -1,4 +1,4 @@
-import type { RunnerSettings } from '@kitman/core'
+import { type ResourceClass, type ResourcePool, resourcePool, type RunnerSettings } from '@kitman/core'
 
 /** USER_HZ, the unit of /proc/stat and /proc/<pid>/stat, which Linux fixes at 100 for user space. */
 const ticksPerSecond = 100
@@ -16,9 +16,10 @@ export type RunnerFlags = {
   readonly beforeSeconds: number
   readonly sessionMib: number
   readonly harnessEverySeconds: number
-  /** The Runner's concurrency: its slots and each check's thread budget; one slot per Work Unit without it. */
-  readonly concurrency?: number
-  readonly verificationConcurrency: RunnerSettings['verificationConcurrency']
+  /** The slots the StepAttempts take; one for each without it. */
+  readonly ioConcurrency?: number
+  /** The slots the Verifications take, which set each check's thread budget. */
+  readonly computeConcurrency: RunnerSettings['computeConcurrency']
 }
 
 type WholeNumberFlag =
@@ -28,7 +29,7 @@ type WholeNumberFlag =
   | 'beforeSeconds'
   | 'sessionMib'
   | 'harnessEverySeconds'
-  | 'concurrency'
+  | 'ioConcurrency'
 
 /** The batch's length is its Verifications', so it needs one. */
 const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number]>([
@@ -38,7 +39,7 @@ const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number]>([
   ['--before', ['beforeSeconds', 0]],
   ['--session-mib', ['sessionMib', 0]],
   ['--harness-every', ['harnessEverySeconds', 1]],
-  ['--concurrency', ['concurrency', 1]]
+  ['--io-concurrency', ['ioConcurrency', 1]]
 ])
 
 const defaultFlags: RunnerFlags = {
@@ -50,7 +51,7 @@ const defaultFlags: RunnerFlags = {
   beforeSeconds: 15,
   sessionMib: 8,
   harnessEverySeconds: 10,
-  verificationConcurrency: 'auto'
+  computeConcurrency: 'auto'
 }
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_.-]*$/
@@ -58,8 +59,12 @@ const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_.-]*$/
 /** Checked as text, since Number rounds a long fraction to a whole number. */
 const wholeNumber = (text: string) => (/^\d+$/u.test(text) ? Number(text) : Number.NaN)
 
-export const takeNext = <Unit extends { readonly kind: string }>(queue: Unit[], takesVerifications: boolean) => {
-  const at = takesVerifications ? 0 : queue.findIndex(unit => unit.kind !== 'verification')
+/** The next Work Unit a slot of `pool` may claim. */
+export const takeNext = <Unit extends { readonly kind: string; readonly resourceClass?: ResourceClass }>(
+  queue: Unit[],
+  pool: ResourcePool
+) => {
+  const at = queue.findIndex(unit => resourcePool(unit.resourceClass ?? 'io') === pool)
 
   return at === -1 ? undefined : queue.splice(at, 1)[0]
 }
@@ -76,7 +81,7 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
     const value = argv[at + 1]
     const whole = wholeNumbers.get(flag)
 
-    if (whole === undefined && !['--cpus', '--checks', '--commit', '--verification-concurrency'].includes(flag))
+    if (whole === undefined && !['--cpus', '--checks', '--commit', '--compute-concurrency'].includes(flag))
       return { error: `Unknown flag ${flag}` }
 
     if (value === undefined) return { error: `${flag} takes a value` }
@@ -87,12 +92,12 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
 
       if (!Number.isSafeInteger(parsed) || parsed < min) return { error: `${flag} takes a whole number from ${min}` }
       Object.assign(flags, { [key]: parsed })
-    } else if (flag === '--verification-concurrency') {
+    } else if (flag === '--compute-concurrency') {
       const parsed = wholeNumber(value)
 
       if (value !== 'auto' && (!Number.isSafeInteger(parsed) || parsed < 1))
-        return { error: '--verification-concurrency takes auto or a whole number from 1' }
-      Object.assign(flags, { verificationConcurrency: value === 'auto' ? 'auto' : parsed })
+        return { error: '--compute-concurrency takes auto or a whole number from 1' }
+      Object.assign(flags, { computeConcurrency: value === 'auto' ? 'auto' : parsed })
     } else if (flag === '--cpus') Object.assign(flags, { cpus: value })
     else if (flag === '--checks') {
       const checks = value.split(',').filter(check => check !== '')
@@ -104,10 +109,6 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
       Object.assign(flags, { checks })
     } else Object.assign(flags, { commit: value })
   }
-
-  // StepAttempts hold their slots until the last Verification ends.
-  if (flags.concurrency !== undefined && flags.steps >= flags.concurrency)
-    return { error: '--concurrency must exceed --steps, or the StepAttempts take every slot and no Verification runs' }
 
   return flags
 }

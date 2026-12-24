@@ -241,7 +241,7 @@ const onlineOn = (runnerId: string, workspaceId: string, version: string) =>
         status: 'active',
         healthStatus: 'healthy',
         drainState: 'accepting',
-        capacityJson: { maxConcurrentRuns: 1 },
+        capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
         lastHeartbeatAt: now,
         createdAt: now,
         updatedAt: now
@@ -389,7 +389,7 @@ contract('Runner Problems on real PostgreSQL', () => {
             status: 'active',
             healthStatus: 'healthy',
             drainState: 'accepting',
-            capacityJson: { maxConcurrentRuns: 1 },
+            capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
             lastHeartbeatAt: toDate(wallClockMillis()),
             createdAt: toDate(wallClockMillis()),
             updatedAt: toDate(wallClockMillis())
@@ -518,6 +518,7 @@ contract('Runner Problems on real PostgreSQL', () => {
           asRunner(laptop).claimRunnerWorkUnit(laptop, {
             runnerReplicaId: `${laptop}-replica`,
             capacitySlot: 'slot-1',
+            pool: 'compute',
             idempotencyKey: createId()
           })
 

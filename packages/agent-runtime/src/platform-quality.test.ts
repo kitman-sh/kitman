@@ -88,6 +88,8 @@ describe.skipIf(daemonImage === undefined || registryImage === undefined)(
             }
           })({
             kind: 'verification',
+            resourceClass: 'compute',
+            workspaceId: 'workspace-1',
             id: 'platform-quality',
             teamId: 'team-1',
             runId: 'run-1',

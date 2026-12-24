@@ -159,14 +159,14 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--concurrency …] [--verification-concurrency …] [--priority …] [--sandbox …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
 | Setting                   | What it does                                                                                                                                                      | When the Runner applies it                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `concurrency`             | Work Units it runs at once, any whole number from 1 (default 1); the Runner starts slots as work needs them, without a restart                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `verificationConcurrency` | Verifications each Runner process runs at once: `auto` (default), one per 3 effective cores rounded up, or any whole number from 1; never more than `concurrency` | At the next heartbeat; Verifications in flight finish first                    |
+| `ioConcurrency`           | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                       | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `computeConcurrency`      | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
 | `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                | For the Steps it starts after the next heartbeat; a running Step keeps its own |
 | `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                               | When the Runner starts                                                         |
@@ -174,38 +174,51 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                      | When the Runner starts                                                         |
 | `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                | When the Runner starts                                                         |
 
-`verificationConcurrency` caps each Runner process, not the Runner: a Runner with several replicas runs up to that
-many Verifications on each replica. A process running as many as it allows claims with `takesVerifications: false`, so
-Kitman offers that claim every other kind of Work Unit in the usual claim order and no Verification; its other slots
-keep taking agent Steps and orchestration. Its work heartbeats say so too, so a finished Run's Judgement keeps its
-slot rather than give it up for a Verification that process would not claim. Below the cap its claims are unchanged.
-The cap in effect is the lower of `verificationConcurrency` and `concurrency`: lowering `concurrency` keeps the stored
-value, and the Runner reports the cap it applies, so its page shows `auto` with that number, such as "auto (8 on this
-machine)". A Runner's effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own
-cgroup and those above it, so 3.5 CPUs gives 2 Verifications. A Runner running as its service is in its slice (below),
-so a CPU limit set on the slice counts too.
+### Resource classes
 
-A `verify` Step that asks to run `isolated`, as the Release gate's retry does, is offered only to a Runner that reports
-the `isolate` capability, and runs alone on the process that claims it: that process claims no new work for its slots,
-only leases it already holds, while the isolated one waits or runs; the isolated one starts once the Verifications and
-agent Steps the process was running end; and a Verification or agent Step it had claimed but not started waits for it to
-finish. Orchestration already running keeps running. An agent Step waiting on a person's answer keeps the isolated one
-waiting too. Each wait ends at once when its lease is lost, its Run is stopped or the Runner stops. Other replicas, and
-other Runners on the same machine, are not held back, and neither is a `resolveRevisions` Step (below). Each
-Verification's result holds the `environment` it ran in: the machine's cores, memory and load averages, which other
-processes' work shows in, and the other Work Units its process ran, as they were when it started and when it finished.
+Every Work Unit has a resource class, which says what it mostly uses. A Runner process keeps two separate pools of
+slots, so agents waiting on a model never take a slot from checks, and checks never keep an agent from starting.
+
+| Class       | Work that has it by default                                                                    | Slots it takes                                         |
+| ----------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `io`        | Loop programs, agent Steps, and Steps that only read git, such as `resolveRevisions`           | One of `ioConcurrency`                                 |
+| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                           | One of `computeConcurrency`                            |
+| `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`                 | One of `computeConcurrency`, with no other one in use  |
+
+A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
+
+Both settings cap each Runner process, not the Runner: a Runner with several replicas runs up to that many on each
+replica. With `auto`, `computeConcurrency` is one Work Unit per 3 effective cores, rounded up, and no more than one per 4
+GiB of 80% of its memory. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
+effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own cgroup and those above
+it. A Runner running as its service is in its slice (below), so a CPU limit set on the slice counts too.
+
+`exclusive` work is offered only to a Runner that reports the `isolate` capability. The process that claims it claims no
+new `compute` work while it waits or runs, and starts it once the `compute` work the process was running ends. `io` work
+keeps running and is claimed as usual. Each wait ends at once when its lease is lost, its Run is stopped or the Runner
+stops. Other replicas, and other Runners on the same machine, are not held back. Each Verification's result holds the
+`environment` it ran in: the machine's cores, memory and load averages, and the other Work Units its process ran, with how
+many of them were `compute`, as they were when it started and when it finished.
+
+A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is
+`compute` and so holds one.
+
+The classes also weigh against each other for a contended CPU. The systemd scope of an `io` Step has `CPUWeight=5`, and
+one of `compute` work 500, so a build an agent starts by itself yields to checks. Containers get `--cpu-shares` in the same
+proportion. Checks in `srt` run in the Runner's own cgroup, at systemd's default of 100. An idle CPU is held back from
+neither.
 
 A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
 none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
 capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
-however many leases the replica holds, and offers its slots none. The process runs up to its `concurrency` of them at
+however many leases the replica holds, and offers its slots none. The process runs up to its `ioConcurrency` of them at
 once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
-another repository's until it ends. Neither its slots, `verificationConcurrency`, CPU pressure nor an isolated
-Verification holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
+another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
+work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
 low disk and an update hold them like every other claim. Kitman leaves them out of the leases it counts against
-`concurrency` and out of the queue throughput that ages other work. An older Runner still takes them in its slots, as
-Verifications, and there they count against its `concurrency`.
+`ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
+slots.
 
 ### Priority and the Runner's slice
 
@@ -276,10 +289,9 @@ and its agents:
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
 
-A Runner on 0.43.x or before reads only whole numbers from 1 to 32. A current Runner says in each heartbeat that it
-reads `auto`; Kitman sends a Runner that does not say so `auto` as 32 and any number above 32 as 32. 0.43.x reads that
-32 as one Verification per 3 effective cores; earlier Runners run it as 32, never more than their concurrency. Until it
-is updated, such a Runner's page says which settings it cannot apply.
+A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
+work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised
+to at least 8, and its Verification concurrency became `computeConcurrency`.
 
 The Runner reports what it applies in each heartbeat (`appliedSettings` on the Runner), so its page shows where that
 still differs from its settings, and why. A shared Runner never takes `host`. A personal Runner whose setting is a
@@ -306,7 +318,7 @@ These stay on the machine, because they start the Runner or protect its host:
 `KITMAN_RUNNER_CONCURRENCY`, `KITMAN_RUNNER_SANDBOX`, `KITMAN_RUNNER_DOCKER_IMAGE`, `KITMAN_RUNNER_CHECK_HOSTS`,
 `KITMAN_RUNNER_CHECK_DOCKER_IMAGE` and `KITMAN_RUNNER_CHECK_REGISTRY_IMAGE` are deprecated. A Runner reports the values
 they give as it starts, and Kitman adopts each one for a setting nobody has set yet, once, recording it as a change by its
-environment variables. A setting a person chose, even its default, is never adopted; nor is a shared Runner's
+environment variables; `KITMAN_RUNNER_CONCURRENCY` becomes `ioConcurrency`, raised to at least 8. A setting a person chose, even its default, is never adopted; nor is a shared Runner's
 `KITMAN_RUNNER_SANDBOX`, which never set its sandbox. A value Kitman would refuse, such as an image not pinned by
 digest, is left out. After that the Runner ignores them and prints a warning at each start for each one still set.
 Remove them from its service once its settings show what you want. A control plane that keeps no settings refuses a
@@ -320,12 +332,27 @@ starts with `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_
 on `host`, `srt` and `docker` alike:
 
 ```text
-budget = max(2, floor(os.availableParallelism() / concurrency))
+budget = max(2, floor(effective cores / compute concurrency))
 ```
 
-A Runner with 24 cores at `concurrency` 8 gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
-`concurrency` as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
+A Runner with 24 cores that runs 8 `compute` Work Units at once gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
+the compute concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
 sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
+
+### Package cache
+
+A Runner keeps downloaded packages between Runs, so a second Verification or agent Step with the same lockfile installs
+without downloading them again. Each Workspace has its own cache, `cache/<workspace-id>` in the Runner's data directory,
+with a directory in it for Bun, npm, pnpm, Yarn, uv and pip. A sandbox lets work read and write only its own Workspace's
+cache.
+
+Bun installs from it by copying. The Runner sets `BUN_OPTIONS=--backend=copyfile` for agents and checks, so an edit in one
+checkout's `node_modules` changes neither the cache nor another checkout. On a filesystem with reflinks, such as btrfs, the
+copies share their disk blocks. A check or script that replaces `BUN_OPTIONS` on the `host` sandbox gets Bun's hardlinks
+back.
+
+`KITMAN_RUNNER_CACHE_MAX_GIB` caps all the caches together, at 15 GiB by default. The Runner removes the oldest packages
+once they exceed it and no work is running.
 
 ### Host pressure
 
@@ -341,7 +368,7 @@ CPU pressure counts only contention the Runner did not cause. Between two readin
 from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
 service, its Verifications and its Step scopes, and of its slice in `system.slice`, which holds its containers under a
 root Docker daemon. When other processes use at least half of the host's CPU time, and
-`/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its Verifications one
+`/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its `compute` work one
 at a time. The limit lifts when other processes use 30% or less, or once `some` avg10 is 5% or less and avg60 10% or
 less. CPU pressure never holds a `resolveRevisions` Step, which runs no check, or agent Steps: they mostly wait on
 their model's API, and the Runner's own checks keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
@@ -355,7 +382,7 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run
 whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "mk-desktop" is
-online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host
+online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host
 CPU, CPU PSI some=31.0%)`.
 
 ## Lifecycle
@@ -395,7 +422,7 @@ updates are off, or its Workspace's channel no longer offers the release it has 
 channel it looks every 2 minutes for a release that channel offers. If Kitman starts refusing its client protocol, or a
 person requests the update, it drains instead: it stops claiming, lets its work in flight finish for up to 5
 minutes (and waits past that for any running Verification, its checks, command or deploy, unless told to switch now, so an update never makes checks start over), then switches and exits the same way. At 5
-minutes it releases any agent Step still running, even one an isolated Verification waits behind, so a Runner takes it and
+minutes it releases any agent Step still running, even one `exclusive` work waits behind, so a Runner takes it and
 an agent Step resumes from its last checkpoint; a Step without one starts again. Its systemd unit sets `TimeoutStopSec=infinity`, so a stop never kills it while it hands back its
 checks and removes their containers; a Runner started as a unit Kitman wrote without it adds it and reloads, without a
 restart, whatever slice it runs in, and leaves a unit that sets its own; `kitman init` run again over such a running
@@ -616,8 +643,8 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the network hosts the Run's Team and RepoBinding allow in Kitman (`kitman network-host`, the API, the SDK, or
   Settings → Agent boundaries), which Kitman sends with each of that Team's and repository's Work Units.
 
-Package managers' caches (`XDG_CACHE_HOME`, npm's and Bun's) point into the config directory, since nothing else
-in the home directory is writable. Claude Code also writes its sessions for the Step's worktree, in
+`XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
+use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
 `~/.claude/projects/<worktree>`: the Runner empties that directory before the Step and reads only real files inside
 it, so a link the agent leaves there reads nothing. Codex cannot run in srt yet, because it writes all over `~/.codex`:
 a Runner whose agents run in srt does not offer it, and a Codex Step that still reaches srt fails before it starts.

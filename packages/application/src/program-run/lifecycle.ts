@@ -448,7 +448,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
             return yield* db.transaction(tx =>
               Effect.gen(function* () {
-                const { held, offered } = yield* heldOrOffered(tx, input, now, {
+                const { held, offered } = yield* heldOrOffered(tx, { ...input, pool: 'io' }, now, {
                   held: Effect.suspend(() =>
                     Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
                   ),
@@ -465,7 +465,9 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                     )
                 })
 
-                const unit = held ?? (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, input, now))
+                const unit =
+                  held ??
+                  (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
                 if (unit === undefined) return undefined
 

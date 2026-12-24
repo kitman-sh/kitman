@@ -10,6 +10,10 @@ const granted: WorkUnitClaimResult = { workUnit: { id: 'work-1' } as WorkUnit }
 
 const advance = (millis: number) => TestClock.testClockWith(clock => clock.adjust(millis))
 
+const io: ClaimOptions = { pool: 'io' }
+
+const compute: ClaimOptions = { pool: 'compute' }
+
 /** A watch over a replica whose work signals the test counts, and the codes of its Problems. */
 const watched = () => {
   let signalled = 0
@@ -23,7 +27,7 @@ const watched = () => {
 }
 
 /** Asks once a minute for `minutes`, as a slot does while no answer comes. */
-const unanswered = (claims: ClaimWatch, minutes: number, options?: ClaimOptions) =>
+const unanswered = (claims: ClaimWatch, minutes: number, options: ClaimOptions = io) =>
   Effect.gen(function* () {
     for (let minute = 0; minute < minutes; minute++) {
       yield* Effect.forkChild(claims.watch(options, Effect.never))
@@ -37,7 +41,7 @@ describe('claimWatch', () => {
       const { claims, signal, codes } = watched()
       yield* signal
       yield* unanswered(claims, 2)
-      yield* Effect.forkChild(claims.watch(undefined, Effect.never))
+      yield* Effect.forkChild(claims.watch(io, Effect.never))
       yield* advance(50_000)
 
       expect(yield* codes).toEqual([])
@@ -46,7 +50,7 @@ describe('claimWatch', () => {
 
       expect(yield* codes).toEqual(['claims_stalled'])
 
-      yield* claims.watch(undefined, Effect.succeed(granted))
+      yield* claims.watch(io, Effect.succeed(granted))
 
       expect(yield* codes).toEqual([])
     }).pipe(Effect.provide(TestClock.layer()))
@@ -56,8 +60,8 @@ describe('claimWatch', () => {
     Effect.gen(function* () {
       const { claims, signal, codes } = watched()
       yield* signal
-      yield* claims.watch(undefined, Effect.succeed(granted))
-      yield* claims.watch(undefined, Effect.succeed(granted))
+      yield* claims.watch(io, Effect.succeed(granted))
+      yield* claims.watch(io, Effect.succeed(granted))
       yield* unanswered(claims, 3)
 
       expect(yield* codes).toEqual(['claims_stalled'])
@@ -70,7 +74,7 @@ describe('claimWatch', () => {
       yield* signal
 
       for (let minute = 0; minute < 10; minute++) {
-        yield* claims.watch(undefined, Effect.succeed(granted))
+        yield* claims.watch(io, Effect.succeed(granted))
         yield* advance(60_000)
       }
 
@@ -78,20 +82,20 @@ describe('claimWatch', () => {
     }).pipe(Effect.provide(TestClock.layer()))
   )
 
-  it.effect('reports unanswered claims for Verifications beside claims for other work that find none', () =>
+  it.effect('reports unanswered compute claims beside io claims that find none', () =>
     Effect.gen(function* () {
       const { claims, signal, codes } = watched()
       yield* signal
 
       for (let minute = 0; minute < 3; minute++) {
-        yield* claims.watch({ takesVerifications: false }, Effect.succeed({}))
-        yield* claims.watch({ heldOnly: true }, Effect.succeed({}))
-        yield* unanswered(claims, 1)
+        yield* claims.watch(io, Effect.succeed({}))
+        yield* claims.watch({ ...compute, heldOnly: true }, Effect.succeed({}))
+        yield* unanswered(claims, 1, compute)
       }
 
       expect(yield* codes).toEqual(['claims_stalled'])
 
-      yield* claims.watch(undefined, Effect.succeed({}))
+      yield* claims.watch(compute, Effect.succeed({}))
 
       expect(yield* codes).toEqual([])
     }).pipe(Effect.provide(TestClock.layer()))
@@ -99,12 +103,12 @@ describe('claimWatch', () => {
 
   it.effect('reports unanswered claims for a slot beside resolve claims that find none, and the other way round', () =>
     Effect.gen(function* () {
-      const resolve = { resolveOnly: true, takesVerifications: false, takesAgentSteps: false }
+      const resolve: ClaimOptions = { pool: 'io', resolveOnly: true }
 
       for (const [stuck, answered] of [
-        [undefined, resolve],
-        [resolve, undefined]
-      ]) {
+        [io, resolve],
+        [resolve, io]
+      ] as const) {
         const { claims, signal, codes } = watched()
         yield* signal
 
@@ -118,13 +122,13 @@ describe('claimWatch', () => {
     }).pipe(Effect.provide(TestClock.layer()))
   )
 
-  it.effect('reports nothing for a Verification no claim may take, as while every permit is held', () =>
+  it.effect('reports nothing for compute work no claim asks for, as while every permit is held', () =>
     Effect.gen(function* () {
       const { claims, signal, codes } = watched()
       yield* signal
 
       for (let minute = 0; minute < 10; minute++) {
-        yield* claims.watch({ takesVerifications: false }, Effect.succeed({}))
+        yield* claims.watch(io, Effect.succeed({}))
         yield* advance(60_000)
       }
 
@@ -138,7 +142,7 @@ describe('claimWatch', () => {
       yield* signal
 
       for (let minute = 0; minute < 10; minute++) {
-        yield* claims.watch(undefined, Effect.succeed({}))
+        yield* claims.watch(io, Effect.succeed({}))
         yield* advance(60_000)
       }
 
@@ -160,7 +164,7 @@ describe('claimWatch', () => {
       const { claims, codes } = watched()
 
       for (let minute = 0; minute < 4; minute++) {
-        yield* claims.watch(undefined, Effect.succeed({ replicaFull: true }))
+        yield* claims.watch(io, Effect.succeed({ replicaFull: true }))
         yield* advance(60_000)
       }
 
@@ -169,7 +173,7 @@ describe('claimWatch', () => {
       expect(problems.map(problem => problem.code)).toEqual(['claims_stalled'])
       expect(problems[0]?.message).toContain('counted every slot of this Runner as taken')
 
-      yield* claims.watch(undefined, Effect.succeed({}))
+      yield* claims.watch(io, Effect.succeed({}))
 
       expect(yield* codes).toEqual([])
     }).pipe(Effect.provide(TestClock.layer()))
@@ -181,7 +185,7 @@ describe('claimWatch', () => {
       yield* signal
 
       for (let minute = 0; minute < 4; minute++) {
-        yield* claims.watch(undefined, Effect.fail('unreachable')).pipe(Effect.ignore)
+        yield* claims.watch(io, Effect.fail('unreachable')).pipe(Effect.ignore)
         yield* advance(60_000)
       }
 
@@ -198,10 +202,10 @@ describe('claimWatch', () => {
     Effect.gen(function* () {
       const { claims, signal, codes } = watched()
       yield* signal
-      yield* claims.watch(undefined, Effect.succeed({}))
+      yield* claims.watch(io, Effect.succeed({}))
       yield* signal
       yield* unanswered(claims, 2)
-      yield* claims.watch(undefined, Effect.succeed({}))
+      yield* claims.watch(io, Effect.succeed({}))
       yield* unanswered(claims, 10)
 
       expect(yield* codes).toEqual([])

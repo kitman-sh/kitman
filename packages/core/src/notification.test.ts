@@ -142,10 +142,10 @@ describe('renderNotification', () => {
       renderNotification({
         kind: 'review_ready',
         subject: { kind: 'run', id: 'run-1' },
-        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'approval', changeRequestUrl: 'https://code/1' }
+        payload: { loopTitle: 'Conductor', taskKey: 'KIT-1', cause: 'approval', changeRequestUrl: 'https://code/1' }
       })
     ).toEqual({
-      title: 'Shepherd is waiting on your approval',
+      title: 'Conductor is waiting on your approval',
       body: 'KIT-1: the ChangeRequest waits on a person to approve its head.',
       link: '/runs/run-1'
     })
@@ -156,10 +156,10 @@ describe('renderNotification', () => {
       renderNotification({
         kind: 'review_ready',
         subject: { kind: 'run', id: 'run-1' },
-        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'partial', changeRequestUrl: 'https://code/1' }
+        payload: { loopTitle: 'Conductor', taskKey: 'KIT-1', cause: 'partial', changeRequestUrl: 'https://code/1' }
       })
     ).toEqual({
-      title: 'Shepherd stopped with work left',
+      title: 'Conductor stopped with work left',
       body: 'KIT-1: its ChangeRequest is still open and waits on you to take it on.',
       link: '/runs/run-1'
     })

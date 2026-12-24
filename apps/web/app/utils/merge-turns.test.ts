@@ -18,7 +18,7 @@ describe('heldMergeTurns', () => {
   test('names the repository and branch of each merge turn a person holds, and leaves out the rest', () => {
     const claims: ResourceClaim[] = [
       { resource: 'merge:repo_1:release-0.14.0', heldBy, waiting: ['run-1', 'run-2'] },
-      { resource: 'merge:repo_1:main', runId: 'run-3', loopId: 'shepherd', runStatus: 'running', waiting: [] },
+      { resource: 'merge:repo_1:main', runId: 'run-3', loopId: 'conductor', runStatus: 'running', waiting: [] },
       { resource: 'stage', heldBy, waiting: [] },
       { resource: 'merge:other:main', heldBy, waiting: [] }
     ]
