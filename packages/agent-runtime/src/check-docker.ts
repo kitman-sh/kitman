@@ -54,7 +54,6 @@ export class CheckDockerUnavailable extends Data.TaggedError('CheckDockerUnavail
   }
 }
 
-/** Where a pipeline check's daemon lets its containers connect. */
 export type CheckDockerNetwork =
   | 'open'
   | { readonly hosts: readonly string[]; readonly blockedHosts: readonly string[] }

@@ -6,6 +6,7 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, asc, eq, inArray, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
@@ -374,24 +375,25 @@ contract('Network hosts against Postgres', () => {
       expect(
         yield* refusal(change('add', { repoBindingId: teamRepository, host, effect: 'block', actor: admin }))
       ).toBe('invalid_input')
-      expect(
-        yield* run(
-          Effect.exit(
-            KitmanDb.use(db =>
-              db.insert(networkHosts).values({
-                id: createId(),
-                workspaceId,
-                repoBindingId: teamRepository,
-                host,
-                effect: 'block',
-                addedByActorType: 'human',
-                addedByActorId: admin.actorId,
-                addedAt: toDate(wallClockMillis())
-              })
-            )
+
+      const inserted = yield* run(
+        Effect.exit(
+          KitmanDb.use(db =>
+            db.insert(networkHosts).values({
+              id: createId(),
+              workspaceId,
+              repoBindingId: teamRepository,
+              host,
+              effect: 'block',
+              addedByActorType: 'human',
+              addedByActorId: admin.actorId,
+              addedAt: toDate(wallClockMillis())
+            })
           )
         )
-      ).toMatchObject({ _tag: 'Failure' })
+      )
+
+      expect(Exit.isFailure(inserted)).toBe(true)
     })
   )
 })

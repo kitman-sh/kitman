@@ -4683,6 +4683,7 @@ export const RunnerServiceLive = Layer.effect(
 
               if (orchestration === undefined) return undefined
               const { kitLoop, workspaceId, ...work } = orchestration
+
               // A program declares its own hosts, so what is allowed adds none; what is blocked still holds it.
               const { blockedHosts } = yield* networkHostsOf({
                 workspaceId,
