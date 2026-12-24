@@ -405,6 +405,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -641,6 +645,18 @@ export class KitmanClient {
 
   draftFeedbackIdea(workspaceId: string, input: FeedbackDraftIdea): Promise<FeedbackDraft> {
     return this.run(this.effectClient.draftFeedbackIdea(workspaceId, input))
+  }
+
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Promise<PreparedBug> {
+    return this.run(this.effectClient.prepareFeedbackBug(workspaceId, input))
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Promise<FeedbackConfirmQuestion> {
+    return this.run(this.effectClient.confirmFeedbackQuestion(workspaceId, draftId, input))
   }
 
   listFeedbackDrafts(workspaceId: string, options: FeedbackDraftListQuery = {}): Promise<FeedbackDraftList> {

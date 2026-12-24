@@ -175,6 +175,10 @@ export * from './retention'
 
 export * from './feedback-forwarding'
 
+export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
+
 export * from './feedback-fixes'
 
 export * from './web-push'

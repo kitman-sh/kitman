@@ -1339,6 +1339,8 @@ export const QuestionAnswer = Schema.Struct({
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
   evidence: Schema.optionalKey(QuestionEvidence),
+  /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+  feedbackId: Schema.optionalKey(Id),
   answeredAt: Timestamp,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
@@ -1428,6 +1430,8 @@ export const Question = Schema.Struct({
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
+  feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),

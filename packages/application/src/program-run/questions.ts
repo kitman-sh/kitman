@@ -47,6 +47,8 @@ import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-eve
 import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
+import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { humanOnlyClass } from './human-only'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
@@ -637,7 +639,7 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
-export const questionsStore = ({ db, noticed, ...context }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -775,7 +777,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
       .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -788,12 +790,17 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     Effect.gen(function* () {
       const answered = yield* db
         .transaction(tx =>
-          answerIn(tx, input.questionId, {
-            value: input.value,
-            answeredByUserId: input.answeredByUserId,
-            ...(input.byAgent === true ? { byAgent: true } : undefined),
-            idempotencyKey: input.idempotencyKey
-          })
+          answerIn(
+            tx,
+            input.questionId,
+            {
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              ...(input.byAgent === true ? { byAgent: true } : undefined),
+              idempotencyKey: input.idempotencyKey
+            },
+            feedbackFiler
+          )
         )
         .pipe(noticed)
 
@@ -802,7 +809,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, ...context }).fileApprovedSplit(answered.id)
+        yield* planTasksStore({ db, noticed, feedbackFiler, ...context }).fileApprovedSplit(answered.id)
 
       return answered
     }),
@@ -1172,7 +1179,7 @@ const takenBy = (answer: Answer) =>
         : 'person'
 
 /** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
       .select({
@@ -1204,6 +1211,16 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (question.deferredName === null && question.stepAttemptId === null)
       return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+    // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
+    if (
+      question.status !== 'open' &&
+      question.confirmsFeedbackDraftId !== null &&
+      answer.value === sendOption &&
+      question.answerJson?.value === sendOption &&
+      question.answerJson.answeredByUserId === answer.answeredByUserId
+    )
+      return questionFromRow(question)
 
     if (run !== undefined) yield* refuseClosed(run)
 
@@ -1251,6 +1268,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
+
+    const confirms = question.confirmsFeedbackDraftId
+
+    const feedbackId =
+      confirms === null
+        ? undefined
+        : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
+
     const now = yield* currentDate
 
     if (question.deferredName !== null && resumes)
@@ -1274,6 +1299,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
           ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
+          ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
@@ -1307,7 +1333,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           {
             status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
             answer: answer.value,
-            by: takenBy(answer)
+            by: takenBy(answer),
+            ...(feedbackId === undefined ? undefined : { feedbackId })
           }
         )
     } else if (resumes) yield* offerResume(tx, question.runId, now)

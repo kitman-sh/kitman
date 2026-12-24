@@ -408,6 +408,8 @@ export type QuestionSettlement =
       readonly status: 'answered' | 'defaulted'
       readonly answer: string
       readonly by: 'person' | 'default' | 'auto' | 'pm'
+      /** The Kitman Feedback a person's `Send` sent, for the preparing Loop to link. */
+      readonly feedbackId?: string
     }
   | { readonly status: 'canceled' }
 

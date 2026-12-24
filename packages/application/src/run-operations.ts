@@ -152,6 +152,7 @@ import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
+import { sendOption } from './feedback-confirm-questions'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
 import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
@@ -1501,6 +1502,21 @@ export const RunOperationsLive = Layer.effect(
         )
         .orderBy(asc(questions.createdAt))
 
+    const feedbackSentBy = (runId: string, personId: string) =>
+      db
+        .select()
+        .from(questions)
+        .where(
+          and(
+            eq(questions.runId, runId),
+            ne(questions.status, 'open'),
+            isNotNull(questions.confirmsFeedbackDraftId),
+            sql`${questions.answerJson}->>'value' = ${sendOption}`,
+            sql`${questions.answerJson}->>'answeredByUserId' = ${personId}`
+          )
+        )
+        .orderBy(desc(questions.createdAt))
+
     const taskFor = (input: {
       readonly workspaceId: string
       readonly key?: string
@@ -2538,13 +2554,35 @@ export const RunOperationsLive = Layer.effect(
         }),
       answer: input =>
         Effect.gen(function* () {
-          yield* refuseClosed(yield* runRow(input.runId))
+          const run = yield* runRow(input.runId)
           const open = yield* openQuestions(input.runId)
 
-          const matching =
-            input.question === undefined
-              ? open
-              : open.filter(question => question.id === input.question || question.stepKey === input.question)
+          const named = (question: typeof questions.$inferSelect) =>
+            question.id === input.question || question.stepKey === input.question
+
+          const matching = input.question === undefined ? open : open.filter(named)
+
+          const [sent] =
+            matching.length === 0 && input.value === sendOption && input.answeredByUserId !== undefined
+              ? (yield* feedbackSentBy(input.runId, input.answeredByUserId)).filter(
+                  question => input.question === undefined || named(question)
+                )
+              : []
+
+          // A replayed Send returns the Feedback it sent, even once the Run is closed.
+          if (sent !== undefined) {
+            const question = questionFromRow(sent)
+            yield* input.authorize(question)
+
+            return yield* store.answerQuestion({
+              questionId: question.id,
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              idempotencyKey: input.idempotencyKey
+            })
+          }
+
+          yield* refuseClosed(run)
 
           if (matching.length === 0)
             return yield* new ApplicationError(

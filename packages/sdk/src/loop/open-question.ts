@@ -53,7 +53,9 @@ export const QuestionSettled = Schema.Union([
     name: Schema.String,
     status: Schema.Literals(['answered', 'defaulted']),
     answer: Schema.String,
-    by: Schema.Literals(['person', 'default', 'auto', 'pm'])
+    by: Schema.Literals(['person', 'default', 'auto', 'pm']),
+    /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+    feedbackId: Schema.optionalKey(Schema.String)
   }),
   Schema.Struct({
     questionId: Schema.String,

@@ -40,6 +40,7 @@ import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../le
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
+import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -57,6 +58,7 @@ export const storeContext = Effect.gen(function* () {
 
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
+  const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -75,7 +77,17 @@ export const storeContext = Effect.gen(function* () {
       })
     )
 
-  return { db, taskCommands, missionGate, noticed, redactorFor, cutRedactorFor, storedFailureSummary, objects }
+  return {
+    db,
+    taskCommands,
+    missionGate,
+    noticed,
+    redactorFor,
+    cutRedactorFor,
+    storedFailureSummary,
+    objects,
+    feedbackFiler
+  }
 })
 
 export const uncheckedFailureSummary =

@@ -44,6 +44,8 @@ const row: typeof questions.$inferSelect = {
   handedOnByRunId: null,
   approvesChangeRequestId: null,
   approvesHeadCommitSha: null,
+  confirmsFeedbackDraftId: null,
+  confirmsFeedbackPayload: null,
   status: 'open',
   answerJson: null,
   resolutionOutcome: null,
