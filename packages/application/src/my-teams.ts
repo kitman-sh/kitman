@@ -250,7 +250,7 @@ export const readMyTeams = (
       { concurrency: 'unbounded' }
     )
 
-    const displayOf = yield* runDisplays(db, store, boardRuns, input.now)
+    const shownOf = yield* runDisplays(db, store, boardRuns, input.now)
 
     const myTeams = buildMyTeams({
       now: input.now.toISOString(),
@@ -259,7 +259,7 @@ export const readMyTeams = (
         ...task,
         ...(teamId === null ? undefined : { teamId })
       })),
-      runs: boardRuns.map(run => ({ ...run, display: displayOf(run) })),
+      runs: boardRuns.map(run => ({ ...run, ...shownOf(run) })),
       questions: open.map(questionFromRow),
       changeRequests: reviewable,
       proposals: pending.flatMap(proposal =>

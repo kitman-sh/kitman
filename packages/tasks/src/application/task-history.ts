@@ -120,13 +120,47 @@ export const TaskChange = Schema.Union([
 
 export type TaskChange = typeof TaskChange.Type
 
+/** An id a history entry holds with the name to show for it, as `EntityRef` of `@kitman/core` gives it. */
+const HistoryRef = Schema.Union([
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literals([
+      'person',
+      'agent',
+      'task',
+      'mission',
+      'vision',
+      'workflow_state',
+      'runner',
+      'run',
+      'release'
+    ]),
+    name: Schema.Null,
+    hidden: Schema.Literal(true)
+  }),
+  Schema.Struct({ id: Schema.String, kind: Schema.Literal('task'), key: Schema.String, name: Schema.String }),
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literal('run'),
+    name: Schema.String,
+    taskKey: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literals(['person', 'agent', 'mission', 'vision', 'workflow_state', 'runner', 'release']),
+    name: Schema.String
+  })
+])
+
 export const TaskHistoryEntry = Schema.Struct({
   id: Schema.String,
   sequence: Schema.Int,
   actor: RecordedActor,
   cause: TaskChangeCause,
   occurredAt: Schema.String,
-  change: TaskChange
+  change: TaskChange,
+  /** What each id in it names, its actor's and cause's too. */
+  refs: Schema.Array(HistoryRef)
 })
 
 export type TaskHistoryEntry = typeof TaskHistoryEntry.Type

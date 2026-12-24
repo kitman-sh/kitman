@@ -73,7 +73,8 @@ describe('a Loop page', () => {
         inputSchema: {},
         output: {},
         capabilities: [],
-        when: []
+        when: [],
+        schedules: []
       }
     } satisfies LoopDetail
 

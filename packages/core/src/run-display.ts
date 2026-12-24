@@ -14,7 +14,7 @@ export type SlotWait = {
 
 export type RunDisplayInput = SlotWait &
   Pick<RunShow, 'run' | 'steps' | 'questions' | 'children' | 'waiting'> & {
-    /** A Runner has leased one of the Run's orchestration Work Units. */
+    /** A Runner claimed the Run's program, and that claim was not released, lost, stopped or failed with work left to do. */
     readonly claimed: boolean
     /** An eligible Runner is online for the Run's Team, or for no Team. */
     readonly runnerOnline: boolean
@@ -96,21 +96,22 @@ const inSteps = ({ steps, waiting }: RunDisplayInput) => {
 }
 
 /** Where the Run's work stands in the queue: work no online Runner can run, else on quota, else the first in the claim order. */
-const firstPlace = (places: readonly RunQueuePlace[]) => {
-  const first = places.toSorted(
+const firstPlace = (places: readonly RunQueuePlace[]) =>
+  places.toSorted(
     (a, b) =>
       Number(a.unrunnable === undefined) - Number(b.unrunnable === undefined) ||
       Number(a.quotaUntil === undefined) - Number(b.quotaUntil === undefined) ||
       a.position - b.position
   )[0]
 
-  return first === undefined ? undefined : queueWords(first)
-}
+export const firstSlotPlace = (wait: SlotWait) => firstPlace(slotPlaces(wait))
 
-const inQueue = (input: RunDisplayInput) => firstPlace(slotPlaces(input))
+const wordsOf = (place: RunQueuePlace | undefined) => (place === undefined ? undefined : queueWords(place))
+
+const inQueue = (input: RunDisplayInput) => wordsOf(firstSlotPlace(input))
 
 const onQuota = (input: RunDisplayInput) =>
-  firstPlace(slotPlaces(input).filter(place => place.quotaUntil !== undefined))
+  wordsOf(firstPlace(slotPlaces(input).filter(place => place.quotaUntil !== undefined)))
 
 const summaryOf = (...parts: readonly (string | undefined)[]) => {
   const present = parts.filter(part => part !== undefined)
@@ -147,19 +148,30 @@ const startedAfterSettled = (run: Run, step: RunDisplayInput['steps'][number]) =
 /** Why a completed Release or Release Set published no tag, as its Output says, such as `gate_failed` with its gate's reason. */
 const releaseShortfallOf = (run: Run) => (isReleaseRun(run) ? releaseShortfall(run.output) : undefined)
 
-const missingParts = ({ run, steps, children, failedChecks, unstartedJudges = [] }: RunDisplayInput) => [
-  ...unsettledItems({ run, children }),
-  ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
-  ...steps
-    .filter(step => step.status === 'failed' && !unstartedJudges.includes(step.name))
-    .map(step => `${step.name} failed`),
-  ...failedChecks.map(check => `${check} failed`)
-]
+/** The Run's Steps but those that started once it settled, which did none of its work. */
+export const stepsOfWork = ({ run, steps }: Pick<RunDisplayInput, 'run' | 'steps'>) =>
+  steps.filter(step => !startedAfterSettled(run, step))
+
+/** What a completed Run left open, which makes it partial. */
+export const missingParts = (input: RunDisplayInput) => {
+  const { run, children, failedChecks, unstartedJudges = [] } = input
+  const shortfall = releaseShortfallOf(run)
+
+  return [
+    ...(shortfall === undefined ? [] : [shortfall.summary]),
+    ...unsettledItems({ run, children }),
+    ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
+    ...stepsOfWork(input)
+      .filter(step => step.status === 'failed' && !unstartedJudges.includes(step.name))
+      .map(step => `${step.name} failed`),
+    ...failedChecks.map(check => `${check} failed`)
+  ]
+}
 
 /** The one display state every surface shows for a Run (ADR-0072). */
 export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
   const { run } = shown
-  const input = { ...shown, steps: shown.steps.filter(step => !startedAfterSettled(run, step)) }
+  const input = { ...shown, steps: stepsOfWork(shown) }
 
   const display = (state: RunDisplayState, summary?: string): RunDisplay => ({
     state,
@@ -210,7 +222,7 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
 
       if (shortfall?.kind === 'failed') return display('failed', shortfall.summary)
 
-      const missing = [...(shortfall === undefined ? [] : [shortfall.summary]), ...missingParts(input)]
+      const missing = missingParts(input)
 
       return missing.length === 0 ? display('succeeded') : display('partial', missing.join('; '))
     }

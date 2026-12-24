@@ -315,6 +315,16 @@ back.
 `KITMAN_RUNNER_CACHE_MAX_GIB` caps all the caches together, at 15 GiB by default. The Runner removes the oldest packages
 once they exceed it and no work is running.
 
+### Baseline captures
+
+A Runner keeps what a [`captureBaseline` Step](../loops/authoring.md#surfaces) captured under `captures/` in its data
+directory, so the same review base is brought up once. Each entry is for one Workspace, RepoBinding, commit, Surface
+definition, version of each Secret its `prepare` hook names, and set of targets, variants and removed files. It holds no
+Secret value: a capture whose file holds one is not kept. Runners share no entries.
+
+`KITMAN_RUNNER_CAPTURE_CACHE_BYTES` caps the entries together, in bytes, at 1 GiB (1073741824) by default. The Runner
+removes the least recently used once they exceed it, and `0` keeps none.
+
 ### Host pressure
 
 Every 5 seconds the Runner reads its host's memory and CPU pressure, each with an enter and a lower exit level so it
@@ -344,7 +354,31 @@ While either pressure lasts the Runner reports it as a Runner Problem, `memory_p
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run
 whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "mk-desktop" is
 online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host
-CPU, CPU PSI some=31.0%)`.
+CPU, CPU PSI some=31.0%)`. Host pressure notifies nobody: it passes on its own.
+
+That reading is text for people and follows the latest sample. For code, the Problem also carries `measurement`, the
+numbers that opened it, which stay the same while it is open:
+`{ cpu: { otherProcessesPercent }, memory: { availablePercent }, psi: { cpuSomeAvg10, memorySomeAvg10 } }`, each from
+0 to 100. `cpu` is absent when the Runner cannot tell its own CPU time from other processes', and `psi` without both
+`/proc/pressure` files. A Problem whose Runner reported no measurement when it opened carries none.
+
+### Projected status
+
+Every read of a Runner carries `projectedStatus`, the one status Kitman computes for it
+([ADR-0117](../adr/0117-project-one-status-per-entity-on-the-server.md)); `kitman runner list --json`, `show`, `rescope` and
+`settings` print it whole. The first of these that holds is its `kind`:
+
+| Kind              | When                                                    | `since`                                                                                        |
+| ----------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `offline`         | No heartbeat for 120 seconds, whatever Problems are open | The last heartbeat plus 120 seconds                                                            |
+| `needs-attention` | A Problem other than host pressure is open              | The oldest such Problem opened                                                                 |
+| `slowed`          | Only host pressure is open                              | The oldest pressure opened, or the last Problem of another kind was resolved, whichever is later |
+| `online`          | It heartbeats with no open Problem                      | The last Problem was resolved                                                                  |
+
+Every kind but `offline` starts no earlier than the heartbeat that brought the Runner back online. Kitman records that
+heartbeat from the release that added it, so `since` is null until the Runner first goes offline and returns. A Runner
+that never sent a heartbeat is offline since null. The answers to a Runner's own calls, such as its heartbeat, carry no
+`projectedStatus`.
 
 ## Lifecycle
 

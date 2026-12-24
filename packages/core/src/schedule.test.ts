@@ -6,9 +6,11 @@ import {
   planSchedule,
   resolveLocalDateTime,
   scheduleDefinitionDigest,
+  scheduleRuleText,
   scheduleTestCandidate,
   scheduleTriggerIngress,
   type ScheduleCandidate,
+  type ScheduleRule,
   type ScheduleVersion
 } from './schedule'
 
@@ -49,6 +51,28 @@ function candidate(overrides: Partial<ScheduleCandidate> = {}): ScheduleCandidat
     ...overrides
   }
 }
+
+describe('a Schedule rule in words', () => {
+  test.each([
+    [{ frequency: 'weekly', daysOfWeek: [1], hour: 9, minute: 0 }, 'Every Monday at 09:00'],
+    [{ frequency: 'weekly', daysOfWeek: [0, 5, 1], hour: 17, minute: 5 }, 'Every Monday, Friday and Sunday at 17:05'],
+    [{ frequency: 'weekly', daysOfWeek: [5, 4, 3, 2, 1], hour: 8, minute: 0 }, 'Every weekday at 08:00'],
+    [{ frequency: 'weekly', daysOfWeek: [0, 1, 2, 3, 4, 5, 6], hour: 8, minute: 0 }, 'Every day at 08:00'],
+    [{ frequency: 'weekly', hour: 8, minute: 0 }, 'Never: it names no day'],
+    [{ frequency: 'daily', hour: 0, minute: 30, second: 15 }, 'Every day at 00:30:15'],
+    [{ cron: '0 9 * * 1' }, 'Every Monday at 09:00'],
+    [{ cron: '0 9 * * 7' }, 'Every Sunday at 09:00'],
+    [{ cron: '0 9,17 * * 1-5' }, 'Every weekday at 09:00 and 17:00'],
+    [{ cron: '30 6 1,22 * *' }, 'On the 1st and 22nd of every month at 06:30'],
+    [{ cron: '0 * * * *' }, 'Every hour at :00'],
+    [{ cron: '*/15 * * * *' }, 'On cron */15 * * * *'],
+    [{ cron: '0 9 1 * 1' }, 'On cron 0 9 1 * 1'],
+    [{ cron: '0 9 * 1 *' }, 'On cron 0 9 * 1 *'],
+    [{ cron: '99 9 * * *' }, 'On cron 99 9 * * *']
+  ] satisfies [ScheduleRule, string][])('%j reads %s', (rule, text) => {
+    expect(scheduleRuleText(rule)).toBe(text)
+  })
+})
 
 describe('schedule time resolution', () => {
   test('returns no instant for a DST gap', () => {

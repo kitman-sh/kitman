@@ -48,7 +48,7 @@ import { defaultedInput, inputDefaultsFor } from './input-defaults'
 import { recordLoopStartIn, roleWhenClausesMatching } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run.store'
-import { shownRelease, type ReleaseReader } from './release-records'
+import { shownReleases, type ReleaseReader } from './release-records'
 import {
   lockReleaseAdmission,
   missionMergesOn,
@@ -354,8 +354,10 @@ const releasesOf = (
       .orderBy(desc(releases.publishedAt), desc(releases.id))
       .limit(releaseLimit + 1)
 
+    const listed = rows.slice(0, releaseLimit)
+
     return {
-      releases: rows.slice(0, releaseLimit).map(row => shownRelease(row, binding)),
+      releases: listed.map(yield* shownReleases(db, binding, listed)),
       truncated: rows.length > releaseLimit
     }
   })

@@ -86,6 +86,7 @@ const sessionRow = (overrides: Partial<typeof workSessions.$inferSelect> = {}): 
 const stepAttemptRow = (
   overrides: Partial<typeof stepAttempts.$inferSelect> = {}
 ): typeof stepAttempts.$inferSelect => ({
+  captureJson: null,
   id: 'step-attempt-1',
   workspaceId: 'ws_1',
   teamId: 'team-1',

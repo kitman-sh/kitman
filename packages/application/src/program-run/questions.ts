@@ -41,6 +41,7 @@ import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { resolveReleaseTriggerIn } from '../release-trigger'
+import { recordRunDisplays } from '../run-display-record'
 import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
@@ -756,6 +757,8 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           if (taken !== undefined) return taken
 
+          yield* recordRunDisplays(tx, [run.id], now)
+
           if (opened.length > 0)
             return questionFromRow(yield* announceQuestionWithPmTurnIn(tx, run, stored, now, addressee))
 
@@ -1285,6 +1288,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    yield* recordRunDisplays(tx, [question.runId], now)
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
 
     // A default never approves a verification: only a person can.

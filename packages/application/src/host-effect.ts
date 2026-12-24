@@ -7,6 +7,9 @@ import {
   GitLabDeliveryError,
   type RequestDigestInput,
   runActorId,
+  surfaceDefinitionDigest,
+  type SurfaceDefinition,
+  type SurfaceRef,
   tagVersion
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -41,6 +44,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import { surfaceRefused, type SurfaceStanding } from './program-run/surfaces'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -568,6 +572,23 @@ export class HostEffects extends Context.Service<
       { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
       Error
     >
+    /**
+     * The approved definition of a Surface an agent Step was given, under that Step's lease. Refused, with a
+     * `SurfaceRefusal` as its code, unless the reference is of the Run's repository, its `baseCommit` is on the Run's
+     * target branch, and its digest is the approved definition's. A Run without the `surfaces` capability is refused with
+     * `capability_denied`.
+     */
+    readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
+    /**
+     * Judges the commit a `captureBaseline` Step captures as `approvedSurface` judges a `baseCommit`, under that
+     * Step's lease: its Runner checks nothing of that commit out before this stands.
+     */
+    readonly checkBaseline: (lease: ProgramLease) => Effect.Effect<void, Error>
+    /**
+     * Judges the commit as `checkBaseline` does, and keeps `definition`, what the Step's Runner read there, as the one
+     * approved for the Step.
+     */
+    readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -1005,6 +1026,38 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+
+    /** Refuses a Surface whose `baseCommit` is not on the first of its `branches` that exists. */
+    const requireOnTarget = (ref: SurfaceRef, { repository, branches }: Omit<SurfaceStanding, 'definition'>) =>
+      Effect.gen(function* () {
+        const forge = yield* forges.changeRequests(repository)
+
+        let target: { readonly branch: string; readonly head: string } | undefined
+
+        for (const branch of branches) {
+          const head = yield* forge.branchHead({ branch })
+
+          if (head === null) continue
+          target = { branch, head }
+          break
+        }
+
+        if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+          return yield* surfaceRefused(
+            'SurfaceCommitRefused',
+            `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+          )
+      })
+
+    /** The Surface the `captureBaseline` Step under `lease` captures, refused as `requireOnTarget` refuses it. */
+    const standingBaseline = (lease: ProgramLease) =>
+      Effect.gen(function* () {
+        const { surface, ...standing } = yield* programs.baselineStanding(lease)
+
+        yield* requireOnTarget(surface, standing)
+
+        return surface
+      })
 
     const postComment = (
       lease: ProgramLease,
@@ -1841,6 +1894,41 @@ export const HostEffectsLive = Layer.effect(
           })
 
           return { approved: true, reviewId: recorded.reviewId } as const
+        }),
+      approvedSurface: (lease, ref) =>
+        Effect.gen(function* () {
+          const { definition, ...standing } = yield* programs.surfaceStanding(lease, ref)
+
+          yield* requireOnTarget(ref, standing)
+
+          if (definition === undefined)
+            return yield* surfaceRefused(
+              'SurfaceNotDescribed',
+              `No \`surfaces\` Step of this Run read a Surface ${ref.name} at ${ref.baseCommit}`
+            )
+
+          const approved = surfaceDefinitionDigest(definition)
+
+          if (approved !== ref.definitionDigest)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `Surface ${ref.name} is referred to with the definition ${ref.definitionDigest}, and the one approved at ${ref.baseCommit} is ${approved}`
+            )
+
+          return definition
+        }),
+      checkBaseline: lease => Effect.asVoid(standingBaseline(lease)),
+      approveBaseline: (lease, definition) =>
+        Effect.gen(function* () {
+          const surface = yield* standingBaseline(lease)
+
+          if (definition !== null && definition.name !== surface.name)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `The Runner read the Surface ${definition.name} for a baseline of ${surface.name}`
+            )
+
+          yield* programs.recordBaseDefinition(lease, definition)
         }),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {

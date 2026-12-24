@@ -4,22 +4,31 @@ import {
   agent,
   artifact,
   ask,
+  capture,
+  captureBaseline,
+  changedSurfaces,
   command,
   compare,
   deployTarget,
+  type DescribedSurfaces,
   evidenceGate,
   file,
   green,
   isLevel,
+  phase,
   recordDeploy,
   releasesOn,
   runContext,
   runDeploy,
-  StepFailed
+  StepFailed,
+  surface,
+  surfaces
 } from '@kitman-sh/sdk/loop'
 import { opened, rallied } from '@kitman-sh/software-engineering'
 
 const Fixed = Schema.Struct({ summary: Schema.String })
+
+const Seen = Schema.Struct({ problems: Schema.Array(Schema.String) })
 
 const Verdict = Schema.Struct({ approve: Schema.Boolean })
 
@@ -41,6 +50,23 @@ export const agents = (prompt: string) =>
     // #endregion
 
     return answer
+  })
+
+export const phases = (prompt: string) =>
+  Effect.gen(function* () {
+    const implementer = agent('implementer')
+    const reviewer = agent('reviewer')
+
+    // #region phase
+    const fixed = yield* phase('Implement', implementer('fix', { prompt, output: Fixed }))
+
+    const verdict = yield* phase('Review', reviewer('review', { prompt: fixed.summary, output: Verdict }), {
+      round: 1,
+      maxRounds: 3
+    })
+    // #endregion
+
+    return verdict
   })
 
 export const changelog = (previousTag: string, tag: string) =>
@@ -157,4 +183,52 @@ export const releaseQuestions = (previousTag: string, revision: string, running:
     // #endregion
 
     return { contents, takesWorkAway, notYetOnBranch }
+  })
+
+export const look = (reviewBase: string, head: string) =>
+  Effect.gen(function* () {
+    // #region surfaces
+    const described = yield* surfaces('surfaces')
+    const touched = yield* changedSurfaces('touched', described, { from: reviewBase, to: head })
+
+    const seen = yield* agent('looker')('look', {
+      prompt: 'Open each Surface and say what is broken.',
+      output: Seen,
+      surfaces: touched.map(name => surface(described, name, { at: head }))
+    })
+    // #endregion
+
+    return seen
+  })
+
+export const compared = (described: DescribedSurfaces, head: string, reviewBase: string) =>
+  Effect.gen(function* () {
+    const targets = [{ id: 'inbox', locator: { path: '/inbox' } }]
+
+    // #region baseline
+    const shots = yield* capture('shots', surface(described, 'web', { at: head }), { targets })
+    const before = yield* captureBaseline('before', shots, { at: 'base', commit: reviewBase })
+
+    const added = before.captures.filter(shot => shot.status === 'missing' && shot.cause === 'not_found')
+    // #endregion
+
+    return added
+  })
+
+export const shots = (described: DescribedSurfaces, head: string) =>
+  Effect.gen(function* () {
+    // #region capture
+    const { surface: broughtUp, captures } = yield* capture('shots', surface(described, 'web', { at: head }), {
+      targets: [
+        { id: 'inbox', locator: { path: '/inbox' } },
+        { id: 'settings', locator: { path: '/settings', element: 'main' } }
+      ],
+      variants: ['phone', 'desktop']
+    })
+
+    const taken = captures.flatMap(shot => (shot.status === 'captured' ? [shot.runFile] : []))
+    const summary = broughtUp.status === 'up' ? `Took ${taken.length} pictures.` : `Not up: ${broughtUp.stage}.`
+    // #endregion
+
+    return { taken, summary }
   })

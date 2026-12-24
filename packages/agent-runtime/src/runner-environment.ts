@@ -16,9 +16,9 @@ export const runningKindOf = (work: { readonly kind: WorkUnit['kind']; readonly 
 /** What a Runner process runs now of one Work Unit. */
 export type RunningWork = { readonly kind: RunningKind; readonly resourceClass: ResourceClass }
 
-/** The resource class a Work Unit runs in; a program's own replay is always `io`. */
+/** The resource class a Work Unit runs in; a program's own replay and a capture are always `io`. */
 export const resourceClassOf = (work: WorkUnit): ResourceClass =>
-  work.kind === 'orchestration' ? 'io' : work.resourceClass
+  work.kind === 'orchestration' || work.kind === 'capture' ? 'io' : work.resourceClass
 
 /** What a Runner reads of its machine. */
 export type RunnerMachine = {
@@ -53,7 +53,7 @@ const loadNow = (
       freeMemoryMb: Math.max(0, Math.floor(machine.freeMemoryMb())),
       otherWork: {
         verifications: counted('verification'),
-        agentSteps: counted('agent_step'),
+        agentSteps: counted('agent_step') + counted('capture'),
         programs: counted('orchestration'),
         compute: others.filter(other => resourcePool(other.resourceClass) === 'compute').length
       }

@@ -3,6 +3,7 @@ import {
   deployTargetsView,
   KitmanDb,
   listReleases,
+  listReleaseStatuses,
   MissionReleases,
   releaseDetail,
   unreleasedChanges
@@ -14,6 +15,7 @@ import {
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
+  RepositoryReleaseStatusList,
   UnreleasedBranches
 } from '@kitman/core'
 import { Numeric, standard, standardResponse } from '@kitman/core/schema'
@@ -141,6 +143,28 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
       detail: {
         description:
           'Two Releases of one repository compared, the older as from whichever is given first: the ChangeRequests the newer contains, with the Releases it follows by previous full version, that the older and the Releases it follows lack, with their Tasks. incomplete is true while one of those Releases is not read, or when the records Kitman keeps do not link the newer back to the older by previous full versions. Not found unless the reader may see both and they are of one repository.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/release-statuses',
+    ({ params, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const reader = yield* readerOf(actor, params.workspaceId)
+
+          return yield* KitmanDb.use(db => listReleaseStatuses(db, reader, { mayRelease: actor.actorType !== 'agent' }))
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(RepositoryReleaseStatusList) },
+      detail: {
+        description:
+          'Each repository of the Workspace the reader may see, by name, with its latest Release (absent when it was never released, or when latestReleaseHidden says it is one the reader may not see), the ChangeRequests merged since, or ever, that no Release contains, most recently merged first and at most 20 (truncated when more wait), the Missions whose Tasks they deliver, and its projectedStatus: never-released, up-to-date or changes-waiting, with the count in facts.changesWaiting. Its release-now action names the Missions with work a Release would ship there now, a first Release included, for a person or their delegated agent; it is absent when there are none, for a removed repository, and for an autonomous agent. A preview of releaseMission says what still blocks one, such as a Release Run of the Mission that is still running. A ChangeRequest, Task or Mission the reader may not see is left out.'
       }
     }
   )

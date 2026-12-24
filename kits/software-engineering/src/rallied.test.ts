@@ -289,7 +289,9 @@ describe('rallied', () => {
       )
 
       expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 1, head: { revision: 'r1' } })
-      expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', revision: 'r1' }])
+      expect(run.verifyLaunches).toEqual([
+        { step: 'rallied/reviewed/verify', tier: 'inner', revision: 'r1', changedSince: targetHead }
+      ])
       expect(run.childLaunches.map(launch => launch.input)).toEqual([
         { base: targetHead, head: 'r1', claims: ['Tests pass'], verifying: true }
       ])

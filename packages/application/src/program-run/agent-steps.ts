@@ -9,6 +9,7 @@ import {
   launchChoices,
   offeredChoice,
   reportedModelName,
+  requestedCapture,
   safeFailureSummary,
   type AgentChoice,
   type RunnerAppliedChange,
@@ -20,6 +21,7 @@ import {
   type PassOverReason,
   type SkippedChoice,
   type StepRestart,
+  type SurfaceRef,
   type WorkDomain,
   type WorkUnitFailureClass
 } from '@kitman/core'
@@ -79,6 +81,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
+import { lockRuns, recordRunDisplays } from '../run-display-record'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
@@ -93,6 +96,7 @@ import {
   releaseLease,
   releaseUnstartedLease,
   requireLease,
+  requireCapability,
   requireGranted,
   anyRow,
   claimOrderBy,
@@ -103,6 +107,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import { readDefinitionIn } from './surface-readings'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
@@ -167,6 +172,8 @@ export interface AgentStepsStore {
       readonly mergeTarget?: string
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
+      /** The Surfaces the Runner brings up before the agent starts. */
+      readonly surfaces?: readonly SurfaceRef[]
       /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
       readonly questions?: 'refuse'
       /** Explicit work domain override for dynamic model routing. */
@@ -200,6 +207,8 @@ export interface AgentStepsStore {
     readonly sandboxBackends: readonly string[]
     /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
     readonly appliesChanges?: boolean
+    /** The Runner reports it brings up Surfaces; otherwise it is offered no Step given one. */
+    readonly bringsUpSurfaces?: boolean
     readonly personalOwnerUserId?: string
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
@@ -224,7 +233,7 @@ export interface AgentStepsStore {
     },
     Error
   >
-  /** Gives a parked Step back, adding what its Harness spent so far to the attempt. */
+  /** Gives a parked Step back, adding what its Harness spent so far to the attempt. A capture starts again as a new attempt. */
   readonly releaseAgentStep: (
     lease: ProgramLease,
     tokens?: AttemptTokens,
@@ -307,6 +316,8 @@ type StepClaimant = TeamReach & {
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
   readonly appliesChanges?: boolean | undefined
+  /** The Runner brings up Surfaces; otherwise it is offered no Step given one. */
+  readonly bringsUpSurfaces?: boolean | undefined
 }
 
 /**
@@ -414,6 +425,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
+    isNull(stepAttempts.captureJson),
     inPool(input.pool),
     reachedWorkUnit(q, input, true),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
@@ -479,7 +491,9 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
-    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`
+    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
+    // A Runner from before Surfaces would start the agent without them.
+    input.bringsUpSurfaces === true ? undefined : sql`${stepAttempts.launchJson}->'surfaces' IS NULL`
   )
 }
 
@@ -494,6 +508,8 @@ export const offeredFinishedJudgement = (q: Pick<Transaction, 'select'>, input: 
     like(stepAttempts.deferredName, `${judgementPrefix}%`),
     claimableRun(q, workUnits.runId, input, ['completed'])
   )
+
+const captureGivenBack = 'Its Runner gave the capture back before it finished, so it starts again'
 
 export const agentStepsStore = ({
   db,
@@ -526,6 +542,8 @@ export const agentStepsStore = ({
             'capability_denied',
             `Step "${launch.step}" names Secrets its Loop does not declare: ${undeclared.join(', ')}`
           )
+
+        if (launch.surfaces !== undefined && launch.surfaces.length > 0) yield* requireCapability(run, 'surfaces')
 
         const checkout = run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
 
@@ -579,6 +597,12 @@ export const agentStepsStore = ({
         const { choices, domain, routing } = resolved
 
         const stepAttemptId = createId()
+
+        const surfaceSkills = yield* Effect.forEach(launch.surfaces ?? [], ref =>
+          Effect.map(readDefinitionIn(tx, run.id, ref), definition => definition?.skills ?? [])
+        )
+
+        const skills = [...new Set([...(agent?.skills ?? []), ...surfaceSkills.flat()])]
 
         // The approved command as it was when the Step launched.
         const [afterMerge] =
@@ -636,7 +660,7 @@ export const agentStepsStore = ({
             ...(agent?.network === undefined ? undefined : { network: agent.network }),
             ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
             ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-            ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
+            ...(skills.length === 0 ? undefined : { skills }),
             ...(launch.secrets === undefined || launch.secrets.length === 0
               ? undefined
               : { secrets: [...launch.secrets] }),
@@ -646,6 +670,9 @@ export const agentStepsStore = ({
             ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(applyChange === undefined ? undefined : { applyChange }),
+            ...(launch.surfaces === undefined || launch.surfaces.length === 0
+              ? undefined
+              : { surfaces: launch.surfaces }),
             ...(afterMerge === undefined
               ? undefined
               : {
@@ -679,6 +706,7 @@ export const agentStepsStore = ({
       const heldWhere = and(
         eq(workUnits.kind, 'agent_step'),
         eq(stepAttempts.status, 'waiting'),
+        isNull(stepAttempts.captureJson),
         heldByClaim(input, now)
       )
 
@@ -947,12 +975,29 @@ export const agentStepsStore = ({
       }
     }),
   releaseAgentStep: (lease, tokens, ranModel) =>
-    Effect.andThen(
-      tokens === undefined && ranModel === undefined
-        ? Effect.void
-        : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
-      Effect.asVoid(releaseLease(db, lease, 'agent_step'))
-    ),
+    Effect.gen(function* () {
+      const [capturing] = yield* db
+        .select({ id: stepAttempts.id })
+        .from(stepAttempts)
+        .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.captureJson)))
+        .limit(1)
+
+      // Capturing again under the same attempt would meet the names of the files it already kept.
+      if (capturing !== undefined)
+        return yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const attempt = yield* requireStepLease(tx, lease)
+            const unit = yield* requireLease(tx, lease, 'agent_step')
+
+            yield* startNextAttempt(tx, { attempt, unit }, captureGivenBack, yield* currentDate)
+          })
+        )
+
+      if (tokens !== undefined || ranModel !== undefined)
+        yield* db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor))
+
+      yield* releaseLease(db, lease, 'agent_step')
+    }),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -1672,10 +1717,12 @@ const startNextAttempt = (
       .where(eq(stepAttempts.id, attempt.id))
     yield* settleWorkUnit(tx, unit.id, 'failed', now)
     yield* failPendingSteers(tx, attempt.id)
+    yield* lockRuns(tx, [attempt.runId])
     yield* tx
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+    yield* recordRunDisplays(tx, [attempt.runId], now)
 
     const [retry] = yield* tx
       .insert(stepAttempts)
@@ -1684,6 +1731,7 @@ const startNextAttempt = (
         id: createId(),
         attempt: attempt.attempt + 1,
         launchJson,
+        captureJson: attempt.captureJson === null ? null : requestedCapture(attempt.captureJson),
         ...nothingSpent,
         retryOfAttemptId: attempt.id,
         status: 'waiting',

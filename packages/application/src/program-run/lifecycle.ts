@@ -33,7 +33,7 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
@@ -44,6 +44,7 @@ import { notifySettled, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { resolveDeferred, settleChild, type Transaction } from '../program-journal'
+import { lockRuns, recordRunDisplays } from '../run-display-record'
 import { occupationEnded } from '../run-idle'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
@@ -203,6 +204,44 @@ export const offeredOrchestration = (
       ? undefined
       : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
   )
+
+/**
+ * The first offered orchestration Work Unit in the claim order, locked after its Run. The claim waits only for the
+ * first Run: holding one, it passes over the others it finds locked, so no two claims wait on each other.
+ */
+const lockOffered = (tx: Transaction, offered: SQL | undefined, now: Date, turn: ClaimTurn) =>
+  Effect.gen(function* () {
+    const passed: string[] = []
+
+    for (;;) {
+      const [next] = yield* tx
+        .select({ id: workUnits.id, runId: workUnits.runId })
+        .from(workUnits)
+        .where(and(offered, passed.length === 0 ? undefined : notInArray(workUnits.id, passed)))
+        .orderBy(...claimOrderBy(now, turn))
+        .limit(1)
+
+      if (next === undefined) return undefined
+
+      const [run] = yield* tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, next.runId))
+        .for('no key update', passed.length === 0 ? {} : { skipLocked: true })
+
+      const [unit] =
+        run === undefined
+          ? []
+          : yield* tx
+              .select()
+              .from(workUnits)
+              .where(and(eq(workUnits.id, next.id), offered))
+              .for('update', { skipLocked: true })
+
+      if (unit !== undefined) return unit
+      passed.push(next.id)
+    }
+  })
 
 const claimWaiter = alias(runs, 'claim_waiter')
 
@@ -452,17 +491,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   held: Effect.suspend(() =>
                     Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
                   ),
-                  offered: turn =>
-                    Effect.map(
-                      tx
-                        .select()
-                        .from(workUnits)
-                        .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now, turn))
-                        .for('update', { skipLocked: true })
-                        .limit(1),
-                      ([unit]) => unit
-                    )
+                  offered: turn => lockOffered(tx, offeredWhere(tx), now, turn)
                 })
 
                 const unit =
@@ -471,7 +500,10 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
                 if (unit === undefined) return undefined
 
-                if (held === undefined) yield* resolveRun(unit.runId, ['no_runner'])
+                if (held === undefined) {
+                  yield* recordRunDisplays(tx, [unit.runId], now)
+                  yield* resolveRun(unit.runId, ['no_runner'])
+                }
 
                 const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
                 const digest = run?.kitBundleDigest
@@ -587,37 +619,26 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                 discard: true
               })
 
-              const lapsed = yield* tx
-                .select({ id: workUnits.id, runId: workUnits.runId, until: workUnits.leaseExpiresAt })
-                .from(workUnits)
-                .where(expiredOrchestration)
-                .for('update', { skipLocked: true })
-
-              const units =
-                lapsed.length === 0
-                  ? []
-                  : yield* tx
-                      .update(workUnits)
-                      .set({ ...noLease, updatedAt: now })
-                      .where(
-                        inArray(
-                          workUnits.id,
-                          lapsed.map(unit => unit.id)
-                        )
-                      )
-                      .returning({ id: workUnits.id })
-
-              return { count: attempts.length + verifications.length + units.length, lapsed }
+              return attempts.length + verifications.length
             })
           )
           .pipe(
-            // Each in its own transaction, as the Run's lock comes before its orchestration Work Unit's.
-            Effect.tap(({ lapsed }) =>
-              Effect.forEach(lapsed, unit => db.transaction(tx => occupationEnded(tx, unit.runId, unit.until ?? now)), {
-                discard: true
+            Effect.flatMap(settled =>
+              Effect.gen(function* () {
+                const lapsed = yield* db
+                  .select({ id: workUnits.id, runId: workUnits.runId, until: workUnits.leaseExpiresAt })
+                  .from(workUnits)
+                  .where(expiredOrchestration)
+                  .orderBy(asc(workUnits.id))
+
+                // Each in its own transaction, as the Run's lock comes before its orchestration Work Unit's.
+                const requeued = yield* Effect.forEach(lapsed, unit =>
+                  db.transaction(tx => requeueLapsed(tx, unit, now))
+                )
+
+                return settled + requeued.filter(Boolean).length
               })
             ),
-            Effect.map(({ count }) => count),
             noticed
           )
       }),
@@ -660,6 +681,28 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
             )
   }
 }
+
+/** Offers an orchestration Work Unit again if its lease is still lapsed once its Run is locked; whether it did. */
+const requeueLapsed = (
+  tx: Transaction,
+  unit: { readonly id: string; readonly runId: string; readonly until: Date | null },
+  now: Date
+) =>
+  Effect.gen(function* () {
+    yield* lockRuns(tx, [unit.runId])
+
+    const requeued = yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: now })
+      .where(and(eq(workUnits.id, unit.id), eq(workUnits.status, 'active'), lapsedLease(now)))
+      .returning({ id: workUnits.id })
+
+    if (requeued.length === 0) return false
+    yield* recordRunDisplays(tx, [unit.runId], now)
+    yield* occupationEnded(tx, unit.runId, unit.until ?? now)
+
+    return true
+  })
 
 /**
  * Locks the Run after the StepAttempts and verifications stopping it cancels, each followed by its Work Unit: a
@@ -729,6 +772,7 @@ export const stopIn = (
     yield* failRunSteers(tx, runId)
 
     if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
+    yield* recordRunDisplays(tx, [runId], now)
 
     yield* tx
       .update(runVerifications)
@@ -883,6 +927,7 @@ const stopLaunchesIn = (
     yield* Effect.forEach(withdrawn, question => resolveRun(run.id, ['question_waiting'], question.waitId), {
       discard: true
     })
+    yield* recordRunDisplays(tx, [run.id], now)
     yield* dropClaimWaitsIn(tx, run, deferredNames)
     yield* tx
       .delete(runConversations)

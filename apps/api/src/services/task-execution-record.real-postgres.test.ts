@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from '@effect/vitest'
+import { RunOperations } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { organizations, taskExecutionRecords, taskThreadEntries } from '@kitman/db'
@@ -26,7 +27,21 @@ contract('Task execution record against Postgres', () => {
   const database = DbLive.pipe(Layer.provide(client))
 
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(database, TaskExecutionRecordServiceLive.pipe(Layer.provide(database)))
+    Layer.mergeAll(
+      database,
+      TaskExecutionRecordServiceLive.pipe(
+        Layer.provide(
+          Layer.merge(
+            database,
+            Layer.succeed(
+              RunOperations,
+              // SAFETY: the record reads nothing else of it.
+              RunOperations.of({ projectedStatuses: () => Effect.succeed(new Map()) } as never)
+            )
+          )
+        )
+      )
+    )
   )
 
   const run = <A, E>(effect: Effect.Effect<A, E, Db | TaskExecutionRecordService>) =>

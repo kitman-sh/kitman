@@ -1,4 +1,4 @@
-import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
+import { GateProof, SkippedCheck, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
@@ -56,6 +56,8 @@ export const VerifyResult = Schema.Struct({
   proof: Schema.optionalKey(GateProof),
   /** The Runner's load and other work while the checks ran; absent from older Runners. */
   environment: Schema.optionalKey(VerificationEnvironment),
+  /** The checks a change-scoped verify did not run, with why: `paths`, their globs matched no file it changed. */
+  skipped: Schema.optionalKey(Schema.Array(SkippedCheck)),
   /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
   runnable: Schema.optionalKey(
     Schema.Array(
@@ -161,7 +163,8 @@ export const notRunBeyond = (notRun: readonly string[], accepted: readonly strin
 const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {
   if (result === undefined) return [missing(side)]
 
-  if (result.checks.length === 0) return [`No approved verification ran on the ${side} tree ${result.tree}`]
+  if (result.checks.length === 0 && (result.skipped ?? []).length === 0)
+    return [`No approved verification ran on the ${side} tree ${result.tree}`]
 
   return result.checks
     .filter(check => check.status === 'failed' && !check.preExisting)

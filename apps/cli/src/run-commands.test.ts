@@ -1034,6 +1034,34 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('lists Runs with no graph when asked, as JSON too', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+
+        const item = {
+          run: { ...run, status: 'completed' },
+          loop: { id: 'build', title: 'Build' },
+          display: { state: 'succeeded', retried: false }
+        }
+
+        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/runs': () => Response.json({ items: [item] }) })
+
+        yield* kitman(['run', 'list', '--loop', 'build', '--no-graph'], api.fetch)
+        expect((yield* logged).split('\n')).toEqual(['Succeeded  Build  run-1'])
+
+        yield* kitman(['run', 'list', '--no-graph', '--json'], api.fetch)
+
+        expect(api.requests.map(request => Object.fromEntries(new URL(request.url).searchParams))).toEqual([
+          { loop: 'build', graph: 'false' },
+          { graph: 'false' }
+        ])
+        expect(yield* logged).toContain('"display"')
+      })
+    )
+  )
+
   it.live('refuses a state it does not know before asking the API', () =>
     cliTest(() =>
       Effect.gen(function* () {

@@ -104,6 +104,74 @@ describe('PmPanel', () => {
     expect(retried?.find('a').attributes('href')).toBe('/runs/review-child-1')
   })
 
+  test('tells a typed fact as a sentence with the names in it, and keeps an old free-text reason in its details', async () => {
+    const spend = {
+      tokens: { input: '0', output: '0', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet'
+    } as const
+
+    const { wrapper } = await mountWith(spend, [
+      {
+        ...action(5, 'released'),
+        reason: '',
+        fact: {
+          kind: 'released',
+          taskId: 'task-1',
+          fromStateId: 'state-1',
+          toStateId: 'state-2',
+          cause: { kind: 'nothing-blocks' }
+        },
+        refs: [
+          { id: 'task-1', kind: 'task', key: 'KIT-1', name: 'Ship it' },
+          { id: 'state-1', kind: 'workflow_state', name: 'Backlog' },
+          { id: 'state-2', kind: 'workflow_state', name: 'Ready' }
+        ]
+      },
+      {
+        ...action(4, 'released'),
+        reason: '',
+        fact: { kind: 'legacy', text: 'Released from Backlog to pickup state state-2' },
+        refs: []
+      }
+    ])
+
+    const [released, old] = wrapper.findAll('ol li')
+
+    expect(released?.text()).toContain('PM released KIT-1 Ship it from Backlog to Ready: nothing blocks it')
+    expect(released?.text()).not.toContain('state-1')
+    expect(old?.find('details').text()).toContain('Released from Backlog to pickup state state-2')
+  })
+
+  test("keeps why Kitman refused in the action's details", async () => {
+    const { wrapper } = await mountWith(
+      {
+        tokens: { input: '0', output: '0', cached: '0' },
+        unreportedAttempts: 0,
+        releasedTasks: 0,
+        perTask: 'none yet'
+      },
+      [
+        {
+          ...action(5, 'not_released'),
+          reason: '',
+          fact: {
+            kind: 'not_released',
+            missionId: 'mission-1',
+            cause: { kind: 'refused', detail: 'Its Team has no Ready state' }
+          },
+          refs: [{ id: 'mission-1', kind: 'mission', name: 'Search' }]
+        }
+      ]
+    )
+
+    const [refused] = wrapper.findAll('ol li')
+
+    expect(refused?.text()).toContain('PM could not release the Backlog of the Mission Search')
+    expect(refused?.find('details').text()).toContain('Its Team has no Ready state')
+  })
+
   test('shows the new state after the PM is turned off on the same page', async () => {
     let on = true
 

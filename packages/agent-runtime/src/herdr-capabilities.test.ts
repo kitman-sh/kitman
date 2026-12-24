@@ -40,6 +40,21 @@ describe('herdr Runner capabilities', () => {
     ).toEqual([])
   })
 
+  test('take captures only on a personal Runner that runs its agents on the host', () => {
+    const captures = (profile: Pick<Parameters<typeof herdrRunnerCapabilities>[0], 'shared' | 'agentSandbox'>) =>
+      herdrRunnerCapabilities({ harnesses: pi, ...profile }).capture
+
+    expect(captures({ agentSandbox: 'host' })).toBe(true)
+
+    for (const profile of [
+      {},
+      { agentSandbox: 'srt' },
+      { agentSandbox: 'docker' },
+      { agentSandbox: 'host', shared: true }
+    ] as const)
+      expect(captures(profile)).toBeUndefined()
+  })
+
   test('take no agent Steps with no Harness, and still start', () => {
     const capabilities = herdrRunnerCapabilities({
       harnesses: { harnesses: [], unavailable: [{ harness: 'pi', missing: ['`pi` is not installed'] }] }

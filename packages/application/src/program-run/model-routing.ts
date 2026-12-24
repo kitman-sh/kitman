@@ -36,7 +36,7 @@ import {
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
+import { claimantsOf, onlineRunnersOf, stepCapability, type OnlineRunner, type WorkFor } from '../runner-fit'
 import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
 import { liveHolds, passedOver, placedStepChoices, stepNeeds } from './quota-wait'
@@ -413,7 +413,10 @@ export const canClaimAttemptAtFleetBest = (input: {
     kind: 'agent_step',
     harnesses: choices.map(choice => choice.harness ?? null),
     sandbox: input.launch.sandbox ?? null,
-    ...(input.launch.applyChange === undefined ? undefined : { capability: 'applyChange' as const })
+    ...stepCapability({
+      appliesChange: input.launch.applyChange !== undefined,
+      usesSurfaces: input.launch.surfaces !== undefined
+    })
   })
 
   const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>

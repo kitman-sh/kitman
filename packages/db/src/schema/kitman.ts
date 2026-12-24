@@ -29,6 +29,7 @@ import type {
   InputSource,
   PushEvent,
   BaseBranchLayer,
+  RecordedCapture,
   AgentChoice,
   AgentCapability,
   AgentEffort,
@@ -84,6 +85,7 @@ import type {
   RunActorRef,
   RunAlignment,
   RunClosure,
+  RunDisplayState,
   RunState,
   RunStatus,
   RunnerAppliedSettings,
@@ -108,6 +110,7 @@ import type {
   HarnessHoldReason,
   PassOverReason,
   StepRoutingProvenance,
+  SurfaceRef,
   TaskOutcome,
   WorkDomain
 } from '@kitman/core'
@@ -210,6 +213,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The Surfaces the Runner brings up before the agent starts. */
+  readonly surfaces?: readonly SurfaceRef[]
   /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
   readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
@@ -1442,7 +1447,14 @@ export const runners = pgTable(
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    /** The heartbeat that last brought it online; null until one does, as Kitman then cannot tell. */
+    onlineSince: timestamp('online_since'),
+    problemResolvedAt: timestamp('problem_resolved_at'),
+    /** When one of its Problems other than host pressure was last resolved. */
+    personFixableProblemResolvedAt: timestamp('person_fixable_problem_resolved_at'),
     createdByUserId: text('created_by_user_id'),
+    /** When its Team access or owner last changed. */
+    reachChangedAt: timestamp('reach_changed_at'),
     /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */
     credentialProvisionedAt: timestamp('credential_provisioned_at'),
     ...timestamps
@@ -1590,6 +1602,12 @@ export const runnerReplicas = pgTable(
     /** As `claimTurn`, for its compute slots: each pool's claims take turns of their own. */
     computeClaimTurn: text('compute_claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    /** The heartbeat that last made it live; null until one does, as Kitman then cannot tell. */
+    liveSince: timestamp('live_since'),
+    /** When a write, such as a stop, ended its liveness; one that only falls silent has none. */
+    liveEndedAt: timestamp('live_ended_at'),
+    /** When the stretch before the one `liveSince` began ended, at the latest; when that one began is not kept. */
+    liveBeforeUntil: timestamp('live_before_until'),
     ...timestamps
   },
   table => [
@@ -2290,6 +2308,12 @@ export const runs = pgTable(
     admittedAt: timestamp('admitted_at'),
     startedAt: timestamp('started_at'),
     completedAt: timestamp('completed_at'),
+    /** When the Run entered `displaySinceKind`; null when Kitman does not know. `recordRunDisplays` writes both. */
+    displaySince: timestamp('display_since'),
+    /** The display kind of the Run's own state, without its Child Runs' Questions and whether a Runner is live. */
+    displaySinceKind: text('display_since_kind').$type<RunDisplayState>(),
+    /** When its program was last seen without a lease while a Child Run of it had not settled. */
+    waitedOnChildrenAt: timestamp('waited_on_children_at'),
     ...timestamps
   },
   table => [
@@ -2302,6 +2326,10 @@ export const runs = pgTable(
       .where(sql`${table.parentRunId} IS NULL`),
     index('runs_workspace_created_idx')
       .on(table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.parentRunId} IS NULL`),
+    // A Loop's top-level Runs newest first; without it that read scans every Loop's Runs.
+    index('runs_workspace_loop_created_idx')
+      .on(table.workspaceId, table.loopId, table.createdAt, table.id)
       .where(sql`${table.parentRunId} IS NULL`),
     // My Teams' Runs in no Team; the workspace index above would read every Team's Runs to find them.
     index('runs_teamless_status_updated_idx')
@@ -2428,6 +2456,8 @@ export const stepAttempts = pgTable(
     revision: text('revision'),
     /** A program's launch of the Step: agent, harness, prompt and the Output's JSON Schema. */
     launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
+    /** What a program's `capture` Step captures; such an attempt launches no agent, so it has no `launch_json`. */
+    captureJson: jsonb('capture_json').$type<RecordedCapture>(),
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),
@@ -2594,6 +2624,8 @@ export const questions = pgTable(
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
     resolvedAt: timestamp('resolved_at'),
+    /** When resuming its stopped Run opened it again. */
+    reopenedAt: timestamp('reopened_at'),
     ...timestamps
   },
   table => [

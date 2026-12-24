@@ -276,6 +276,12 @@ const controlPlane = () => {
       write({ kind: 'agent_step', name: step.step, detail: { agentId: step.agentId, prompt: step.prompt } }).pipe(
         Effect.as({ stepAttemptId: `attempt-${step.step}` })
       ),
+    startCapture: capture =>
+      write({
+        kind: 'capture',
+        name: capture.step,
+        detail: { surface: capture.surface.name, targets: capture.targets.map(({ id }) => id) }
+      }).pipe(Effect.as({ stepAttemptId: `attempt-${capture.step}` })),
     startVerification: verification =>
       write({ kind: 'verification', name: verification.step, detail: verification.revision }).pipe(
         Effect.as({ verificationId: `verification-${verification.step}` })
@@ -359,6 +365,7 @@ describe('program ports', () => {
       | 'putQuestion'
       | 'startVerification'
       | 'startAgentStep'
+      | 'startCapture'
       | 'awaitEvent'
       | 'claimResource'
       | 'stopLaunches'

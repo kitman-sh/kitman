@@ -14,7 +14,7 @@ import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import type { Transaction } from './program-journal'
-import { publishScheduleVersion } from './schedule-version.store'
+import { publishScheduleStatus, publishScheduleVersion } from './schedule-version.store'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -164,23 +164,7 @@ const archive = (tx: Transaction, scheduleId: string, actor: Actor) =>
 
     if (latest === undefined || latest.loopId === null || latest.teamId === null) return
 
-    yield* publishScheduleVersion(tx, {
-      scheduleId,
-      ...(latest.name === null ? undefined : { name: latest.name }),
-      workspaceId: latest.workspaceId,
-      teamId: latest.teamId,
-      loopId: latest.loopId,
-      timezone: latest.timezone,
-      rule: latest.ruleJson,
-      misfirePolicy: latest.misfirePolicy,
-      overlapPolicy: latest.overlapPolicy,
-      maxCatchUp: latest.maxCatchUp,
-      misfireGraceSeconds: latest.misfireGraceSeconds,
-      ...(latest.inputSchemaJson === null ? undefined : { inputSchemaRef: latest.inputSchemaJson }),
-      ...(latest.inputJson === null ? undefined : { input: latest.inputJson }),
-      status: 'archived',
-      actor
-    })
+    yield* publishScheduleStatus(tx, latest, { status: 'archived', actor })
   })
 
 /**

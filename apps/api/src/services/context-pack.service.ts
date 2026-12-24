@@ -16,11 +16,12 @@ import {
 import {
   assembleContextPack,
   ContextPackTooLargeError,
+  type ContextPackEvidence,
   type ContextPackReadinessSnapshot,
   type ContextPackStandingOrders,
   type ContextPackTaskDependencySnapshot
 } from '@kitman/context'
-import { ChangeRequestTasks, ownerChainKits } from '@kitman/application'
+import { ChangeRequestTasks, evidenceFor, ownerChainKits, taskEvidenceOf } from '@kitman/application'
 import {
   approvedVerifications,
   changeRequests,
@@ -55,6 +56,7 @@ import { taskLiveEvent } from './live-event-builder'
 import { LiveEventService } from './live-event.service'
 import { createMemoryScopeModule, toMemoryScope } from './memory-scope'
 import { createStandingOrdersModule } from './standing-orders'
+import { ForgeContentAccess } from './forge-content-access.service'
 import { createDbTaskAccessModule } from './task-access'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
@@ -209,6 +211,7 @@ export const ContextPackServiceLive = Layer.effect(
     const audit = yield* AuditService
     const liveEvents = yield* LiveEventService
     const workspaceAccess = yield* WorkspaceAccessService
+    const forgeContent = yield* ForgeContentAccess
     const domainChanges = createDomainChangeModule(liveEvents)
 
     const findTeam = (teamId: string) =>
@@ -745,7 +748,8 @@ export const ContextPackServiceLive = Layer.effect(
       updateRows: readonly WorkSessionUpdateRow[],
       commentRows: readonly { readonly actorType: string; readonly content: string; readonly createdAt: Date }[],
       related: Effect.Success<ReturnType<typeof loadRelatedTasks>>,
-      standingOrders: readonly ContextPackStandingOrders[]
+      standingOrders: readonly ContextPackStandingOrders[],
+      evidence: ContextPackEvidence
     ) =>
       Effect.try({
         try: () =>
@@ -780,6 +784,7 @@ export const ContextPackServiceLive = Layer.effect(
             ...(work.loopId === undefined ? undefined : { loopId: work.loopId }),
             kits: kits.map(({ name, version }) => ({ name, version })),
             standingOrders,
+            evidence,
             memories: memoryRows.map(memory => ({
               id: memory.id,
               scopeType: toMemoryScope(memory.scopeType),
@@ -872,7 +877,8 @@ export const ContextPackServiceLive = Layer.effect(
             updateRows,
             comments,
             relatedTasks,
-            standingOrders
+            standingOrders,
+            evidenceEntries
           } = yield* Effect.all(
             {
               team: teamId === undefined ? Effect.undefined : findTeam(teamId),
@@ -913,7 +919,8 @@ export const ContextPackServiceLive = Layer.effect(
               updateRows: loadSessionUpdates(item.id),
               comments: loadComments(item.id),
               relatedTasks: loadRelatedTasks(item),
-              standingOrders: run?.runId === undefined ? Effect.succeed([]) : standing.ofRun(run.runId)
+              standingOrders: run?.runId === undefined ? Effect.succeed([]) : standing.ofRun(run.runId),
+              evidenceEntries: taskEvidenceOf(db, { workspaceId: item.workspaceId, taskId: item.id })
             },
             { concurrency: 6 }
           )
@@ -955,12 +962,25 @@ export const ContextPackServiceLive = Layer.effect(
             updateRows,
             comments,
             relatedTasks,
-            []
+            [],
+            { count: evidenceEntries.length }
           )
 
-          // Standing orders reach this Run's brief alone: a stored pack is read by whoever reads its Task.
+          // A Run's brief lists the evidence when the Run's principal may see the filing Run's Transcript.
+          const evidence: ContextPackEvidence =
+            run?.runId === undefined || evidenceEntries.length === 0
+              ? { count: evidenceEntries.length }
+              : yield* evidenceFor(evidenceEntries, source =>
+                  forgeContent.readable(actor, {
+                    workspaceId: item.workspaceId,
+                    ...(source.teamId === null ? undefined : { teamId: source.teamId })
+                  })
+                )
+
+          // Standing orders and listed evidence reach this Run's brief alone: a stored pack is read by whoever reads its
+          // Task.
           const forRun = (pack: ContextPackResult) =>
-            standingOrders.length === 0
+            standingOrders.length === 0 && 'count' in evidence
               ? Effect.succeed(pack)
               : Effect.map(
                   assemble(
@@ -983,7 +1003,8 @@ export const ContextPackServiceLive = Layer.effect(
                     updateRows,
                     comments,
                     relatedTasks,
-                    standingOrders
+                    standingOrders,
+                    evidence
                   ),
                   briefed => ({ ...pack, contentMarkdown: briefed.contentMarkdown })
                 )

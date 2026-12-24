@@ -155,6 +155,8 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     deploy: true,
     versions: true,
     compare: true,
+    surfaces: true,
+    ...(input.shared !== true && input.agentSandbox === 'host' ? { capture: true } : undefined),
     command: true,
     profile: true,
     isolate: true,

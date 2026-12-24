@@ -29,9 +29,12 @@ import { pmConversationStore, type PmConversationStore } from './program-run/pm-
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
+import { missionActivityStore, type MissionActivityStore } from './mission-event-feed'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
+import { capturesStore, type CapturesStore } from './program-run/captures'
+import { surfacesStore, type SurfacesStore } from './program-run/surfaces'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -87,6 +90,8 @@ export {
   type VerificationClaim
 } from './program-run/verifications'
 
+export type { CaptureClaim } from './program-run/captures'
+
 export type { RunArtifact } from './program-run/artifacts'
 
 export type {
@@ -127,8 +132,11 @@ export type ProgramRunStoreValue = AdmissionStore &
   ParkTaskStore &
   ReleaseBacklogStore &
   PmStore &
+  MissionActivityStore &
   StartedRunsStore &
-  ConversationsStore
+  ConversationsStore &
+  SurfacesStore &
+  CapturesStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -165,8 +173,11 @@ export const ProgramRunStoreLive = Layer.effect(
       ...parkTaskStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
+      ...missionActivityStore(context),
       ...startedRunsStore(context),
-      ...conversationsStore(context)
+      ...conversationsStore(context),
+      ...surfacesStore(context),
+      ...capturesStore(context)
     })
   )
 )

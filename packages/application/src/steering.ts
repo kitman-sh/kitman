@@ -209,6 +209,7 @@ export const liveStepAttempt = (
               eq(stepAttempts.branch, writes.branch)
             ),
         eq(stepAttempts.status, 'waiting'),
+        isNull(stepAttempts.captureJson),
         isNotNull(workUnits.leaseOwnerId),
         gt(workUnits.leaseExpiresAt, now),
         or(

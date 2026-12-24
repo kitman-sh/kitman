@@ -5,6 +5,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   buildRunnerFlightDeck,
   type AgentEnvironment,
+  type ProjectedRunner,
   type Runner,
   type RunnerCapabilities,
   type ControlCommandList
@@ -63,6 +64,18 @@ const runner = (overrides: Partial<Runner> = {}): Runner => ({
   ...overrides
 })
 
+const projectedRunner = (overrides: Partial<Runner> = {}): ProjectedRunner => ({
+  ...runner(overrides),
+  projectedStatus: {
+    entity: 'runner',
+    kind: 'online',
+    role: 'success',
+    word: 'Online',
+    since: null,
+    facts: { openProblems: 0 }
+  }
+})
+
 function environment(): AgentEnvironment {
   return {
     harness: 'opencode',
@@ -115,6 +128,7 @@ function runnerAuth() {
 function createRunnerService(overrides: Partial<RunnerServiceValue>) {
   return RunnerService.of({
     list: () => Effect.fail(new TestFailure({ message: 'not used' })),
+    summary: () => Effect.fail(new TestFailure({ message: 'not used' })),
     activity: () => Effect.fail(new TestFailure({ message: 'not used' })),
     register: () => Effect.fail(new TestFailure({ message: 'not used' })),
     heartbeat: () => Effect.fail(new TestFailure({ message: 'not used' })),
@@ -161,7 +175,7 @@ describe('Runner routes', () => {
             list: (_actor, workspaceId) => {
               calls.push(`list:${workspaceId}`)
 
-              return Effect.succeed({ items: [runner()] })
+              return Effect.succeed({ items: [projectedRunner()] })
             },
             register: (_actor, workspaceId, input) => {
               calls.push(`register:${workspaceId}:${input.name}`)
@@ -206,7 +220,7 @@ describe('Runner routes', () => {
 
       expect([listResponse.status, registerResponse.status]).toEqual([200, 200])
       expect(calls).toEqual(['list:ws_1', 'register:ws_1:Hermes Lab'])
-      yield* Effect.promise(() => expect(listResponse.json()).resolves.toEqual({ items: [runner()] }))
+      yield* Effect.promise(() => expect(listResponse.json()).resolves.toEqual({ items: [projectedRunner()] }))
     })
   )
 
@@ -223,7 +237,7 @@ describe('Runner routes', () => {
 
               return Effect.succeed({
                 items: [
-                  runner({
+                  projectedRunner({
                     ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' },
                     teamGrantIds: []
                   })
@@ -472,7 +486,7 @@ describe('Runner routes', () => {
 
               return Effect.succeed(
                 buildRunnerFlightDeck({
-                  runners: [runner({ workspaceId })],
+                  runners: [projectedRunner({ workspaceId })],
                   replicas: [],
                   workUnits: [],
                   now: toDate('2026-06-01T12:00:00.000Z')
@@ -530,7 +544,7 @@ describe('Runner routes', () => {
 
               return Effect.succeed(
                 buildRunnerFlightDeck({
-                  runners: [runner({ workspaceId })],
+                  runners: [projectedRunner({ workspaceId })],
                   replicas: [],
                   workUnits: [],
                   now: toDate('2026-06-01T12:00:00.000Z'),

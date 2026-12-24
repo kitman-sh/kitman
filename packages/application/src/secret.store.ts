@@ -107,6 +107,23 @@ export interface SecretStoreValue {
     },
     Error
   >
+  /**
+   * As `deliver`, judging each name alone: delivers those with a value and a host to go to, and names the rest. Only what
+   * it delivers is opened and audited.
+   */
+  readonly deliverEach: (input: SecretDelivery & { readonly names: readonly string[] }) => Effect.Effect<
+    {
+      readonly values: ReadonlyMap<string, Redacted.Redacted<string>>
+      readonly missing: readonly string[]
+      readonly withoutHosts: readonly string[]
+    },
+    Error
+  >
+  /** The version of each of `names` the Run would be given, by name; one with no value is left out. */
+  readonly versions: (input: {
+    readonly runId: string
+    readonly names: readonly string[]
+  }) => Effect.Effect<Readonly<Record<string, string>>, Error>
   /** Those of the `held` Secrets whose version is no longer set in the Run's Team or Workspace: deleted or replaced. */
   readonly revoked: (input: {
     readonly runId: string
@@ -136,6 +153,10 @@ type SecretDelivery = {
 export const secretVersion = (row: { readonly ciphertext: string }) => digestSha256(row.ciphertext, 'hex')
 
 export class SecretStore extends Context.Service<SecretStore, SecretStoreValue>()('SecretStore') {}
+
+/** Why a Run gets no value for the `names`. */
+export const secretsMissing = (names: readonly string[]) =>
+  `No value in the Run's Team or Workspace for the Secrets ${names.join(', ')}`
 
 /** What a ciphertext is bound to, so a value moved to another Secret does not decrypt. */
 export const secretContext = (row: {
@@ -227,15 +248,19 @@ export const SecretStoreLive = Layer.effect(
         return { run, names, found }
       })
 
+    const openRows = (rows: readonly (typeof secrets.$inferSelect)[]) =>
+      Effect.map(
+        Effect.forEach(rows, row =>
+          Effect.map(keyring.open(row, secretContext(row)), value => [row.name, value] as const)
+        ),
+        opened => new Map(opened)
+      )
+
     const openForRun = (runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
       Effect.gen(function* () {
         const { run, names, found } = yield* rowsForRun(runId, named, ifSet)
 
-        const opened = yield* Effect.forEach([...found], ([name, row]) =>
-          Effect.map(keyring.open(row, secretContext(row)), value => [name, value] as const)
-        )
-
-        return { run, names, found: [...found.values()], opened: new Map(opened) }
+        return { run, names, found: [...found.values()], opened: yield* openRows([...found.values()]) }
       })
 
     /** The values of the Secrets a Run's Loop declares, and of any delivered to it before. */
@@ -251,18 +276,13 @@ export const SecretStoreLive = Layer.effect(
         return [...[...opened].map(([name, value]) => [name, Redacted.value(value)] as const), ...earlier]
       })
 
-    const deliverRows = (input: SecretDelivery) =>
+    /** Audits what a Runner is given, without values, and keeps it sealed for the Run's redactor. */
+    const recordDelivery = (
+      input: SecretDelivery,
+      run: typeof runs.$inferSelect,
+      delivered: readonly (typeof secrets.$inferSelect)[]
+    ) =>
       Effect.gen(function* () {
-        const { run, names: required, found, opened } = yield* openForRun(input.runId, input.names, input.ifSet)
-        const missing = required.filter(name => !opened.has(name))
-
-        if (missing.length > 0)
-          return yield* new ApplicationError(
-            'secret_missing',
-            `No value in the Run's Team or Workspace for the Secrets ${missing.join(', ')}`
-          )
-        const names = [...opened.keys()]
-
         yield* db.insert(auditEvents).values({
           id: createId(),
           workspaceId: run.workspaceId,
@@ -271,14 +291,14 @@ export const SecretStoreLive = Layer.effect(
           action: 'secret.delivered',
           entityType: 'run',
           entityId: input.runId,
-          metadataJson: { secrets: [...names], recipient: input.recipient }
+          metadataJson: { secrets: delivered.map(row => row.name), recipient: input.recipient }
         })
 
-        if (found.length > 0)
+        if (delivered.length > 0)
           yield* db
             .insert(runSecretDeliveries)
             .values(
-              found.map(row => ({
+              delivered.map(row => ({
                 id: createId(),
                 runId: run.id,
                 workspaceId: row.workspaceId,
@@ -290,6 +310,16 @@ export const SecretStoreLive = Layer.effect(
               }))
             )
             .onConflictDoNothing()
+      })
+
+    const deliverRows = (input: SecretDelivery) =>
+      Effect.gen(function* () {
+        const { run, names: required, found, opened } = yield* openForRun(input.runId, input.names, input.ifSet)
+        const missing = required.filter(name => !opened.has(name))
+
+        if (missing.length > 0) return yield* new ApplicationError('secret_missing', secretsMissing(missing))
+
+        yield* recordDelivery(input, run, found)
 
         return { found, opened }
       })
@@ -378,6 +408,24 @@ export const SecretStoreLive = Layer.effect(
             ])
           )
         })),
+      deliverEach: input =>
+        Effect.gen(function* () {
+          const { run, names, found } = yield* rowsForRun(input.runId, [...new Set(input.names)])
+          const bound = [...found.values()].filter(row => row.hosts.length > 0)
+          const values = yield* openRows(bound)
+
+          if (bound.length > 0) yield* recordDelivery(input, run, bound)
+
+          return {
+            values,
+            missing: names.filter(name => !found.has(name)),
+            withoutHosts: names.filter(name => found.get(name)?.hosts.length === 0)
+          }
+        }),
+      versions: ({ runId, names }) =>
+        Effect.map(rowsForRun(runId, names), ({ found }) =>
+          Object.fromEntries([...found].map(([name, row]) => [name, secretVersion(row)]))
+        ),
       revoked: input =>
         Effect.gen(function* () {
           if (input.held.length === 0) return []

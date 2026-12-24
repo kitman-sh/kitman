@@ -6,7 +6,9 @@
     ".": "./src/schema/index.ts",
     "./admissions": "./src/admissions.ts",
     "./cursor-instant": "./src/cursor-instant.ts",
+    "./entity-refs": "./src/entity-refs.ts",
     "./pg": "./src/pg.ts",
+    "./runner-reach": "./src/runner-reach.ts",
     "./runs-below": "./src/runs-below.ts",
     "./task-blockers": "./src/task-blockers.ts",
     "./team-reader": "./src/team-reader.ts",
@@ -24,6 +26,8 @@
     "test": "vitest run",
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "bun src/migrate.main.ts",
+    "db:seed:qa": "bun src/qa-seed.main.ts",
+    "db:seed:qa:keep-alive": "bun src/qa-keep-alive.main.ts",
     "db:rebase": "bun src/rebase-migrations.main.ts",
     "ops:admissions": "bun src/admissions.main.ts",
     "db:mission-cutover-check": "bun src/mission-cutover.main.ts"
@@ -37,6 +41,11 @@
   },
   "devDependencies": {
     "@effect/platform-bun": "4.1.2",
-    "drizzle-kit": "1.0.0-rc.5"
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/application": "workspace:*",
+    "@kitman/tasks": "workspace:*",
+    "better-auth": "~1.7.18",
+    "drizzle-kit": "1.0.0-rc.5",
+    "uuid": "^14.0.3"
   }
 }

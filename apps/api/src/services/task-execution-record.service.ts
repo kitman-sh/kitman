@@ -19,7 +19,7 @@ import {
   taskThreadEntries,
   workSessions
 } from '@kitman/db'
-import { stepAttemptSummaryColumns } from '@kitman/application'
+import { RunOperations, stepAttemptSummaryColumns } from '@kitman/application'
 import { and, desc, eq, lt, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -157,7 +157,7 @@ function runEntry(row: typeof runs.$inferSelect): TaskExecutionRecordEntry {
 }
 
 function stepAttemptEntry(
-  row: Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'submittedOutputJson'>
+  row: Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'captureJson' | 'submittedOutputJson'>
 ): TaskExecutionRecordEntry {
   if (row.taskId === null) throw new Error('Task execution records require a Task-scoped Step attempt')
   const execution = row.executionJson
@@ -339,6 +339,7 @@ export const TaskExecutionRecordServiceLive = Layer.effect(
   TaskExecutionRecordService,
   Effect.gen(function* () {
     const db = yield* Db
+    const runOperations = yield* RunOperations
 
     const rebuild = ({ taskId, workspaceId }: { readonly taskId: string; readonly workspaceId: string }) =>
       Effect.gen(function* () {
@@ -425,10 +426,22 @@ export const TaskExecutionRecordServiceLive = Layer.effect(
 
           const pageRows = rows.slice(0, limit)
 
-          const items = pageRows.flatMap(row => {
+          const entries = pageRows.flatMap(row => {
             const entry = projectedLedgerEntry(row)
 
             return entry === undefined ? [] : [entry]
+          })
+
+          const statuses = yield* runOperations.projectedStatuses(
+            entries.flatMap(entry => (entry.kind === 'run' ? [entry.run.id] : []))
+          )
+
+          const items = entries.map(entry => {
+            const projectedStatus = entry.kind === 'run' ? statuses.get(entry.run.id) : undefined
+
+            return entry.kind === 'run' && projectedStatus !== undefined
+              ? { ...entry, run: { ...entry.run, projectedStatus } }
+              : entry
           })
 
           const hasNextPage = rows.length > limit

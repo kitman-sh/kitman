@@ -6,7 +6,9 @@ import { currentDate, toDate } from '@kitman/core/time'
 import {
   followUpCalls,
   repoBindings,
+  runFiles,
   runs,
+  taskEvidence,
   taskTeams,
   taskThreadEntries,
   tasks,
@@ -35,6 +37,7 @@ import {
 } from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
 import { splitKind, splitOffsOf } from '../split-offs'
+import { lockPruning } from '../workspace-storage'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, preferredPickup, requireGranted, unsettledStatuses } from './shared'
 
@@ -60,8 +63,10 @@ export interface PlanTasksStore {
       readonly outcome?: LaunchOutcome
       /** The repository the ticket changes, which its Task keeps when the Workspace has it. */
       readonly repoBindingId?: string
-      /** Files the Task in Backlog, never picked up. */
+      /** Files the Task in the Team's first Backlog state with agent pickup off, never picked up. */
       readonly hold?: boolean
+      /** Run Files of this Run, by id, that the Task keeps as evidence. */
+      readonly evidence?: readonly string[] | undefined
       /** The plan Task's priority when left out. */
       readonly priority?: Priority | undefined
     }[],
@@ -77,6 +82,8 @@ export interface PlanTasksStore {
       readonly afterMerge?: readonly string[]
       /** The Team the Tasks are filed for, instead of the Run's: see `namedHome`. */
       readonly teamId?: string
+      /** Holds every ticket of the call, as each ticket's `hold` does. */
+      readonly hold?: boolean
     }
   ) => Effect.Effect<readonly { readonly key: string; readonly taskId: string }[], Error>
   /**
@@ -206,9 +213,56 @@ const followUpKindPattern = /^[a-z0-9-]{1,40}$/
 /** An alert's priority as its Task takes it. */
 export type AlertPriority = 'urgent' | 'high' | 'medium' | 'low'
 
-/** A held ticket's Task waits in Backlog and is never picked up; the gate always is one. */
-const held = (ticket: { readonly key: string; readonly hold?: boolean | undefined }) =>
-  ticket.hold === true || ticket.key === gateTicketKey
+const heldIn =
+  (options: { readonly hold?: boolean | undefined }) =>
+  (ticket: { readonly key: string; readonly hold?: boolean | undefined }) =>
+    options.hold === true || ticket.hold === true || ticket.key === gateTicketKey
+
+const teamCannotHoldTickets = (teamId: string) =>
+  new ApplicationError(
+    'team_cannot_hold_tickets',
+    `Team ${teamId} has no Backlog state with agent pickup off to hold held tickets in: add a Backlog state with agent pickup off`
+  )
+
+/**
+ * Checks the Run Files the tickets name as evidence, under the lock that holds back their expiry until this
+ * transaction ends: each must be an available evidence file of this Run. Refuses with the first that is not.
+ */
+const requireEvidence = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  tickets: readonly { readonly evidence?: readonly string[] | undefined }[]
+) =>
+  Effect.gen(function* () {
+    const named = [...new Set(tickets.flatMap(ticket => ticket.evidence ?? []))]
+
+    if (named.length === 0) return
+
+    yield* lockPruning(tx, run.workspaceId)
+
+    const found = yield* tx
+      .select({ id: runFiles.id, runId: runFiles.runId, purpose: runFiles.purpose, status: runFiles.status })
+      .from(runFiles)
+      .where(and(eq(runFiles.workspaceId, run.workspaceId), inArray(runFiles.id, named)))
+      .orderBy(asc(runFiles.id))
+      .for('share')
+
+    for (const id of named) {
+      const file = found.find(each => each.id === id)
+
+      if (file === undefined || file.runId !== run.id || file.purpose !== 'evidence')
+        return yield* new ApplicationError(
+          'evidence_unavailable',
+          `Run File ${id} is not a file of this Run, so no ticket can keep it as evidence`
+        )
+
+      if (file.status !== 'available')
+        return yield* new ApplicationError(
+          'evidence_unavailable',
+          `Run File ${id} is ${file.status}, not available, so no ticket can keep it as evidence`
+        )
+    }
+  })
 
 const refusedStep = (refusal: Error) => Effect.fail(new ApplicationError('step_refused', refusal.message))
 
@@ -380,17 +434,14 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
       return task
     })
 
-  /**
-   * The Team's first backlog, else unstarted, state that pickup starts no Run from, read under the Team row lock a
-   * workflow edit takes, so an edit in flight is seen.
-   */
+  /** Takes the Team row lock a workflow edit takes, so an edit in flight is seen by the reads after it. */
+  const lockWorkflow = (tx: Transaction, teamId: string) =>
+    tx.select({ teamId: taskTeams.teamId }).from(taskTeams).where(eq(taskTeams.teamId, teamId)).for('no key update')
+
+  /** The Team's first backlog, else unstarted, state that pickup starts no Run from. */
   const parkedStateOf = (tx: Transaction, teamId: string) =>
     Effect.gen(function* () {
-      yield* tx
-        .select({ teamId: taskTeams.teamId })
-        .from(taskTeams)
-        .where(eq(taskTeams.teamId, teamId))
-        .for('no key update')
+      yield* lockWorkflow(tx, teamId)
 
       const candidates = yield* tx
         .select({ id: workflowStates.id, category: workflowStates.category })
@@ -408,6 +459,26 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
         candidates.find(state => state.category === 'backlog') ??
         candidates.find(state => state.category === 'unstarted')
       )
+    })
+
+  const holdingStateOf = (tx: Transaction, teamId: string) =>
+    Effect.gen(function* () {
+      yield* lockWorkflow(tx, teamId)
+
+      const [holding] = yield* tx
+        .select({ id: workflowStates.id })
+        .from(workflowStates)
+        .where(
+          and(
+            eq(workflowStates.teamId, teamId),
+            eq(workflowStates.category, 'backlog'),
+            eq(workflowStates.agentPickup, false)
+          )
+        )
+        .orderBy(asc(workflowStates.position))
+        .limit(1)
+
+      return holding
     })
 
   const recordedRow = (tx: Transaction, runId: string, step: string) =>
@@ -1094,6 +1165,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
       db.transaction(tx =>
         Effect.gen(function* () {
           const run = yield* requireGranted(tx, lease, 'create_tasks')
+          const held = heldIn(options)
           const actor = { type: 'agent', id: `run:${run.id}` } as const
           const cause = { kind: 'run', runId: run.id } as const
           const gateTicket = tickets.find(ticket => ticket.key === gateTicketKey)
@@ -1163,22 +1235,11 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                   )
             )
 
-            const [holding] = missing.some(held)
-              ? yield* tx
-                  .select({ id: workflowStates.id })
-                  .from(workflowStates)
-                  .where(
-                    and(eq(workflowStates.teamId, home.teamId), inArray(workflowStates.category, ['backlog', 'triage']))
-                  )
-                  .orderBy(sql`${workflowStates.category} = 'triage'`, asc(workflowStates.position))
-                  .limit(1)
-              : []
+            const holding = missing.some(held) ? yield* holdingStateOf(tx, home.teamId) : undefined
 
-            if (missing.some(held) && holding === undefined)
-              return yield* new ApplicationError(
-                'step_refused',
-                `Team ${home.teamId} has no Backlog or Triage state to hold a held ticket in`
-              )
+            if (missing.some(held) && holding === undefined) return yield* teamCannotHoldTickets(home.teamId)
+
+            yield* requireEvidence(tx, run, missing)
 
             const [planTask] =
               run.taskId === null
@@ -1202,7 +1263,9 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
                 ...(priority === 'none' ? undefined : { priority }),
                 ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
-                ...(held(ticket) && holding !== undefined ? { stateId: WorkflowStateId.make(holding.id) } : undefined),
+                ...(held(ticket) && holding !== undefined
+                  ? { stateId: WorkflowStateId.make(holding.id), held: true }
+                  : undefined),
                 ...(ticket.repoBindingId !== undefined && repositories.has(ticket.repoBindingId)
                   ? { repoBindingId: ticket.repoBindingId }
                   : undefined),
@@ -1222,6 +1285,21 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
 
           const made = yield* madeFromTickets()
           const taskOf = new Map(made.map(task => [task.ticketKey, task.id]))
+
+          const evidence = missing.flatMap(ticket => {
+            const taskId = taskOf.get(ticket.key)
+
+            return taskId === undefined
+              ? []
+              : [...new Set(ticket.evidence ?? [])].map((runFileId, position) => ({
+                  taskId,
+                  runFileId,
+                  workspaceId: run.workspaceId,
+                  position
+                }))
+          })
+
+          if (evidence.length > 0) yield* tx.insert(taskEvidence).values(evidence).onConflictDoNothing()
 
           const created = tickets.flatMap(ticket => {
             const taskId = taskOf.get(ticket.key)

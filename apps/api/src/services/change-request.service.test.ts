@@ -102,6 +102,7 @@ function taskRow(overrides: Partial<typeof tasks.$inferSelect> = {}): typeof tas
 
 function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {}): typeof stepAttempts.$inferSelect {
   return {
+    captureJson: null,
     id: 'step-attempt-1',
     workspaceId: 'ws-1',
     teamId: 'team-1',

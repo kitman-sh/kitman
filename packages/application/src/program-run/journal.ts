@@ -31,6 +31,7 @@ import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
+import { recordRunDisplays } from '../run-display-record'
 import { occupationEnded } from '../run-idle'
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
@@ -282,7 +283,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                 insertOrchestration(tx, run, now)
               )
             : Effect.void,
-          occupationEnded(tx, run.id, now)
+          Effect.andThen(recordRunDisplays(tx, [run.id], now), occupationEnded(tx, run.id, now))
         )
       ),
     finish: (lease, outcome) =>
@@ -311,6 +312,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                       ? Effect.void
                       : Effect.all(
                           [
+                            recordRunDisplays(tx, [settled.id], now),
                             settleChild(tx, settled, now),
                             cancelOpenQuestionsIn(tx, settled, now),
                             discardUploads(tx, { runId: settled.id }),

@@ -149,7 +149,8 @@ export const restartOnLatestPmLoopIn = (tx: Transaction, run: RunRow, wait: Wait
           at: now.toISOString(),
           kind: 'loop_moved',
           subject: { type: 'run', id: run.id },
-          reason: `Moved to ${run.loopId} ${version ?? latest.entry.digest.slice(0, 12)}, released after it started, at its next turn`,
+          reason: '',
+          fact: { kind: 'loop_moved', runId: run.id, ...(version === undefined ? undefined : { version }) },
           // failureStanding reads it: what failed before then, the version before already read.
           readUntil: wait.startedAt.toISOString()
         })

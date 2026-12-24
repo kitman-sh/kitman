@@ -144,7 +144,7 @@ A Team's inbox for Tasks that have not yet entered its workflow. Triage is enabl
 - a non-member moved it into the Team while it was open;
 - it was created from the Triage view.
 
-A follow-up Task a Run files does not land in Triage.
+A follow-up Task a Run files does not land in Triage. Nor does a held ticket's Task: it is filed in the Team's first Backlog state with agent pickup off.
 
 Team views leave Triage Tasks out unless asked to include them.
 
@@ -232,6 +232,12 @@ The cases a Task or a [Mission](#mission) does not handle, listed on it. On a Mi
 
 _Avoid_: non-goals, exclusions
 
+## Task evidence
+
+The [Run Files](#run-file) a Task keeps from the Run that filed it, such as the screenshots that show the problem. The Run names them on the ticket, and the Task links them without a copy. Seeing them takes what seeing that Run's Transcript takes; anyone else who sees the Task sees only how many there are, and so does the ContextPack of a Run started by someone without that access. They do not expire while the Task is open ([ADR-0073](docs/adr/0073-keep-a-runs-files-in-workspace-scoped-object-storage.md)).
+
+_Avoid_: attachment, Task asset (a file a person attaches to a Task)
+
 ## Outcome
 
 The kind of result a Run has to prove, and the evidence that closes it. A feature names what it built and its review says the scope was met. A bug reproduces before it is fixed. A refactor preserves behavior. An investigation reaches a supported conclusion and may have no patch. Docs run what they document. A migration proves it can go back. An Outcome is chosen at launch, given by the Task's Task Type, or fixed by the Loop. A Run nobody classified proves only the verifications its repository approves.
@@ -250,15 +256,25 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its Surfaces, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md), [ADR-0116](docs/adr/0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
+## Surface
+
+Something a person sees, such as a web app or a desktop window. A repository declares how to bring it up, where to find it and which files affect it under `surfaces` in its Repository Profile. A running Surface belongs to one StepAttempt: the Runner that executes the attempt brings it up from a checkout at a pinned commit, with the definition approved on the target branch, and tears it down when the attempt ends. The attempt is an agent Step's, or a `capture` or `captureBaseline` Step's, whose Runner runs the Surface's capture hook and keeps what it took as [Run Files](#run-file). A Loop needs the `surfaces` capability to have one brought up, and only ever holds a reference to it, never its address or the Secrets that prepare it: those the approved definition names go to its `prepare` hook alone ([ADR-0116](docs/adr/0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)).
+
 ## Repository Command
 
-A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Three names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
 
 _Avoid_: verb, script (for the purpose)
+
+## Projected Status
+
+The one status Kitman computes on the server for a Runner, Run, Task, Mission or Release, and for a repository's release standing, which every page, client and decision shows as it is: its kind, the role that decides how it looks, the word a person reads, why in words, since when, the one action a person can take, and the facts behind the words. No client derives a status of its own ([ADR-0117](docs/adr/0117-project-one-status-per-entity-on-the-server.md)).
+
+_Avoid_: health (for a status), display status, computed status
 
 ## ForgeConnection
 
@@ -387,6 +403,12 @@ _Avoid_: Automation policy, orchestration policy, Task-bound Loop, LoopDefinitio
 The shape of a Loop read from its source at build, without running any Loop code: the Steps its `run` asks for and the branches, repeats and ends around them. A branch is labelled with its condition's own text. A part the code leaves to run time, such as a Step named by a value the reader cannot resolve or a Loop picked from data, is one node that fills in when a Run reaches it; a [Written Loop](#written-loop)'s outline is drawn there once Kitman has confirmed it. The Run page lays a Run's journal over its Loop's outline; what happened is still read only from the journal ([ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)).
 
 _Avoid_: step graph, stage, declared flow
+
+## Phase
+
+A titled span of a Loop's own code, marked with `phase`, that a person reads as one Step of its Runs, such as Build's Prepare, Reproduce, Implement, Verify, Review and Land. The journal records when a Run enters and leaves it, and entering it again counts as another attempt. It is not a [Step](#step): it names nothing, and a Loop without phases shows its journaled Steps by name instead ([ADR-0118](docs/adr/0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md)).
+
+_Avoid_: stage, milestone
 
 ## Written Loop
 
@@ -790,7 +812,7 @@ The structured result an agent submits to Kitman through MCP for one Step. It is
 
 An immutable file a Run keeps, such as a screenshot, a video, an HTML preview, a log or a trace. An agent's or a program's structured data is never a Run File: it is an Output, an artifact or an Activity result. A check Kitman ran also keeps the structured results it leaves, such as JUnit XML, JSON or CSV. It belongs to one Workspace and one Run, and to the Run's Team and Task when the Run has them. A Step makes it: the program, the Step's agent, or a check Kitman ran. Which one is kept, so a reviewer can tell an agent's claim from Kitman's evidence. Makers upload only through short-lived upload slots under a live lease for that Run. Kitman checks the file's size and digest before anyone sees it. Text files are stored compressed, and the quota counts the stored bytes; reading one decompresses it. A check's log is kept without terminal colours or the padding of its parallel commands' prefixes.
 
-Seeing a Run File's content takes what seeing its Run's Transcript takes. A Step's agent can also read the log of a failed check of its Run, or of its lineage on its branch, with its step credential, save to its temp directory, by id, any available file of a Run under the same root Run that every reader of its own Run may read, and search the text files, or the failed tests, of the Workspace's Runs of its Team or of no Team. Text Run Files are searchable across Runs, a bounded page at a time, and each search is audited. A Run File lasts as long as its Run, unless the Workspace keeps them for less time or someone removes it. A deployment may set each Workspace a storage quota; past it, Kitman expires the oldest files of settled Runs so a new one is kept. Each file and each Run have limits. An Output or an artifact refers to a Run File by id. A Step's captioned screenshots, in order, are its walkthrough ([ADR-0073](docs/adr/0073-keep-a-runs-files-in-workspace-scoped-object-storage.md), [ADR-0115](docs/adr/0115-store-run-files-compressed-and-search-them-across-runs.md)).
+Seeing a Run File's content takes what seeing its Run's Transcript takes. A Step's agent can also read the log of a failed check of its Run, or of its lineage on its branch, with its step credential, save to its temp directory, by id, any available file of a Run under the same root Run that every reader of its own Run may read, and search the text files, or the failed tests, of the Workspace's Runs of its Team or of no Team. Text Run Files are searchable across Runs, a bounded page at a time, and each search is audited. A Run File lasts as long as its Run, unless the Workspace keeps them for less time or someone removes it. A deployment may set each Workspace a storage quota; past it, Kitman expires the oldest files of settled Runs so a new one is kept. Neither expires an open Task's [evidence](#task-evidence). Each file and each Run have limits. An Output or an artifact refers to a Run File by id. A Step's captioned screenshots, in order, are its walkthrough ([ADR-0073](docs/adr/0073-keep-a-runs-files-in-workspace-scoped-object-storage.md), [ADR-0115](docs/adr/0115-store-run-files-compressed-and-search-them-across-runs.md)).
 
 _Avoid_: asset (for a Run's files; Task assets are what people attach to a Task), attachment, blob
 
@@ -991,8 +1013,10 @@ Each Runner has an agent identity and credential host of its own. Removing,
 offboarding or re-keying a Runner revokes only its identity; pairing again
 replaces a revoked identity rather than restoring it.
 
-Kitman, not the Runner, says whether a Runner is working: online, offline since
-its last heartbeat, or needing attention while a Runner Problem is open.
+Kitman, not the Runner, says whether a Runner is working, as its [Projected Status](#projected-status):
+offline once its heartbeats stop, needing attention while a Runner Problem only a
+person can fix is open, slowed while its only open Runner Problems are host
+pressure, or online.
 
 Selected access is represented by `RunnerTeamGrant` rows,
 one same-Workspace Team per unique runner/Team pair. A team-owned
@@ -1015,7 +1039,7 @@ A Runner runs Loop programs, agent StepAttempts through its Agent Backend, and v
 
 ## Runner Problem
 
-Something wrong with a Runner that only a person can fix, such as a refused credential or a missing sandbox, with the one command or action that fixes it. A Runner reports its open Runner Problems on heartbeat, and Kitman records those it sees itself. A Runner Problem that opens notifies the Runner's owner, or the Workspace admins for a shared Runner; a Runner merely going offline is not one.
+Something that keeps a Runner from working as it should, with the command or action that fixes it. Host pressure, other processes contending for its host's CPU or memory, slows a Runner and passes on its own; every other Runner Problem, such as a refused credential or a missing sandbox, only a person can fix. A Runner reports its open Runner Problems on heartbeat, and Kitman records those it sees itself. A Runner Problem only a person can fix notifies the Runner's owner, or the Workspace admins for a shared Runner, when it opens; host pressure notifies nobody. A Runner merely going offline is not a Runner Problem.
 
 ## Runner Priority
 
@@ -1025,7 +1049,7 @@ _Avoid_: nice level, CPU cap
 
 ## Runner RPC
 
-The fenced Effect RPC channel between Kitman and Runners. It has four groups. The replica group is for the Runner process: claiming and settling Work Units, signals, checkpoints and bundles. The journal group is for a program: the journal writes its WorkflowEngine makes. The capability group is for a program too: the Steps and other domain work it asks Kitman for. The Run File group is shared by a program and the Runner process's verifications: uploading Run Files. A bundle speaks one versioned protocol covering the journal, capability and Run File groups. That protocol changes only additively, and Kitman keeps serving every version a waiting Run is pinned to ([ADR-0077](docs/adr/0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md)).
+The fenced Effect RPC channel between Kitman and Runners. It has four groups. The replica group is for the Runner process: claiming and settling Work Units, signals, checkpoints and bundles. The journal group is for a program: the journal writes its WorkflowEngine makes. The capability group is for a program too: the Steps and other domain work it asks Kitman for. The Run File group is shared by a program and the Runner process's verifications and `capture` Steps: uploading Run Files. A bundle speaks one versioned protocol covering the journal, capability and Run File groups. That protocol changes only additively, and Kitman keeps serving every version a waiting Run is pinned to ([ADR-0077](docs/adr/0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md)).
 
 ## Pairing Code
 

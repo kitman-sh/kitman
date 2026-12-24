@@ -22,12 +22,15 @@ import type {
   CheckTests,
   SelectedCheck,
   GateProof,
+  SkippedCheck,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
   VersionsSpec,
   CompareSpec,
+  DescribedSurfacesReading,
+  SurfacesSpec,
   TrainSpec,
   CommandLaunched,
   ControlCommand,
@@ -666,6 +669,30 @@ export const runFiles = pgTable(
   ]
 )
 
+/**
+ * A Run File a Task keeps as evidence, linked, never copied: the Run that filed the Task made it. Retention and quota
+ * pruning skip it while the Task is open.
+ */
+export const taskEvidence = pgTable(
+  'task_evidence',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    runFileId: text('run_file_id')
+      .notNull()
+      .references(() => runFiles.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    /** Where the ticket listed it. */
+    position: integer('position').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.taskId, table.runFileId] }),
+    index('task_evidence_run_file_idx').on(table.runFileId)
+  ]
+)
+
 /** A human's decision about a top-level Run; append-only, so earlier decisions stay in its history. */
 export const runClosures = pgTable(
   'run_closures',
@@ -870,6 +897,8 @@ export const runVerifications = pgTable(
     revision: text('revision').notNull(),
     /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
     checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
+    /** The checks Kitman left out of `checksJson` for the files the change touched. */
+    skippedJson: jsonb('skipped_json').$type<readonly SkippedCheck[]>(),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
@@ -884,6 +913,10 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** What a `surfaces` or `changedSurfaces` Step reads in place of checks. */
+    surfacesJson: jsonb('surfaces_json').$type<SurfacesSpec>(),
+    /** The Surfaces a `surfaces` Step's Runner read, with the definitions a Step given one of them is held to. */
+    surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one approved command in place of checks. */

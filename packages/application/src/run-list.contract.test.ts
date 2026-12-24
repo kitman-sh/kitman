@@ -4,7 +4,9 @@ import {
   journalSuccess,
   RunDisplayStates,
   type LatestLoopRuns,
+  type GraphlessRunList,
   type RunDisplayState,
+  type RunList,
   type RunStatus
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -30,6 +32,7 @@ import {
   repoBindings,
   runArtifacts,
   runJournalActivities,
+  runJournalClocks,
   runnerReplicas,
   runners,
   runs,
@@ -42,17 +45,19 @@ import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq, sql } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
+import { DefaultServices, EffectLogger, make as makeDrizzle } from 'drizzle-orm/effect-postgres'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Schedule from 'effect/Schedule'
-import { KitmanDb, KitmanDbLive } from './db'
+import { KitmanDb } from './db'
 import { insertOrchestration } from './program-journal'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { runDisplays } from './run-displays'
+import { runGraphsOf } from './run-graph'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import { runFromRow } from './run.service'
 
@@ -388,6 +393,7 @@ const seed = Effect.gen(function* () {
     teamId: p1,
     runId: runIdOf('running'),
     kind: 'orchestration',
+    status: 'suspended',
     leaseAttempt: 1
   })
   yield* db.insert(runJournalActivities).values({
@@ -564,33 +570,164 @@ const seedNested = Effect.gen(function* () {
       teamId: nestedTeamId,
       runId: nestedId(top),
       kind: 'orchestration' as const,
+      status: 'suspended' as const,
       leaseAttempt: 1
     }))
   )
 })
+
+const typicalWorkspaceId = `${id}-typical-workspace`
+
+const typicalLoop = `${id}-typical`
+
+const typicalId = (name: string) => `${id}-typical-${name}`
+
+/** One Loop's Runs, oldest first, each but the pending program Run with a journaled Step; and a newer Run of another Loop. */
+const typicalRuns: readonly { readonly name: string; readonly status: RunStatus; readonly loopId?: string }[] = [
+  { name: 'old-0', status: 'completed' },
+  { name: 'old-1', status: 'completed' },
+  { name: 'failed', status: 'failed' },
+  { name: 'mid', status: 'completed' },
+  { name: 'pending', status: 'pending' },
+  { name: 'new-a', status: 'completed' },
+  { name: 'stopped', status: 'canceled' },
+  { name: 'new-b', status: 'completed' },
+  { name: 'other-loop', status: 'completed', loopId: 'build' }
+]
+
+const seedTypical = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const now = toDate(wallClockMillis())
+
+  const kitBundleDigest = digestSha256(typicalLoop, 'hex')
+
+  yield* db
+    .insert(organizations)
+    .values({ id: typicalWorkspaceId, name: typicalWorkspaceId, slug: typicalWorkspaceId, createdAt: now })
+  yield* db.insert(kitBundles).values({ digest: kitBundleDigest, bundle: Buffer.from('') })
+  yield* db.insert(runs).values(
+    typicalRuns.map(({ name, status, loopId }, index) =>
+      runRow({
+        id: typicalId(name),
+        workspaceId: typicalWorkspaceId,
+        status,
+        loopId: loopId ?? typicalLoop,
+        createdAt: createdAtOf(index),
+        ...(status === 'pending' ? { kitBundleDigest } : undefined)
+      })
+    )
+  )
+  yield* db
+    .insert(runJournalActivities)
+    .values(
+      typicalRuns.flatMap(({ name, status }) =>
+        status === 'pending'
+          ? []
+          : [{ runId: typicalId(name), name: 'prepare', attempt: 1, exitJson: journalSuccess(null) }]
+      )
+    )
+})
+
+/** Every SQL statement the database was sent, with its parameters. */
+const statements: { readonly query: string; readonly params: readonly unknown[] }[] = []
+
+const recordingDb = Layer.effect(KitmanDb)(
+  makeDrizzle().pipe(
+    Effect.provide(
+      Layer.merge(
+        DefaultServices,
+        EffectLogger.layerFromDrizzle({
+          logQuery: (query, params) => {
+            statements.push({ query, params })
+          }
+        })
+      )
+    )
+  )
+)
+
+const journalTable = /"run_journal_[a-z_]+"/
+
+/** What `read` returned, every statement it sent, and those of them that read a Run journal. */
+const withJournalReads = <A, E>(read: Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    statements.length = 0
+    const value = yield* read
+    const sent = [...statements]
+
+    return { value, sent: sent.map(({ query }) => query), reads: sent.filter(({ query }) => journalTable.test(query)) }
+  })
+
+/** `from` with one of each query in `taken` removed. */
+const withoutEach = (from: readonly string[], taken: readonly string[]) => {
+  const left = [...from]
+
+  for (const query of taken) {
+    const at = left.indexOf(query)
+
+    if (at !== -1) left.splice(at, 1)
+  }
+
+  return left
+}
+
+/** The display's read of the timers program Runs wait on, which a graph's read of their clocks is not. */
+const waitedTimers = (query: string) =>
+  query.includes('from "run_journal_clocks"') && query.includes('"fired_at" is null')
+
+/** The Runs whose journaled Steps the statements read, one per graph built. */
+const graphsBuilt = (reads: readonly { readonly query: string; readonly params: readonly unknown[] }[]) =>
+  reads.filter(({ query }) => query.includes('from "run_journal_activities"')).flatMap(({ params }) => params)
 
 contract('The Workspace Runs read against Postgres', () => {
   const client = scratchDatabase('run-list', {
     applicationName: `run-list-${process.pid}-${wallClockMillis()}`
   })
 
-  const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
+  const database = Layer.merge(recordingDb, TasksLive).pipe(Layer.provide(client))
 
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(RunOperationsLive, Layer.provideMerge(ProgramRunStoreLive, database))
   )
 
-  beforeAll(() => runtime.runPromise(Effect.andThen(seed, seedNested)))
+  beforeAll(() => runtime.runPromise(Effect.andThen(seed, Effect.andThen(seedNested, seedTypical))))
 
   afterAll(() => runtime.dispose())
 
-  const list = (
+  const read = (
     input: Omit<Parameters<RunOperationsValue['list']>[0], 'workspaceId'> & { readonly workspaceId?: string }
   ) =>
     Effect.promise(() =>
       runtime.runPromise(
         Effect.gen(function* () {
           return yield* (yield* RunOperations).list({ workspaceId, ...input })
+        })
+      )
+    )
+
+  const graphed = (listed: RunList | GraphlessRunList): listed is RunList =>
+    listed.items.every(item => 'miniGraph' in item && 'steps' in item)
+
+  /** The default read, with each Run's graph. */
+  const list = (input: Omit<Parameters<typeof read>[0], 'graph'>) =>
+    Effect.filterOrElse(read(input), graphed, () => Effect.die(new Error('The default read left out a graph')))
+
+  /** The statements `runGraphsOf` sends alone to build these Runs' graphs. */
+  const graphStatements = (runIds: readonly string[]) =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          const shown = yield* db
+            .select()
+            .from(runs)
+            .where(inArray(runs.id, [...runIds]))
+
+          statements.length = 0
+          yield* runGraphsOf(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+
+          return statements.map(({ query }) => query)
         })
       )
     )
@@ -660,6 +797,52 @@ contract('The Workspace Runs read against Postgres', () => {
         ])
         expect(idsOf(partial)).toEqual([`${id}-renumbered-parent`, `${id}-parent`])
         expect(idsOf(succeeded)).toEqual([`${id}-rebuilt-parent`, `${id}-settled-parent`])
+      })
+  )
+
+  it.live(
+    "lists Runs with graph false with the displays of the default read, reading no Run journal but the display's timers",
+    () =>
+      Effect.gen(function* () {
+        // A program Run that waits, and running Child Runs whose waits their parents' displays read.
+        const timed = [typicalWorkspaceId, nestedWorkspaceId]
+
+        for (const scope of [workspaceId, otherWorkspaceId, nestedWorkspaceId, typicalWorkspaceId]) {
+          const full = yield* withJournalReads(list({ workspaceId: scope, limit: 100 }))
+          const bare = yield* withJournalReads(read({ workspaceId: scope, limit: 100, graph: false }))
+          const graphOnly = yield* graphStatements(full.value.items.map(item => item.run.id))
+          const fullWithoutGraph = withoutEach(full.sent, graphOnly)
+
+          expect(graphOnly.length).toBeGreaterThan(0)
+          expect(fullWithoutGraph).toHaveLength(full.sent.length - graphOnly.length)
+          expect(bare.sent.toSorted()).toEqual(fullWithoutGraph.toSorted())
+          expect(graphsBuilt(full.reads)).toEqual(full.value.items.map(item => item.run.id))
+          expect(bare.reads.filter(({ query }) => !waitedTimers(query))).toEqual([])
+          // The graph reads timers of its own, those the Child Runs it shows wait on.
+          expect(full.reads).toEqual(expect.arrayContaining(bare.reads))
+          expect(bare.reads).toHaveLength(timed.includes(scope) ? 1 : 0)
+          expect(bare.value.items.map(({ run, display }) => [run.id, display])).toEqual(
+            full.value.items.map(({ run, display }) => [run.id, display])
+          )
+          expect(bare.value.items.filter(item => 'miniGraph' in item || 'steps' in item)).toEqual([])
+          expect(bare.value.next).toEqual(full.value.next)
+        }
+      })
+  )
+
+  it.live(
+    "builds graphs for the typical read's candidates alone: the Loop's newest succeeded Runs, at most as many as it asks for",
+    () =>
+      Effect.gen(function* () {
+        const { value, reads } = yield* withJournalReads(
+          list({ workspaceId: typicalWorkspaceId, loop: typicalLoop, states: ['succeeded'], limit: 3 })
+        )
+
+        const candidates = ['new-b', 'new-a', 'mid'].map(typicalId)
+
+        expect(value.items.map(item => item.run.id)).toEqual(candidates)
+        expect(graphsBuilt(reads)).toEqual(candidates)
+        expect(value.items[0]).toMatchObject({ display: { state: 'succeeded' }, miniGraph: ['succeeded'] })
       })
   )
 
@@ -1258,6 +1441,79 @@ contract('The Workspace Runs read against Postgres', () => {
     })
   )
 
+  it.live('reads for a Run’s display only what its status shows, and leaves the display the same', () =>
+    Effect.gen(function* () {
+      const loopId = `${id}-by-status`
+      const kitBundleDigest = digestSha256(loopId, 'hex')
+      const statuses = ['running', 'canceled', 'failed', 'completed'] as const
+
+      yield* Effect.promise(() =>
+        runtime.runPromise(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(kitBundles).values({ digest: kitBundleDigest, bundle: Buffer.from('') })
+            yield* db.insert(runs).values(
+              statuses.map((status, index) =>
+                nestedRun(`by-${status}`, {
+                  loopId: `${loopId}-${status}`,
+                  status,
+                  kitBundleDigest,
+                  createdAt: createdAtOf(310 + index)
+                })
+              )
+            )
+            yield* db
+              .insert(runs)
+              .values(
+                statuses.map(status => nestedRun(`review:${status}`, { parent: `by-${status}`, unsettled: 'f1: open' }))
+              )
+            yield* db.insert(runJournalClocks).values(
+              statuses.map(status => ({
+                runId: nestedId(`by-${status}`),
+                name: 'nap',
+                deferredName: 'nap',
+                firesAt: createdAtOf(400)
+              }))
+            )
+          })
+        )
+      )
+
+      const readTables = [
+        'questions',
+        'run_journal_clocks',
+        'work_units',
+        'runners',
+        'run_verifications',
+        'step_attempts'
+      ]
+
+      const seen = (status: (typeof statuses)[number]) =>
+        Effect.map(
+          withJournalReads(read({ workspaceId: nestedWorkspaceId, loop: `${loopId}-${status}`, graph: false })),
+          ({ value, sent }) => ({
+            display: value.items.map(({ display }) => [display.state, display.summary]),
+            tables: readTables.filter(table => sent.some(query => query.includes(` from "${table}"`)))
+          })
+        )
+
+      expect(yield* seen('running')).toEqual({
+        display: [['queued', 'In nap']],
+        tables: readTables
+      })
+      expect(yield* seen('canceled')).toEqual({
+        display: [['stopped', 'In nap']],
+        tables: ['questions', 'run_journal_clocks', 'run_verifications', 'step_attempts']
+      })
+      expect(yield* seen('failed')).toEqual({ display: [['failed', undefined]], tables: ['step_attempts'] })
+      expect(yield* seen('completed')).toEqual({
+        display: [['partial', 'review:completed: f1: open']],
+        tables: ['run_verifications', 'step_attempts']
+      })
+    })
+  )
+
   it.live('names the place of each queued Child Run a Run waits on, to a reader who may read it', () =>
     Effect.gen(function* () {
       const loopId = `${id}-queued`
@@ -1323,9 +1579,9 @@ contract('The Workspace Runs read against Postgres', () => {
               const db = yield* KitmanDb
               const rows = yield* db.select().from(runs).where(eq(runs.id, asking.id))
               const shown = rows.map(runFromRow)
-              const displayOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+              const shownOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
 
-              return shown.map(run => displayOf(run).summary)
+              return shown.map(run => shownOf(run).display.summary)
             }).pipe(Effect.provideService(TeamReader, { person }))
           )
         )

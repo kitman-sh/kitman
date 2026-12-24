@@ -7,7 +7,7 @@ import {
   type HostEffects,
   type ProgramRunStoreValue
 } from '@kitman/application'
-import type { Runner, WorkUnit } from '@kitman/core'
+import type { ProjectedRunner, WorkUnit } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
@@ -121,7 +121,7 @@ const upToDate = {
   latestVersion: '1.1.0',
   container: false,
   automaticUpdates: true
-} as Runner
+} as ProjectedRunner
 
 const runnerHarness = (
   state: LeaseScript,
@@ -948,6 +948,7 @@ describe('Runner RPC group', () => {
             answer: { acceptanceCriteria: ['Prints totals'] },
             result: { acceptanceCriteria: ['Prints totals'] }
           },
+          runFileRoom: { request: {}, reaches: ['leasedFileRoom'], answer: 3, result: { files: 3 } },
           taskSplit: {
             request: {},
             reaches: ['taskSplit'],
@@ -1269,7 +1270,9 @@ describe('Runner RPC group', () => {
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.
-          authorizeProgramLease: () => Effect.succeed(recorder() as never)
+          authorizeProgramLease: () => Effect.succeed(recorder() as never),
+          // SAFETY: test double; as authorizeProgramLease's store, and a program lease's scope nothing reads.
+          runFiles: () => Effect.succeed({ store: recorder() as never, scope: { lease: {} } as never })
         })
 
         const client = yield* harness.client
@@ -2301,7 +2304,7 @@ describe('Runner RPC group', () => {
 
   describe('tells a replica to update', () => {
     /** The first two signals a replica gets when it connects as `runner` and then work may be claimable. */
-    const firstSignals = (runner: Runner) =>
+    const firstSignals = (runner: ProjectedRunner) =>
       Effect.gen(function* () {
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           get: () => Effect.succeed(runner)

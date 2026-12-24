@@ -102,7 +102,8 @@ Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt repor
 Tasks released while a PM was on: 2
 Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
 Actions:
-  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement
+  2026-12-10T10:05:00.000Z  not_released  mission mission-1: PM could not release the Backlog of the Mission Search
+    Details: Its Team has no Ready state
 More: repeat this command with --cursor next-page
 ```
 
@@ -110,7 +111,7 @@ More: repeat this command with --cursor next-page
 - **Loop versions** lists the PM Run and the Child Runs driving the Missions you can see, each with the version of its Loop it runs. One whose Loop has a newer release is marked behind, with that release's version, until its next turn moves it. One that cannot move yet says why: this server cannot run the release yet, or the release needs a capability its PM Run was not granted, so it moves once the PM Run does.
 - **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
 - **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
-- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on` or `gate_started`, what it acted on, and the reason, in a sentence. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
+- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on` or `gate_started`, what it acted on, and what happened in a sentence that names the work, with the PM's own words after it when it gave any. A `Details:` line under an action gives each raw text the sentence leaves out, such as why Kitman refused a release, how a Run ended or the recommendation handed to a person. An action recorded before Kitman kept typed facts shows its text as it was written. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
 
 ### When a Mission releases
 
@@ -222,6 +223,10 @@ For GitLab, Kitman turns release events on in the project webhook it makes, incl
 **Compare** shows what one Release has that an earlier one lacks: the ChangeRequests and Tasks of the newer and the Releases it follows by previous full version, less those of the older. It opens on the newest Release and its previous full version; a link to a comparison keeps its Releases, however old. Where a Release between them is not read yet, or Kitman's records do not link the newer back to the older, it says some may be missing or extra.
 
 From a terminal, `kitman release list [<repository>] [--no-prereleases]` lists them newest first with where each is deployed and what it contains, `--after` the older ones it names at the end, and with a repository, what each branch merged that no Release contains. `kitman release show <tag>`, or `kitman release show <repository> <tag>` where more than one repository has the tag, shows the same of one, and `--since <tag>` compares it with an earlier Release. `--json` prints the data the page reads. Code Mode's `releases.list`, `releases.get`, `releases.unreleased` and `releases.compare` read the same. A ChangeRequest, Task or repository you may not see is left out.
+
+Every read of a Release gives its status in `projectedStatus`: **Deploy failed** while its latest Deploy to a target failed, otherwise **Latest** for the repository's newest Release and **Superseded** for the ones before it.
+
+`kitman release status` lists every repository you may read with its latest Release, how many merged ChangeRequests wait for the next one, and the Missions whose Tasks they carry. A repository reads **Up to date**, **Changes waiting** or **Never released**. Where a Mission can be released, it prints the `kitman mission release` command that shows what [Release now](#where-a-missions-work-is-and-release-now) would do, for a repository's first Release too. Code Mode's `releases.statuses` reads the same.
 
 ### Where a Task's change is
 

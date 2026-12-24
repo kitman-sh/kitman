@@ -19,6 +19,7 @@ import {
   type VerificationWorkUnit
 } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
+import { checksForChange } from '@kitman/core/check-paths'
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -3697,6 +3698,167 @@ describe("the base branch's Repository Profile", () => {
       return { origin: host.origin, revision: (yield* git('rev-parse', 'feature')).trim() }
     })
 
+  /** Commits `files` onto `branch` of `origin` and pushes them; the new commit. */
+  const committed = (origin: string, branch: string, files: Record<string, string>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-change-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+      yield* runCommand('git', ['clone', '--branch', branch, origin, clone])
+
+      for (const [name, content] of Object.entries(files)) {
+        yield* fs.makeDirectory(path.dirname(`${clone}/${name}`), { recursive: true })
+        yield* fs.writeFileString(`${clone}/${name}`, content)
+      }
+
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'change')
+      yield* git('push', 'origin', branch)
+
+      return (yield* git('rev-parse', 'HEAD')).trim()
+    })
+
+  /** Stands in for Kitman, selecting by the files a change touched as it does, and records the files it was given. */
+  const selectingByPaths = () => {
+    const given: (readonly string[] | undefined)[] = []
+
+    const resolveChecks = (
+      work: VerificationWorkUnit,
+      profile: ProfileChecks | undefined,
+      changedFiles: readonly string[] | undefined
+    ) =>
+      Effect.sync((): ResolvedChecks => {
+        given.push(changedFiles)
+        const checks = profile?.checks ?? work.checks
+
+        if (changedFiles === undefined) return { checks }
+
+        const { run, skipped } = checksForChange(checks, changedFiles, [])
+
+        return { checks: run, ...(skipped.length === 0 ? undefined : { skipped }) }
+      })
+
+    return { resolveChecks, given }
+  }
+
+  const pathsProfile = config(
+    "{ checks: { web: { command: 'printf web', paths: ['apps/web/**'] }, unit: 'printf unit' } }"
+  )
+
+  it.live(
+    'asks Kitman with the files a Build changed since its review base, and records the checks skipped for their paths',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const host = yield* configured({
+          main: { 'kitman.config.ts': pathsProfile },
+          feature: { 'kitman.config.ts': pathsProfile }
+        })
+
+        const head = yield* committed(host.origin, 'feature', { 'packages/db/src/schema.ts': 'export {}\n' })
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+        const kitman = selectingByPaths()
+
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: kitman.resolveChecks
+        })({ ...work(host.origin, head), checks: [], changedSince: host.revision })
+
+        expect(kitman.given).toEqual([['packages/db/src/schema.ts']])
+        expect(outcome.status).toBe('completed')
+        expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'unit', status: 'passed', outputTail: 'unit' }])
+        expect(outcome.evidence?.skipped).toEqual([{ name: 'web', reason: 'paths' }])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('compares the head with its baseline when the change skips every check for its paths', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const webOnly = config("{ checks: { web: { command: 'printf web', paths: ['apps/web/**'] } } }")
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': webOnly },
+        feature: { 'kitman.config.ts': webOnly }
+      })
+
+      const head = yield* committed(host.origin, 'feature', { 'docs/guide.md': 'Read me\n' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: selectingByPaths().resolveChecks
+      })({ ...work(host.origin, head), checks: [], changedSince: host.revision })
+
+      expect(outcome.status).toBe('completed')
+      expect(outcome.evidence?.head.checks).toEqual([])
+      expect(outcome.evidence?.skipped).toEqual([{ name: 'web', reason: 'paths' }])
+      expect(outcome.evidence?.baseline?.checks).toEqual([])
+      expect(outcome.evidence?.baseline?.tree).not.toBe(outcome.evidence?.head.tree)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('compares a failed pipeline check with its baseline when the change skips the only other check', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const profile = config(
+        "{ checks: { web: { command: 'printf web', paths: ['apps/web/**'] }, quality: { command: 'test ! -f docs/guide.md', pipeline: true } } }"
+      )
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': profile },
+        feature: { 'kitman.config.ts': profile }
+      })
+
+      const head = yield* committed(host.origin, 'feature', { 'docs/guide.md': 'Read me\n' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        docker: () => Effect.succeed({ container: 'dind', hostPort: 23_750 }),
+        resolveChecks: selectingByPaths().resolveChecks
+      })({ ...work(host.origin, head), checks: [], changedSince: host.revision })
+
+      expect(outcome.status).toBe('completed')
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'quality', status: 'failed' }])
+      expect(outcome.evidence?.skipped).toEqual([{ name: 'web', reason: 'paths' }])
+      expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'quality', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('asks Kitman with no files for a verification that is not change-scoped, so every check runs', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': pathsProfile },
+        feature: { 'kitman.config.ts': pathsProfile }
+      })
+
+      const head = yield* committed(host.origin, 'feature', { 'packages/db/src/schema.ts': 'export {}\n' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const kitman = selectingByPaths()
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: kitman.resolveChecks
+      })({ ...work(host.origin, head), checks: [] })
+
+      expect(kitman.given).toEqual([undefined])
+      expect(outcome.evidence?.head.checks.map(check => check.name)).toEqual(['web', 'unit'])
+      expect(outcome.evidence?.skipped).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   /** Stands in for Kitman, selecting every check it is given, and records the Profile it was given. */
   const selectingAll = (secrets?: Omit<Extract<ResolvedChecks, { readonly checks: unknown }>, 'checks'>) => {
     const given: (ProfileChecks | undefined)[] = []
@@ -4145,7 +4307,9 @@ describe("the base branch's Repository Profile", () => {
       const fs = yield* FileSystem.FileSystem
 
       const host = yield* configured({
-        main: { 'kitman.config.ts': config("{ commands: { start: 'bun dev' } }") },
+        main: {
+          'kitman.config.ts': config("{ commands: { start: { command: 'bun dev', url: 'http://localhost:3000' } } }")
+        },
         feature: {}
       })
 
@@ -4162,7 +4326,7 @@ describe("the base branch's Repository Profile", () => {
 
       expect(outcome.status).toBe('failed')
       expect(outcome.failureSummary).toMatch(
-        /^kitman\.config\.ts does not evaluate to a Repository Profile: commands\.start/u
+        /^kitman\.config\.ts does not evaluate to a Repository Profile: commands\.start\.url/u
       )
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -5158,7 +5322,13 @@ describe('the file a command line runs', () => {
 
 describe("running a base sync's after-merge", () => {
   const syncStep = (origin: string): AgentStepWorkUnit => {
-    const { kind: _kind, revision: _revision, checks: _checks, ...unit } = work(origin, 'origin/main')
+    const {
+      kind: _kind,
+      revision: _revision,
+      checks: _checks,
+      surfaces: _surfaces,
+      ...unit
+    } = work(origin, 'origin/main')
 
     return {
       ...unit,

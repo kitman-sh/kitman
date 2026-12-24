@@ -23,6 +23,7 @@ import { intakeIn } from './program-events'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
 import { insertOrchestration, type Transaction } from './program-journal'
 import { programDigest } from './program-run/admission'
+import { recordRunDisplays } from './run-display-record'
 import { recordControlEvent } from './run-pause'
 import { runEvent, runSubjectsIn } from './run-events'
 
@@ -235,6 +236,7 @@ export const recoverIn = (tx: Transaction, runId: string, reason: string, actor:
       .where(eq(runs.id, runId))
       .returning()
 
+    yield* recordRunDisplays(tx, [runId], now)
     yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
     yield* tx.execute(
       sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`

@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-24
-- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone), by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline), by [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer makes a Run partial) and by [ADR-0108](0108-give-each-loop-its-own-intent-keep-alignment-out-of-display-state-and-let-only-stated-rules-block-a-build.md) (a `not_aligned` verdict never makes a Run partial)
+- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone), by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline), by [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer makes a Run partial) and by [ADR-0108](0108-give-each-loop-its-own-intent-keep-alignment-out-of-display-state-and-let-only-stated-rules-block-a-build.md) (a `not_aligned` verdict never makes a Run partial), by [ADR-0117](0117-project-one-status-per-entity-on-the-server.md) (the display state is one field of the Run's projected status), and by [ADR-0118](0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md) (a Run's Steps read as the phases its Loop declares, or as its journaled Steps by name)
 
 ## Context
 
@@ -20,7 +20,7 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
 - **Lines show dependencies only where Kitman knows them.** Between a Plan Run's Child Runs they come from the TaskDependency between their Tasks. Everywhere else the columns' order is the only line.
 - **Retrying a failed Step resumes its Run.** Resume already gives each failed or stopped Step a new attempt and keeps finished Steps. A Step that finished is never re-run alone, because replay depends on its recorded result. Stop is per Run.
 - **One display state per Run is computed by the server**, so the Inbox, lists and the Run page agree:
-  - queued: admitted, with no Runner holding it yet, or waiting on Child Runs while neither it nor any Run below it waits for more than a Runner slot (KIT-1217);
+  - queued: admitted, with no Runner holding it yet; or back in the queue, because its program's claim was released, lost or ended by a stop or a failure while the program still had work to do, until a Runner claims it again, even while a Step it launched runs (KIT-1103); or waiting on Child Runs while neither it nor any Run below it waits for more than a Runner slot (KIT-1217). A program that lets go of its lease to wait for a Step, a timer or a Child Run was not requeued: its Run keeps the state it had, normally running, and the time it entered it, also between waking and its next claim. While it waits for a Child Run, that Child Run's place in the queue decides whether it shows queued or running, and nothing records when that changed, so it shows no time until it next enters a state of its own;
   - running;
   - needs you: an open Question;
   - blocked: no eligible Runner;

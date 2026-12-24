@@ -53,7 +53,7 @@ import { TriageRuleRepositoryLive } from './triage-rule-repository'
 
 export { TasksDb, TasksDbLive } from './db'
 
-export { announceMissionDelivery, announceSettings, announceTaskDelivery } from './task-live'
+export { SettingsPublisher, announceMissionDelivery, announceSettings, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
 

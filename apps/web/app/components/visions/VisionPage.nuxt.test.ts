@@ -4,7 +4,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
@@ -582,12 +582,14 @@ describe('the Vision routes', () => {
 
   test('stops showing the measures once the API refuses them, even after another failure', async () => {
     const wrapper = await mountVision()
+    const measuresRead = visionMeasuresAtom('ws-1')('growth')
 
     expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(true)
 
     for (const status of [403, 503]) {
       measuresStatus = status
-      wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
+      wrapper.registry.refresh(measuresRead)
+      await vi.waitFor(() => expect(wrapper.registry.get(measuresRead).waiting).toBe(false))
       await flushPromises()
 
       expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)

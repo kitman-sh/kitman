@@ -53,6 +53,7 @@ import {
   type RunFileSearchInput
 } from './run-file-search'
 import { leaseHolderServes } from './runner-eligibility'
+import { taskEvidenceOf, type TaskEvidenceEntry } from './task-evidence'
 import {
   convertStorage,
   countPastRetention,
@@ -84,7 +85,11 @@ export type RunFileScope = { readonly workspaceId: string; readonly runId: strin
   | { readonly verification: ProgramLease }
   /** An agent StepAttempt's Work Unit lease, which only its Runner holds: the attempt's Harness session. */
   | { readonly checkpoint: ProgramLease }
+  /** A `capture` StepAttempt's own lease, which its Runner holds; never the program's. */
+  | { readonly hostStep: ProgramLease }
 )
+
+export type ProgramFileScope = Extract<RunFileScope, { readonly lease: ProgramLease }>
 
 export type RunFileRun = { readonly workspaceId: string; readonly runId: string }
 
@@ -158,6 +163,11 @@ export interface RunFileStoreValue {
   /** Oldest first; checkpoint files are never read. */
   readonly list: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<readonly RunFileView[], Error>
   readonly count: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<number, Error>
+  /** The Run Files a Task keeps as evidence; the caller applies the Transcript rule with `evidenceFor`. */
+  readonly taskEvidence: (task: {
+    readonly workspaceId: string
+    readonly taskId: string
+  }) => Effect.Effect<readonly TaskEvidenceEntry[], Error>
   /** Queues an available file's object for disposal, noting who removed it, when and why. */
   readonly remove: (
     run: RunFileRun,
@@ -191,6 +201,8 @@ export interface RunFileStoreValue {
   readonly testFailures: (input: CheckTestFailuresInput) => Effect.Effect<CheckTestFailuresRead, Error>
   /** How many more evidence files the Run may keep under its file limit. */
   readonly fileRoom: (run: RunFileRun) => Effect.Effect<number, Error>
+  /** `fileRoom` of the program's Run, read only while its orchestration lease is still held. */
+  readonly leasedFileRoom: (scope: ProgramFileScope) => Effect.Effect<number, Error>
   readonly storage: (workspaceId: string) => Effect.Effect<WorkspaceStorageSettings, Error>
   /** Keeps the Workspace's Run Files `days` after their Run settles, or as long as the Run for null. */
   readonly retain: (workspaceId: string, days: number | null) => Effect.Effect<WorkspaceStorageSaved, Error>
@@ -491,6 +503,20 @@ const requireLeasedRun = (tx: Transaction, scope: RunFileScope) =>
         stepAttemptId: attempt.id,
         madeBy: 'agent',
         purpose: 'checkpoint'
+      } satisfies LeasedMaker
+    }
+
+    if ('hostStep' in scope) {
+      const attempt = yield* requireStepLease(tx, scope.hostStep)
+
+      if (attempt.captureJson === null || attempt.runId !== scope.runId || attempt.workspaceId !== scope.workspaceId)
+        return yield* new ApplicationError('stale_lease', 'The lease is not of a capture of this Run')
+
+      return {
+        step: attempt.stepKey,
+        stepAttemptId: attempt.id,
+        madeBy: 'program',
+        purpose: 'evidence'
       } satisfies LeasedMaker
     }
   })
@@ -812,6 +838,8 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
           })
         )
 
+      const roomUnderLimit = (files: number) => Math.max(0, limits.maxFilesPerRun - files)
+
       return RunFileStore.of({
         slot: (scope, input) =>
           Effect.gen(function* () {
@@ -877,6 +905,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             db.select({ files: count() }).from(runFiles).where(readable(run, input.step)),
             ([counted]) => counted?.files ?? 0
           ),
+        taskEvidence: task => taskEvidenceOf(db, task),
         remove: (run, input) =>
           db.transaction(tx =>
             Effect.gen(function* () {
@@ -1023,7 +1052,11 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
           searchRunFilesInStore(db, objects, compression, limits.search ?? defaultRunFileSearchLimits, input),
         testFailures: input =>
           queryCheckTestFailures(db, objects, compression, limits.testFailures ?? defaultCheckTestFailureLimits, input),
-        fileRoom: run => Effect.map(evidenceFileCount(db, run), files => Math.max(0, limits.maxFilesPerRun - files)),
+        fileRoom: run => Effect.map(evidenceFileCount(db, run), roomUnderLimit),
+        leasedFileRoom: scope =>
+          db.transaction(tx =>
+            Effect.andThen(requireScope(tx, scope), Effect.map(evidenceFileCount(tx, scope), roomUnderLimit))
+          ),
         storage: workspaceId => storage(db, workspaceId),
         retain: (workspaceId, days) =>
           db.transaction(tx =>

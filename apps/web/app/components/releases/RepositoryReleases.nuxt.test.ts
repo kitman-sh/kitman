@@ -38,6 +38,14 @@ const release = (tag: string, prerelease: boolean, extra: Partial<ReleaseListIte
   createdAt: '2026-11-20T10:00:00.000Z',
   changeRequests: [],
   deployTargets: [],
+  projectedStatus: {
+    entity: 'release',
+    kind: 'latest',
+    role: 'success',
+    word: 'Latest',
+    since: '2026-11-20T10:00:00.000Z',
+    facts: { failedDeploys: 0 }
+  },
   ...extra
 })
 

@@ -1776,6 +1776,100 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release status shows what waits in each repository and how to release it, and --json the read itself', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+        const missions = [{ id: 'mission-1', name: 'Launch' }]
+
+        const row = {
+          changeRequests: [],
+          latestReleaseHidden: false,
+          truncated: false,
+          missions: []
+        }
+
+        const statuses = {
+          items: [
+            {
+              ...row,
+              repoBindingId: 'repo-1',
+              repository: 'acme/docs',
+              latestRelease: {
+                id: 'release-1',
+                tag: 'v1.0.0',
+                version: '1.0.0',
+                publishedAt: '2026-11-20T10:00:00.000Z'
+              },
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'up-to-date',
+                role: 'success',
+                word: 'Up to date',
+                since: '2026-11-20T10:00:00.000Z',
+                facts: { changesWaiting: 0 }
+              }
+            },
+            {
+              ...row,
+              repoBindingId: 'repo-2',
+              repository: 'acme/platform',
+              missions,
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'never-released',
+                role: 'stopped',
+                word: 'Never released',
+                reason: '6 changes waiting',
+                since: null,
+                action: { kind: 'release-now', repoBindingId: 'repo-2', missions },
+                facts: { changesWaiting: 6 }
+              }
+            },
+            {
+              ...row,
+              latestReleaseHidden: true,
+              repoBindingId: 'repo-3',
+              repository: 'acme/vault',
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'up-to-date',
+                role: 'success',
+                word: 'Up to date',
+                since: '2026-11-20T10:00:00.000Z',
+                facts: { changesWaiting: 0 }
+              }
+            }
+          ]
+        }
+
+        const fetch = fakeFetch(input => {
+          requests.push(input.toString())
+
+          return Response.json(statuses)
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'status', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual(['https://api.kitman.test/v1/workspaces/ws-2/release-statuses'])
+        const printed = yield* logged
+
+        expect(printed.trimEnd().split('\n')).toEqual([
+          'acme/docs  Up to date  latest v1.0.0 published 2026-11-20T10:00:00.000Z',
+          'acme/platform  Never released  6 changes waiting',
+          '  Missions: Launch',
+          "  Release Launch now: kitman mission release mission-1 --repository 'acme/platform'",
+          'acme/vault  Up to date  latest is a Release you may not see'
+        ])
+
+        yield* run(['release', 'status', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(decodeJsonStringSync((yield* logged).slice(printed.length))).toEqual(statuses)
+      })
+    )
+  )
+
   it.live('release targets shows what each Deploy Target runs, what waits to reach it, and its Deploys', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2694,10 +2788,66 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner list, show and rescope give each projected status whole in JSON, and leave it out of the table', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const projectedStatus = {
+          entity: 'runner',
+          kind: 'slowed',
+          role: 'warning',
+          word: 'Slowed',
+          reason: 'Other processes use 89% of the CPU',
+          since: null,
+          action: { kind: 'see-load' },
+          facts: { openProblems: 1, otherProcessesCpuPercent: 89 }
+        }
+
+        const slowed = { ...runner(), projectedStatus }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [slowed] })
+
+          return pathname === '/v1/runners/runner-1/state' || pathname === '/v1/runners/runner-1/scope'
+            ? Response.json(slowed)
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'list', '--json', ...api], fetch)
+        yield* run(['runner', 'show', 'runner-1', '--json', ...api], fetch)
+        yield* run(['runner', 'rescope', 'runner-1', '--scope-type', 'workspace', '--json', ...api], fetch)
+        yield* run(['runner', 'list', ...api], fetch)
+
+        const lines = yield* loggedLines
+
+        for (const line of lines.slice(0, 3))
+          expect(decodeJsonStringSync(line)).toMatchObject({ items: [{ id: 'runner-1', projectedStatus }] })
+
+        expect(lines[3]).toContain('runner-1')
+        expect(lines[3]).not.toContain('projectedStatus')
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const requests: Array<{ route: string; body?: unknown }> = []
+
+        const projectedStatus = {
+          entity: 'runner',
+          kind: 'online',
+          role: 'success',
+          word: 'Online',
+          since: null,
+          facts: { openProblems: 0 }
+        }
 
         const settings = {
           ioConcurrency: 1,
@@ -2719,6 +2869,7 @@ describe('CLI commands', () => {
           if (pathname === '/v1/runners/runner-1/state')
             return Response.json({
               ...runner(),
+              projectedStatus,
               settings,
               appliedSettings: { ...settings, ioConcurrency: 2, fullAccessAllowed: false }
             })
@@ -2726,6 +2877,7 @@ describe('CLI commands', () => {
           if (pathname === '/v1/runners/runner-1/settings' && method === 'PATCH')
             return Response.json({
               ...runner(),
+              projectedStatus,
               settings: { ...settings, ioConcurrency: 3, checkHosts: ['registry.npmjs.org'] }
             })
 
@@ -2780,13 +2932,15 @@ describe('CLI commands', () => {
         const [shown, changed, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
 
         expect(shown).toMatchObject({
-          items: expect.arrayContaining([{ setting: 'ioConcurrency', value: '1', applied: '2' }])
+          items: expect.arrayContaining([{ setting: 'ioConcurrency', value: '1', applied: '2' }]),
+          projectedStatus
         })
         expect(changed).toMatchObject({
           items: expect.arrayContaining([
             { setting: 'ioConcurrency', value: '3' },
             { setting: 'checkHosts', value: 'registry.npmjs.org' }
-          ])
+          ]),
+          projectedStatus
         })
         expect(history).toEqual({
           items: [

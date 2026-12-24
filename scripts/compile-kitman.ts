@@ -61,7 +61,7 @@ const helperScriptDirectory = args.includes(HelperScriptsFlag)
   : undefined
 
 try {
-  const helperScripts = ['egress-proxy', 'tcp-forwarder', 'half-close-relay'].flatMap(name => {
+  const helperScripts = ['egress-proxy', 'tcp-forwarder', 'half-close-relay', 'surface-hook'].flatMap(name => {
     if (helperScriptDirectory === undefined) return []
 
     const copy = `${helperScriptDirectory}/${name}`

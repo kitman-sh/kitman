@@ -7,6 +7,7 @@ import {
   type LoopServices,
   Measurement,
   MergedFinding,
+  phase,
   rallyStop,
   Rebuttal,
   RebuttalVerdict,
@@ -349,6 +350,7 @@ export const reviewed = step('reviewed', {
   payload: {
     ...given,
     round: Schema.Int,
+    maxRounds: Schema.optional(Schema.Int).annotate({ description: 'The rounds the rally has before it stops.' }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
     known: Schema.optional(Known).annotate({
       description:
@@ -445,12 +447,14 @@ export const reviewed = step('reviewed', {
           }
         })
 
-      const verifying = verify('verify', {
-        tier: 'inner',
-        ...(synced?.head === undefined ? undefined : { revision: synced.head }),
-        suggested,
-        ...(extra === undefined ? undefined : { extra })
-      })
+      const verifying = () =>
+        verify('verify', {
+          tier: 'inner',
+          ...(synced?.head === undefined ? undefined : { revision: synced.head }),
+          suggested,
+          ...(extra === undefined ? undefined : { extra }),
+          changedSince: reviewBase
+        })
 
       const provenOn = (verifiedHead: VerifyResult) =>
         verified === undefined && reproducing !== undefined
@@ -471,12 +475,15 @@ export const reviewed = step('reviewed', {
       const reviewsBeside =
         synced?.head !== undefined && synced.head !== reviewBase && synced.head !== payload.known?.head.revision
 
+      const rounds =
+        payload.maxRounds === undefined ? undefined : { round: payload.round, maxRounds: payload.maxRounds }
+
       // The checks and the Review read one commit, so neither waits for the other, and one fix round gets what both find.
       if (reviewsBeside) {
         const [proven, judged] = yield* Effect.all(
           [
-            Effect.result(Effect.flatMap(verifying, provenOn)),
-            Effect.result(reviewing(synced.head, { verifying: true }))
+            Effect.result(phase('Verify', Effect.flatMap(verifying(), provenOn))),
+            Effect.result(phase('Review', reviewing(synced.head, { verifying: true }), rounds))
           ],
           { concurrency: 'unbounded' }
         )
@@ -489,23 +496,35 @@ export const reviewed = step('reviewed', {
         return new Reviewed({ ...found, ...(yield* Effect.fromResult(judged)), review: yield* stepName('review') })
       }
 
-      const verifiedHead = verified ?? (yield* verifying)
+      const checked = yield* phase(
+        'Verify',
+        Effect.gen(function* () {
+          const verifiedHead = verified ?? (yield* verifying())
 
-      // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
-      if (verifiedHead.revision === reviewBase)
-        return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
+          // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
+          if (verifiedHead.revision === reviewBase) return { isUnchanged: true as const, head: verifiedHead }
 
-      const found = foundOn(yield* provenOn(verifiedHead))
+          return { isUnchanged: false as const, found: foundOn(yield* provenOn(verifiedHead)) }
+        })
+      )
+
+      if (checked.isUnchanged) return new Unchanged({ head: checked.head, reverted: payload.round > 1 })
+
+      const { found } = checked
 
       if (seenBefore(found.head)) return new SameEvidence(found)
 
       const failing = brokenChecks(found.head).map(check => check.name)
       const notRun = testsNotRunReasons(found.head)
 
-      const judged = yield* reviewing(found.head.revision, {
-        ...(failing.length === 0 ? undefined : { failing }),
-        ...(notRun.length === 0 ? undefined : { notRun })
-      })
+      const judged = yield* phase(
+        'Review',
+        reviewing(found.head.revision, {
+          ...(failing.length === 0 ? undefined : { failing }),
+          ...(notRun.length === 0 ? undefined : { notRun })
+        }),
+        rounds
+      )
 
       return new Reviewed({ ...found, ...judged, review: yield* stepName('review') })
     })
@@ -634,6 +653,7 @@ export const rallied = step('rallied', {
           extra,
           reproducing,
           round,
+          maxRounds,
           claims: [...claims],
           rebuttals,
           earlier,
@@ -747,12 +767,15 @@ export const rallied = step('rallied', {
 
         for (const { id, detail } of checks) shown.push({ id, detail })
 
-        const fix = yield* fixed({
-          fixer: payload.fixer,
-          prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
-          rebuts: fixesOpen,
-          reproducing
-        })
+        const fix = yield* phase(
+          'Implement',
+          fixed({
+            fixer: payload.fixer,
+            prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
+            rebuts: fixesOpen,
+            reproducing
+          })
+        )
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)
 

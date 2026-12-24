@@ -31,7 +31,7 @@ import {
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { type KitmanClientError, KitmanEffectClient } from '@kitman-sh/sdk/effect'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -581,6 +581,15 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
 
       expect(yield* refusal(as(bob).detachRunnerWorkspace(laptop, dookz))).toMatchObject({ status: 403 })
       expect(yield* as(ada).detachRunnerWorkspace(laptop, dookz)).toEqual({ removed: true })
+
+      const reachChanges = yield* write(db =>
+        db
+          .select({ id: organizations.id, at: organizations.runnerReachChangedAt })
+          .from(organizations)
+          .where(inArray(organizations.id, [acme, dookz]))
+      )
+
+      expect(reachChanges.flatMap(workspace => (workspace.at === null ? [] : [workspace.id]))).toEqual([dookz])
 
       // Its lease there is gone: a heartbeat, or the claim retried, gets nothing.
       expect(yield* leasedIn(dookz)).toEqual([])

@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
+import { HostPressureMeasurement } from '@kitman/core'
 import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 
 import {
   evaluateHostPressure,
@@ -216,7 +218,8 @@ describe('host-pressure', () => {
         message:
           'Processes outside the Runner contend for the host CPU (other processes use 60% of the host CPU, CPU PSI some=35.0%); the Runner runs compute work 1 at a time instead of 2 until they ease, and still starts io work, such as agent Steps.',
         fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
-        reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%'
+        reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%',
+        measurement: { cpu: { otherProcessesPercent: 60 }, memory: { availablePercent: 50 } }
       }
     ])
 
@@ -336,6 +339,70 @@ describe('host-pressure', () => {
         'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts io work, such as agent Steps, once memory recovers.',
         'other processes use 100% of the host CPU, CPU PSI some=50.0%'
       ]
+    ])
+  })
+
+  it('reports CPU, memory and PSI readings as the structured measurement that opened each pressure', () => {
+    const psi = (avg10: number) => ({ avg10, avg60: avg10, avg300: avg10 })
+
+    const before = evaluateHostPressure(sample({ cpu: { busyTicks: 0, totalTicks: 0, runnerUsec: 0 } }))
+
+    const opened = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 2 * gib, swapTotalBytes: 0, swapFreeBytes: 0 },
+        memoryPsi: { some: psi(27.46), full: psi(3) },
+        cpuPsi: psi(31.02),
+        cpu: { busyTicks: 700, totalTicks: 900, runnerUsec: 1_000_000 }
+      }),
+      before
+    )
+
+    const measurement = {
+      cpu: { otherProcessesPercent: 66.67 },
+      memory: { availablePercent: 6.25 },
+      psi: { cpuSomeAvg10: 31.02, memorySomeAvg10: 27.46 }
+    }
+
+    expect(hostPressureProblems(opened).map(problem => [problem.code, problem.measurement])).toEqual([
+      ['memory_pressure', measurement],
+      ['host_overloaded', measurement]
+    ])
+    expect(Schema.is(HostPressureMeasurement)(measurement)).toBe(true)
+
+    // Later samples change the reading a person sees, not what opened the Problem.
+    const held = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 4 * gib, swapTotalBytes: 0, swapFreeBytes: 0 },
+        memoryPsi: { some: psi(12), full: psi(1) },
+        cpuPsi: psi(22),
+        cpu: { busyTicks: 1200, totalTicks: 1900, runnerUsec: 2_000_000 }
+      }),
+      opened
+    )
+
+    expect(hostPressureProblems(held).map(problem => [problem.reading, problem.measurement])).toEqual([
+      ['13% RAM free, PSI some=12.0% full=1.0%', measurement],
+      ['other processes use 40% of the host CPU, CPU PSI some=22.0%', measurement]
+    ])
+  })
+
+  it('leaves out of the measurement what the host does not measure, and keeps every number in range', () => {
+    const opened = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 0, swapTotalBytes: 0, swapFreeBytes: 0 }
+      })
+    )
+
+    expect(hostPressureProblems(opened).map(problem => problem.measurement)).toEqual([
+      { memory: { availablePercent: 0 } }
+    ])
+
+    const above = { avg10: 100.4, avg60: 100, avg300: 100 }
+
+    const clamped = evaluateHostPressure(sample({ memoryPsi: { some: above, full: above }, cpuPsi: above }))
+
+    expect(hostPressureProblems(clamped).map(problem => problem.measurement?.psi)).toEqual([
+      { cpuSomeAvg10: 100, memorySomeAvg10: 100 }
     ])
   })
 

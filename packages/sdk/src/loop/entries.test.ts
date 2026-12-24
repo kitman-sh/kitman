@@ -3,6 +3,8 @@ import * as authoring from '@kitman-sh/sdk/loop'
 import * as engine from '@kitman-sh/sdk/loop/internal'
 
 const engineValues = [
+  'captureDeferred',
+  'captureVariants',
   'effectUnconfirmed',
   'FirstBranches',
   'FirstEntry',
@@ -19,6 +21,7 @@ const engineValues = [
   'claimDeferred',
   'claimEndDeferred',
   'commandDeferred',
+  'changedSurfacesDeferred',
   'compareDeferred',
   'definedSteps',
   'deployDeferred',
@@ -43,6 +46,7 @@ const engineValues = [
   'scopedClaims',
   'stepDefinedTwice',
   'stepManifests',
+  'surfacesDeferred',
   'syncDeferred',
   'takeStep',
   'verifyDeferred',
@@ -75,6 +79,11 @@ describe('the loop entries', () => {
         'first',
         'command',
         'compare',
+        'surfaces',
+        'changedSurfaces',
+        'capture',
+        'captureBaseline',
+        'surface',
         'versions',
         'claim',
         'letGo',

@@ -2,6 +2,16 @@ export * from './common'
 
 export * from './event-reads'
 
+export * from './entity-ref'
+
+export * from './pm-fact'
+
+export * from './run-event'
+
+export * from './narration'
+
+export * from './mission-activity'
+
 export * from './connection'
 
 export * from './provider-safe-text'
@@ -58,6 +68,12 @@ export * from './resource-class'
 
 export * from './runner'
 
+export * from './projected-status'
+
+export * from './runner-status'
+
+export * from './release-status'
+
 export * from './release-channel'
 
 export * from './runner-routing'
@@ -67,6 +83,8 @@ export * from './runner-eligibility'
 export * from './runner-trust'
 
 export * from './platform-release'
+
+export * from './surface'
 
 export * from './work-unit'
 
@@ -208,6 +226,10 @@ export * from './data-lifecycle'
 
 export * from './run-display'
 
+export * from './run-display-since'
+
+export * from './run-status'
+
 export * from './release-outcome'
 
 export * from './run-queue'
@@ -215,6 +237,12 @@ export * from './run-queue'
 export * from './step-fallback'
 
 export * from './run-graph'
+
+export * from './display-step'
+
+export * from './run-steps'
+
+export * from './run-phases'
 
 export * from './run-tickets'
 

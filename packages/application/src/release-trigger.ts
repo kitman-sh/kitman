@@ -1063,22 +1063,19 @@ export const lockReleaseAdmission = (tx: Transaction, workspaceId: string) =>
 /** How many delivering branches deep a merge is followed to the branch a Release tags. */
 const deliveryDepth = 4
 
+type Delivery = Pick<typeof changeRequests.$inferSelect, 'id' | 'mergedAt' | 'mergeRevision'>
+
 /**
- * For a merge into `target`: undefined when its work has not reached `branch`, else the merge revisions on `branch` of
- * the ChangeRequests that delivered it there. A fork's ChangeRequest delivers nothing.
+ * For a merge into `target`: undefined when its work has not reached `branch`, else the ChangeRequests into `branch`
+ * that delivered it there, none when it merged there itself. A fork's ChangeRequest delivers nothing.
  */
-const deliveriesOnto = (
+export const deliveriesOnto = (
   tx: Reader,
   repository: { readonly workspaceId: string; readonly repoBindingId: string; readonly branch: string },
   targets: readonly string[]
 ) =>
   Effect.gen(function* () {
-    const edges: {
-      readonly source: string
-      readonly target: string
-      readonly mergedAt: Date | null
-      readonly mergeRevision: string | null
-    }[] = []
+    const edges: (Delivery & { readonly source: string; readonly target: string })[] = []
 
     const seen = new Set([repository.branch])
     let frontier = [...new Set(targets)].filter(target => !seen.has(target))
@@ -1088,6 +1085,7 @@ const deliveriesOnto = (
 
       const found = yield* tx
         .select({
+          id: changeRequests.id,
           source: changeRequests.sourceBranch,
           target: changeRequests.targetBranch,
           mergedAt: changeRequests.mergedAt,
@@ -1112,23 +1110,22 @@ const deliveriesOnto = (
     // A null time, which the forge never gave, counts as any.
     const until = (at: Date | null, limit: Date | null) => limit === null || at === null || at <= limit
 
-    const deliveries = (target: string, mergedAt: Date | null, through: ReadonlySet<string>): string[] | undefined => {
+    const deliveries = (
+      target: string,
+      mergedAt: Date | null,
+      through: ReadonlySet<string>
+    ): Delivery[] | undefined => {
       if (target === repository.branch) return []
 
       if (through.has(target)) return undefined
 
       const onward = new Set([...through, target])
-      let found: string[] | undefined
+      let found: Delivery[] | undefined
 
       for (const edge of edges) {
         if (edge.source !== target || !until(mergedAt, edge.mergedAt)) continue
 
-        const reached =
-          edge.target === repository.branch
-            ? edge.mergeRevision === null
-              ? []
-              : [edge.mergeRevision]
-            : deliveries(edge.target, edge.mergedAt, onward)
+        const reached = edge.target === repository.branch ? [edge] : deliveries(edge.target, edge.mergedAt, onward)
 
         if (reached !== undefined) found = [...(found ?? []), ...reached]
       }
@@ -1137,6 +1134,75 @@ const deliveriesOnto = (
     }
 
     return (target: string, mergedAt: Date | null) => deliveries(target, mergedAt, new Set())
+  })
+
+/** The merges in a repository that deliver Tasks of `missionIds`, by Task key. */
+const mergesOfMissions = (
+  tx: Reader,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string },
+  missionIds: readonly string[]
+) =>
+  tx
+    .select({
+      missionId: tasks.missionId,
+      task: {
+        id: tasks.id,
+        key: tasks.taskKey,
+        title: tasks.title,
+        milestoneId: tasks.milestoneId,
+        teamId: tasks.teamId,
+        category: tasks.stateCategory
+      },
+      changeRequest: {
+        id: changeRequests.id,
+        teamId: changeRequests.teamId,
+        provider: changeRequests.provider,
+        number: changeRequests.externalId,
+        title: changeRequests.title,
+        url: changeRequests.url,
+        targetBranch: changeRequests.targetBranch,
+        mergeRevision: changeRequests.mergeRevision,
+        mergedAt: changeRequests.mergedAt
+      }
+    })
+    .from(changeRequestTasks)
+    .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+    .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+    .where(
+      and(
+        linked,
+        inArray(tasks.missionId, [...missionIds]),
+        eq(tasks.workspaceId, repository.workspaceId),
+        eq(changeRequests.workspaceId, repository.workspaceId),
+        eq(changeRequests.repoBindingId, repository.repoBindingId),
+        eq(changeRequests.status, 'merged'),
+        isNull(changeRequests.revertedAt)
+      )
+    )
+    .orderBy(asc(tasks.taskKey), asc(changeRequests.id))
+
+type MissionMerge = Effect.Success<ReturnType<typeof mergesOfMissions>>[number]
+
+/** Those of `rows` whose work reached `branch`, each with the merge revisions that delivered it there. */
+const mergesOnto = (
+  tx: Reader,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string; readonly branch: string },
+  rows: readonly MissionMerge[]
+) =>
+  Effect.gen(function* () {
+    const deliveries = yield* deliveriesOnto(
+      tx,
+      repository,
+      rows.map(row => row.changeRequest.targetBranch)
+    )
+
+    return rows.flatMap(row => {
+      const deliveredBy = deliveries(row.changeRequest.targetBranch, row.changeRequest.mergedAt)
+
+      return deliveredBy === undefined
+        ? []
+        : [{ ...row, deliveredBy: deliveredBy.flatMap(({ mergeRevision }) => mergeRevision ?? []) }]
+    })
   })
 
 /** Merges into `branch`, or into a branch delivered into it after them, by Task key. */
@@ -1148,58 +1214,7 @@ export const missionMergesOn = (
     readonly repoBindingId: string
     readonly branch: string
   }
-) =>
-  Effect.gen(function* () {
-    const rows = yield* tx
-      .select({
-        task: {
-          id: tasks.id,
-          key: tasks.taskKey,
-          title: tasks.title,
-          milestoneId: tasks.milestoneId,
-          teamId: tasks.teamId,
-          category: tasks.stateCategory
-        },
-        changeRequest: {
-          id: changeRequests.id,
-          teamId: changeRequests.teamId,
-          provider: changeRequests.provider,
-          number: changeRequests.externalId,
-          title: changeRequests.title,
-          url: changeRequests.url,
-          targetBranch: changeRequests.targetBranch,
-          mergeRevision: changeRequests.mergeRevision,
-          mergedAt: changeRequests.mergedAt
-        }
-      })
-      .from(changeRequestTasks)
-      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
-      .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
-      .where(
-        and(
-          linked,
-          eq(tasks.missionId, repository.projectId),
-          eq(tasks.workspaceId, repository.workspaceId),
-          eq(changeRequests.workspaceId, repository.workspaceId),
-          eq(changeRequests.repoBindingId, repository.repoBindingId),
-          eq(changeRequests.status, 'merged'),
-          isNull(changeRequests.revertedAt)
-        )
-      )
-      .orderBy(asc(tasks.taskKey), asc(changeRequests.id))
-
-    const deliveries = yield* deliveriesOnto(
-      tx,
-      repository,
-      rows.map(row => row.changeRequest.targetBranch)
-    )
-
-    return rows.flatMap(row => {
-      const deliveredBy = deliveries(row.changeRequest.targetBranch, row.changeRequest.mergedAt)
-
-      return deliveredBy === undefined ? [] : [{ ...row, deliveredBy }]
-    })
-  })
+) => Effect.flatMap(mergesOfMissions(tx, repository, [repository.projectId]), rows => mergesOnto(tx, repository, rows))
 
 const repositoriesMergedIn = (tx: Transaction, workspaceId: string, projectId: string) =>
   Effect.map(
@@ -1367,6 +1382,101 @@ export type ReleaseNowDue = {
   readonly event?: Event | undefined
 }
 
+/** The Tasks Release now ships of `merged`, given the merge revisions already `released`, by key. */
+const shippedNow = (merged: Effect.Success<ReturnType<typeof mergesOnto>>, released: ReadonlySet<string>) => [
+  ...new Map(
+    merged
+      .filter(
+        row =>
+          !['canceled', 'duplicate'].includes(row.task.category) &&
+          !mergeRevisionsOf(row).some(revision => released.has(revision))
+      )
+      .map(row => [row.task.id, row.task])
+  ).values()
+]
+
+/**
+ * Per Mission of `missionIds` whose work Release now would ship from the repository, the Team `releaseNowDue` releases
+ * it in, or undefined where only `releaseNowDue` can tell: no Team whose Tasks ship may all see the Mission.
+ */
+export const releaseNowTeams = (
+  tx: Transaction,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string },
+  missionIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const { workspaceId, repoBindingId } = repository
+    const releaseTeams = new Map<string, string | undefined>()
+
+    if (missionIds.length === 0) return releaseTeams
+
+    const listed = yield* tx
+      .select({ id: missions.id, targetBranch: missions.targetBranch })
+      .from(missions)
+      .where(and(inArray(missions.id, [...missionIds]), eq(missions.workspaceId, workspaceId)))
+
+    const rows = yield* mergesOfMissions(tx, repository, missionIds)
+    const merged: Effect.Success<ReturnType<typeof mergesOnto>>[number][] = []
+
+    for (const targetBranch of new Set(listed.map(mission => mission.targetBranch))) {
+      const { released: branch } = yield* releaseBranches(
+        tx,
+        { milestone: null, [missionLayer]: targetBranch },
+        repoBindingId
+      )
+
+      if (branch === undefined) continue
+
+      const releasing = new Set(listed.flatMap(row => (row.targetBranch === targetBranch ? [row.id] : [])))
+
+      merged.push(
+        ...(yield* mergesOnto(
+          tx,
+          { ...repository, branch },
+          rows.filter(row => row.missionId !== null && releasing.has(row.missionId))
+        ))
+      )
+    }
+
+    const released = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf))
+    const shippingTeams = new Map<string, readonly string[]>()
+
+    for (const missionId of missionIds) {
+      const shipped = shippedNow(
+        merged.filter(row => row.missionId === missionId),
+        released
+      )
+
+      if (shipped.length > 0) shippingTeams.set(missionId, [...new Set(shipped.map(entry => entry.teamId))])
+    }
+
+    const readIn = new Map<string, ReadonlySet<string>>()
+
+    for (const teamId of new Set([...shippingTeams.values()].flat())) {
+      const readers = yield* readersOf(tx, teamId)
+
+      const readable = yield* tx
+        .select({ id: missions.id })
+        .from(missions)
+        .where(
+          and(
+            inArray(missions.id, [...shippingTeams.keys()]),
+            allRead(readers, reader => readableMission(missions.id, reader))
+          )
+        )
+
+      readIn.set(teamId, new Set(readable.map(row => row.id)))
+    }
+
+    for (const [missionId, teamIds] of shippingTeams)
+      releaseTeams.set(
+        missionId,
+        teamIds.find(teamId => readIn.get(teamId)?.has(missionId) === true)
+      )
+
+    return releaseTeams
+  })
+
 /** What Release now releases in each repository, under any release trigger, open or closed. */
 export const releaseNowDue = (
   tx: Transaction,
@@ -1432,18 +1542,10 @@ export const releaseNowDue = (
 
       const released = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf))
 
-      const shipped = [
-        ...new Map(
-          merged
-            .filter(
-              row =>
-                inScope(row.task) &&
-                !['canceled', 'duplicate'].includes(row.task.category) &&
-                !mergeRevisionsOf(row).some(revision => released.has(revision))
-            )
-            .map(row => [row.task.id, row.task])
-        ).values()
-      ]
+      const shipped = shippedNow(
+        merged.filter(row => inScope(row.task)),
+        released
+      )
 
       const { teamId, project: readMission } = yield* releaseTeamOf(tx, projectId, [
         ...shipped.map(entry => entry.teamId),

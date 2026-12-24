@@ -88,6 +88,7 @@ import {
   withHosts
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import type { BringUpStepSurfaces } from './step-surfaces'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
@@ -230,6 +231,9 @@ const inRunDirectory =
 /** The replica's clone of a repository, which its Runs' checkouts are worktrees of. */
 export const repositoryClone = (rootDir: string, repoBindingId: string) => `${rootDir}/repos/${repoBindingId}`
 
+/** Where a replica keeps the state directories of the Surfaces its Steps are given. */
+export const surfaceStateRoot = (rootDir: string) => `${rootDir}/surfaces`
+
 /**
  * A replica's checkouts of Runs: `<root>/runs/<runId>/<attempt>`, each a worktree of one clone per repository. They
  * are a cache: everything a Run needs is in Kitman or on its branch.
@@ -318,6 +322,17 @@ export const runCheckouts = (
           Effect.exit(runCommand('git', ['-C', directory, 'cat-file', '-e', `${revision}^{commit}`])),
           Exit.isSuccess
         )
+
+  /** Fetches a commit the clone lacks, such as one its branch was moved off, which no fetch of the branches brings. */
+  const hold = (repoBinding: RepoBinding, commit: string) =>
+    Effect.gen(function* () {
+      const { directory, env } = yield* cloned(repoBinding)
+
+      if (!(yield* holds(directory, commit)))
+        yield* throughForgeHiccups(
+          gitTransfer(['-C', directory, ...noHooks, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
+        )
+    }).pipe(inCloneOf(repoBinding))
 
   /**
    * Where a write Step on a branch the Run took over starts: the branch's head when it holds the Step's base, so commits
@@ -561,6 +576,7 @@ export const runCheckouts = (
 
   return {
     clone,
+    hold,
     transferEnv,
     reaches,
     checkout,
@@ -574,12 +590,16 @@ export const runCheckouts = (
 
       return (yield* fs.exists(runsDir)) ? [...(yield* fs.readDirectory(runsDir))].sort() : []
     }),
-    /** Removes leftover scratch directories and warm-base staging dirs from before a crash; call at startup before claiming. */
+    /**
+     * Removes leftover scratch and Surface state directories and warm-base staging dirs from before a crash; call at
+     * startup before claiming.
+     */
     clearScratch: Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const scratchDir = `${rootDir}/scratch`
 
       yield* bases.clearStaging
+      yield* Effect.ignore(fs.remove(surfaceStateRoot(rootDir), { recursive: true, force: true }))
 
       if (!(yield* fs.exists(scratchDir))) return
 
@@ -2014,6 +2034,8 @@ type AgentStepExecutorInput = {
     work: AgentStepWorkUnit,
     profile: ProfileConstraints
   ) => Effect.Effect<HeldConstraints, Error>
+  /** Brings up the Surfaces the Step was given; without it such a Step fails. */
+  readonly bringUpSurfaces?: BringUpStepSurfaces
   readonly sessionFiles?: SessionFiles
   /**
    * Whether a process the attempt started still runs, after its Harness was stopped. Without it the Runner cannot tell
@@ -2205,6 +2227,12 @@ const stepAttempt =
       if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined)
         return yield* deliver(work.branch)
 
+      const backend = work.sandbox ?? (Predicate.isFunction(input.sandbox) ? input.sandbox(work) : input.sandbox)
+
+      const surfaces = yield* stepSurfaces(input.bringUpSurfaces, work, checkouts, backend)
+
+      if ('failed' in surfaces) return surfaces.failed
+
       const mergeNote =
         merge === undefined ? [] : [afterMergeFailed === undefined ? merge.note : `${merge.note}\n${afterMergeFailed}`]
 
@@ -2217,6 +2245,7 @@ const stepAttempt =
         ...(work.resumeNotes ?? []),
         ...constraintsNote,
         ...mergeNote,
+        ...surfaces.notes,
         ...(applied?.kind === 'conflict' ? [applied.note] : [])
       ]
 
@@ -2224,7 +2253,6 @@ const stepAttempt =
         Effect.orDie
       )
 
-      const backend = work.sandbox ?? (Predicate.isFunction(input.sandbox) ? input.sandbox(work) : input.sandbox)
       const writableSessions = adapter === undefined ? undefined : worktreeSessionDirectory(adapter, home, worktree)
 
       // In srt the agent writes its sessions, so the directory starts empty and the Runner reads it only through real files.
@@ -2582,6 +2610,16 @@ const stepAttempt =
               }
             })
 
+      const surfaceLost = surfaces.lost.pipe(
+        Effect.catch(lost =>
+          Effect.map(outputSubmitted, submitted =>
+            submitted
+              ? ({ status: 'finished' } as const)
+              : ({ status: 'failed', summary: lost.message.slice(0, 4_000), failureClass: lost._tag } as const)
+          )
+        )
+      )
+
       const parkCheckEvery = Duration.fromInputUnsafe(input.parkCheckEvery ?? '30 seconds')
 
       // An agent in `ask` waits on a person, who may take a day: its session is kept and the slot goes to other work.
@@ -2643,6 +2681,7 @@ const stepAttempt =
           Effect.raceFirst(parked),
           Effect.raceFirst(providerRefused),
           Effect.raceFirst(loginLost),
+          Effect.raceFirst(surfaceLost),
           Effect.onExit(exit =>
             Effect.gen(function* () {
               if (relay === undefined || relaying === undefined) return
@@ -2804,6 +2843,37 @@ const stepAttempt =
  * the Output is in, it pushes a write checkout's work to the Run's branch and completes the Step with the revision.
  */
 export const agentStepExecutor = (input: AgentStepExecutorInput) => stepAttempt(input, new Map())
+
+/** Brings up the Surfaces the Step was given, for its scope; none for a Step given none. */
+const stepSurfaces = (
+  bringUp: BringUpStepSurfaces | undefined,
+  work: AgentStepWorkUnit,
+  checkouts: RunCheckouts,
+  backend: RunnerExecutionBackend | undefined
+) => {
+  if (work.surfaces === undefined || work.surfaces.length === 0)
+    return Effect.succeed({ notes: [], lost: Effect.never })
+
+  const failed = (outcome: Pick<WorkUnitOutcome, 'failureSummary' | 'failureClass'>) => ({
+    failed: { status: 'failed', harnessStarted: false, ...outcome } satisfies WorkUnitOutcome
+  })
+
+  if (bringUp === undefined)
+    return Effect.succeed(failed({ failureSummary: 'This Runner brings no Surface up for a Step.' }))
+
+  return bringUp(work, work.surfaces, checkouts, backend).pipe(
+    Effect.catchTags({
+      ForgeUnreachable: unreachable => Effect.succeed({ failed: forgeUnreachableOutcome(unreachable) }),
+      StepSurfaceFailed: error =>
+        Effect.succeed(
+          failed({
+            failureSummary: error.message.slice(0, 4_000),
+            ...(error.failureClass === undefined ? undefined : { failureClass: error.failureClass })
+          })
+        )
+    })
+  )
+}
 
 const failedToStart = (ran: {
   readonly status: string

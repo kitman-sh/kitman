@@ -28,6 +28,7 @@ import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
+import { RunnerProjectedStatus, RunProjectedStatus } from './projected-status'
 
 export { RunnerExecutionRouting } from './runner-routing'
 
@@ -67,13 +68,29 @@ export const RunnerProblemCodes = [
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
+const HostPressurePercent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+
+/** The most available memory, in percent of the host's, that alone counts as memory pressure, with much swap in use. */
+export const LowAvailableMemoryPercent = 15
+
+/** The host's load as a Runner measured it; what the host does not measure is left out. */
+export const HostPressureMeasurement = Schema.Struct({
+  /** The share of the host's CPU time processes outside the Runner's slice used. */
+  cpu: Schema.optionalKey(Schema.Struct({ otherProcessesPercent: HostPressurePercent })),
+  memory: Schema.optionalKey(Schema.Struct({ availablePercent: HostPressurePercent })),
+  /** The share of the last 10 seconds in which some task waited for the CPU, and for memory. */
+  psi: Schema.optionalKey(Schema.Struct({ cpuSomeAvg10: HostPressurePercent, memorySomeAvg10: HostPressurePercent }))
+})
+
 /** A Runner Problem as the Runner reports it: what only a person can fix, and the one command or action that fixes it. */
 export const RunnerProblemReport = Schema.Struct({
   code: Schema.Literals(RunnerProblemCodes),
   message: RunnerProblemText,
   fix: RunnerProblemText,
-  /** What the Runner measured, for a Problem that holds work back under host pressure, such as `9% RAM free`. */
+  /** What the Runner measures now under host pressure, such as `9% RAM free`: for display only, never to parse. */
   reading: Schema.optionalKey(RunnerProblemText),
+  /** The measurement that opened a host pressure Problem; absent when the Runner reported none as it opened. */
+  measurement: Schema.optionalKey(HostPressureMeasurement),
   /** The RunnerReplica it is a Problem of, for one only that replica can see, such as its claims stalling. */
   runnerReplicaId: Schema.optionalKey(Id)
 })
@@ -437,6 +454,10 @@ export const RunnerCapabilities = Schema.Struct({
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
+  /** It reads a repository's Surfaces and brings those a Step is given up; a Runner without it is offered neither. */
+  surfaces: Schema.optionalKey(Schema.Boolean),
+  /** It runs a branch's code on its host, as a `capture` Step does; a Runner without it is offered none. */
+  capture: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
@@ -761,6 +782,9 @@ export const Runner = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
+
+/** A Runner as a read returns it; what Kitman answers the Runner itself with carries no projected status. */
+export const ProjectedRunner = Schema.Struct({ ...Runner.fields, projectedStatus: RunnerProjectedStatus })
 
 export const RunnerTeamGrant = Schema.Struct({
   id: Id,
@@ -1542,6 +1566,7 @@ const RunnerFlightDeckRunnerSummary = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1)),
   status: RunnerStatus,
   state: RunnerState,
+  projectedStatus: RunnerProjectedStatus,
   heartbeatAgeSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   replicaCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   acceptingReplicas: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -1775,7 +1800,7 @@ export const RunnerStepAttemptFailure = Schema.Struct({
 })
 
 export const RunnerList = Schema.Struct({
-  items: Schema.Array(Runner)
+  items: Schema.Array(ProjectedRunner)
 })
 
 /** What a Runner is doing now: the work holding its slots, and how many slots its replicas offer. */
@@ -1786,7 +1811,11 @@ export const RunnerActivity = Schema.Struct({
       runId: Id,
       /** Absent while the Run's orchestration, not one of its Steps, holds the slot. */
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
+      /** The Step its Run is in, as the Run's graph titles it; `stepKey` is only for links. */
+      stepTitle: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String })),
+      /** Its Run's, for a reader who may read the Run. */
+      projectedStatus: Schema.optionalKey(RunProjectedStatus)
     })
   ),
   capacitySlots: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
@@ -1949,6 +1978,8 @@ export function defaultRunnerCapabilities(): RunnerCapabilities {
 
 export type Runner = (typeof Runner)['Type']
 
+export type ProjectedRunner = (typeof ProjectedRunner)['Type']
+
 export type RunnerReplicaPlacement = (typeof RunnerReplicaPlacement)['Type']
 
 export type RunnerReplicaTelemetry = (typeof RunnerReplicaTelemetry)['Type']
@@ -1978,6 +2009,8 @@ export type RunnerProblemCode = (typeof RunnerProblemCodes)[number]
 export type RunnerProblemReport = (typeof RunnerProblemReport)['Type']
 
 export type RunnerProblem = (typeof RunnerProblem)['Type']
+
+export type HostPressureMeasurement = (typeof HostPressureMeasurement)['Type']
 
 export type RunnerState = (typeof RunnerState)['Type']
 
@@ -2275,6 +2308,12 @@ export function matchRunnerToAgentEnvironment(input: {
 export const runnerTakesAgentSteps = (capabilities: RunnerCapabilities) =>
   (capabilities.runs?.stepKinds ?? ['agent']).includes('agent')
 
+/** Whether a Runner takes `capture` Steps, which run a branch's code on its host; a shared Runner never does. */
+export const runnerTakesCaptures = (runner: {
+  readonly personal: boolean
+  readonly capabilities: Pick<RunnerCapabilities, 'surfaces' | 'capture'>
+}) => runner.personal && runner.capabilities.surfaces === true && runner.capabilities.capture === true
+
 export function matchRunnerToLoopStep(input: {
   readonly runner: Runner
   readonly loopStep: LoopStepValue
@@ -2556,7 +2595,7 @@ function flightDeckEvidenceRefs(workUnit: RunnerStepAttemptDiagnostic): RunnerFl
 }
 
 export function buildRunnerFlightDeck(input: {
-  readonly runners: readonly Runner[]
+  readonly runners: readonly ProjectedRunner[]
   readonly replicas: readonly RunnerReplica[]
   readonly workUnits: readonly RunnerStepAttemptDiagnostic[]
   readonly matchReasons?: Readonly<Record<string, readonly string[]>>
@@ -2637,6 +2676,7 @@ export function buildRunnerFlightDeck(input: {
       name: runner.name,
       status: runner.status,
       state: runner.state,
+      projectedStatus: runner.projectedStatus,
       ...(heartbeatAge === undefined ? undefined : { heartbeatAgeSeconds: heartbeatAge }),
       replicaCount: replicas.length,
       acceptingReplicas: replicas.filter(
@@ -2946,7 +2986,8 @@ export function runnerCredentialStatus(credential: {
   return credential.identity === 'revoked' || credential.host === 'revoked' ? 'revoked' : 'active'
 }
 
-function isHeartbeatStale(lastHeartbeatAt: string | undefined, now: Date, staleAfterSeconds: number) {
+/** No heartbeat within `staleAfterSeconds`, or none ever: the Runner or replica is offline. */
+export function isHeartbeatStale(lastHeartbeatAt: string | undefined, now: Date, staleAfterSeconds: number) {
   if (lastHeartbeatAt === undefined) return true
   const heartbeatAt = new Date(lastHeartbeatAt)
 

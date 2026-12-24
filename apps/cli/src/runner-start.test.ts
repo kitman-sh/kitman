@@ -1178,6 +1178,10 @@ const fakeRunnerRpc = (
       release: () => Effect.void,
       knownEvidence: unexpected('knownEvidence'),
       resolveChecks: unexpected('resolveChecks'),
+      approvedSurface: unexpected('approvedSurface'),
+      checkBaseline: unexpected('checkBaseline'),
+      approveBaseline: unexpected('approveBaseline'),
+      surfacePrepareSecrets: unexpected('surfacePrepareSecrets'),
       holdConstraints: unexpected('holdConstraints'),
       createRunFile: unexpected('createRunFile'),
       runFileParts: unexpected('runFileParts'),
@@ -2822,7 +2826,8 @@ describe('kitman runner start under host CPU pressure', () => {
               problems: expect.arrayContaining([
                 expect.objectContaining({
                   code: 'host_overloaded',
-                  reading: 'other processes use 100% of the host CPU, CPU PSI some=60.0%'
+                  reading: 'other processes use 100% of the host CPU, CPU PSI some=60.0%',
+                  measurement: { cpu: { otherProcessesPercent: 100 }, memory: { availablePercent: 62.5 } }
                 })
               ])
             })

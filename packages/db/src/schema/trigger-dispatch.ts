@@ -43,6 +43,10 @@ export const events = pgTable(
       table.eventType,
       table.receivedAt
     ),
+    // A Mission's activity, newest first: its Events are few among its Workspace's.
+    index('events_mission_idx')
+      .on(table.workspaceId, sql`(${table.correlationJson}->>'missionId')`, table.sequence)
+      .where(sql`(${table.correlationJson}->>'missionId') is not null`),
     // The commits a repository's pipeline passed at lately, which prove a tree to a gate.
     index('events_pipeline_idx')
       .on(table.workspaceId, table.receivedAt)

@@ -11,6 +11,7 @@ export type OutlineNode =
   | OutlineMany
   | OutlineAll
   | OutlineFirst
+  | OutlinePhase
   | OutlineCall
   | OutlineEnd
   | OutlineRunTime
@@ -103,6 +104,14 @@ export type OutlineFirst = {
   readonly names: readonly string[]
   readonly as?: readonly string[]
   readonly paths: readonly OutlinePath[]
+  readonly at: string
+}
+
+/** `phase`: a span of the Loop that every surface shows as one Step titled `title` (ADR-0118). */
+export type OutlinePhase = {
+  readonly kind: 'phase'
+  readonly title: string
+  readonly nodes: readonly OutlineNode[]
   readonly at: string
 }
 
@@ -200,6 +209,7 @@ export const OutlineNode: Schema.Codec<OutlineNode> = Schema.Union([
     paths: Schema.Array(OutlinePath),
     at
   }),
+  Schema.Struct({ kind: Schema.Literal('phase'), title: Schema.String, nodes: Nodes, at }),
   Schema.Struct({
     kind: Schema.Literal('call'),
     names: Names,
@@ -256,6 +266,8 @@ export const outlineLabel = (node: OutlineNode): string => {
       return 'all'
     case 'first':
       return `first ${nameList(node.names)}`
+    case 'phase':
+      return `phase ${node.title}`
     case 'call':
       return `call ${nameList(node.names)} ${node.loop === undefined ? `a Loop ${decidedAtRunTime}` : `Loop ${node.loop}`}`
     case 'end': {
@@ -281,7 +293,7 @@ const pathsOf = (node: OutlineNode): readonly OutlinePath[] | undefined =>
   node.kind === 'branch' || node.kind === 'all' || node.kind === 'first' ? node.paths : undefined
 
 const childrenOf = (node: OutlineNode): readonly OutlineNode[] | undefined => {
-  if (node.kind === 'repeat' || node.kind === 'many') return node.nodes
+  if (node.kind === 'repeat' || node.kind === 'many' || node.kind === 'phase') return node.nodes
 
   return node.kind === 'step' ? node.outline : undefined
 }
@@ -532,6 +544,8 @@ export const outlineMermaid = (title: string, outline: LoopOutline): string => {
               exit.caught === true ? exit : plainExit(exit)
             )
           : plain(node, entry)
+      case 'phase':
+        return boxed(outlineLabel(node), node.nodes, entry, inStep).exits
       default:
         return plain(node, entry)
     }
