@@ -40,6 +40,7 @@
     "@nuxt/test-utils": "^4.3.4",
     "@vue/test-utils": "2.5.1",
     "happy-dom": "21.0.4",
+    "typescript": "^6.0.3",
     "vize": "0.935.0"
   }
 }
