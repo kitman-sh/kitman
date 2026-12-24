@@ -3711,6 +3711,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": ["runId", "reason"],

@@ -20,7 +20,7 @@ export interface RetriesStore {
    */
   readonly retryRun: (
     lease: ProgramLease,
-    retry: { readonly runId: string; readonly reason: string }
+    retry: { readonly runId: string; readonly reason: string; readonly attempt?: number }
   ) => Effect.Effect<RetriedRun, Error>
   /**
    * Whether `runId` is a PM Run of the Mission, or of its Vision, any that ever drove it as `pm_runs` holds, or a
@@ -61,7 +61,7 @@ const requireRetriable = (tx: Transaction, caller: typeof runs.$inferSelect, run
   })
 
 export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
-  retryRun: (lease, { runId, reason }) =>
+  retryRun: (lease, { runId, reason, attempt }) =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
@@ -71,7 +71,11 @@ export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
           yield* requireRetriable(tx, run, runId)
           yield* refuseResumeIn(tx)
 
-          const retried = yield* resumeIn(tx, runId, { byRunId: run.id, reason })
+          const retried = yield* resumeIn(tx, runId, {
+            byRunId: run.id,
+            reason,
+            ...(attempt === undefined ? undefined : { failedAttempt: attempt })
+          })
 
           return { runId: retried.id, attempt: retried.attempt }
         })

@@ -2,16 +2,18 @@ import {
   canonicalSha256,
   questionSettledEvent,
   runFailedEvent,
+  runHostFailedEvent,
   runQuestionAskedEvent,
   runSettledEvent,
   type Event,
   type RunContext
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { runFailureStep } from '@kitman/core/bug-evidence'
+import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { JsonObject } from '@kitman/core/runtime-type'
-import { missions, runs, tasks } from '@kitman/db'
-import { and, eq } from 'drizzle-orm'
+import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
+import { and, desc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
@@ -153,7 +155,179 @@ const recordFor = (tx: Transaction, run: RunRow, event: (subjects: Subjects) => 
     yield* intakeIn(tx, yield* storeEventIn(tx, yield* event(subjects)))
   })
 
-/** Records `run.failed` for a Run, or Child Run, that just ended failed. */
+type HostFailed = { readonly hostCause: RunnerHostCause | null; readonly runnerId: string | null }
+
+const hostFailedOf = ([unit]: readonly HostFailed[]) =>
+  unit?.hostCause == null ? undefined : { hostCause: unit.hostCause, runnerId: unit.runnerId }
+
+/** The host cause the Runner that held it reported for the newest Work Unit of the Run's Step `deferredName`. */
+const stepHostFailureIn = (tx: Transaction, runId: string, deferredName: string) =>
+  Effect.gen(function* () {
+    const attempt = yield* tx
+      .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+      .from(stepAttempts)
+      .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
+      .orderBy(desc(stepAttempts.attempt))
+      .limit(1)
+
+    if (attempt.length > 0) return hostFailedOf(attempt)
+
+    return hostFailedOf(
+      yield* tx
+        .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+        .from(runVerifications)
+        .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+        .where(and(eq(runVerifications.runId, runId), eq(runVerifications.deferredName, deferredName)))
+        .limit(1)
+    )
+  })
+
+/** The host cause the Runner that held it reported for the Run's newest failed program Work Unit. */
+const programHostFailureIn = (tx: Transaction, runId: string) =>
+  Effect.map(
+    tx
+      .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+      .from(workUnits)
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'failed')))
+      .orderBy(desc(workUnits.settledAt))
+      .limit(1),
+    hostFailedOf
+  )
+
+const runnerNameIn = (tx: Transaction, runnerId: string) =>
+  Effect.map(
+    tx.select({ name: runners.name }).from(runners).where(eq(runners.id, runnerId)).limit(1),
+    ([runner]) => runner?.name
+  )
+
+/** Whether some Workspace member may not read the Run: its Team, Mission or Vision is private. */
+const restrictedIn = (tx: Transaction, run: RunRow, subjects: Subjects) =>
+  Effect.gen(function* () {
+    const [team, mission, vision] = yield* Effect.all([
+      run.teamId === null
+        ? Effect.succeed([])
+        : tx.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, run.teamId)).limit(1),
+      subjects.missionId === undefined
+        ? Effect.succeed([])
+        : tx
+            .select({ visibility: missions.visibility })
+            .from(missions)
+            .where(eq(missions.id, subjects.missionId))
+            .limit(1),
+      subjects.visionId === undefined
+        ? Effect.succeed([])
+        : tx.select({ visibility: visions.visibility }).from(visions).where(eq(visions.id, subjects.visionId)).limit(1)
+    ])
+
+    return [...team, ...mission, ...vision].some(row => row.visibility === 'private')
+  })
+
+/**
+ * What a host failure Event says of the Runner, and `restricted` when some Workspace member may not read the Run, so a
+ * PM, whose Runs the Workspace reads, names it nowhere.
+ */
+const hostFacts = (
+  tx: Transaction,
+  run: RunRow,
+  subjects: Subjects,
+  failed: { readonly hostCause: RunnerHostCause; readonly runnerId: string | null }
+) =>
+  Effect.gen(function* () {
+    const runnerName = failed.runnerId === null ? undefined : yield* runnerNameIn(tx, failed.runnerId)
+    const restricted = yield* restrictedIn(tx, run, subjects)
+
+    return {
+      hostCause: failed.hostCause,
+      ...(failed.runnerId === null ? undefined : { runnerId: failed.runnerId }),
+      ...(runnerName === undefined ? undefined : { runnerName }),
+      ...(restricted ? { restricted: true } : undefined)
+    }
+  })
+
+/**
+ * The cause on its Runner's host of the Step that failed the Run, with the Runner that held that Step, as that Runner
+ * reported it; else of its program, when no Step failed it.
+ */
+const hostFailureIn = (tx: Transaction, run: RunRow, subjects: Subjects, failedStep: string | undefined) =>
+  Effect.gen(function* () {
+    const failed =
+      failedStep === undefined
+        ? yield* programHostFailureIn(tx, run.id)
+        : yield* stepHostFailureIn(tx, run.id, failedStep)
+
+    return failed === undefined ? {} : yield* hostFacts(tx, run, subjects, failed)
+  })
+
+/** The journal name of the Step a Work Unit runs; a program's runs none. */
+const stepNameIn = (tx: Transaction, kind: typeof workUnits.$inferSelect.kind, workUnitId: string) => {
+  switch (kind) {
+    case 'agent_step':
+      return Effect.map(
+        tx.select({ name: stepAttempts.deferredName }).from(stepAttempts).where(eq(stepAttempts.id, workUnitId)),
+        ([attempt]) => attempt?.name
+      )
+    case 'verification':
+      return Effect.map(
+        tx
+          .select({ name: runVerifications.deferredName })
+          .from(runVerifications)
+          .where(eq(runVerifications.id, workUnitId)),
+        ([verification]) => verification?.name
+      )
+    default:
+      return Effect.undefined
+  }
+}
+
+/**
+ * Records, on a Work Unit that its Runner failed for a cause on its own host, that cause and the Runner, and records
+ * `run.host_failed` for its Run, whether or not the Run then fails, so a PM sees every Run a broken host stopped.
+ */
+export const runHostFailedIn = (
+  tx: Transaction,
+  failure: { readonly workUnitId: string; readonly runnerId: string; readonly hostCause: RunnerHostCause },
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const [unit] = yield* tx
+      .update(workUnits)
+      .set({ hostCause: failure.hostCause, hostRunnerId: failure.runnerId })
+      .where(eq(workUnits.id, failure.workUnitId))
+      .returning({ runId: workUnits.runId, kind: workUnits.kind })
+
+    if (unit === undefined) return
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
+
+    if (run === undefined) return
+
+    const step = yield* stepNameIn(tx, unit.kind, failure.workUnitId)
+
+    yield* recordFor(tx, run, subjects =>
+      Effect.map(hostFacts(tx, run, subjects, failure), facts =>
+        runEvent(run, {
+          eventType: runHostFailedEvent,
+          at: now,
+          occurrence: `${failure.workUnitId}:${now.getTime()}`,
+          subjects,
+          data: {
+            runId: run.id,
+            loop: run.loopId,
+            ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+            attempt: run.attempt,
+            ...(step == null ? undefined : { step }),
+            ...facts,
+            ...subjects
+          }
+        })
+      )
+    )
+  })
+
+/**
+ * Records `run.failed` for a Run, or Child Run, that just ended failed; with the cause on its Runner's host, if it
+ * failed on one, and that Runner.
+ */
 export const runFailedIn = (tx: Transaction, run: RunRow) =>
   run.status !== 'failed'
     ? Effect.void
@@ -161,6 +335,14 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
         Effect.gen(function* () {
           const record = yield* readRunFailure(tx, run.id)
           const failed = record === undefined ? { stepKind: 'none', errorClass: 'unknown' } : runFailureStep(record)
+
+          const host = yield* hostFailureIn(
+            tx,
+            run,
+            subjects,
+            record === undefined ? undefined : failedDeferredName(record)
+          )
+
           const at = run.completedAt ?? run.updatedAt
 
           return runEvent(run, {
@@ -177,6 +359,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               attempt: run.attempt,
               ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,
+              ...host,
               ...subjects
             }
           })

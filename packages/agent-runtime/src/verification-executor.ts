@@ -615,7 +615,11 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
   }).pipe(Effect.orElseSucceed(() => ({ tests: checkTests([], printed), statuses: testOutcomes([]) })))
 
 /** Fails the verification: the checks cannot run as the repository declares them. */
-class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{ readonly reason: string }> {
+class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{
+  readonly reason: string
+  /** The Runner's own Docker could not start what the checks need. */
+  readonly hostCause?: 'docker'
+}> {
   override get message() {
     return this.reason
   }
@@ -634,7 +638,7 @@ const checkoutPostgres = (worktree: string, services: CheckServices) =>
           })
         : yield* services
             .postgres(services.id)
-            .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+            .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
 
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -655,7 +659,7 @@ const checkoutPostgres = (worktree: string, services: CheckServices) =>
 
     return yield* services
       .postgres(services.id)
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
   })
 
 type CheckServices = {
@@ -700,7 +704,7 @@ export const pipelineDaemon = (services: CheckServices, check: string) =>
 
     const started = yield* services
       .docker({ id: services.id, network: services.network })
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
 
     const clientDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-docker-' })
 
@@ -2825,7 +2829,11 @@ export const verificationExecutor =
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>
-          Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message })
+          Effect.succeed<WorkUnitOutcome>({
+            status: 'failed',
+            failureSummary: error.message,
+            ...(error.hostCause === undefined ? undefined : { hostCause: error.hostCause })
+          })
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
       Effect.catch(error =>

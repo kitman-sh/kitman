@@ -67,6 +67,8 @@ import {
 import { baselineBranchIn, failedRunner, maxAgentStepAttempts, runBaseRevisionIn } from './agent-steps'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
+import { runHostFailedIn } from '../run-events'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { declaredSecrets, runManifest } from '../loop-catalog'
 
 type Verification = typeof runVerifications.$inferSelect
@@ -192,7 +194,12 @@ export interface VerificationsStore {
     lease: ProgramLease,
     outcome:
       | { readonly status: 'completed'; readonly evidence: VerificationEvidence }
-      | { readonly status: 'failed' | 'canceled'; readonly failureSummary: string }
+      | {
+          readonly status: 'failed' | 'canceled'
+          readonly failureSummary: string
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
+        }
   ) => Effect.Effect<void, Error>
 }
 
@@ -950,6 +957,15 @@ export const verificationsStore = ({
         }
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
+
+        if (outcome.status === 'failed' && outcome.hostCause !== undefined)
+          yield* noticed(
+            runHostFailedIn(
+              tx,
+              { workUnitId: verification.id, runnerId: lease.leaseOwnerId, hostCause: outcome.hostCause },
+              now
+            )
+          )
 
         if (outcome.status !== 'completed') {
           const failureSummary = yield* storedFailureSummary(verification.runId, outcome.failureSummary)

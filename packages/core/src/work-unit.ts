@@ -10,6 +10,7 @@ import { NetworkHost } from './network-host'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
+import { RunnerHostCause } from './runner-host-cause'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -880,7 +881,9 @@ export const WorkUnitOutcome = Schema.Struct({
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-  failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)))
+  failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
+  /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
+  hostCause: Schema.optionalKey(RunnerHostCause)
 })
 
 export const WorkUnitCompletion = Schema.Struct({

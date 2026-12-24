@@ -20,6 +20,7 @@ import {
   type HarnessSpend,
   type RunnerReplicaControl
 } from './runner-replica'
+import { AgentStepFailure } from './agent-step-attempt'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -131,6 +132,26 @@ describe('runReplica', () => {
 
       expect(released).toEqual([])
       expect(completed).toEqual([{ status: 'failed', failureSummary: 'Runner agent Step failed: git clone failed' }])
+    })
+  )
+
+  it.effect('fails a Work Unit that its Runner host kept from running with the cause its typed error names', () =>
+    Effect.gen(function* () {
+      const completed: unknown[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: ({ outcome }) => Effect.sync(() => void completed.push(outcome)),
+        release: () => Effect.void
+      }
+
+      const missing = Effect.fail(new AgentStepFailure({ reason: 'sandbox_unavailable', summary: 'srt is missing' }))
+
+      yield* runReplica(control, { execute: () => missing.pipe(failedWhenUnrun('agent Step')) })
+
+      expect(completed).toEqual([expect.objectContaining({ status: 'failed', hostCause: 'sandbox' })])
     })
   )
 

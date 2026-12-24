@@ -142,6 +142,9 @@ const errorClassOf = (failed: ReturnType<typeof failedStepOf>, failureCode: stri
   return isErrorClass(chosen) ? chosen : 'unknown'
 }
 
+/** The journal name of the Step that failed the Run, if one did. */
+export const failedDeferredName = (record: RunFailureRecord) => failedStepOf(record)?.deferredName
+
 /** The Step that failed the Run, by its name in the Loop, with its kind and error class; no step when none did. */
 export const runFailureStep = (record: RunFailureRecord) => {
   const failed = failedStepOf(record)

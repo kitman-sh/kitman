@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "118fb581-5267-4f25-9ba9-ba66217d2a84",
+  "prevIds": [
+    "d3fa52c7-d0bf-40d5-84df-04b8d8788c63"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "host_cause"
+      ],
+      "writes": [
+        "s|col|public.work_units.host_cause",
+        "n|col|public.work_units.host_cause",
+        "e|col|public.work_units.host_cause"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "host_runner_id"
+      ],
+      "writes": [
+        "s|col|public.work_units.host_runner_id",
+        "n|col|public.work_units.host_runner_id",
+        "e|col|public.work_units.host_runner_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "host_cause",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "host_runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -4647,7 +4647,10 @@ export const RunnerServiceLive = Layer.effect(
                 status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                 failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`,
                 // A canceled program ended; one that failed here stopped without ending, as a crash does.
-                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined)
+                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined),
+                ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                  ? { hostCause: input.outcome.hostCause }
+                  : undefined)
               })
             case 'agent_step':
               return yield* programs.completeAgentStep(
@@ -4681,6 +4684,9 @@ export const RunnerServiceLive = Layer.effect(
                         : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.restart !== undefined
                         ? { restart: input.outcome.restart }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
                         : undefined)
                     }
               )
@@ -4694,7 +4700,10 @@ export const RunnerServiceLive = Layer.effect(
                   ? { status: 'completed', evidence: input.outcome.evidence }
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
-                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`
+                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
+                        : undefined)
                     }
               )
           }

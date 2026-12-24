@@ -96,6 +96,8 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import { runHostFailedIn } from '../run-events'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import {
   firstPassedOver,
   hasUntriedChoice,
@@ -270,6 +272,8 @@ export interface AgentStepsStore {
           readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           readonly tokens?: AttemptTokens
           readonly ranModel?: string
         }
@@ -879,6 +883,13 @@ export const agentStepsStore = ({
           if (current !== undefined && current.status !== 'waiting') return
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
+
+          if (reported.status === 'failed' && reported.hostCause !== undefined)
+            yield* runHostFailedIn(
+              tx,
+              { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause: reported.hostCause },
+              now
+            )
 
           const outcome =
             reported.status === 'completed'

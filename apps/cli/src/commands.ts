@@ -3011,6 +3011,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       lacksLoginSecret,
       listenForSignals,
       failedWhenUnrun,
+      withHostCause,
       makeReplicaSignals,
       probeSandboxHost,
       programProcessExecutor,
@@ -4104,10 +4105,20 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
+          const onHost = <Outcome extends Parameters<typeof withHostCause>[0], E, R>(
+            execution: Effect.Effect<Outcome, E, R>
+          ) =>
+            Effect.filterOrElse(
+              execution,
+              outcome => outcome.status !== 'failed',
+              outcome => Effect.map(measureDiskSpace(diskPaths), disks => withHostCause(outcome, disks))
+            )
+
           const executeWork = (work: WorkUnit) => {
             switch (work.kind) {
               case 'orchestration':
-                return runKitProgram(work).pipe(Effect.provideContext(platform))
+                return runKitProgram(work).pipe(Effect.provideContext(platform), onHost)
               case 'agent_step':
                 return verifications
                   .shared(
@@ -4120,10 +4131,15 @@ function startCanonicalHerdrRunnerCommand(input: {
                   .pipe(
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provideContext(platform),
-                    failedWhenUnrun('agent Step')
+                    failedWhenUnrun('agent Step'),
+                    onHost
                   )
               case 'verification':
-                return runVerification(work).pipe(Effect.provideContext(platform), failedWhenUnrun('verification'))
+                return runVerification(work).pipe(
+                  Effect.provideContext(platform),
+                  failedWhenUnrun('verification'),
+                  onHost
+                )
             }
           }
 

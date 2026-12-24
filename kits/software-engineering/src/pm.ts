@@ -7,6 +7,7 @@ import {
   listMissions,
   nextEvents,
   pauseChild,
+  questionSettledEvent,
   type RecordedEvent,
   releaseMissionPm,
   resumeChild,
@@ -18,6 +19,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { hostFailureOf, hostOutages, runHostFailedEvent } from './pm-host-outage'
 import pmMission, { startReadyGate } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
 
@@ -39,7 +41,10 @@ export class PmSubjectMissing extends Schema.TaggedError<PmSubjectMissing>()('Pm
   message: Schema.String
 }) {}
 
-/** The Events the PM reads: its Missions' and Vision's changes, its owner's asks to shape, and its Child Runs settling. */
+/**
+ * The Events the PM reads: its Missions' and Vision's changes, its owner's asks to shape, its Child Runs settling, its
+ * Missions' Runs failing on their Runner's host and its Questions settling.
+ */
 export const pmEventTypes = [
   'mission.status_changed',
   'mission.vision_changed',
@@ -48,7 +53,9 @@ export const pmEventTypes = [
   'vision.measure_moved',
   'vision.shape_requested',
   'vision.owner_changed',
-  runSettledEvent
+  runSettledEvent,
+  runHostFailedEvent,
+  questionSettledEvent
 ] as const
 
 /** A Mission's Child Run, while it drives it. */
@@ -75,7 +82,7 @@ export default defineLoop({
   output: Output,
   agents: { pm: 'pm' },
   checkout: 'none',
-  capabilities: ['call', 'agent_work'],
+  capabilities: ['call', 'agent_work', 'ask'],
   calls: () => [pmMission],
   run: ({ visionId, missionId }) =>
     Effect.gen(function* () {
@@ -99,6 +106,11 @@ export default defineLoop({
       let self: string | undefined
       let cursor = snapshot.cursor
       let ended: 'completed' | 'canceled' | undefined
+
+      const outages = hostOutages(
+        visionId === undefined ? { type: 'mission', id: missionId ?? '' } : { type: 'vision', id: visionId },
+        id => driving.has(id)
+      )
 
       const journal = (
         name: string,
@@ -279,7 +291,21 @@ export default defineLoop({
               if (self === undefined || text(data.parentRunId) !== self) return
 
               for (const [id, child] of driving) if (child.runId === text(data.runId)) driving.delete(id)
+
+              return
             }
+
+            // Its Child Runs record each failed Run not retried; across the Missions it drives, the PM asks about them.
+            case runHostFailedEvent: {
+              const failure = hostFailureOf(event)
+
+              if (failure !== undefined) outages.failed(failure, event)
+
+              return
+            }
+
+            case questionSettledEvent:
+              yield* outages.settled(event)
           }
         })
 
@@ -289,6 +315,10 @@ export default defineLoop({
         cursor = read.cursor
 
         for (const event of read.events) yield* handle(event)
+
+        const last = read.events.at(-1)
+
+        if (last !== undefined && ended === undefined) yield* outages.ask(last.occurredAt)
       }
 
       const status = ended ?? 'completed'

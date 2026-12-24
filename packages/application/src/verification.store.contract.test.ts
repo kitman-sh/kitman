@@ -1023,6 +1023,139 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  it.live('offers a verification that failed to a Runner again when its failed Run is resumed', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      const started = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'gone',
+            deferredName: 'compare/gone',
+            compare: { base: 'origin/main', head: 'origin/gone' }
+          })
+        )
+      )
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      const claimOwn = Effect.gen(function* () {
+        let claimed = yield* run(claimVerification)
+
+        while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+          const leftover = claimed
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          claimed = yield* run(claimVerification)
+        }
+
+        return claimed ?? (yield* Effect.die('no verification claimed'))
+      })
+
+      const claimed = yield* claimOwn
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeVerification(verificationLease(claimed), {
+            status: 'failed',
+            failureSummary: 'Runner verification failed: git failed (fetch): No space left on device'
+          })
+        )
+      )
+
+      const finishing = yield* run(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          for (let tries = 0; tries < 20; tries++) {
+            const next = yield* store.claimOrchestration({
+              workspaceId,
+              teamIds: [teamId],
+              runnerId,
+              runnerReplicaId: replica,
+              capacitySlot: 'slot-1',
+              idempotencyKey: createId(),
+              leaseDurationSeconds: 60
+            })
+
+            if (next === undefined) break
+
+            if (next.runId === admitted.id) return leaseOf(next)
+            yield* store.suspend(leaseOf(next))
+          }
+
+          return yield* Effect.die(`no orchestration for ${admitted.id}`)
+        })
+      )
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.finish(finishing, { status: 'failed', failureSummary: 'Step gone failed' })
+        )
+      )
+      yield* run(Effect.flatMap(RunOperations, operations => operations.resume(admitted.id)))
+
+      const deferreds = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ name: runJournalDeferreds.name })
+            .from(runJournalDeferreds)
+            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'compare/gone')))
+        )
+      )
+
+      expect(deferreds).toEqual([])
+
+      const again = yield* claimOwn
+
+      expect(again.verification.id).toBe(started.verificationId)
+      expect(again.verification.status).toBe('waiting')
+      expect(again.verification.failureSummary).toBeNull()
+    })
+  )
+
+  it.live('offers no failed deploy to a Runner again when its failed Run is resumed: it runs once for its name', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      const started = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, { step: 'deploy', deferredName: 'deploy/deploy', deploy: { tag: 'v3.0.1' } })
+        )
+      )
+
+      // As a deploy that failed after changing what it deploys to, or that a person stopped, leaves it.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.all([
+            db
+              .update(runVerifications)
+              .set({ status: 'failed', failureSummary: 'The deploy failed' })
+              .where(eq(runVerifications.id, started.verificationId)),
+            db.update(workUnits).set({ status: 'failed' }).where(eq(workUnits.id, started.verificationId))
+          ])
+        )
+      )
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.finish(lease, { status: 'failed', failureSummary: 'Step deploy failed' })
+        )
+      )
+      yield* run(Effect.flatMap(RunOperations, operations => operations.resume(admitted.id)))
+
+      const [deploy] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ status: runVerifications.status, unit: workUnits.status })
+            .from(runVerifications)
+            .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+            .where(eq(runVerifications.id, started.verificationId))
+        )
+      )
+
+      expect(deploy).toEqual({ status: 'failed', unit: 'failed' })
+    })
+  )
+
   it.live('reads tags for versions on a Runner that reads them, and settles the Step with what they say', () =>
     Effect.gen(function* () {
       const { run: admitted, lease } = yield* run(orchestrate())

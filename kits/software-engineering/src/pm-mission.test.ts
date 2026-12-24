@@ -311,6 +311,52 @@ describe('pm-mission and its gate Task', () => {
   })
 })
 
+describe('pm-mission and a Run that failed on its Runner host', () => {
+  /** As `run.failed` reports a Step whose Runner found its disk full: a generic StepFailed, with that host cause. */
+  const diskFull = { errorClass: 'StepFailed', hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+
+  it('retries no Build that failed on its Runner host, and records the host cause instead', async () => {
+    const ran = await run({ recordedEvents: [buildFailed(diskFull), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Not retried: it failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+  })
+
+  it('records the host cause of a Shepherd that failed on its Runner host', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ ...diskFull, runId: 'shepherd-1', loop: 'shepherd', hostCause: 'docker' }),
+        completed()
+      ]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
+      'Not retried: it failed on Runner mk-desktop, whose docker daemon is unavailable, until a person fixes it'
+    ])
+  })
+
+  it('records a Build that failed again on its host after the PM retried it, rather than handing its Task on', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ ...diskFull, attempt: 2, retriedByRunId: 'pm-run' }), completed()]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['not_retried'])
+  })
+
+  it('neither retries nor names a Run some Workspace member may not read', async () => {
+    const ran = await run({ recordedEvents: [buildFailed({ ...diskFull, restricted: true }), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([])
+  })
+})
+
 describe('pm-mission turned on mid-Mission', () => {
   it('retries once, at its start, a Build of its Mission that failed before it started, and journals the action', async () => {
     const done = completed()

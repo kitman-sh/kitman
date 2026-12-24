@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 
 /** The Events about its Mission a PM's Child Run reads. */
 export const missionEventTypes = [
@@ -400,8 +401,12 @@ export default defineLoop({
           yield* observed(missionId, event)
           yield* classifyEvent(event)
 
-          if (event.type === 'run.failed' && !followed.has(failureKey(event.data)))
-            yield* followFailedBuild(missionId, event.data, event.occurredAt)
+          if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
+            const hostFailure = hostFailureOf(event)
+
+            if (hostFailure === undefined) yield* followFailedBuild(missionId, event.data, event.occurredAt)
+            else yield* recordHostFailure(hostFailure, event.occurredAt)
+          }
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

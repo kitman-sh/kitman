@@ -621,7 +621,12 @@ const isLetGo = (name: string) => name.startsWith('let_go/') || name.startsWith(
 const stepLaunch = /^(agent_work(#\d+)?|output_invalid|ask|call|wait_for)\//
 
 /** The Run whose `retryRun` resumes a Run, and why. */
-export type RunRetry = { readonly byRunId: string; readonly reason: string }
+export type RunRetry = {
+  readonly byRunId: string
+  readonly reason: string
+  /** The failed attempt it retries: refused once the Run is on another, or no longer failed. */
+  readonly failedAttempt?: number
+}
 
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
@@ -646,6 +651,12 @@ export const resumeIn = (
       return yield* new ApplicationError('run_not_resumable', `A ${run.status} Run cannot be resumed`)
 
     if (run.notResumableReason !== null) return yield* new ApplicationError('run_not_resumable', run.notResumableReason)
+
+    if (retry?.failedAttempt !== undefined && (run.status !== 'failed' || run.attempt !== retry.failedAttempt))
+      return yield* new ApplicationError(
+        'run_not_resumable',
+        `Its attempt ${retry.failedAttempt} is no longer the one that failed: the Run is ${run.status} on attempt ${run.attempt}`
+      )
     yield* refuseTakenBranch(tx, run)
     yield* retakePmIn(tx, run)
     const now = yield* currentDate
@@ -812,6 +823,56 @@ export const resumeIn = (
         .returning()
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
+    }
+
+    // A command or deploy runs once for its Step name, so only checks and reads are offered again.
+    const failedVerifications = yield* tx
+      .select({ id: runVerifications.id, deferredName: runVerifications.deferredName })
+      .from(runVerifications)
+      .where(
+        and(
+          eq(runVerifications.runId, runId),
+          inArray(runVerifications.status, ['failed', 'canceled']),
+          isNull(runVerifications.commandJson),
+          isNull(runVerifications.deployJson)
+        )
+      )
+
+    // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
+    for (const verification of failedVerifications) {
+      if (!unfinished(verification.deferredName)) continue
+      retried.push(verification.deferredName)
+
+      yield* tx
+        .update(runVerifications)
+        .set({
+          status: 'waiting',
+          rerunFailed: true,
+          failureSummary: null,
+          resultJson: null,
+          completedAt: null,
+          updatedAt: now
+        })
+        .where(eq(runVerifications.id, verification.id))
+      yield* tx
+        .update(workUnits)
+        .set({
+          status: 'active',
+          leaseOwnerId: null,
+          leaseRunnerReplicaId: null,
+          leaseId: null,
+          fencingToken: null,
+          capacitySlot: null,
+          leaseExpiresAt: null,
+          lastHeartbeatAt: null,
+          claimIdempotencyKey: null,
+          consecutiveCrashes: 0,
+          settledAt: null,
+          hostCause: null,
+          hostRunnerId: null,
+          updatedAt: now
+        })
+        .where(eq(workUnits.id, verification.id))
     }
 
     const reopened = yield* tx

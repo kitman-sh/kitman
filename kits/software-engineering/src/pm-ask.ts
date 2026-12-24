@@ -30,6 +30,8 @@ export type PmAsk = {
   readonly reason: string
   /** What it is about; a Mission's lead is asked first about that Mission. */
   readonly subject: { readonly type: ActionSubjectType; readonly id: string }
+  /** Only a person may answer it. */
+  readonly humanOnly?: true
 }
 
 /**
@@ -53,7 +55,12 @@ export const pmAsk = (name: string, question: PmAsk) =>
       ...(question.subject.type === 'mission' ? { missionId: question.subject.id } : undefined)
     }
 
-    const advice = { recommended: question.recommendation, recommendationReason: question.reason, pm }
+    const advice = {
+      recommended: question.recommendation,
+      recommendationReason: question.reason,
+      pm,
+      ...(question.humanOnly === true ? { humanOnly: true as const } : undefined)
+    }
 
     return yield* openQuestion(
       name,
