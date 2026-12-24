@@ -1,5 +1,6 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { RunActionSummary, RunDisplayState, RunGraphNode, RunShow } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -56,6 +57,7 @@ const runIn = (
   },
   header: { loopTitle: 'Build' },
   display: { state, retried: false },
+  projectedStatus: shownRunStatus(state),
   graph: { columns: [], needs: [] },
   steps: [],
   questions: [],

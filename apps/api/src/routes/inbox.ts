@@ -12,7 +12,8 @@ import {
   MyTeams,
   ReviewQueue,
   renderNotification,
-  type InboxItem
+  type InboxItem,
+  type RunProjectedStatus
 } from '@kitman/core'
 import {
   InboxCommands,
@@ -94,8 +95,16 @@ const notificationOf = (notification: StoredNotification, names: ReadonlyMap<str
   }
 }
 
-const itemOf = (item: DomainInboxItem<StoredNotification>, names: ReadonlyMap<string, string>): InboxItem => ({
-  subject: item.subject,
+/** The Run an item is about, else the one its newest Notification that names a Run came from. */
+const runOf = ({ subject, notifications }: DomainInboxItem<StoredNotification>) =>
+  subject.kind === 'run' ? subject.id : notifications.find(({ payload }) => payload.runId !== undefined)?.payload.runId
+
+const itemOf = (
+  item: DomainInboxItem<StoredNotification>,
+  names: ReadonlyMap<string, string>,
+  run: RunProjectedStatus | undefined
+): InboxItem => ({
+  subject: { ...item.subject, ...(run === undefined ? undefined : { run }) },
   ...(item.action === undefined ? undefined : { action: item.action }),
   unread: item.unread,
   latestAt: item.latestAt.toISOString(),
@@ -137,7 +146,9 @@ export const InboxRoutes = new Elysia({ tags: ['Inbox'] })
           const people = yield* (yield* TeamDirectory).peopleAmong(recipient.workspaceId, [...actorIds])
           const names = new Map<string, string>(people.map(person => [person.id, person.name]))
 
-          return { items: items.map(item => itemOf(item, names)) }
+          const statuses = yield* (yield* RunOperations).projectedStatuses(items.flatMap(item => runOf(item) ?? []))
+
+          return { items: items.map(item => itemOf(item, names, statuses.get(runOf(item) ?? ''))) }
         })
       ),
     {

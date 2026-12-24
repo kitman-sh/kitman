@@ -27,7 +27,7 @@ import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
-import { RunnerProjectedStatus } from './projected-status'
+import { RunnerProjectedStatus, RunProjectedStatus } from './projected-status'
 
 export { RunnerExecutionRouting } from './runner-routing'
 
@@ -1866,7 +1866,9 @@ export const RunnerActivity = Schema.Struct({
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The Step its Run is in, as the Run's graph titles it; `stepKey` is only for links. */
       stepTitle: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
+      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String })),
+      /** Its Run's, for a reader who may read the Run. */
+      projectedStatus: Schema.optionalKey(RunProjectedStatus)
     })
   ),
   capacitySlots: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))

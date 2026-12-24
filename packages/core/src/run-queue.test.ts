@@ -59,6 +59,32 @@ describe('the claim order', () => {
     })
   })
 
+  test('names what is ahead by Loop, counting each other Run once however much of its work waits', () => {
+    const build = { id: 'build', title: 'Build' }
+    const review = { id: 'review', title: 'Review' }
+    const at = (hours: number) => ({ rootRunCreatedAt: hoursAgo(hours), createdAt: hoursAgo(hours) })
+
+    const queue = [
+      work('first', { ...at(5), runId: 'build-1', loop: build }),
+      work('first-step', { ...at(4.9), runId: 'build-1', loop: build }),
+      work('second', { ...at(4), runId: 'review-1', loop: review }),
+      work('third', { ...at(3), runId: 'build-2', loop: build }),
+      work('own', { ...at(2), runId: 'waiting', loop: build }),
+      work('waiting', { ...at(1), runId: 'waiting', loop: build })
+    ]
+
+    const places = queuePlaces(now, queue)
+
+    expect(places.get('waiting')).toMatchObject({
+      position: 4,
+      ahead: [
+        { loop: build, runs: 2 },
+        { loop: review, runs: 1 }
+      ]
+    })
+    expect(places.get('first')?.ahead).toBeUndefined()
+  })
+
   test('raises a queued Run a priority level for each period its Team sets that it has waited, up to urgent', () => {
     const queued = { priority: 5, hoursPerPriorityLevel: 2, createdAt: hoursAgo(5) }
 

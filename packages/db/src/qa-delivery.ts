@@ -181,6 +181,7 @@ export const seedDelivery = (now: Date) =>
         healthStatus: problemsJson.some(problem => problem.code === 'host_overloaded') ? 'degraded' : 'healthy',
         capacityJson: capacity,
         lastHeartbeatAt,
+        liveSince: timestamps.createdAt,
         ...timestamps
       })
 

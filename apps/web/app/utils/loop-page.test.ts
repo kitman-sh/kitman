@@ -1,4 +1,5 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   inputFieldItems,
@@ -34,6 +35,7 @@ const item = (index: number, state: RunDisplayState, created: number, took?: num
   },
   loop: { id: 'build', title: 'Build' },
   display: { state, retried: false },
+  projectedStatus: shownRunStatus(state),
   miniGraph: [],
   steps: []
 })

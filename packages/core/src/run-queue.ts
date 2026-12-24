@@ -1,3 +1,4 @@
+import type { RunsAhead } from './projected-status'
 import { toDate, toIso } from './time'
 
 /**
@@ -159,6 +160,8 @@ const nextLevelAt = (work: AgingPriority, now: Date) => {
 
 export interface QueuedWork extends Omit<ClaimOrdered, 'urgency' | 'overdueSince'>, AgingPriority {
   readonly runId: string
+  /** Its Run's Loop, which names it to what waits behind it. */
+  readonly loop?: RunsAhead['loop']
   /** When it was recorded past its bound, which keeps its place among overdue work: see `passedBoundAt`. */
   readonly overdueSince?: Date | null | undefined
 }
@@ -234,6 +237,7 @@ export interface QueuePlace {
   readonly position: number
   /** Why it waits, as a clause: the other Runs ahead of it, and when waiting moves it up. */
   readonly reason: string
+  readonly ahead?: readonly RunsAhead[]
   /** When waiting first takes it ahead of a Run that is ahead of it now. */
   readonly movesUpAt?: Date
   /**
@@ -546,6 +550,7 @@ export const queuePlaces = (
       for (const kind of runsAhead.values()) ahead.set(kind, (ahead.get(kind) ?? 0) + 1)
 
       const position = runsAhead.size + 1
+      const loops = byLoop(ordered.slice(0, index).filter(work => work.runId !== place.runId))
       const upAt = movesUpAt(queue, place, new Set(runsAhead.keys()), now, turn)
       const slot = runsAhead.size === 0 ? undefined : slotByAging(queue, place, now, turn)
       const slotAt = slot?.at
@@ -566,12 +571,28 @@ export const queuePlaces = (
         {
           position,
           reason,
+          ...(loops.length === 0 ? undefined : { ahead: loops }),
           ...(upAt === undefined ? undefined : { movesUpAt: upAt }),
           ...(slotAt === undefined ? undefined : { slotByAgingAt: slotAt })
         }
       ] as const
     })
   )
+}
+
+/** How many Runs of each Loop `work` holds, in the order each Loop is first in it. */
+const byLoop = (work: readonly QueuedWork[]): readonly RunsAhead[] => {
+  const runsOf = new Map<string, { readonly loop: RunsAhead['loop']; readonly runs: Set<string> }>()
+
+  for (const { runId, loop } of work) {
+    if (loop === undefined) continue
+    const known = runsOf.get(loop.id)
+
+    if (known === undefined) runsOf.set(loop.id, { loop, runs: new Set([runId]) })
+    else known.runs.add(runId)
+  }
+
+  return [...runsOf.values()].map(({ loop, runs }) => ({ loop, runs: runs.size }))
 }
 
 const utcTime = (timestamp: string) => {

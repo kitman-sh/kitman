@@ -18,6 +18,7 @@ import type {
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
 import { turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
+import { failureWords } from '@kitman/core/run-failure-words'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
@@ -194,24 +195,6 @@ export type RunBanner =
   | { readonly kind: 'partial'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'queued'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'turn'; readonly title: string; readonly items: readonly string[] }
-
-/** The SDK's error tags; a forge name such as `GitLab:` stays. */
-const failureTag =
-  /^(?:[A-Z][A-Za-z]*(?:Failed|Error)|MergeRefused|OutputInvalid|QuestionRefused|WaitTimedOut|CapabilityDenied|ChangeRequestClosed|InputInvalid|Unapproved|PipelineCanceled|PipelineNotRun|DuplicateStep|ManifestInvalid|ReplayDiverged|StepNamedTwice|BlockingCycle):(?:\s+|$)/
-
-const failedStepPrefix = /^Step "[^"]*" failed:\s+/
-
-const quotedUuid = /\s*"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?/gi
-
-/** A failure message without its error tag or ids a person cannot read. */
-export const untaggedFailure = (raw: string) => raw.trim().replace(failureTag, '').replaceAll(quotedUuid, '').trim()
-
-/** A failure message without its error tag, the Step the banner's title names, or ids a person cannot read. */
-export const failureWords = (raw: string) => {
-  const words = untaggedFailure(raw).replace(failedStepPrefix, '').trim()
-
-  return words === '' ? undefined : words
-}
 
 const failedBanner = (title: string, raw: string | undefined): RunBanner => {
   const text = raw === undefined ? undefined : failureWords(raw)

@@ -2,6 +2,7 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { Question, RunShow } from '@kitman/core'
 import type * as RuntimeType from '@kitman/core/runtime-type'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -65,6 +66,7 @@ const runningRun = {
   },
   header: { loopTitle: 'Build', startedBy: { kind: 'person', name: 'Ada' } },
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus(),
   graph: { columns: [], needs: [] },
   steps: [],
   questions: [],
@@ -611,6 +613,7 @@ const shown: RunShow = {
     updatedAt: timelineAt
   },
   display: { state: 'succeeded', retried: false },
+  projectedStatus: shownRunStatus('succeeded'),
   header: { loopTitle: 'Build' },
   graph: { columns: [], needs: [] },
   steps: [],

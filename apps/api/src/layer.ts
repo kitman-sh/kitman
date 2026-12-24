@@ -208,8 +208,6 @@ const TaskParticipationServiceAppLive = TaskParticipationServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
 )
 
-const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(Layer.provide(InfraLive))
-
 const CredentialEncryptionServiceAppLive = CredentialEncryptionServiceLive.pipe(Layer.provide(AppConfigLive))
 
 const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
@@ -273,30 +271,6 @@ const MemoryServiceAppLive = MemoryServiceLive.pipe(
 
 const ContextFeedbackServiceAppLive = ContextFeedbackServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, ProposalServiceAppLive))
-)
-
-const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ContextPackServiceAppLive,
-      ContextFeedbackServiceAppLive,
-      MemoryServiceAppLive,
-      TeamServiceAppLive,
-      ChangeRequestServiceAppLive,
-      RepoBindingServiceAppLive,
-      SessionServiceAppLive,
-      TaskServiceAppLive,
-      TaskThreadServiceAppLive,
-      TaskLinkServiceAppLive,
-      TaskDependencyServiceAppLive,
-      TaskParticipationServiceAppLive,
-      TaskExecutionRecordServiceAppLive,
-      TaskAssetServiceAppLive,
-      WorkspaceAccessAppLive,
-      WorkspaceServiceAppLive,
-      KitmanFeedbackServiceAppLive
-    )
-  )
 )
 
 const DeliveryPolicyStoreAppLive = DeliveryPolicyStoreLive.pipe(Layer.provide(NotifyingDbLive))
@@ -370,6 +344,34 @@ const RunOperationsAppLive = RunOperationsLive.pipe(
       ProgramRunStoreAppLive,
       TasksAppLive,
       RunChangeSignalLive.pipe(Layer.provide(LiveEventFanoutAppLive))
+    )
+  )
+)
+
+const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(
+  Layer.provide(Layer.merge(InfraLive, RunOperationsAppLive))
+)
+
+const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ContextPackServiceAppLive,
+      ContextFeedbackServiceAppLive,
+      MemoryServiceAppLive,
+      TeamServiceAppLive,
+      ChangeRequestServiceAppLive,
+      RepoBindingServiceAppLive,
+      SessionServiceAppLive,
+      TaskServiceAppLive,
+      TaskThreadServiceAppLive,
+      TaskLinkServiceAppLive,
+      TaskDependencyServiceAppLive,
+      TaskParticipationServiceAppLive,
+      TaskExecutionRecordServiceAppLive,
+      TaskAssetServiceAppLive,
+      WorkspaceAccessAppLive,
+      WorkspaceServiceAppLive,
+      KitmanFeedbackServiceAppLive
     )
   )
 )
