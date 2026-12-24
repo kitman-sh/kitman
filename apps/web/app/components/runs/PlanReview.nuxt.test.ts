@@ -1,4 +1,4 @@
-import type { Question, RunArtifact } from '@kitman/core'
+import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import {
   PlanApproval,
   planDecisionAnswer,
@@ -59,7 +59,7 @@ const revised = document_(2, second, {
   declined: [{ comment: 'c2', why: 'The key already names it' }]
 })
 
-const question = (stepKey: string, fields: Partial<Question> = {}): Question => ({
+const question = (stepKey: string, fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: `question-${stepKey}`,
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -67,8 +67,12 @@ const question = (stepKey: string, fields: Partial<Question> = {}): Question => 
   waitId: `wait-${stepKey}`,
   prompt: 'Review the plan',
   freeText: true,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at,
   updatedAt: at,
   ...fields
@@ -119,7 +123,7 @@ afterEach(() => vi.unstubAllGlobals())
 const mountReview = async (
   props: {
     readonly artifacts: readonly RunArtifact[]
-    readonly questions: readonly Question[]
+    readonly questions: readonly ReadQuestion[]
     readonly status?: string
   },
   route = '/runs/run-1'
@@ -331,7 +335,7 @@ describe('PlanReview', () => {
   })
 
   test('Approve plan answers the review Question in the format its Loop reads, and waits until then', async () => {
-    const approving = async (asked: Question) => {
+    const approving = async (asked: ReadQuestion) => {
       posted.length = 0
       const wrapper = await mountReview({ artifacts: [document_(1, first)], questions: [asked] })
 

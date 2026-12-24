@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { buildWholeAnswer, createId, mintStepCredential, splitAnswer, type SplitEntry } from '@kitman/core'
+import {
+  buildWholeAnswer,
+  createId,
+  mintStepCredential,
+  splitAnswer,
+  splitOptionId,
+  type SplitEntry
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -9,6 +16,7 @@ import {
   members,
   organizations,
   questions,
+  runFiles,
   runnerReplicas,
   runners,
   runs,
@@ -31,7 +39,7 @@ import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
 import { KitStore, KitStoreLive } from './kit.store'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
-import { RunService, RunServiceLive } from './run.service'
+import { RunService, RunServiceLive, type StepQuestion } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -168,6 +176,25 @@ const splitQuestion = (split: readonly SplitEntry[] = entries) => ({
   recommendationReason: 'The criteria serve two promises.',
   split
 })
+
+const splitDecision = (split: readonly SplitEntry[] = entries) => ({
+  question: 'Split this Task?',
+  options: [
+    { id: 'split', label: splitAnswer, consequence: 'The rest becomes a new Task.' },
+    { id: 'whole', label: buildWholeAnswer, consequence: 'This Task keeps every criterion.' }
+  ],
+  recommendation: { option: 'split', why: 'The criteria serve two promises.' },
+  split
+})
+
+const layoutDecision = {
+  question: 'Which layout ships?',
+  options: [
+    { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+    { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+  ],
+  recommendation: { option: 'new', why: 'It takes fewer taps.' }
+}
 
 contract('An agent Question with a split, against Postgres', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
@@ -331,7 +358,7 @@ contract('An agent Question with a split, against Postgres', () => {
 
       return {
         runId: admitted.id,
-        ask: (question: ReturnType<typeof splitQuestion>) =>
+        ask: (question: StepQuestion) =>
           RunService.use(service =>
             service.askFromStep === undefined
               ? Effect.die('askFromStep is not available')
@@ -572,6 +599,194 @@ contract('An agent Question with a split, against Postgres', () => {
 
       expect(answered.answer).toMatchObject({ value: splitAnswer, answeredByUserId: ownerId })
       expect(answered.split).toEqual(asked.split)
+    })
+  )
+
+  it.live('shows a split asked in the decision schema as a table of the new Tasks, and records its approval', () =>
+    Effect.gen(function* () {
+      const step = yield* agentStep({ task: taskId, unattended: true })
+      const asked = yield* run(step.ask(splitDecision()))
+
+      expect(asked).toMatchObject({ status: 'open', humanOnly: true, prompt: 'Split this Task?' })
+      expect(asked.split?.entries).toHaveLength(1)
+      expect(asked.decision?.unattendedAuto).toBeUndefined()
+      expect(asked.decision?.options?.map(option => option.id)).toEqual(['split', 'whole'])
+      expect(asked.decision?.blocks).toEqual([
+        {
+          kind: 'table',
+          columns: ['New Task', 'Promise', 'Criterion that moves'],
+          rows: [
+            [
+              'Refuse a split that names no criterion',
+              'Kitman refuses such a split.',
+              'Kitman refuses a split that names no criterion of the Task.'
+            ]
+          ]
+        }
+      ])
+
+      const answer = (value: string) =>
+        ProgramRunStore.use(store =>
+          store.answerQuestion({
+            questionId: asked.id,
+            value,
+            answeredByUserId: ownerId,
+            idempotencyKey: createId()
+          })
+        )
+
+      expect((yield* refusal(answer(splitAnswer))).code).toBe('answer_not_accepted')
+      expect((yield* run(answer(splitOptionId))).answer).toMatchObject({
+        value: splitOptionId,
+        answeredByUserId: ownerId
+      })
+    })
+  )
+
+  it.live("reads a criterion longer than a table's cell back whole", () =>
+    Effect.gen(function* () {
+      const step = yield* agentStep({ task: paddedTaskId })
+      const asked = yield* run(step.ask(splitDecision([{ ...entry, criteria: [longCriterion] }])))
+      const [table] = asked.decision?.blocks ?? []
+
+      expect(table?.kind === 'table' ? table.rows.map(row => row[2]).join('') : undefined).toBe(longCriterion)
+    })
+  )
+
+  it.live('refuses a split in the decision schema that its Task does not allow, and puts no Question', () =>
+    Effect.gen(function* () {
+      const step = yield* agentStep({ task: taskId })
+      const unknown = yield* refusal(step.ask(splitDecision([{ ...entry, criteria: ['Something else.'] }])))
+      const answered = yield* refusal(step.ask({ ...splitDecision(), options: layoutDecision.options }))
+
+      expect(unknown).toMatchObject({
+        code: 'question_split_invalid',
+        message: expect.stringContaining("not one of the Task's acceptance criteria")
+      })
+      expect(answered.code).toBe('question_split_invalid')
+      expect(yield* questionsOf(step.runId)).toEqual([])
+    })
+  )
+
+  const attachedTo = (runId: string) =>
+    Effect.gen(function* () {
+      const fileId = createId()
+      const now = toDate(wallClockMillis())
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.insert(runFiles).values({
+            id: fileId,
+            workspaceId,
+            teamId,
+            runId,
+            step: 'ask',
+            madeBy: 'agent',
+            name: `${fileId}.png`,
+            contentType: 'image/png',
+            kind: 'image',
+            byteSize: 10,
+            sha256: 'a'.repeat(64),
+            status: 'available',
+            objectKey: `run-files/${fileId}`,
+            slotExpiresAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+
+      return fileId
+    })
+
+  it.live("checks an agent's decision as a Loop's: its own Run Files are shown, another Run's refused", () =>
+    Effect.gen(function* () {
+      const other = yield* agentStep({ task: taskId })
+      const step = yield* agentStep({ task: taskId })
+      const [before, after] = [yield* attachedTo(step.runId), yield* attachedTo(step.runId)]
+      const foreign = yield* attachedTo(other.runId)
+
+      const refused = yield* refusal(
+        step.ask({ ...layoutDecision, body: [{ kind: 'image', runFileId: foreign, caption: 'After' }] })
+      )
+
+      expect(refused.code).toBe('decision_run_file_outside_run')
+      expect(yield* questionsOf(step.runId)).toEqual([])
+
+      const body = [
+        { kind: 'before-after' as const, pairs: [{ target: 'Inbox', variant: 'phone', before, after }] },
+        { kind: 'table' as const, columns: ['Layout', 'Taps'], rows: [['New', '2']] }
+      ]
+
+      const asked = yield* run(step.ask({ ...layoutDecision, body }))
+      const read = yield* run(RunService.use(service => service.getQuestion(asked.id)))
+
+      expect(read).toMatchObject({
+        status: 'open',
+        prompt: layoutDecision.question,
+        decision: { options: layoutDecision.options, recommendation: layoutDecision.recommendation, blocks: body }
+      })
+      expect(read.default).toBeUndefined()
+    })
+  )
+
+  const inFullAuto = <A, E>(effect: Effect.Effect<A, E>) =>
+    run(
+      KitmanDb.use(db =>
+        db
+          .insert(teamDeliverySettings)
+          .values({ teamId, workspaceId, delivery: 'auto' })
+          .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { delivery: 'auto' } })
+      )
+    ).pipe(
+      Effect.andThen(effect),
+      Effect.ensuring(
+        run(KitmanDb.use(db => db.delete(teamDeliverySettings).where(eq(teamDeliverySettings.teamId, teamId))))
+      )
+    )
+
+  const named = {
+    question: 'What is the branch called?',
+    answerSchema: { type: 'string' as const },
+    recommendation: { value: 'main', why: 'The ChangeRequest targets it.' }
+  }
+
+  it.live('takes an agent’s recommendation in full auto only while nobody attends the Run', () =>
+    inFullAuto(
+      Effect.gen(function* () {
+        const askIn = (unattended: boolean, question: StepQuestion) =>
+          Effect.flatMap(agentStep({ task: taskId, unattended }), step => run(step.ask(question)))
+
+        expect(yield* askIn(true, layoutDecision)).toMatchObject({
+          status: 'answered',
+          answer: { value: 'new', byAuto: true }
+        })
+        expect(yield* askIn(true, named)).toMatchObject({
+          status: 'answered',
+          answer: { value: '"main"', byAuto: true }
+        })
+        expect(yield* askIn(false, layoutDecision)).toMatchObject({ status: 'open' })
+
+        for (const waiting of [
+          { ...layoutDecision, humanOnly: true },
+          { ...layoutDecision, kind: 'irreversible' as const },
+          { ...layoutDecision, unanswered: { waits: true as const } }
+        ])
+          expect(yield* askIn(true, waiting)).toMatchObject({ status: 'open' })
+
+        // Nothing to take and nobody to ask, so the Step ends rather than wait for ever.
+        expect(
+          yield* askIn(true, { ...named, recommendation: { informationOnly: true, why: 'Only you know it.' } })
+        ).toMatchObject({ status: 'cancelled' })
+      })
+    )
+  )
+
+  it.live('leaves an agent’s decision to a person in a gated Team’s Run nobody attends', () =>
+    Effect.gen(function* () {
+      const step = yield* agentStep({ task: taskId, unattended: true })
+
+      expect(yield* run(step.ask(layoutDecision))).toMatchObject({ status: 'open' })
     })
   )
 })

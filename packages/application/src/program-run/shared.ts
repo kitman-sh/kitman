@@ -377,35 +377,48 @@ export const claimUrgency = (now: Date) =>
   ))::int`.mapWith(Number)
 
 /**
- * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now`
- * (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every reader
- * of the Work Unit may read.
+ * Whether the Work Unit aliased `unit`, of the Run aliased `run`, is queued for a slot at `now`: live, unleased, of
+ * an unpaused running Run, and, as an agent Step, waiting and not parked on an open Question.
+ */
+export const queuedForSlot = (unit: string, run: string, now: Date) => {
+  const [queued, queuedRun, attempt, question] = [unit, run, `${unit}_attempt`, `${unit}_question`].map(sql.raw)
+
+  return sql<boolean>`(
+    ${queued}.status = 'active'
+    AND ${queuedRun}.status = 'running'
+    AND ${unpausedRun(sql`${queued}.run_id`)}
+    AND (${queued}.lease_expires_at IS NULL OR ${queued}.lease_expires_at <= ${now.toISOString()}::timestamp)
+    AND (
+      ${queued}.kind <> 'agent_step'
+      OR EXISTS (
+        SELECT 1 FROM ${stepAttempts} AS ${attempt}
+        WHERE ${attempt}.id = ${queued}.id
+          AND ${attempt}.status = 'waiting'
+          AND ${attempt}.deferred_name IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM ${questions} AS ${question}
+            WHERE ${question}.run_id = ${attempt}.run_id
+              AND ${question}.status = 'open'
+              AND ${question}.step_key = ${attempt}.step_key
+              AND ${question}.step_attempt_id IS NOT NULL
+          )
+      )
+    )
+  )`
+}
+
+/**
+ * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
+ * than it (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every
+ * reader of the Work Unit may read.
  */
 export const claimQueued = (now: Date) =>
   sql<number>`(
   SELECT count(*) FROM ${workUnits} AS queued
   JOIN ${runs} AS queued_run ON queued_run.id = queued.run_id
   WHERE queued.workspace_id = ${workUnits.workspaceId}
-    AND queued.status = 'active'
-    AND queued_run.status = 'running'
-    AND ${unpausedRun(sql`queued.run_id`)}
-    AND (queued.lease_expires_at IS NULL OR queued.lease_expires_at <= ${now.toISOString()}::timestamp)
-    AND (
-      queued.kind <> 'agent_step'
-      OR EXISTS (
-        SELECT 1 FROM ${stepAttempts} AS queued_attempt
-        WHERE queued_attempt.id = queued.id
-          AND queued_attempt.status = 'waiting'
-          AND queued_attempt.deferred_name IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM ${questions} AS queued_question
-            WHERE queued_question.run_id = queued_attempt.run_id
-              AND queued_question.status = 'open'
-              AND queued_question.step_key = queued_attempt.step_key
-              AND queued_question.step_attempt_id IS NOT NULL
-          )
-      )
-    )
+    AND ${queuedForSlot('queued', 'queued_run', now)}
+    AND queued.created_at <= ${workUnits.createdAt}
     AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
@@ -423,16 +436,33 @@ export const claimServed = (now: Date) =>
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
-/** `overdueSince` in SQL: when the Work Unit became overdue by `overdueAfterMillis`, or null while it is not. */
-export const claimOverdueSince = (now: Date) =>
+/**
+ * `QueueThroughput.latestOverdue` in SQL: the latest `overdue_since` recorded among the Work Unit's Workspace's work
+ * queued for a slot at `now` that every reader of the Work Unit may read.
+ */
+export const claimLatestOverdue = (now: Date) =>
   sql<Date | null>`(
-  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN bound.at END
+  SELECT max(recorded.overdue_since) FROM ${workUnits} AS recorded
+  JOIN ${runs} AS recorded_run ON recorded_run.id = recorded.run_id
+  WHERE recorded.workspace_id = ${workUnits.workspaceId}
+    AND recorded.overdue_since IS NOT NULL
+    AND ${queuedForSlot('recorded', 'recorded_run', now)}
+    AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
+)`.mapWith(workUnits.createdAt)
+
+/** `passedBoundAt` in SQL: when the Work Unit went past its bound, as recorded or by `overdueAfterMillis`, or null. */
+export const claimOverdueSince = (now: Date) =>
+  sql<Date | null>`coalesce(${workUnits.overdueSince}, (
+  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN greatest(bound.at, ${claimLatestOverdue(now)}) END
   FROM (SELECT ${workUnits.createdAt} + make_interval(secs => least(
     ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
     ${sql.raw(String(OverdueDrainMultiple))} * ${claimQueued(now)} * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
       / nullif(${claimServed(now)}, 0)
   )) AS at) AS bound
-)`.mapWith(workUnits.createdAt)
+))`.mapWith(workUnits.createdAt)
+
+/** `ClaimOrdered.overdueRecorded` in SQL. */
+export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
 
 /**
  * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
@@ -460,6 +490,7 @@ export const claimOrderBy = (now: Date) =>
     desc(claimShips),
     asc(workUnits.claimRank),
     asc(claimOverdueSince(now)),
+    desc(claimOverdueRecorded),
     asc(claimPriority),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),

@@ -1,4 +1,5 @@
-import { questionSettledEvent } from '@kitman/core/event-reads'
+import { questionRepliedEvent, questionSettledEvent } from '@kitman/core/event-reads'
+import { DraftedAnswer } from '@kitman/core/decision-question'
 import { PmQuestionKinds } from '@kitman/core/loop'
 import {
   questionAdvice,
@@ -11,9 +12,9 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { testParentRunId, testRunEvents, type TestRunEvents } from './child-runs'
 import { defineStep } from './host-step'
-import { StepFailed } from './steps'
+import { AnswerTakenBy, StepFailed } from './steps'
 
-export { questionSettledEvent, type QuestionOption }
+export { questionRepliedEvent, questionSettledEvent, type QuestionOption }
 
 const PmQuestionRequest = Schema.Struct({
   kind: Schema.Literals(PmQuestionKinds),
@@ -53,7 +54,9 @@ export const QuestionSettled = Schema.Union([
     name: Schema.String,
     status: Schema.Literals(['answered', 'defaulted']),
     answer: Schema.String,
-    by: Schema.Literals(['person', 'default', 'auto', 'pm'])
+    /** Set when `answer` is the id of an option drafted in the Question's conversation. */
+    drafted: Schema.optionalKey(DraftedAnswer),
+    by: AnswerTakenBy
   }),
   Schema.Struct({
     questionId: Schema.String,
@@ -64,6 +67,18 @@ export const QuestionSettled = Schema.Union([
 ])
 
 export type QuestionSettled = typeof QuestionSettled.Type
+
+/** What a `question.replied` Event carries: a person's words in the conversation of a Question the Run asked. */
+export const QuestionReplied = Schema.Struct({
+  questionId: Schema.String,
+  runId: Schema.String,
+  name: Schema.String,
+  messageId: Schema.String,
+  words: Schema.String,
+  userId: Schema.String
+})
+
+export type QuestionReplied = typeof QuestionReplied.Type
 
 /** A Question a test Run opened, by its id. */
 export type OpenedInTest = {

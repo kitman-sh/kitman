@@ -191,6 +191,8 @@ describe('Inbox view', () => {
       waitId: 'wait-1',
       prompt: 'Which header carries the signature?',
       options: ['X-Signature', 'X-Hub-Signature'],
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: ['ada'], allowWorkspaceAdmins: true },
       status: 'open',
       createdAt: '2026-10-15T08:00:00.000Z',
@@ -212,12 +214,39 @@ describe('Inbox view', () => {
         {
           label: 'Answer “X-Signature”',
           name: 'Answer “X-Signature”: Which header carries the signature?',
-          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Signature' }
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Signature', label: 'X-Signature' }
         },
         {
           label: 'Answer “X-Hub-Signature”',
           name: 'Answer “X-Hub-Signature”: Which header carries the signature?',
-          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Hub-Signature' }
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Hub-Signature', label: 'X-Hub-Signature' }
+        }
+      ])
+    })
+
+    test("carry a decision's options by label, answered by id, with no answer in words", () => {
+      const asked = question({
+        options: undefined,
+        decision: {
+          options: [
+            { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+            { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+          ],
+          recommendation: { option: 'new', why: 'It fits a phone.' }
+        }
+      })
+
+      expect(rowsOf([item({ action: 'answer' })], [asked])[0]?.actions).toEqual([
+        {
+          label: 'Answer “New layout”',
+          name: 'Answer “New layout” (recommended): Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'new', label: 'New layout' },
+          recommended: true
+        },
+        {
+          label: 'Answer “Old layout”',
+          name: 'Answer “Old layout”: Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'old', label: 'Old layout' }
         }
       ])
     })

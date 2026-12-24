@@ -251,6 +251,29 @@ describe('pm-mission and a failed Build', () => {
     ])
   })
 
+  it('does not retry a Build whose land another unsettled Build of its Task refused while that Build runs', async () => {
+    const unsettled = 'TSK-1 already has Run build-0, which has not settled; wait for it, or stop it first'
+
+    const ran = await run({
+      recordedEvents: [buildFailed({ errorClass: 'StepFailed', step: 'land' }), completed()],
+      hostSteps: { 'retry:build-1:1': scriptedFailure(unsettled, 'task_run_unsettled') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: `Not retried: Kitman refused its retry: ${unsettled}`
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason: `Asked a person: Kitman refused its retry: ${unsettled}: StepFailed in land`
+      }
+    ])
+  })
+
   it('retries a Build a person retried before, since no PM Run did', async () => {
     const ran = await run({
       recordedEvents: [buildFailed({ attempt: 2, retriedByRunId: 'someone-else' }), completed()],
@@ -1155,6 +1178,80 @@ describe("pm-mission and a work Run's Question", () => {
     expect(prompt).toContain('- implement: succeeded')
     expect(prompt).toContain('Follow the standing orders in your brief.')
     expect(prompt).not.toContain('plain-text answer')
+  })
+
+  it('gives a decision its option ids, labels and consequences, its recommendation and its evidence, answered by id', () => {
+    const decision = {
+      id: 'question-1',
+      prompt: 'Which layout ships?',
+      options: ['new', 'old'],
+      optionDetails: [
+        { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+        { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+      ],
+      recommended: 'new',
+      recommendationReason: 'It fits a phone.',
+      blocks: [{ kind: 'table', columns: ['Layout'], rows: [['New']] }]
+    }
+
+    const prompt = answerPrompt(grounds('question-1', { question: decision }))
+
+    expect(prompt).toContain('Answer with the id alone')
+    expect(prompt).toContain('- new: New layout. Every page changes.\n- old: Old layout. Nothing changes.')
+    expect(prompt).toContain('The Run recommends "new": It fits a phone.')
+    expect(prompt).toContain('{"kind":"table","columns":["Layout"],"rows":[["New"]]}')
+    expect(prompt).not.toContain('plain-text answer')
+
+    const long = answerPrompt(
+      grounds('question-1', { question: { ...decision, blocks: [{ kind: 'table', rows: [['x'.repeat(20_000)]] }] } })
+    )
+
+    expect(long).toContain('cut to 12000 of ')
+    expect(long.length).toBeLessThan(16_000)
+  })
+
+  it('says a Question that only asks for information recommends nothing, and why', () => {
+    const question = {
+      id: 'question-1',
+      prompt: 'Which Secret?',
+      answerSchema: { type: 'string' },
+      recommendationReason: 'Only a person knows it.'
+    }
+
+    expect(answerPrompt(grounds('question-1', { question }))).toContain(
+      'The Run recommends no answer: Only a person knows it.'
+    )
+  })
+
+  it("gives its answer Step the Question's conversation, with the option its asker drafted", () => {
+    const { question } = grounds('question-1')
+
+    const prompt = answerPrompt(
+      grounds('question-1', {
+        question: {
+          ...question,
+          conversation: [
+            { by: 'person', words: 'Can we hide it first?' },
+            {
+              by: 'asker',
+              words: 'Yes, behind a flag.',
+              drafted: { optionId: 'draft-1', label: 'Behind a flag', consequence: 'Nobody sees it yet.' }
+            }
+          ]
+        }
+      })
+    )
+
+    expect(prompt).toContain(
+      [
+        '## Conversation on the Question',
+        '',
+        '- A person: Can we hide it first?',
+        '- The Run that asked: Yes, behind a flag.',
+        '  It drafted the option "Behind a flag", answered with "draft-1": Nobody sees it yet.'
+      ].join('\n')
+    )
+    expect(answerPrompt(grounds('question-1'))).not.toContain('## Conversation on the Question')
   })
 
   it('asks for plain text for a Question with neither options nor an answer schema', () => {

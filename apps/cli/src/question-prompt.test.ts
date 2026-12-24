@@ -11,6 +11,62 @@ const deploy = {
   recommendationReason: 'Every check passed.'
 }
 
+const layout = {
+  stepKey: 'decide',
+  prompt: 'Which layout ships?',
+  decision: {
+    options: [
+      { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+      { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+    ],
+    recommendation: { option: 'new', why: 'It fits a phone.' }
+  }
+}
+
+describe('a Question in the decision schema', () => {
+  it('prints each option with its id, what it does, and the recommendation', () => {
+    expect(questionLines(layout)).toEqual([
+      'Question decide:',
+      '  Which layout ships?',
+      '  1) New layout  [new]  (recommended)',
+      '     Every page changes.',
+      '     Why: It fits a phone.',
+      '  2) Old layout  [old]',
+      '     Nothing changes.'
+    ])
+    expect(answerPrompt(layout)).toBe('Answer 1-2, Enter for New layout: ')
+  })
+
+  it('answers with the option id, picked by number, id, label or Enter, and takes no other words', () => {
+    expect(readReply(layout, '2')).toEqual({ answer: 'old' })
+    expect(readReply(layout, 'old')).toEqual({ answer: 'old' })
+    expect(readReply(layout, 'old LAYOUT')).toEqual({ answer: 'old' })
+    expect(readReply(layout, '')).toEqual({ answer: 'new' })
+    expect(readReply(layout, 'neither')).toEqual({ retry: 'Pick 1-2, or press Enter.' })
+  })
+
+  it('asks again for a label two options share', () => {
+    const [first, second] = layout.decision.options
+
+    if (first === undefined || second === undefined) throw new Error('the layout decision has two options')
+
+    const shared = {
+      ...layout,
+      decision: { ...layout.decision, options: [first, { ...second, label: first.label }] }
+    }
+
+    expect(readReply(shared, 'New layout')).toEqual({ retry: 'Pick 1-2, or press Enter.' })
+  })
+
+  it('takes JSON besides its options when it declares an answer schema', () => {
+    const named = { ...layout, answerSchema: { type: 'string', description: 'a layout name, quoted' } }
+
+    expect(questionLines(named).at(-1)).toBe('  Or answer in JSON: a layout name, quoted')
+    expect(readReply(named, '"other"')).toEqual({ answer: '"other"' })
+    expect(readReply(named, '1')).toEqual({ answer: 'new' })
+  })
+})
+
 describe('questionLines', () => {
   it('says only a person may answer a human-only Question, naming what Kitman refused the agent', () => {
     expect(questionLines({ ...deploy, humanOnly: true }).slice(0, 3)).toEqual([

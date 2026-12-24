@@ -120,6 +120,8 @@ describe('Loop primitive contracts', () => {
       stepKey: 'review',
       waitId: 'wait-1',
       prompt: 'Choose the delivery target.',
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
       status: 'open' as const,
       createdAt: '2026-08-02T00:00:00.000Z',
@@ -138,7 +140,10 @@ describe('Loop primitive contracts', () => {
     expect(guard(Question)(question)).toBe(true)
     const { taskId: _taskId, ...taskFreeQuestion } = question
     expect(guard(Question)(taskFreeQuestion)).toBe(true)
-    expect(guard(QuestionList)({ items: [question] })).toBe(true)
+    expect(
+      guard(QuestionList)({ items: [{ ...question, heldTasks: [{ id: 'task-1', key: 'KIT-1' }], heldCount: 1 }] })
+    ).toBe(true)
+    expect(guard(QuestionList)({ items: [question] })).toBe(false)
     expect(guard(Question)({ ...question, waitStatus: 'resumable' })).toBe(false)
     // A Run nobody requested, such as a scheduled one, leaves its Questions to Workspace admins.
     const adminsOnly = { ...question, responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true } }

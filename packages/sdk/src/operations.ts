@@ -2172,7 +2172,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"
@@ -2393,7 +2393,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'assignLoop'],
     tags: ['tasks'],
     summary:
-      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Refused with `task_agent_active`, naming the Run, while the Task already has an unsettled Run; stop that Run with `runs.stop` first.',
+      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Handing it to Build while the Task has an unsettled Build returns that Build with `reused` instead of a second; any other unsettled Run refuses it with `task_agent_active`, naming that Run when the caller can read it, so stop that Run with `runs.stop` first.',
     examples: ["await kitman.teamTasks.assignLoop('ws-1', 'KIT-42', { loop: 'build' })"]
   },
   {
@@ -2447,6 +2447,22 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'listQuestionMessages',
+    parameters: ['runId', 'questionId', ['options', false]],
+    namespacePath: ['questions', 'messages'],
+    tags: ['runs'],
+    summary:
+      'The conversation of a Question of the Run, oldest first: people’s replies and its asker’s, each naming the option it drafted. `nextCursor` reads the next page.'
+  },
+  {
+    name: 'replyToQuestion',
+    parameters: ['runId', 'questionId', 'input'],
+    namespacePath: ['questions', 'reply'],
+    tags: ['runs'],
+    summary:
+      'Reply to the Run that asked an open Question, without answering it. Only a person who may answer the Question may reply; an agent is refused, and so is a reply on a closed Question.'
+  },
+  {
     name: 'listRunActions',
     parameters: ['runId'],
     namespacePath: ['runs', 'actions'],
@@ -2468,7 +2484,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'action'],
     tags: ['runs'],
     summary:
-      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
+      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. An offered Build on a Task with an unsettled Build returns that Build with `reused` unless `fresh` is set. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
   },
   {
     name: 'pauseRun',

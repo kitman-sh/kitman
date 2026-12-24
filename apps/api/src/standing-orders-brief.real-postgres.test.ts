@@ -14,6 +14,7 @@ import {
   memories,
   missions,
   organizations,
+  pmRuns,
   runArtifacts,
   runnerReplicas,
   runners,
@@ -273,6 +274,27 @@ const seed = write(db =>
         createdByActorId: ada
       }))
     )
+    yield* db.insert(memories).values(
+      (
+        [
+          ['workspace', workspaceId, 'Plain words over icons.', 'accepted'],
+          ['workspace', workspaceId, 'Dark mode only.', 'proposed'],
+          ['workspace', workspaceId, 'Emoji in headings.', 'rejected'],
+          ['mission', missionId, 'Tables over charts for this API.', 'accepted'],
+          ['vision', visionId, 'Calm colours.', 'accepted']
+        ] as const
+      ).map(([scopeType, scopeId, content, status], index) => ({
+        id: `${id}-taste-${index}`,
+        workspaceId,
+        scopeType,
+        scopeId,
+        kind: 'taste' as const,
+        content,
+        status,
+        createdByActorType: 'human',
+        createdByActorId: ada
+      }))
+    )
     yield* db.insert(agentHosts).values({ id: `${id}-host`, createdAt: at, updatedAt: at })
     yield* db.insert(agents).values({
       id: `${laptop}-agent`,
@@ -313,7 +335,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { maxConcurrentRuns: 10 },
+      capacityJson: { maxConcurrentRuns: 20 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at
@@ -393,6 +415,84 @@ contract('The brief a Runner gives an agent Step of a Run with no Task, on real 
         expect(brief).toContain(mission)
         expect(brief).toContain('## Standing orders for Stable API\n- Keep the API stable.')
       })
+  )
+
+  it.live(
+    "carries a PM's pm-mission answer Step the accepted Taste Memories of the Workspace, its Mission and Vision, each with its id",
+    () =>
+      Effect.gen(function* () {
+        const pm = yield* runWithStep('taste-pm', { teamId, context: context({ mission: { id: missionId } }) })
+
+        yield* write(db =>
+          db.insert(pmRuns).values({ runId: pm, workspaceId, missionId, startedBy: ada, idempotencyKey: pm })
+        )
+
+        const answering = yield* runWithStep('taste-answering', {
+          teamId,
+          parentRunId: pm,
+          prompt: 'A Run of the Mission Stable API asks a Question.\n\nFollow the standing orders in your brief.'
+        })
+
+        const notPm = yield* runWithStep('taste-not-pm', { teamId, context: context({ mission: { id: missionId } }) })
+
+        const briefs = yield* briefsOf([pm, answering, notPm])
+        const brief = briefs.get(answering) ?? ''
+
+        expect(brief).toContain(
+          [
+            '## Taste Memories',
+            '',
+            'What people in this Workspace prefer in what people see or read, as they accepted it. Cite one by its id.',
+            '',
+            `- ${id}-taste-0 (Workspace): Plain words over icons.`,
+            `- ${id}-taste-3 (Mission Stable API): Tables over charts for this API.`,
+            `- ${id}-taste-4 (Vision Calm delivery): Calm colours.`
+          ].join('\n')
+        )
+        expect(brief).not.toContain('Dark mode only.')
+        expect(brief).not.toContain('Emoji in headings.')
+        // A Taste Memory is no standing order.
+        expect(brief).toContain('## Standing orders for Stable API\n- Keep the API stable.\n\n')
+        expect(briefs.get(pm)).toContain('## Taste Memories')
+        expect(briefs.get(notPm)).toContain('## Standing orders for Stable API')
+        expect(briefs.get(notPm)).not.toContain('Taste Memories')
+      })
+  )
+
+  it.live("counts a Mission's Taste Memories past the 100 it reads as left out of its PM's brief", () =>
+    Effect.gen(function* () {
+      const tasteful = `${id}-tasteful-mission`
+
+      yield* write(db =>
+        Effect.gen(function* () {
+          yield* db.insert(missions).values({ id: tasteful, workspaceId, name: 'Tasteful', status: 'active' })
+          yield* db.insert(memories).values(
+            Array.from({ length: 120 }, (_, index) => ({
+              id: `${tasteful}-${index}`,
+              workspaceId,
+              scopeType: 'mission',
+              scopeId: tasteful,
+              kind: 'taste' as const,
+              content: 'Calm.',
+              status: 'accepted',
+              createdByActorType: 'human',
+              createdByActorId: ada
+            }))
+          )
+        })
+      )
+
+      const pm = yield* runWithStep('tasteful-pm', { teamId, context: context({ mission: { id: tasteful } }) })
+
+      yield* write(db =>
+        db.insert(pmRuns).values({ runId: pm, workspaceId, missionId: tasteful, startedBy: ada, idempotencyKey: pm })
+      )
+
+      const brief = (yield* briefsOf([pm])).get(pm) ?? ''
+
+      expect(brief.match(/\(Mission Tasteful\)/g)).toHaveLength(100)
+      expect(brief).toContain('- 20 more Taste Memories are not shown here')
+    })
   )
 
   it.live("carries the Mission's standing orders to a Vision PM's pm-mission Child Run, beside the Vision's", () =>

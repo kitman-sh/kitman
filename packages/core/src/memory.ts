@@ -13,6 +13,13 @@ export const MemoryStatus = Schema.Union([
   Schema.Literal('deprecated')
 ])
 
+/** A rule agents follow, or a taste: what a person prefers in what people see or read, which PMs answer from. */
+export const MemoryKinds = ['rule', 'taste'] as const
+
+export const DefaultMemoryKind = 'rule' satisfies (typeof MemoryKinds)[number]
+
+export const MemoryKind = Schema.Literals(MemoryKinds)
+
 export const MemoryScopes = ['workspace', 'repository', 'loop', 'kit', 'team', 'task', 'vision', 'mission'] as const
 
 /** Memory about a Vision or a Mission, which its own reviewers accept, edit and deprecate. */
@@ -50,6 +57,7 @@ export const Memory = Schema.Struct({
   workspaceId: Id,
   scopeType: MemoryScope,
   scopeId: Id,
+  kind: MemoryKind,
   content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength)),
   status: MemoryStatus,
   confidence: MemoryConfidence,
@@ -68,6 +76,8 @@ export const MemoryPropose = Schema.Struct({
   scopeId: Schema.optionalKey(Id),
   visionId: Schema.optionalKey(Id),
   missionId: Schema.optionalKey(Id),
+  /** `rule` when left out. */
+  kind: Schema.optionalKey(MemoryKind),
   content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength)),
   confidence: Schema.optionalKey(MemoryConfidence),
   sourceType: Schema.optionalKey(MemorySourceType),
@@ -81,6 +91,8 @@ export const MemoryEdit = Schema.Struct({
 
 export const MemoryListQuery = Schema.Struct({
   status: Schema.optionalKey(MemoryStatus),
+  /** Every kind when left out. */
+  kind: Schema.optionalKey(MemoryKind),
   scopeType: Schema.optionalKey(MemoryScope),
   scopeId: Schema.optionalKey(Id),
   visionId: Schema.optionalKey(Id),
@@ -136,6 +148,8 @@ export type MemoryStatus = (typeof MemoryStatus)['Type']
 export type MemoryEdit = (typeof MemoryEdit)['Type']
 
 export type MemoryScope = (typeof MemoryScope)['Type']
+
+export type MemoryKind = (typeof MemoryKind)['Type']
 
 export type MemoryConfidence = (typeof MemoryConfidence)['Type']
 

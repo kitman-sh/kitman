@@ -12,6 +12,7 @@ const memoryOf = (id: string, content: string, status: Memory['status']): Memory
   workspaceId: 'ws-1',
   scopeType: 'vision',
   scopeId: 'growth',
+  kind: 'rule',
   content,
   status,
   confidence: 'medium',

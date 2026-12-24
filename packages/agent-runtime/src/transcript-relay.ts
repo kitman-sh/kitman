@@ -1,5 +1,7 @@
 import {
   AgentEvent,
+  answerWords,
+  DraftedAnswer,
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
@@ -646,6 +648,16 @@ const subagentTokens = (harness: string, file: { readonly path: string; readonly
     }
   })
 
+const decodeDraftedAnswer = Schema.decodeUnknownOption(Schema.Struct({ drafted: DraftedAnswer }))
+
+/** The words of an answer `ask` returned: as given, or those of the drafted option it picked. */
+const answerText = (answer: JsonValue | undefined) =>
+  RuntimeType.isString(answer)
+    ? answer
+    : Option.getOrUndefined(
+        Option.map(decodeDraftedAnswer(answer), ({ drafted }) => answerWords({ value: drafted.optionId, drafted }))
+      )
+
 /**
  * Turns a Harness's session lines into AgentEvents. What a person typed is left out: the brief is in the StepAttempt,
  * and Kitman records each steer as it delivers it.
@@ -673,15 +685,16 @@ const sessionNormalizer = (harness: string) => {
 
   const answerOf = (callId: string, output: string): AgentEvent => {
     const result = decoded(output)
+    const text = RuntimeType.isJsonObject(result) ? answerText(result.answer) : undefined
 
-    return RuntimeType.isJsonObject(result) && RuntimeType.isString(result.answer)
+    return RuntimeType.isJsonObject(result) && text !== undefined
       ? {
           kind: 'answer',
           callId,
           ...(RuntimeType.isString(result.questionId)
             ? { questionId: result.questionId.slice(0, maxIdChars) }
             : undefined),
-          text: bounded(result.answer)
+          text: bounded(text)
         }
       : { kind: 'answer', callId, text: bounded(output) }
   }

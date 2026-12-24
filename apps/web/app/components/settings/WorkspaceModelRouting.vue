@@ -431,7 +431,7 @@ const savePolicy = async () => {
               >
                 <td class="px-3 py-2 font-medium">{{ roleLabel(cell.role) }}</td>
                 <td v-if="selectedDomain === 'all'" class="px-3 py-2 text-muted">{{ domainLabel(cell.domain) }}</td>
-                <td class="px-3 py-2 font-mono text-xs">{{ formatRoutingChoice(cell.primary) }}</td>
+                <td class="px-3 py-2 font-mono text-xs">{{ cell.choices.length === 0 ? 'None' : formatRoutingChoice(cell.primary) }}</td>
                 <td class="px-3 py-2 font-mono text-xs text-muted">
                   <template v-if="cell.choices.length > 1">
                     {{ cell.choices.slice(1, 4).map(formatRoutingChoice).join(' → ') }}

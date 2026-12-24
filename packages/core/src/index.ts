@@ -136,6 +136,16 @@ export * from './question-split'
 
 export * from './question-answer'
 
+export * from './question-choices'
+
+export * from './decision-question'
+
+export * from './step-question'
+
+export * from './decision-ref'
+
+export * from './question-thread'
+
 export * from './run-file'
 
 export * from './step-check'

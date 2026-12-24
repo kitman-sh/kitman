@@ -314,6 +314,10 @@ import type {
   RunDisplayState,
   StepAttempt,
   Question,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
+  ReadQuestion,
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
@@ -4024,6 +4028,37 @@ export class KitmanEffectClient {
     })
   }
 
+  listQuestionMessages(
+    runId: string,
+    questionId: string,
+    options: { readonly cursor?: string; readonly limit?: number } = {}
+  ): Effect.Effect<QuestionMessagePage, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request(
+      'listQuestionMessages',
+      `/runs/${segment(runId)}/questions/${segment(questionId)}/messages${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  replyToQuestion(
+    runId: string,
+    questionId: string,
+    input: QuestionReplyCreate
+  ): Effect.Effect<QuestionMessage, KitmanClientError> {
+    return this.request('replyToQuestion', `/runs/${segment(runId)}/questions/${segment(questionId)}/replies`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   listRunActions(runId: string): Effect.Effect<RunActionList, KitmanClientError> {
     return this.request('listRunActions', `/runs/${segment(runId)}/actions`, { headers: this.headers() })
   }
@@ -4457,7 +4492,7 @@ export class KitmanEffectClient {
     })
   }
 
-  listQuestions(taskId: string): Effect.Effect<{ readonly items: readonly Question[] }, KitmanClientError> {
+  listQuestions(taskId: string): Effect.Effect<{ readonly items: readonly ReadQuestion[] }, KitmanClientError> {
     return this.request('listQuestions', `/tasks/${segment(taskId)}/questions`, {
       headers: this.headers()
     })
@@ -4938,6 +4973,8 @@ function memoryQuery(options: MemoryListOptions): string {
   const search = new URLSearchParams()
 
   if (options.status !== undefined) search.set('status', options.status)
+
+  if (options.kind !== undefined) search.set('kind', options.kind)
 
   if (options.scopeType !== undefined) search.set('scopeType', options.scopeType)
 

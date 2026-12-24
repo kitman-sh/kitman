@@ -1,6 +1,7 @@
 import { toDate } from '@kitman/core/time'
 import type { questions } from '@kitman/db'
 import { expect, test } from 'vitest'
+import { pushedQuestion } from './push'
 import { questionFromRow } from './run.service'
 
 const at = toDate(0)
@@ -44,6 +45,20 @@ const row: typeof questions.$inferSelect = {
   handedOnByRunId: null,
   approvesChangeRequestId: null,
   approvesHeadCommitSha: null,
+  contract: 'legacy',
+  decisionOptionsJson: null,
+  decisionRecommendationJson: null,
+  decisionBlocksJson: null,
+  decisionKind: null,
+  autoOption: null,
+  unattendedAutoOption: null,
+  unansweredJson: null,
+  unansweredAt: null,
+  holdsTaskIds: null,
+  askerWriting: false,
+  draftedOptionsJson: null,
+  draftsJson: null,
+  replyAgent: null,
   status: 'open',
   answerJson: null,
   resolutionOutcome: null,
@@ -153,4 +168,68 @@ test('exposes pmPassed when the PM turn ended unanswered, with lapsedAt when lap
 
   expect(questionFromRow({ ...row, pmTurn: 'ended', status: 'cancelled' }).pmPassed).toBeUndefined()
   expect(questionFromRow({ ...row, pmTurn: 'open' }).pmPassed).toBeUndefined()
+})
+
+test('reads a decision-schema Question as its decision, masking credentials in its text, with none of the old contract', () => {
+  const question = questionFromRow({
+    ...row,
+    deferredName: 'ask/merge',
+    options: null,
+    optionDescriptionsJson: null,
+    recommended: null,
+    recommendationReason: null,
+    contract: 'decision',
+    decisionOptionsJson: [
+      { id: 'merge', label: 'Merge it', consequence: 'It lands; token=abc123 rotates after.' },
+      { id: 'hold', label: 'Hold it', consequence: 'Nothing lands.' }
+    ],
+    decisionRecommendationJson: { option: 'merge', why: 'Review approved it.' },
+    decisionBlocksJson: [{ kind: 'table', columns: ['Check'], rows: [['lint passed']] }],
+    decisionKind: 'taste',
+    autoOption: 'merge',
+    unansweredJson: { waits: true },
+    holdsTaskIds: ['task-1']
+  })
+
+  expect(question.options).toBeUndefined()
+  expect(question.recommended).toBeUndefined()
+  expect(question.freeText).toBeUndefined()
+  expect(question.decision?.options?.map(option => option.id)).toEqual(['merge', 'hold'])
+  expect(question.decision?.options?.[0]?.consequence).toContain('rotates after.')
+  expect(question.decision?.options?.[0]?.consequence).not.toContain('abc123')
+  expect(question.decision).toMatchObject({
+    recommendation: { option: 'merge', why: 'Review approved it.' },
+    kind: 'taste',
+    auto: 'merge',
+    unanswered: { waits: true },
+    holds: ['task-1']
+  })
+})
+
+test('pushes the recommendation of a Question in either shape, and none only a person may take', () => {
+  const asked = { id: row.id, prompt: row.prompt }
+
+  const decision = {
+    ...row,
+    contract: 'decision' as const,
+    options: null,
+    decisionOptionsJson: [{ id: 'new', label: 'New layout', consequence: 'Every page changes.' }],
+    decisionRecommendationJson: { option: 'new', why: 'It fits a phone.' }
+  }
+
+  expect(pushedQuestion(row)).toEqual(asked)
+  expect(pushedQuestion({ ...row, defaultValue: 'Replace it' })).toEqual({
+    ...asked,
+    recommended: { answer: 'Replace it', label: 'Replace it' }
+  })
+  expect(pushedQuestion(decision)).toMatchObject({ ...asked, recommended: { answer: 'new', label: 'New layout' } })
+  expect(pushedQuestion({ ...decision, humanOnly: true })).toEqual(asked)
+  expect(
+    pushedQuestion({
+      ...decision,
+      decisionOptionsJson: null,
+      answerSchemaJson: { type: 'string' },
+      decisionRecommendationJson: { value: 'staging', why: 'It has a backup.' }
+    })
+  ).toEqual({ ...asked, recommended: { answer: '"staging"', label: '"staging"' } })
 })

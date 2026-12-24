@@ -1,7 +1,17 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import type { LoopRole } from '@kitman/core/kit-declarations'
-import type { AnswerSchema } from '@kitman/core/question-answer'
+import type { AnswerSchema, AnswerSchemaJson } from '@kitman/core/question-answer'
+import type {
+  DecisionOption,
+  DecisionRecommendation,
+  DraftedOption,
+  PmQuestionKind,
+  QuestionBlock,
+  QuestionContract,
+  UnansweredRule
+} from '@kitman/core/decision-question'
+import type { DecisionRef } from '@kitman/core/decision-ref'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -1368,6 +1378,9 @@ export const liveEvents = pgTable(
     contextPackId: text('context_pack_id'),
     /** Set on a person's own events, which only their `user` scope delivers. */
     recipientUserId: text('recipient_user_id'),
+    /** Set on a decision's own events, which only its `decision` scope delivers. */
+    decisionRef: text('decision_ref').$type<DecisionRef['ref']>(),
+    decisionId: text('decision_id'),
     type: text('type').notNull(),
     source: text('source').notNull(),
     subject: text('subject'),
@@ -1396,7 +1409,10 @@ export const liveEvents = pgTable(
       .where(sql`${table.sessionId} IS NOT NULL`),
     index('live_events_recipient_created_idx')
       .on(table.recipientUserId, table.createdAt, table.id)
-      .where(sql`${table.recipientUserId} IS NOT NULL`)
+      .where(sql`${table.recipientUserId} IS NOT NULL`),
+    index('live_events_decision_created_idx')
+      .on(table.decisionId, table.createdAt, table.id)
+      .where(sql`${table.decisionId} IS NOT NULL`)
   ]
 )
 
@@ -1945,6 +1961,8 @@ export const proposals = pgTable(
     missionId: text('mission_id').references((): AnyPgColumn => missions.id, { onDelete: 'set null' }),
     /** The Vision whose PM filed it: its author is that Vision's PM, whichever PM Run filed it. */
     pmVisionId: text('pm_vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
+    /** The latest writing state of the PM that filed it. */
+    askerWriting: boolean('asker_writing').default(false).notNull(),
     ...timestamps
   },
   table => [
@@ -2110,6 +2128,7 @@ export const memories = pgTable(
     workspaceId: text('workspace_id').notNull(),
     scopeType: text('scope_type').notNull(),
     scopeId: text('scope_id').notNull(),
+    kind: text('kind').$type<'rule' | 'taste'>().default('rule').notNull(),
     content: text('content').notNull(),
     status: text('status').default('proposed').notNull(),
     confidence: text('confidence').default('medium').notNull(),
@@ -2122,7 +2141,8 @@ export const memories = pgTable(
   },
   table => [
     index('memories_scope_idx').on(table.scopeType, table.scopeId),
-    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id)
+    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    check('memories_kind_check', sql`${table.kind} IN ('rule','taste')`)
   ]
 )
 
@@ -2327,6 +2347,33 @@ export const runs = pgTable(
       'runs_claimable_requires_closure_check',
       sql`NOT ${table.claimable} OR (${table.snapshotId} IS NOT NULL AND ${table.snapshotDigest} IS NOT NULL AND ${table.closureId} IS NOT NULL AND ${table.closureDigest} IS NOT NULL AND ${table.admittedAt} IS NOT NULL)`
     )
+  ]
+)
+
+/**
+ * The integration branch a Run made on a repository for its Child Runs to merge into, as a Plan does, and the base it
+ * was made from. A Run builds only on its own, never on one another Run made under the same name.
+ */
+export const runIntegrationBranches = pgTable(
+  'run_integration_branches',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    branch: text('branch').notNull(),
+    baseBranch: text('base_branch').notNull(),
+    /** The base's head the branch was made from; null when the Run kept a branch it made before Kitman recorded it. */
+    baseRevision: text('base_revision'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('run_integration_branches_run_repo_uidx').on(table.runId, table.repoBindingId),
+    index('run_integration_branches_repo_branch_idx').on(table.repoBindingId, table.branch)
   ]
 )
 
@@ -2546,6 +2593,28 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Which contract it was asked in; a `decision` one fills the decision columns and none of the old contract's. */
+    contract: text('contract').$type<QuestionContract>().default('legacy').notNull(),
+    decisionOptionsJson: jsonb('decision_options_json').$type<readonly DecisionOption[]>(),
+    decisionRecommendationJson: jsonb('decision_recommendation_json').$type<DecisionRecommendation>(),
+    decisionBlocksJson: jsonb('decision_blocks_json').$type<readonly QuestionBlock[]>(),
+    /** The asker's own kind for the decision. */
+    decisionKind: text('decision_kind').$type<PmQuestionKind>(),
+    /** The option id a full-auto Team settles on at once. */
+    autoOption: text('auto_option'),
+    /** The option id a full-auto Team settles on at once while nobody attends the Run. */
+    unattendedAutoOption: text('unattended_auto_option'),
+    unansweredJson: jsonb('unanswered_json').$type<UnansweredRule>(),
+    /** When its unanswered rule applies its option; null for one that waits. */
+    unansweredAt: timestamp('unanswered_at'),
+    /** The Tasks its asker names as held until it settles. */
+    holdsTaskIds: text('holds_task_ids').array(),
+    draftsJson: jsonb('drafts_json').$type<{ readonly schema: AnswerSchemaJson }>(),
+    replyAgent: text('reply_agent'),
+    /** The options its asker drafted in the conversation, in either contract. */
+    draftedOptionsJson: jsonb('drafted_options_json').$type<readonly DraftedOption[]>(),
+    /** The latest writing state of its asker. */
+    askerWriting: boolean('asker_writing').default(false).notNull(),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
@@ -2555,6 +2624,9 @@ export const questions = pgTable(
   table => [
     index('questions_open_default_at_idx')
       .on(table.defaultAt)
+      .where(sql`${table.status} = 'open'`),
+    index('questions_open_unanswered_at_idx')
+      .on(table.unansweredAt)
       .where(sql`${table.status} = 'open'`),
     index('questions_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
     index('questions_run_status_created_idx').on(table.runId, table.status, table.createdAt),
@@ -2576,6 +2648,41 @@ export const questions = pgTable(
     check(
       'questions_status_check',
       sql`${table.status} IN ('open', 'answered', 'resume_requested', 'resumed', 'resume_failed', 'expired', 'cancelled')`
+    ),
+    // A Question is in one contract or the other, never mixed.
+    check(
+      'questions_contract_check',
+      sql`(${table.contract} = 'legacy' AND ${table.decisionOptionsJson} IS NULL AND ${table.decisionRecommendationJson} IS NULL AND ${table.decisionBlocksJson} IS NULL AND ${table.decisionKind} IS NULL AND ${table.autoOption} IS NULL AND ${table.unattendedAutoOption} IS NULL AND ${table.unansweredJson} IS NULL AND ${table.holdsTaskIds} IS NULL AND ${table.draftsJson} IS NULL AND ${table.replyAgent} IS NULL) OR (${table.contract} = 'decision' AND ${table.decisionRecommendationJson} IS NOT NULL AND ${table.options} IS NULL AND ${table.optionDescriptionsJson} IS NULL AND ${table.recommended} IS NULL AND ${table.recommendationReason} IS NULL AND NOT ${table.informationOnly} AND NOT ${table.freeText} AND ${table.defaultValue} IS NULL AND ${table.defaultAt} IS NULL)`
+    )
+  ]
+)
+
+/** A Question's conversation: people's replies, and those of the Steps of the Run that asked. */
+export const questionMessages = pgTable(
+  'question_messages',
+  {
+    id: text('id').primaryKey(),
+    questionId: text('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'cascade' }),
+    /** Its place in the conversation, from 1. */
+    sequence: integer('sequence').notNull(),
+    /** Set for a person's reply; the asker's has its Run and Step instead. */
+    userId: text('user_id'),
+    runId: text('run_id'),
+    stepKey: text('step_key'),
+    words: text('words').notNull(),
+    draftedOptionId: text('drafted_option_id'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('question_messages_question_sequence_uidx').on(table.questionId, table.sequence),
+    uniqueIndex('question_messages_idempotency_uidx').on(table.questionId, table.idempotencyKey),
+    check('question_messages_sequence_check', sql`${table.sequence} > 0`),
+    check(
+      'question_messages_author_check',
+      sql`(${table.userId} IS NOT NULL AND ${table.runId} IS NULL AND ${table.stepKey} IS NULL AND ${table.draftedOptionId} IS NULL) OR (${table.userId} IS NULL AND ${table.runId} IS NOT NULL AND ${table.stepKey} IS NOT NULL)`
     )
   ]
 )

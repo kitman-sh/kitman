@@ -23,6 +23,15 @@ const repositories = [
       draft: false,
       state: 'conflicted'
     },
+    integrationBranches: [
+      {
+        branch: 'kitman/KIT-3/integration',
+        baseBranch: 'release/0.15',
+        baseRevision: 'abcdef1234567890',
+        runId: 'run-3',
+        taskKey: 'KIT-3'
+      }
+    ],
     unreleased: [
       {
         id: 'task-2',
@@ -181,6 +190,11 @@ describe('a Mission page’s repositories', () => {
     )
     expect(platform?.find('[data-release-defaults]').text()).toContain('deployTarget = "staging"')
     expect(platform?.find('[data-release-defaults]').text()).toContain('from its Mission, for release-due')
+    expect(platform?.find('[data-integration-branches]').text()).toBe(
+      "KIT-3's plan builds on kitman/KIT-3/integration, made from release/0.15 at abcdef123, not yet delivered into it."
+    )
+    expect(platform?.find('[data-integration-branches] a').attributes('href')).toBe('/runs/run-3')
+    expect(docs?.find('[data-integration-branches]').exists()).toBe(false)
     expect(docs?.find('[data-target-branch]').text()).toBe(
       'Its work merges into main, the default branch, so nothing needs to deliver it.'
     )

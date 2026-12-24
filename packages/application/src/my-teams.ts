@@ -20,6 +20,7 @@ import * as ChangeRequestTasks from './change-request-tasks'
 import type { KitmanDb } from './db'
 import { programDigest, type ProgramRunStore } from './program-run.store'
 import { runDisplays } from './run-displays'
+import { readQuestions } from './held-tasks'
 import { questionFromRow, runFromRow } from './run.service'
 
 const week = 7 * 24 * 60 * 60 * 1000
@@ -252,6 +253,8 @@ export const readMyTeams = (
 
     const displayOf = yield* runDisplays(db, store, boardRuns, input.now)
 
+    const asked = yield* readQuestions(db, open.map(questionFromRow), { person: input.userId })
+
     const myTeams = buildMyTeams({
       now: input.now.toISOString(),
       ...(input.finishedWithinMillis === undefined ? undefined : { finishedWithinMillis: input.finishedWithinMillis }),
@@ -260,7 +263,7 @@ export const readMyTeams = (
         ...(teamId === null ? undefined : { teamId })
       })),
       runs: boardRuns.map(run => ({ ...run, display: displayOf(run) })),
-      questions: open.map(questionFromRow),
+      questions: asked,
       changeRequests: reviewable,
       proposals: pending.flatMap(proposal =>
         proposal.taskId === null ? [] : [{ ...proposal, taskId: proposal.taskId }]

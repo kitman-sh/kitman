@@ -1,4 +1,4 @@
-import type { Question, RunArtifact } from '@kitman/core'
+import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import { Answer } from '@kitman/core/question-answer'
 import {
   PlanApproval,
@@ -36,7 +36,7 @@ const document = (
   createdAt: at
 })
 
-const question = (stepKey: string, fields: Partial<Question> = {}): Question => ({
+const question = (stepKey: string, fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: `question-${stepKey}`,
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -44,21 +44,25 @@ const question = (stepKey: string, fields: Partial<Question> = {}): Question => 
   waitId: `wait-${stepKey}`,
   prompt: 'Review revision 1 of the plan',
   freeText: true,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at,
   updatedAt: at,
   ...fields
 })
 
-const answered = (stepKey: string, value: string, fields: Partial<Question> = {}) =>
+const answered = (stepKey: string, value: string, fields: Partial<ReadQuestion> = {}) =>
   question(stepKey, {
     status: 'answered',
     answer: { value, answeredByUserId: 'ada', idempotencyKey: 'key', answeredAt: at },
     ...fields
   })
 
-const declaring = (revision: number): Partial<Question> => ({
+const declaring = (revision: number): Partial<ReadQuestion> => ({
   freeText: false,
   answerSchema: planReviewDecision(revision)
 })
@@ -151,7 +155,7 @@ describe('planReviewState', () => {
   })
 
   test('an approved revision is approved, and a Run that ended mid-revision is not revising', () => {
-    const approvedWith = (value: string, fields: Partial<Question> = {}) =>
+    const approvedWith = (value: string, fields: Partial<ReadQuestion> = {}) =>
       planReviewState({ status: 'running', artifacts: revisions, questions: [answered('review:2', value, fields)] })
 
     expect(approvedWith(planDecisionAnswer(PlanApproval), declaring(2))).toEqual({ kind: 'approved', revision: 2 })
@@ -198,11 +202,33 @@ describe('shownAnswer', () => {
       answerSchema: Answer.struct({ approve: Answer.literal(true) })
     })
 
-    expect(shownAnswer(reviewing, planReviewAnswer(review))).toBe('Requested changes to revision 1: 2 comments')
-    expect(shownAnswer(reviewing, planDecisionAnswer(PlanApproval))).toBe('Approved the plan')
-    expect(shownAnswer(reviewing, 'Ship it')).toBe('Ship it')
-    expect(shownAnswer(other, planDecisionAnswer(PlanApproval))).toBe(planDecisionAnswer(PlanApproval))
-    expect(shownAnswer(question('notes'), planReviewAnswer(review))).toBe(planReviewAnswer(review))
+    expect(shownAnswer(reviewing, { value: planReviewAnswer(review) })).toBe(
+      'Requested changes to revision 1: 2 comments'
+    )
+    expect(shownAnswer(reviewing, { value: planDecisionAnswer(PlanApproval) })).toBe('Approved the plan')
+    expect(shownAnswer(reviewing, { value: 'Ship it' })).toBe('Ship it')
+    expect(shownAnswer(other, { value: planDecisionAnswer(PlanApproval) })).toBe(planDecisionAnswer(PlanApproval))
+    expect(shownAnswer(question('notes'), { value: planReviewAnswer(review) })).toBe(planReviewAnswer(review))
+  })
+
+  test('shows an answer that picked a drafted option by its words, not its id', () => {
+    const drafted = { optionId: 'draft-1', label: 'Ship behind a flag', consequence: 'Nobody sees it yet' }
+
+    expect(shownAnswer(question('notes'), { value: 'draft-1', drafted })).toBe('Ship behind a flag: Nobody sees it yet')
+  })
+
+  test("shows a decision's answer by its option's label", () => {
+    const decided = question('decide', {
+      decision: {
+        options: [
+          { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+          { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+        ],
+        recommendation: { option: 'new', why: 'It fits a phone.' }
+      }
+    })
+
+    expect(shownAnswer(decided, { value: 'old' })).toBe('Old layout')
   })
 })
 

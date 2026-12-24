@@ -524,9 +524,12 @@ export const mergeReservedBecause = ({ changeRequest, mission }: PmQuestionGroun
   return undefined
 }
 
+const recommendedLabel = ({ recommended, optionDetails }: PmQuestionGrounds['question']) =>
+  optionDetails?.find(option => option.id === recommended)?.label ?? recommended
+
 const mergeHandOff = (grounds: PmQuestionGrounds, because: string) => ({
   kind: 'irreversible' as const,
-  recommendation: grounds.question.recommended ?? 'Wait',
+  recommendation: recommendedLabel(grounds.question) ?? 'Wait',
   reason: `Handed on: a merge is a person's to make when ${because}; no earlier answer approves it.`
 })
 
@@ -536,6 +539,48 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
     : `It works on ChangeRequest ${changeRequest.id}, from ${changeRequest.sourceBranch} into ${changeRequest.targetBranch}${
         changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
       }; the repository's default branch is ${changeRequest.defaultBranch}.`
+
+/** The most characters of a Question's blocks the answer Step's prompt carries. */
+const blocksCap = 12_000
+
+const optionLines = ({ options, optionDetails }: PmQuestionGrounds['question']) => {
+  if (optionDetails !== undefined)
+    return [
+      'Options. Answer with the id alone; when you hand it on, recommend one by its label:',
+      ...optionDetails.map(({ id, label, consequence }) => `- ${id}: ${label}. ${consequence}`)
+    ].join('\n')
+
+  return options === undefined ? undefined : `Options: ${options.map(option => `"${option}"`).join(', ')}`
+}
+
+const blockLines = ({ blocks }: PmQuestionGrounds['question']) => {
+  if (blocks === undefined || blocks.length === 0) return undefined
+  const shown = JSON.stringify(blocks)
+
+  return shown.length <= blocksCap
+    ? `It shows these blocks as evidence:\n${shown}`
+    : `It shows these blocks as evidence, cut to ${blocksCap} of ${shown.length} characters:\n${shown.slice(0, blocksCap)}`
+}
+
+const recommendationLine = (question: PmQuestionGrounds['question']) => {
+  const { recommended, recommendationReason: reason } = question
+
+  if (recommended === undefined) return reason === undefined ? undefined : `The Run recommends no answer: ${reason}`
+
+  return `The Run recommends "${recommended}"${reason === undefined ? '' : `: ${reason}`}`
+}
+
+const conversationLines = (conversation: NonNullable<PmQuestionGrounds['question']['conversation']>) =>
+  conversation.map(({ by, words, drafted }) =>
+    [
+      `- ${by === 'person' ? 'A person' : 'The Run that asked'}: ${words}`,
+      drafted === undefined
+        ? undefined
+        : `  It drafted the option "${drafted.label}", answered with "${drafted.optionId}": ${drafted.consequence}`
+    ]
+      .filter(line => line !== undefined)
+      .join('\n')
+  )
 
 /** The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer. */
 export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {
@@ -548,21 +593,21 @@ export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {
     '## Question',
     [
       question.prompt,
-      question.options === undefined
-        ? undefined
-        : `Options: ${question.options.map(option => `"${option}"`).join(', ')}`,
+      optionLines(question),
       question.options === undefined && question.answerSchema === undefined
         ? 'It takes a plain-text answer, not JSON.'
         : undefined,
       question.answerSchema === undefined
         ? undefined
-        : `Its answer must be JSON text matching this schema, so a string is quoted, as "\\"Keep\\"":\n${['```json', JSON.stringify(question.answerSchema, null, 2), '```'].join('\n')}`,
-      question.recommended === undefined
-        ? undefined
-        : `The Run recommends "${question.recommended}"${question.recommendationReason === undefined ? '' : `: ${question.recommendationReason}`}`
+        : `${question.options === undefined ? 'Its answer must be' : 'Besides its options, it takes'} JSON text matching this schema, so a string is quoted, as "\\"Keep\\"":\n${['```json', JSON.stringify(question.answerSchema, null, 2), '```'].join('\n')}`,
+      recommendationLine(question),
+      blockLines(question)
     ]
       .filter(line => line !== undefined)
       .join('\n\n'),
+    ...(question.conversation === undefined
+      ? []
+      : ['## Conversation on the Question', conversationLines(question.conversation).join('\n')]),
     '## Task',
     task === undefined
       ? 'The Run works for no Task.'

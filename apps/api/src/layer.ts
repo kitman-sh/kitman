@@ -170,8 +170,20 @@ const GlobalSearchServiceAppLive = GlobalSearchServiceLive.pipe(Layer.provide(In
 
 const LiveEventFanoutAppLive = LiveEventFanoutPostgresLive.pipe(Layer.provide(AppConfigLive))
 
+const ForgeContentAccessAppLive = ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
+
+const CitedProposalAccessAppLive = CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive))
+
 const LiveEventServiceAppLive = LiveEventServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventFanoutAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      WorkspaceAccessAppLive,
+      LiveEventFanoutAppLive,
+      ForgeContentAccessAppLive,
+      CitedProposalAccessAppLive
+    )
+  )
 )
 
 const ObjectStorageAppLive = ObjectStorageLive.pipe(Layer.provide(AppConfigLive), Layer.provide(BunServices.layer))
@@ -323,8 +335,6 @@ const PersonErasureAppLive = PersonErasureLive.pipe(
 )
 
 const MemberDepartureAppLive = MemberDepartureLive.pipe(Layer.provide(Layer.merge(BetterAuthLive, TasksAppLive)))
-
-const ForgeContentAccessAppLive = ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
 
 const MarketplaceServiceAppLive = MarketplaceServiceLive.pipe(
   Layer.provide(
@@ -536,7 +546,7 @@ const AppServices = Layer.mergeAll(
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
-  CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
+  CitedProposalAccessAppLive,
   MarketplaceServiceAppLive,
   RepositoryReadinessAppLive
 ).pipe(Layer.provide(AppConfigLive))

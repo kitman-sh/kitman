@@ -673,6 +673,67 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live("workspace decision-limits shows the active Workspace's decision limits, and sets the ones it names", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ route: string; body?: unknown }> = []
+
+        let decisionLimits = {
+          optionsPerQuestion: 9,
+          blocksPerBody: 12,
+          tableRows: 50,
+          chartSeries: 6,
+          pointsPerSeries: 60,
+          artifactHeight: 480
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const route = `${method} ${new URL(input.toString()).pathname}`
+          requests.push({ route, ...withBody(init) })
+
+          if (route === 'GET /v1/workspaces')
+            return Response.json({ items: [{ ...workspace('ws-2', 'Demo Team'), decisionLimits }] })
+
+          if (route === 'PATCH /v1/workspaces/ws-2') {
+            decisionLimits = { ...decisionLimits, optionsPerQuestion: 12, artifactHeight: 600 }
+
+            return Response.json({ ...workspace('ws-2', 'Demo Team'), decisionLimits })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['workspace', 'decision-limits'], fetch)
+        yield* run(['workspace', 'decision-limits', 'optionsPerQuestion=12', 'artifactHeight=600'], fetch)
+
+        for (const arg of ['optionsPerQuestion=', 'artifactHeight=1=2', 'chartSeries=0', 'tableRows=-2'])
+          expect(yield* Effect.flip(run(['workspace', 'decision-limits', arg], fetch))).toMatchObject({
+            message: expect.stringContaining('<limit>=<whole number>')
+          })
+        expect(yield* Effect.flip(run(['workspace', 'decision-limits', 'options=12'], fetch))).toMatchObject({
+          message:
+            'Set a decision limit as <limit>=<whole number>, with a limit of optionsPerQuestion, blocksPerBody, tableRows, chartSeries, pointsPerSeries, artifactHeight, not options=12'
+        })
+        expect(requests.filter(request => request.route.startsWith('PATCH'))).toEqual([
+          {
+            route: 'PATCH /v1/workspaces/ws-2',
+            body: { decisionLimits: { optionsPerQuestion: 12, artifactHeight: 600 } }
+          }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain("Demo Team's decision limits:\n  optionsPerQuestion: 9")
+        expect(output).toContain("Demo Team's decision limits are now:\n  optionsPerQuestion: 12")
+        expect(output).toContain('  artifactHeight: 600')
+      })
+    )
+  )
+
   it.live("feedback agents shows whether the Workspace's agents send Kitman Feedback bugs, and sets it", () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2097,6 +2158,73 @@ describe('CLI commands', () => {
         ])
         expect(yield* logged).toContain('Moved memory-1 to the Workspace')
         expect(yield* logged).toContain('Moved repo-binding-1 to PLT')
+      })
+    )
+  )
+
+  it.live('memory list and propose take the kind of Memory', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const taste = {
+          id: 'memory-1',
+          workspaceId: 'ws-2',
+          scopeType: 'workspace',
+          scopeId: 'ws-2',
+          kind: 'taste',
+          content: 'Plain words over icons.',
+          status: 'proposed',
+          confidence: 'medium',
+          createdByActorType: 'human',
+          createdByActorId: 'user-1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/memories/propose')) return Response.json(taste)
+
+          if (url.includes('/v1/workspaces/ws-2/memories?')) return Response.json({ items: [taste] })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'memory',
+            'propose',
+            'Plain words over icons.',
+            '--scope-type',
+            'workspace',
+            '--scope-id',
+            'ws-2',
+            '--kind',
+            'taste',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(['memory', 'list', '--kind', 'taste', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual([
+          {
+            url: 'https://api.kitman.test/v1/workspaces/ws-2/memories/propose',
+            method: 'POST',
+            body: { scopeType: 'workspace', scopeId: 'ws-2', kind: 'taste', content: 'Plain words over icons.' }
+          },
+          { url: 'https://api.kitman.test/v1/workspaces/ws-2/memories?kind=taste', method: 'GET' }
+        ])
+        expect(yield* logged).toContain('taste')
+        expect(() => parseCommand(['memory', 'list', '--kind', 'fact'])).toThrow('Invalid memory kind: fact')
       })
     )
   )

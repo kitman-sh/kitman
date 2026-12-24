@@ -27,6 +27,7 @@ import type { KitmanDb } from './db'
 import { awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifests } from './loop-catalog'
 import { deliveryOwnerOf } from './notifications'
+import { readQuestions } from './held-tasks'
 import { questionFromRow } from './run.service'
 
 /** A Run that still waits: a settled one's open waits ask no one. */
@@ -312,13 +313,17 @@ export const readReviewQueue = (
       { concurrency: 'unbounded' }
     )
 
+    const asked = yield* readQuestions(
+      db,
+      open.map(({ question, runTaskId }) => questionFromRow({ ...question, taskId: question.taskId ?? runTaskId })),
+      reader
+    )
+
     return buildReviewQueue({
       tasks: taskRows,
       runs: queueRuns,
       people,
-      questions: open.map(({ question, runTaskId }) =>
-        questionFromRow({ ...question, taskId: question.taskId ?? runTaskId })
-      ),
+      questions: asked,
       planRunIds: planned.map(row => row.runId),
       changeRequests: awaiting,
       memories: input.memories

@@ -63,7 +63,8 @@ const acceptedMemory = (tx: Transaction, workspaceId: string, scopeType: 'vision
         eq(memories.workspaceId, workspaceId),
         eq(memories.scopeType, scopeType),
         eq(memories.scopeId, scopeId),
-        eq(memories.status, 'accepted')
+        eq(memories.status, 'accepted'),
+        eq(memories.kind, 'rule')
       )
     )
     .orderBy(asc(memories.createdAt), asc(memories.id))

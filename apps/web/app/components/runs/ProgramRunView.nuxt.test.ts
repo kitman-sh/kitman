@@ -1,6 +1,6 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import type { Question, RunShow } from '@kitman/core'
+import type { ReadQuestion, RunShow } from '@kitman/core'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -638,7 +638,7 @@ const shown: RunShow = {
 }
 
 describe('ProgramRunView with a Child Run’s open Question', () => {
-  const childQuestion: Question = {
+  const childQuestion: ReadQuestion = {
     id: 'question-child',
     workspaceId: 'ws-1',
     teamId: 'team-1',
@@ -650,8 +650,12 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
     optionDescriptions: { '8,000': 'Fits fewer Harnesses.' },
     recommended: '4,000',
     recommendationReason: 'No Output came near it.',
+    acceptsDrafts: false,
+    askerWriting: false,
     responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
     status: 'open',
+    heldTasks: [],
+    heldCount: 0,
     createdAt: timelineAt,
     updatedAt: timelineAt
   }

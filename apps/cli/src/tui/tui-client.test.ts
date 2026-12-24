@@ -149,6 +149,7 @@ const memory: Memory = {
   workspaceId: 'ws_1',
   scopeType: 'task',
   scopeId: 'task-1',
+  kind: 'rule',
   content: 'Use typed adapter methods.',
   status: 'accepted',
   confidence: 'high',

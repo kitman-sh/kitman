@@ -55,9 +55,13 @@ const shown: RunShow = {
       waitId: 'wait-1',
       prompt: 'Review the plan',
       freeText: true,
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
       status: 'answered',
       answer: { value: planReviewAnswer(review), answeredAt: at, idempotencyKey: 'answer-1' },
+      heldTasks: [],
+      heldCount: 0,
       createdAt: at,
       updatedAt: at
     }

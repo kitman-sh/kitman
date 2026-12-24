@@ -312,12 +312,13 @@ describe('the claim order', () => {
       slotByAgingAt: at(120)
     })
 
-    // At +105 min, the urgent Runs crossed their bound and are now 'overdue', while untracked still waits until +120 min.
+    // At +105 min, the urgent Runs crossed their bound and are now 'overdue': untracked goes past its own at +120 min,
+    // and a slot is released every 20 min, so both have had one by +145 min.
     expect(queuePlaces(at(105), queue).get('untracked')).toEqual({
       position: 3,
       reason:
-        'behind 2 Runs that waited past their bound; aging gives it a slot in 15 min, after the 2 Runs overdue before it',
-      slotByAgingAt: at(120)
+        'behind 2 Runs that waited past their bound; aging gives it a slot in 40 min, after the 2 Runs overdue before it',
+      slotByAgingAt: at(145)
     })
 
     // At +120 min, untracked is itself overdue.
@@ -355,6 +356,25 @@ describe('the claim order', () => {
     })
   })
 
+  test('claims overdue Runs in the order they went past their bound, and a Run passing its bound later behind them', () => {
+    // The queue grew since 'first' and 'second' went past their bound, so recomputed now neither would be overdue.
+    const grown = { queued: 30, served: 18 }
+    const steady = { queued: 3, served: 18, latestOverdue: hoursAgo(0.5) }
+
+    const queue = [
+      work('urgent', { priority: 1, createdAt: now, throughput: steady }),
+      work('later', { priority: 3, createdAt: hoursAgo(4), throughput: steady }),
+      work('second', { priority: 4, createdAt: hoursAgo(3), overdueSince: hoursAgo(0.5), throughput: grown }),
+      work('first', { priority: 5, createdAt: hoursAgo(3), overdueSince: hoursAgo(1), throughput: grown })
+    ]
+
+    expect([...queuePlaces(now, queue)].map(([id]) => id)).toEqual(['first', 'second', 'later', 'urgent'])
+    expect(queuePlaces(now, queue).get('later')).toEqual({
+      position: 3,
+      reason: 'behind 2 Runs that waited past their bound'
+    })
+  })
+
   test('orders work of one Run by the order it was queued, then by id', () => {
     const queue = [
       work('b', { createdAt: hoursAgo(1) }),
@@ -363,6 +383,41 @@ describe('the claim order', () => {
     ]
 
     expect(ordered(queue).map(entry => entry.id)).toEqual(['first', 'a', 'b'])
+  })
+})
+
+describe('the slot aging gives a waiting Run', () => {
+  // A slot is released every 10 min: 36 in the 6 h window. 8 wait, so a Run is overdue 160 min after it is queued.
+  const throughput = { queued: 8, served: 36 }
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
+
+  const overdueAhead = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      work(`overdue-${index}`, { createdAt: hoursAgo(5), overdueSince: hoursAgo(1), throughput })
+    )
+
+  const waiting = work('high', { priority: 2, createdAt: now, throughput })
+
+  test('comes once every Run overdue before it has had a slot at the release rate', () => {
+    expect(queuePlaces(now, [waiting, ...overdueAhead(20)]).get('high')).toEqual({
+      position: 21,
+      reason:
+        'behind 20 Runs that waited past their bound; aging gives it a slot in 3 h 20 min, after the 20 Runs overdue before it',
+      slotByAgingAt: at(200)
+    })
+  })
+
+  test('is never sooner than the Run goes past its bound', () => {
+    expect(queuePlaces(now, [waiting, ...overdueAhead(6)]).get('high')).toMatchObject({ slotByAgingAt: at(160) })
+  })
+
+  test('does not come sooner while more Runs go ahead of it', () => {
+    const before = queuePlaces(now, [waiting, ...overdueAhead(20)]).get('high')
+    const after = queuePlaces(at(30), [waiting, ...overdueAhead(25)]).get('high')
+
+    expect(after?.position).toBe(26)
+    expect(after?.slotByAgingAt?.getTime()).toBeGreaterThanOrEqual(before?.slotByAgingAt?.getTime() ?? Infinity)
+    expect(after?.slotByAgingAt).toEqual(at(280))
   })
 })
 

@@ -609,6 +609,12 @@ describe('harness adapters', () => {
     ])
   })
 
+  test('route a tool-less Step only to the Harnesses whose adapter can start it tool-less', () => {
+    expect(
+      new Set(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id))
+    ).toEqual(new Set(ToollessHarnessIds))
+  })
+
   describe("apply an Agent's tool capabilities as far as each Harness allows", () => {
     const launch = (id: string, tools: readonly AgentCapability[], skills: readonly string[] = []) => {
       const adapter = harnessAdapter(id)

@@ -116,14 +116,18 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .gap(space::S2)
         .items_center()
         .child(mark)
-        .child(text(&choice.value).font(type_::BODY).color(t.text));
+        .child(text(&choice.label).font(type_::BODY).color(t.text));
     if choice.recommended {
         line = line.child(text("Recommended").font(type_::LABEL).color(tok::accent(0, true)));
+    }
+    let mut words = col().w_full().gap(space::S1).child(line);
+    if let Some(consequence) = &choice.consequence {
+        words = words.child(text(consequence).font(type_::BODY).color(t.text_secondary).wrap());
     }
     row()
         .key(format!("choice:{}:{index}", form.question.id))
         .role("radio")
-        .label(&choice.value)
+        .label(&choice.label)
         .checked(chosen)
         .focusable(!form.sending)
         .w_full()
@@ -133,7 +137,7 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .fill(if chosen { t.press } else { t.card })
         .hover(t.hover)
         .on_press(move |ui: &mut Ui| ui.choose(&id, &value))
-        .child(line)
+        .child(words)
 }
 
 /// One value of a split, a text per line, so its line breaks show and none of it reads as markup.
@@ -481,6 +485,23 @@ mod tests {
             ["Recommended: Okta. The Team already signs in to GitLab with it."]
         );
         assert_eq!(rt.state.forms()[0].chosen.as_deref(), Some("Okta"));
+    }
+
+    #[test]
+    fn a_decision_shows_each_consequence_and_sends_the_id_of_the_picked_option() {
+        let (mut rt, recorder) = runtime(demo::decision);
+        assert_eq!(
+            texts(&rt, "choice:q_layout:0"),
+            ["New layout", "Recommended", "Every page changes."]
+        );
+        assert_eq!(texts(&rt, "choice:q_layout:1"), ["Old layout", "Nothing changes."]);
+        assert_eq!(
+            texts(&rt, "why:q_layout"),
+            ["Recommended: New layout. It fits a phone."]
+        );
+        tap(&mut rt, "choice:q_layout:1");
+        tap(&mut rt, "answer:q_layout");
+        assert_eq!(recorder.answer().0, "old");
     }
 
     #[test]

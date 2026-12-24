@@ -160,7 +160,7 @@ const taskInput = {
 
 type Entry = { readonly title: string; readonly promise: string; readonly criteria: readonly string[] }
 
-type Answer = 'split' | 'whole' | 'default' | 'auto' | 'open' | 'cancelled'
+type Answer = 'split' | 'decision' | 'decision-label' | 'whole' | 'default' | 'auto' | 'open' | 'cancelled'
 
 const entry = (title: string, ...criteria: readonly string[]): Entry => ({
   title,
@@ -344,6 +344,8 @@ const workspace = (name: string) =>
 
         const answers = {
           split: { value: 'Split', answeredByUserId: ada },
+          decision: { value: 'split', answeredByUserId: ada },
+          'decision-label': { value: 'Split', answeredByUserId: ada },
           whole: { value: 'Build it whole', answeredByUserId: ada },
           default: { value: 'Split', byDefault: true },
           auto: { value: 'Split', byAuto: true },
@@ -363,7 +365,16 @@ const workspace = (name: string) =>
           stepKey: 'implement',
           waitId: createId(),
           prompt: 'Split the Task?',
-          options: ['Split', 'Build it whole'],
+          ...(answer === 'decision' || answer === 'decision-label'
+            ? {
+                contract: 'decision' as const,
+                decisionOptionsJson: [
+                  { id: 'split', label: 'Split', consequence: 'The rest becomes a new Task.' },
+                  { id: 'whole', label: 'Build it whole', consequence: 'Nothing moves.' }
+                ],
+                decisionRecommendationJson: { option: 'split', why: 'Two promises.' }
+              }
+            : { options: ['Split', 'Build it whole'] }),
           splitJson: { taskId, entries },
           responderPolicyJson: { eligibleMemberIds: [ada], allowWorkspaceAdmins: true },
           status: answerJson === null ? (answer === 'open' ? 'open' : 'cancelled') : 'answered',
@@ -1023,6 +1034,20 @@ contract('splitting a Run’s Task on Postgres', () => {
         expect(yield* run(bare.splitOffsOf(source.id))).toEqual([])
         expect(yield* run(bare.callsOf(runId))).toEqual([])
       })
+  )
+
+  it.effect('files off a split approved in the decision schema by its option id, never by its label', () =>
+    Effect.gen(function* () {
+      const w = yield* workspace('Decision')
+      const source = yield* run(w.newTask('Sign-in', [A, B]))
+      const held = yield* run(w.lease(source.id))
+
+      yield* run(w.ask(held.runId, source.id, [entry('Sign out', B)], 'decision-label'))
+      expect(yield* refusalCode(w.splitOff(held.lease, [B]))).toBe('split_not_approved')
+
+      yield* run(w.ask(held.runId, source.id, [entry('Sign out', B)], 'decision'))
+      expect(yield* run(w.splitOff(held.lease, [B]))).toMatchObject({ created: true, criteria: [B] })
+    })
   )
 
   it.live('waits for a move of the source Task, or a visibility change of its Team, and sees it', () =>

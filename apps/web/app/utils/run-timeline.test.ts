@@ -1,4 +1,4 @@
-import type { Question, Run, RunShow } from '@kitman/core'
+import type { ReadQuestion, Run, RunShow } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   actorWords,
@@ -31,7 +31,7 @@ const run: Run = {
   updatedAt: at(0)
 }
 
-const question: Question = {
+const question: ReadQuestion = {
   id: 'question-1',
   workspaceId: 'workspace-1',
   teamId: 'team-1',
@@ -40,9 +40,13 @@ const question: Question = {
   waitId: 'question-1',
   prompt: 'How are you?',
   options: ['good', 'tired'],
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'answered',
   answer: { value: 'good', answeredByUserId: 'user-1', answeredAt: at(9), idempotencyKey: 'key' },
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at(8),
   updatedAt: at(9)
 }

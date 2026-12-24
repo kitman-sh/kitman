@@ -57,21 +57,37 @@ export const readableRunAs = (alias: string, reader: TeamReaderValue | undefined
 const notPrivateIn = (table: PgTable) => (id: AnyPgColumn | SQL) =>
   sql`((${id})::text IS NULL OR NOT ((${id})::text = ANY(ARRAY(SELECT scope.id FROM ${table} AS scope WHERE scope.visibility = 'private'))))`
 
-/**
- * Holds when every reader who may read `viewer` (`runId`, `teamId`) may also read the `runs` row `alias` names:
- * the same Run, or a Run in a Workspace-visible Team (or `viewer.teamId`, whose members are every reader of `viewer`)
- * with either a Task or a Workspace-visible Mission and Vision.
- */
+/** A taskless viewer can also guarantee membership in its private scopes, except for its Delivery Owner. */
 export const runReadByEveryReaderOf = (
   alias: string,
-  viewer: { readonly runId: AnyPgColumn | SQL; readonly teamId: AnyPgColumn | SQL }
+  viewer: {
+    readonly runId: AnyPgColumn | SQL
+    readonly teamId: AnyPgColumn | SQL
+    readonly taskless?:
+      | {
+          readonly context: typeof runs.$inferSelect.contextJson
+          readonly owner: string | undefined
+        }
+      | undefined
+  }
 ) => {
   const teamId = sql.raw(`${alias}.team_id`)
   const taskId = sql.raw(`${alias}.task_id`)
   const missionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'mission' ->> 'id')`
   const visionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'vision' ->> 'id')`
 
-  return sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${teamId} = ${viewer.teamId} OR ${notPrivateIn(teams)(teamId)}) AND (${taskId} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))))`
+  const scope = viewer.taskless
+
+  const covered = (table: PgTable, source: SQL, required: string | undefined) =>
+    required === undefined
+      ? notPrivateIn(table)(source)
+      : sql`(${source} = ${required} OR ${notPrivateIn(table)(source)})`
+
+  const mission = covered(missions, missionId, scope?.context?.mission?.id)
+  const vision = covered(visions, visionId, scope?.context?.vision?.id)
+  const owner = scope?.owner === undefined ? sql`true` : readableRunAs(alias, { person: scope.owner })
+
+  return sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${teamId} = ${viewer.teamId} OR ${notPrivateIn(teams)(teamId)}) AND (${taskId} IS NOT NULL OR (${mission} AND ${vision} AND ${owner}))))`
 }
 
 /**

@@ -78,6 +78,7 @@ import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
 import { recordReleaseIn } from './release-records'
 import { renewEffectWindows } from './run-operations'
+import { runHeaderOf } from './run-header'
 
 const day = 24 * 60 * 60 * 1000
 
@@ -2650,6 +2651,93 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* run(integration)).toMatchObject({ revision: 'integration-2', created: false })
     })
   )
+
+  describe("a plan's own integration branch", () => {
+    const integration = (lease: ProgramLease) =>
+      run(Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease)))
+
+    const planOn = (task: string) => run(orchestrate(planner, { input: { branch: 'develop' }, taskId: task }))
+
+    const keyOf = (task: string) =>
+      run(Effect.flatMap(KitmanDb, db => db.select({ key: tasks.taskKey }).from(tasks).where(eq(tasks.id, task)))).pipe(
+        Effect.map(([row]) => row?.key ?? '')
+      )
+
+    it.effect('is made from the current base, never taken over from another Run of the same Task', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const earlier = yield* planOn(task)
+
+        expect(yield* integration(earlier.lease)).toEqual({
+          repoBindingId,
+          branch: `kitman/${key}/integration`,
+          revision: 'develop-1',
+          created: true
+        })
+
+        host.branches.set('develop', 'develop-2')
+
+        const later = yield* planOn(task)
+        const own = `kitman/${key}/integration-${later.runId}`
+
+        expect(yield* integration(later.lease)).toEqual({
+          repoBindingId,
+          branch: own,
+          revision: 'develop-2',
+          created: true
+        })
+        expect(yield* integration(later.lease)).toMatchObject({ branch: own, created: false })
+        expect(yield* integration(earlier.lease)).toMatchObject({ branch: `kitman/${key}/integration`, created: false })
+
+        const header = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.flatMap(db.select().from(runs).where(eq(runs.id, later.runId)), ([row]) =>
+              row === undefined ? Effect.die('no Run') : runHeaderOf(db, row)
+            )
+          )
+        )
+
+        expect(header.integrationBranches).toEqual([
+          {
+            repoBindingId,
+            repository: `acme-${id}/platform`,
+            branch: own,
+            baseBranch: 'develop',
+            baseRevision: 'develop-2'
+          }
+        ])
+
+        host.branches.set('develop', 'develop-1')
+      })
+    )
+
+    it.effect('keeps the branch its own Child Runs already build on, made before Kitman recorded it', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const branch = `kitman/${key}/integration`
+        const planned = yield* planOn(task)
+
+        host.branches.set(branch, 'integration-before')
+
+        const built = yield* run(orchestrate(builder, { input: { branch }, taskId: yield* newTask() }))
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ parentRunId: planned.runId }).where(eq(runs.id, built.runId))
+          )
+        )
+
+        expect(yield* integration(planned.lease)).toEqual({
+          repoBindingId,
+          branch,
+          revision: 'integration-before',
+          created: false
+        })
+      })
+    )
+  })
 
   describe('branch and changeRequest between two branches', () => {
     const land = () => run(orchestrate(lander))

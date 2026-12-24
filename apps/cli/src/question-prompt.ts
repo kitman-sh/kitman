@@ -1,21 +1,8 @@
 import type { Question } from '@kitman/core'
 import { answerAccepts } from '@kitman/core/question-answer'
+import { questionChoices, type OfferedQuestion, type QuestionChoice } from '@kitman/core/question-choices'
 
-type Asked = Pick<
-  Question,
-  | 'stepKey'
-  | 'prompt'
-  | 'options'
-  | 'freeText'
-  | 'answerSchema'
-  | 'optionDescriptions'
-  | 'recommended'
-  | 'recommendationReason'
-  | 'informationOnly'
-  | 'split'
-  | 'humanOnly'
-  | 'refusedOperation'
->
+type Asked = OfferedQuestion & Pick<Question, 'stepKey' | 'prompt' | 'split' | 'humanOnly' | 'refusedOperation'>
 
 const indent = (text: string, by: string) =>
   text
@@ -49,22 +36,19 @@ const splitLines = (split: NonNullable<Asked['split']>) => [
   ])
 ]
 
-const takesWords = (question: Asked) => question.freeText === true || !question.options?.length
-
 /** What Enter answers: the recommendation, when the Question would accept it. */
-export const enterAnswer = (question: Asked) => {
-  const { recommended, options } = question
+const enterChoice = (question: Asked): QuestionChoice | undefined => {
+  const { recommended, suggestion } = questionChoices(question)
 
-  if (recommended === undefined) return undefined
-
-  return options?.includes(recommended) === true || takesWords(question) ? recommended : undefined
+  return recommended ?? (suggestion === undefined ? undefined : { answer: suggestion, label: suggestion })
 }
+
+/** An option's label, with the id `kitman run answer` takes when that is not the label. */
+const optionWords = ({ answer, label }: QuestionChoice) => (answer === label ? label : `${label}  [${answer}]`)
 
 /** A Question as the terminal shows it: the prompt, then numbered options with the recommendation marked. */
 export const questionLines = (question: Asked): readonly string[] => {
-  const options = question.options ?? []
-  const recommended = enterAnswer(question)
-  const reason = question.recommendationReason
+  const { options, takesOther, recommended, suggestion, reason, informationOnly } = questionChoices(question)
 
   return [
     `Question ${question.stepKey}:`,
@@ -76,30 +60,37 @@ export const questionLines = (question: Asked): readonly string[] => {
         ? ['  Only a person may answer this.']
         : [`  Only a person may answer this: Kitman refused the agent ${inlineValue(question.refusedOperation)}.`]),
     ...options.flatMap((option, index) => {
-      const description = question.optionDescriptions?.[option]
+      const { description } = option
       const isRecommended = option === recommended
 
       return [
-        `  ${index + 1}) ${option}${isRecommended ? '  (recommended)' : ''}`,
+        `  ${index + 1}) ${optionWords(option)}${isRecommended ? '  (recommended)' : ''}`,
         ...(description === undefined ? [] : [indent(description, '     ')]),
         ...(isRecommended && reason !== undefined ? [indent(`Why: ${reason}`, '     ')] : [])
       ]
     }),
-    ...(recommended !== undefined && !options.includes(recommended)
-      ? [`  Recommended: ${recommended}`, ...(reason === undefined ? [] : [indent(`Why: ${reason}`, '     ')])]
+    ...(suggestion !== undefined
+      ? [`  Recommended: ${suggestion}`, ...(reason === undefined ? [] : [indent(`Why: ${reason}`, '     ')])]
       : []),
-    ...(question.informationOnly === true && reason !== undefined ? [`  No recommendation: ${reason}`] : []),
-    ...(options.length > 0 && question.freeText === true ? ['  Or answer in your own words.'] : []),
+    ...(informationOnly && reason !== undefined ? [`  No recommendation: ${reason}`] : []),
+    ...(options.length > 0 && takesOther && question.answerSchema === undefined
+      ? ['  Or answer in your own words.']
+      : []),
     ...(question.answerSchema === undefined
       ? []
-      : [indent(`Answer in JSON: ${answerAccepts(question.answerSchema)}`, '  ')])
+      : [
+          indent(
+            `${options.length > 0 && takesOther ? 'Or answer' : 'Answer'} in JSON: ${answerAccepts(question.answerSchema)}`,
+            '  '
+          )
+        ])
   ]
 }
 
 /** The prompt line that reads an answer, naming what Enter takes. */
 export const answerPrompt = (question: Asked) => {
-  const count = question.options?.length ?? 0
-  const recommended = enterAnswer(question)
+  const count = questionChoices(question).options.length
+  const recommended = enterChoice(question)?.label
 
   const choices =
     count > 0
@@ -116,12 +107,12 @@ export type Reply = { readonly answer: string } | { readonly retry: string }
 /** What a typed reply answers: a number picks that option, Enter the recommendation, words a free-text answer. */
 export const readReply = (question: Asked, typed: string): Reply => {
   const reply = typed.trim()
-  const options = question.options ?? []
+  const { options, takesOther } = questionChoices(question)
 
   if (reply === '') {
-    const recommended = enterAnswer(question)
+    const recommended = enterChoice(question)
 
-    if (recommended !== undefined) return { answer: recommended }
+    if (recommended !== undefined) return { answer: recommended.answer }
 
     return { retry: options.length > 0 ? `Pick 1-${options.length}.` : 'Type an answer.' }
   }
@@ -129,14 +120,20 @@ export const readReply = (question: Asked, typed: string): Reply => {
   if (/^\d+$/.test(reply) && options.length > 0) {
     const picked = options[Number(reply) - 1]
 
-    if (picked !== undefined) return { answer: picked }
+    if (picked !== undefined) return { answer: picked.answer }
   }
 
-  const named = options.find(option => option.toLowerCase() === reply.toLowerCase())
+  const exact = options.find(option => option.answer === reply)
 
-  if (named !== undefined) return { answer: named }
+  if (exact !== undefined) return { answer: exact.answer }
 
-  if (takesWords(question)) return { answer: reply }
+  const [named, ...alsoNamed] = options.filter(option =>
+    [option.label, option.answer].some(name => name.toLowerCase() === reply.toLowerCase())
+  )
 
-  return { retry: `Pick 1-${options.length}${enterAnswer(question) === undefined ? '' : ', or press Enter'}.` }
+  if (named !== undefined && alsoNamed.length === 0) return { answer: named.answer }
+
+  if (takesOther) return { answer: reply }
+
+  return { retry: `Pick 1-${options.length}${enterChoice(question) === undefined ? '' : ', or press Enter'}.` }
 }

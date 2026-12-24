@@ -1,6 +1,7 @@
 import {
   claimCapabilities,
   defaultWorkspaceModelRoutingPolicy,
+  JudgementNeeds,
   type ResolvedAgent,
   type RunnerCapabilities,
   type RunnerHarnessHold
@@ -401,6 +402,29 @@ describe('cross-vendor authoring provider detection', () => {
 
     expect(crossVendorOff.provenance.crossVendorAvoided).toBeUndefined()
     expect(crossVendorOff.choices[0]).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+  })
+
+  test('routes a tool-less judge after a Gemini author to no Harness that cannot run it tool-less', () => {
+    const judge = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: platformJudge,
+      agentId: 'judge',
+      role: 'judge',
+      needs: JudgementNeeds,
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'antigravity',
+            model: 'gemini-4-neon',
+            changedPaths: ['apps/api/src/server.ts']
+          })
+        })
+      ]
+    })
+
+    expect(judge.choices[0]).toMatchObject({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })
+    expect(judge.choices.filter(choice => choice.harness !== 'claude' && choice.harness !== 'pi')).toEqual([])
   })
 })
 

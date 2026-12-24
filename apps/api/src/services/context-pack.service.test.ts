@@ -141,6 +141,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   workspaceId: 'ws_1',
   scopeType: 'team',
   scopeId: 'team-1',
+  kind: 'rule',
   content: 'Use team vocabulary.',
   status: 'accepted',
   confidence: 'medium',
@@ -186,6 +187,7 @@ const proposalRow = (overrides: Partial<typeof proposals.$inferSelect> = {}): ty
   summary: 'Add team guidance.',
   status: 'proposed',
   riskLevel: 'low',
+  askerWriting: false,
   approvalPolicyJson: {
     mode: 'require_other_team_member',
     autonomousAgentApprovalAllowed: false,

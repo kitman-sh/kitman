@@ -4,6 +4,7 @@ import { BaseBranchLayer } from './target-branch'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
@@ -23,6 +24,7 @@ import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
+import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -308,7 +310,7 @@ const LoopSafeInternalReferenceString = Schema.String.check(
 export const loopSafeTextMaxLength = 4000
 
 /** Prose: any shape of text, with no credential in it, whether alone or as a URL's userinfo or query. */
-const LoopSafeText = Schema.String.check(
+export const LoopSafeText = Schema.String.check(
   Schema.isMaxLength(loopSafeTextMaxLength),
   Schema.isPattern(
     new RegExp(
@@ -885,7 +887,7 @@ export const RunWaiting = Schema.Union([
     reason: Schema.String,
     /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
     movesUpAt: Schema.optionalKey(Schema.String),
-    /** When waiting makes it overdue, so that no more urgent work arriving after that goes ahead of it. */
+    /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
     slotByAgingAt: Schema.optionalKey(Schema.String),
     /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
     unrunnable: Schema.optionalKey(Schema.String),
@@ -1325,12 +1327,16 @@ export type QuestionEvidence = (typeof QuestionEvidence)['Type']
 
 export const QuestionAnswer = Schema.Struct({
   value: LoopSafeText,
-  /** Left out when the Run took the Question's default or full-auto answer. */
+  /** Set when `value` is the id of an option the asker drafted in the conversation. */
+  drafted: Schema.optionalKey(DraftedAnswer),
+  /** Left out when the Run took the Question's default or full-auto answer, or its `unanswered` rule applied. */
   answeredByUserId: Schema.optionalKey(Id),
   /** The Run took the default: nobody was attending, or nobody answered before `defaultAt`. */
   byDefault: Schema.optionalKey(Schema.Boolean),
   /** Full auto took the Loop's `auto` answer at once, asking nobody. */
   byAuto: Schema.optionalKey(Schema.Boolean),
+  /** Nobody answered before its time, so the decision's `unanswered` rule applied its option. */
+  settledBy: Schema.optionalKey(Schema.Literal('unanswered')),
   /** The agent that gave it, such as `pm` for the Mission's PM. */
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
@@ -1351,10 +1357,7 @@ export const QuestionSplit = Schema.Struct({
   entries: Schema.Array(QuestionSplitEntry).check(Schema.isMinLength(1))
 })
 
-/** The decisions a PM asks a person: a Mission's scope, an irreversible step, a person's approval, a deadline. */
-export const PmQuestionKinds = ['mission_scope', 'irreversible', 'person_approval', 'deadline'] as const
-
-export type PmQuestionKind = (typeof PmQuestionKinds)[number]
+export { PmQuestionKinds, type PmQuestionKind } from './decision-question'
 
 /** What a PM's Question declares beside the Question itself. */
 export const PmQuestion = Schema.Struct({
@@ -1424,6 +1427,17 @@ export const Question = Schema.Struct({
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /**
+   * Set for a Question asked in the decision schema, which then has none of `options`, `optionDescriptions`,
+   * `freeText`, `recommended`, `default` and `defaultAt`; it is answered with an option id or an `answerSchema` answer.
+   */
+  decision: Schema.optionalKey(DecisionBody),
+  /** The options drafted for a Question in the old contract, answered by id; a decision's are among its `options`. */
+  draftedOptions: Schema.optionalKey(Schema.Array(DraftedOption)),
+  /** Whether its asker can act on an option drafted in the conversation: an agent, or code that declares `drafts`. */
+  acceptsDrafts: Schema.Boolean,
+  /** Whether its asker is writing its next message. */
+  askerWriting: Schema.Boolean,
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
@@ -1431,6 +1445,33 @@ export const Question = Schema.Struct({
   updatedAt: Timestamp,
   resolvedAt: Schema.optionalKey(Timestamp)
 })
+
+export const HeldTask = Schema.Struct({
+  id: Id,
+  key: Schema.String,
+  /** Left out when the reader cannot see the Task's Mission. */
+  missionId: Schema.optionalKey(Id)
+})
+
+const heldTaskFields = {
+  /** The open Tasks that wait on the Question's answer, among those the reader can see. */
+  heldTasks: Schema.Array(HeldTask),
+  heldCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+}
+
+/** What a Question holds, computed for its reader at each read and never stored. */
+export const HeldTasks = Schema.Struct(heldTaskFields)
+
+export type HeldTasks = (typeof HeldTasks)['Type']
+
+export const ReadQuestion = Schema.Struct({
+  ...Question.fields,
+  /** Without `holds`: it may name Tasks the reader cannot see, which `heldTasks` leaves out. */
+  decision: Schema.optionalKey(DecisionBody.mapFields(Struct.omit(['holds']))),
+  ...heldTaskFields
+})
+
+export type ReadQuestion = (typeof ReadQuestion)['Type']
 
 export const StepOutputSubmissionResult = Schema.Union([
   Schema.Struct({ status: Schema.Literal('accepted') }),
@@ -1451,10 +1492,10 @@ export const QuestionAnswerCreate = Schema.Struct({
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
-export const QuestionList = Schema.Struct({ items: Schema.Array(Question) })
+export const QuestionList = Schema.Struct({ items: Schema.Array(ReadQuestion) })
 
 /** An open Question of a Run below another, and that Run's name from the top, such as `build:x › review`. */
-export const QuestionBelow = Schema.Struct({ name: Schema.String, question: Question })
+export const QuestionBelow = Schema.Struct({ name: Schema.String, question: ReadQuestion })
 
 export type QuestionBelow = (typeof QuestionBelow)['Type']
 
@@ -1494,8 +1535,9 @@ export const RunStart = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(Schema.isMaxLength(20))
   ),
   /**
-   * Starts on a new branch even when the Task has an open ChangeRequest an earlier Run left, which this Run's own then
-   * replaces; without it, the Run continues that ChangeRequest.
+   * Starts a new Build even when the Task has an unsettled Build, which a start returns otherwise, and on a new
+   * branch even when the Task has an open ChangeRequest an earlier Run left, which this Run's own then replaces; without
+   * it, the Run continues that ChangeRequest.
    */
   fresh: Schema.optionalKey(Schema.Boolean),
   /** Starts this one Run though the Task's blockers are open. A person or their delegated agent may ask. */
@@ -1505,12 +1547,18 @@ export const RunStart = Schema.Struct({
 export type RunStart = (typeof RunStart)['Type']
 
 /** Takes a Run's offered action; `overrideBlockers` as on `RunStart`. */
-export const RunActionTake = Schema.Struct({ overrideBlockers: Schema.optionalKey(Schema.Boolean) })
+export const RunActionTake = Schema.Struct({
+  overrideBlockers: Schema.optionalKey(Schema.Boolean),
+  /** Starts an offered Build though the Task has an unsettled Build, which the offer returns otherwise. */
+  fresh: Schema.optionalKey(Schema.Boolean)
+})
 
 export type RunActionTake = (typeof RunActionTake)['Type']
 
 export const RunStarted = Schema.Struct({
   run: Run,
+  /** The Task's unsettled Build, returned instead of starting a second; `fresh` starts one anyway. */
+  reused: Schema.optionalKey(Schema.Boolean),
   task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: Schema.String })),
   inferred: Schema.Struct({
     repoBindingId: Schema.optionalKey(Id),
@@ -1774,6 +1822,19 @@ export const RunGraph = Schema.Struct({
 
 export type RunGraph = (typeof RunGraph)['Type']
 
+/** An integration branch a Run made, and the base branch and head it made it from. */
+export const RunIntegrationBranch = Schema.Struct({
+  repoBindingId: Id,
+  /** The repository's `owner/name` on its forge. */
+  repository: Schema.String,
+  branch: Schema.String,
+  baseBranch: Schema.String,
+  /** Absent when the Run kept a branch it made before Kitman recorded it. */
+  baseRevision: Schema.optionalKey(Schema.String)
+})
+
+export type RunIntegrationBranch = (typeof RunIntegrationBranch)['Type']
+
 /** What the Run page leads with. */
 export const RunHeader = Schema.Struct({
   loopTitle: Schema.String,
@@ -1796,6 +1857,8 @@ export const RunHeader = Schema.Struct({
   epic: Schema.optionalKey(EpicDelivery),
   /** The branch a Run in a repository starts from and its ChangeRequest targets, and the layer it came from. */
   baseBranch: Schema.optionalKey(Schema.Struct({ branch: Schema.String, layer: BaseBranchLayer })),
+  /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
+  integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
   inputSources: Schema.optionalKey(Schema.Array(InputSource))
 })
@@ -1808,7 +1871,7 @@ export const RunShow = Schema.Struct({
   display: RunDisplay,
   graph: RunGraph,
   steps: Schema.Array(RunStepSummary),
-  questions: Schema.Array(Question),
+  questions: Schema.Array(ReadQuestion),
   /** Open Questions of unsettled Runs below it the reader may read, oldest first; answer each at its own Run. */
   questionsBelow: Schema.optionalKey(Schema.Array(QuestionBelow)),
   /** The Child Runs at any depth reached only through Runs the reader may read, which `tokensWithChildRuns` counts. */
@@ -2025,7 +2088,7 @@ export const RunWaitReasons = ['question', 'completed', 'failed', 'stopped', 'ti
 export const RunWaitResult = Schema.Struct({
   reason: Schema.Literals(RunWaitReasons),
   run: Run,
-  questions: Schema.Array(Question)
+  questions: Schema.Array(ReadQuestion)
 })
 
 export type RunWaitResult = (typeof RunWaitResult)['Type']
@@ -2067,7 +2130,12 @@ export const RunChildList = Schema.Struct({ items: Schema.Array(RunChild) })
 
 export type RunChildList = (typeof RunChildList)['Type']
 
-export const RunActionTaken = Schema.Struct({ action: Schema.String, run: Run })
+export const RunActionTaken = Schema.Struct({
+  action: Schema.String,
+  run: Run,
+  /** The Task's unsettled Build, returned instead of starting a second; `fresh` starts one anyway. */
+  reused: Schema.optionalKey(Schema.Boolean)
+})
 
 export type RunActionTaken = (typeof RunActionTaken)['Type']
 

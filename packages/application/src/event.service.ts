@@ -6,6 +6,7 @@ import {
   canonicalSha256,
   deliveryEvents,
   measureMovedEvent,
+  questionRepliedEvent,
   questionSettledEvent,
   runFailedEvent,
   runPartialEvent,
@@ -207,7 +208,8 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
     runQuestionAskedEvent,
     runIdleEvent,
     runSettledEvent,
-    questionSettledEvent
+    questionSettledEvent,
+    questionRepliedEvent
   ].find(
     type =>
       occurrence.eventType === type ||

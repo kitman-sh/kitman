@@ -13,9 +13,11 @@ const words = ref('')
 
 const root = useTemplateRef<HTMLElement>('root')
 
-const optionButton = (label: string | undefined) =>
+const selectedLabel = computed(() => props.view.options.find(option => option.answer === selected.value)?.label)
+
+const optionButton = (value: string | undefined) =>
   [...(root.value?.querySelectorAll<HTMLElement>('[data-question-option]') ?? [])].find(
-    button => button.dataset.questionOption === label
+    button => button.dataset.questionOption === value
   )
 
 const focusStart = () =>
@@ -64,7 +66,7 @@ const onKey = (event: KeyboardEvent) => {
 
   if (value === undefined) return
   event.preventDefault()
-  selected.value = props.view.options.some(option => option.label === value) ? value : selected.value
+  selected.value = props.view.options.some(option => option.answer === value) ? value : selected.value
   answer(value)
 }
 
@@ -94,7 +96,7 @@ const hint = computed(() => {
     <div v-if="view.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
       <CommonShortcutTip
         v-for="(option, index) in view.options"
-        :key="option.label"
+        :key="option.answer"
         :text="option.key === undefined ? '' : 'Choose this answer'"
         :keys="option.key === undefined ? [] : [String(option.key)]"
       >
@@ -102,12 +104,12 @@ const hint = computed(() => {
           type="button"
           role="radio"
           class="kitman-question-option"
-          :data-question-option="option.label"
-          :aria-checked="selected === option.label"
+          :data-question-option="option.answer"
+          :aria-checked="selected === option.answer"
           :aria-keyshortcuts="option.key === undefined ? undefined : String(option.key)"
-          :tabindex="selected === option.label || (selected === undefined && index === 0) ? 0 : -1"
+          :tabindex="selected === option.answer || (selected === undefined && index === 0) ? 0 : -1"
           :aria-disabled="pending"
-          @click="answer(option.label)"
+          @click="answer(option.answer)"
         >
           <span class="kitman-question-option-copy">
             <span class="kitman-question-option-label">
@@ -149,7 +151,7 @@ const hint = computed(() => {
 
     <div v-if="view.options.length" class="kitman-question-submit">
       <UButton
-        :label="selected === undefined ? 'Pick an answer' : `Answer “${selected}”`"
+        :label="selected === undefined ? 'Pick an answer' : `Answer “${selectedLabel}”`"
         icon="i-lucide-check"
         :variant="variant"
         :loading="pending"

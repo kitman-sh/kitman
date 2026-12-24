@@ -16,6 +16,7 @@ import {
   WorkspaceModelRoutingPolicy,
   type CustomModelEntry
 } from './model-routing'
+import { JudgementNeeds } from './runner-eligibility'
 import { RunnerSettingsUpdate } from './runner'
 
 describe('model-routing schemas & catalogue', () => {
@@ -506,6 +507,18 @@ describe('routeModelChoices', () => {
     expect(implementer.provenance.crossVendorAvoided).toBeUndefined()
   })
 
+  test('a tool-less judge avoiding anthropic routes only to Harnesses that run tool-less, pi first', () => {
+    const judge = routeModelChoices({
+      role: 'judge',
+      domain: 'frontend',
+      avoidProvider: 'anthropic',
+      needs: JudgementNeeds
+    })
+
+    expect(judge.choices[0]).toEqual({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })
+    expect(new Set(judge.choices.map(choice => choice.harness))).toEqual(new Set(['pi', 'claude']))
+  })
+
   test('enforces strict precedence fold: step-override > workspace-override > kit-pin > auto > default', () => {
     const kitAgent = {
       harness: 'pi',
@@ -621,6 +634,26 @@ describe('routeModelChoices for a tool-less Step', () => {
 })
 
 describe('buildRoutingPreview', () => {
+  test('previews the judge as Oversight routes it: tool-less, unavailable when no choice is left', () => {
+    const preview = (policy: WorkspaceModelRoutingPolicy) =>
+      buildRoutingPreview({
+        policy,
+        roles: ['judge'],
+        domain: 'backend',
+        fleetHarnesses: ['antigravity', 'pi']
+      }).cells[0]
+
+    const onlyAntigravity = preview({ overrides: { judge: [{ harness: 'antigravity', model: 'gemini-4-neon' }] } })
+
+    expect(onlyAntigravity?.choices).toEqual([])
+    expect(onlyAntigravity?.availability).toBe('unavailable')
+
+    const auto = preview({})
+
+    expect(auto?.choices.every(choice => choice.harness === 'pi' || choice.harness === 'claude')).toBe(true)
+    expect(auto?.activeChoice).toEqual({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })
+  })
+
   test('previews the judge role on the Harnesses that can run a tool-less Judgement', () => {
     const judges = buildRoutingPreview({ roles: ['judge'] }).cells
 

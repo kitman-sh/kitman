@@ -2,6 +2,7 @@ import {
   createId,
   defaultPushEvents,
   pushEventOf,
+  questionChoices,
   renderNotification,
   type NotificationKind,
   type PushDevice,
@@ -25,6 +26,7 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb } from './db'
+import { decisionFromRow } from './program-run/decision-questions'
 import { encryptPush, vapidAuthorization, type VapidKeys } from './web-push'
 
 /** Several pushes about one Run within this long become one. */
@@ -190,7 +192,30 @@ type GroupNotification = {
 type OpenQuestion = {
   readonly id: string
   readonly prompt: string
-  readonly defaultValue: string | null
+  /** The answer Accept recommendation gives, and the words it is read as. */
+  readonly recommended?: { readonly answer: string; readonly label: string }
+}
+
+/** The answer a push offers for a Question: none when only a person may answer it. */
+export const pushedQuestion = (row: typeof questions.$inferSelect): OpenQuestion => {
+  const { id, prompt, defaultValue } = row
+  const asked = { id, prompt }
+
+  if (row.contract === 'legacy')
+    return defaultValue === null ? asked : { ...asked, recommended: { answer: defaultValue, label: defaultValue } }
+
+  const decision = row.humanOnly ? undefined : decisionFromRow(row)
+
+  if (decision === undefined) return asked
+
+  const { recommended, suggestion } = questionChoices({
+    decision,
+    ...(row.answerSchemaJson === null ? undefined : { answerSchema: row.answerSchemaJson })
+  })
+
+  if (recommended !== undefined) return { ...asked, recommended }
+
+  return suggestion === undefined ? asked : { ...asked, recommended: { answer: suggestion, label: suggestion } }
 }
 
 /**
@@ -213,7 +238,7 @@ export const pushMessageOf = (input: {
 
     if (question === undefined) return undefined
     const count = input.questions.length
-    const recommended = question.defaultValue === null ? undefined : shortened(question.defaultValue, 120)
+    const recommended = question.recommended === undefined ? undefined : shortened(question.recommended.label, 120)
 
     const message: PushMessage = {
       title: shortened(count === 1 ? `${who} needs your answer` : `${who} has ${count} Questions for you`, 120),
@@ -224,11 +249,11 @@ export const pushMessageOf = (input: {
       url: `/runs/${encodeURIComponent(latest.subjectId)}?question=${encodeURIComponent(question.id)}`
     }
 
-    if (question.defaultValue === null) return message
+    if (question.recommended === undefined) return message
 
     const withAccept = {
       ...message,
-      accept: { runId: latest.subjectId, questionId: question.id, value: question.defaultValue }
+      accept: { runId: latest.subjectId, questionId: question.id, value: question.recommended.answer }
     }
 
     // Too long to accept from the notification; the answer page still can.
@@ -403,13 +428,13 @@ export const dispatchPushes = Effect.gen(function* () {
       const asked =
         group.kind === 'question_waiting' && open.length > 0
           ? yield* db
-              .select({ id: questions.id, prompt: questions.prompt, defaultValue: questions.defaultValue })
+              .select()
               .from(questions)
               .where(and(eq(questions.runId, group.subjectId), eq(questions.status, 'open')))
               .orderBy(asc(questions.createdAt))
           : []
 
-      const summary = pushMessageOf({ notifications: open, questions: asked })
+      const summary = pushMessageOf({ notifications: open, questions: asked.map(pushedQuestion) })
 
       if (summary === undefined) return
       const message: PushMessage = group.quiet ? { ...summary, quiet: true } : summary

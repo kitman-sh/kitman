@@ -183,6 +183,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman workspace create <name>',
       '  kitman workspace use <workspace> [--local]   (--local writes it to this directory’s .kitman/config.json)',
       '  kitman workspace channel [stable|next]   (the releases its Runners and unpinned npm Kits follow; admins set it)',
+      '  kitman workspace decision-limits [<limit>=<n> ...]   (how much one decision may hold: optionsPerQuestion, blocksPerBody, tableRows, chartSeries, pointsPerSeries, artifactHeight; admins set them)',
       '  kitman feedback send bug|idea "<text>" [--run <run>...]   (shows exactly what is sent, and sends it once you confirm)',
       "  kitman feedback list [--limit <n>] [--cursor <cursor>]   (this Workspace's Kitman Feedback, newest first: its status and how Kitman resolved it)",
       "  kitman feedback agents [on|off]   (whether the Workspace's agents send Kitman Feedback bugs; an owner or admin sets it)",
@@ -239,9 +240,9 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
   [
     'Memory, Proposals and Decisions:',
     [
-      '  kitman memory list [--status <status>] [--scope-type <scope>] [--scope-id <id>] [--vision <vision>|--mission <mission>] [--limit <n>] [--after <cursor>]',
-      '  kitman memory add "<text>"|--content <text>|--stdin --vision <vision>|--mission <mission>',
-      '  kitman memory propose "<text>"|--content <text>|--stdin --scope-type <scope> --scope-id <id>',
+      '  kitman memory list [--status <status>] [--kind rule|taste] [--scope-type <scope>] [--scope-id <id>] [--vision <vision>|--mission <mission>] [--limit <n>] [--after <cursor>]',
+      '  kitman memory add "<text>"|--content <text>|--stdin --vision <vision>|--mission <mission> [--kind rule|taste]',
+      '  kitman memory propose "<text>"|--content <text>|--stdin --scope-type <scope> --scope-id <id> [--kind rule|taste]',
       '  kitman memory approve|reject|deprecate|withdraw <memory>',
       '  kitman proposal list [--team <team>] [--status <status>] [--target-type <type>] [--limit <n>]',
       '  kitman proposal show <proposal>',
@@ -460,6 +461,7 @@ const examples: readonly string[] = [
   'kitman workspace create Acme',
   'kitman workspace use acme --local',
   'kitman workspace channel next',
+  'kitman workspace decision-limits optionsPerQuestion=12',
   'kitman feedback send bug "Sync hangs after login" --run 01a24bdb-0dcb-7686-9a3a-1326da9e0995',
   'kitman feedback list',
   'kitman feedback agents off',
