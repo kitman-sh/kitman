@@ -17,6 +17,7 @@ export {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RecoverRunStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,

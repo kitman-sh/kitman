@@ -19,6 +19,7 @@ import {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RecoverRunStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,
@@ -380,6 +381,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.getMission(lease, request.missionId)),
     claimMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
+    recoverRun: (request, { lease, options }) =>
+      Effect.flatMap(checked(RecoverRunStep.request, request), recovery =>
+        journal(options.clientId, lease, store => store.recoverRun(lease, recovery))
+      ),
     releaseMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
     retryRun: (request, { lease, options }) =>

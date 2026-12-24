@@ -3848,6 +3848,44 @@
       "definitions": {}
     }
   },
+  "recoverRun": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["missionId", "runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["recovered", "not_idle", "already_recovered"]
+          }
+        },
+        "required": ["outcome"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "retryRun": {
     "request": {
       "dialect": "draft-2020-12",

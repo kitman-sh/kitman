@@ -321,6 +321,12 @@
           "released": true
         }
       },
+      "recover_run/recovered/1": {
+        "_tag": "Success",
+        "value": {
+          "outcome": "recovered"
+        }
+      },
       "retry_run/retried/1": {
         "_tag": "Success",
         "value": {
@@ -734,6 +740,9 @@
     },
     "unclaimed": {
       "released": true
+    },
+    "recovered": {
+      "outcome": "recovered"
     },
     "retried": {
       "runId": "build-run",
@@ -1283,6 +1292,14 @@
       "status": "succeeded",
       "result": {
         "released": true
+      }
+    },
+    {
+      "name": "recovered",
+      "kind": "recover_run",
+      "status": "succeeded",
+      "result": {
+        "outcome": "recovered"
       }
     },
     {

@@ -972,6 +972,12 @@ describe('Runner RPC group', () => {
             answer: MissionPmHeldBy.make({ runId: 'run-3' }),
             result: MissionPmHeldBy.make({ runId: 'run-3' })
           },
+          recoverRun: {
+            request: { missionId: 'mission-1', runId: 'run-4', reason: 'Stuck' },
+            reaches: ['recoverRun', { missionId: 'mission-1', runId: 'run-4', reason: 'Stuck' }],
+            answer: { outcome: 'already_recovered' },
+            result: { outcome: 'already_recovered' }
+          },
           releaseMissionPm: {
             request: { missionId: 'mission-1', childRunId: 'run-2' },
             reaches: ['releaseMissionPm', { missionId: 'mission-1', childRunId: 'run-2' }],

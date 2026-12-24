@@ -1537,6 +1537,29 @@ export const GetMissionStep = defineStep({
     })
 })
 
+export const RecoverRunRequest = Schema.Struct({
+  missionId: Schema.String,
+  runId: Schema.String,
+  reason: Schema.String.check(Schema.isMinLength(1))
+})
+
+/**
+ * `recovered`: driven again from its last checkpoint; `not_idle`: something occupied it since its report;
+ * `already_recovered`: its own record holds a recovery a Run made with this reason, so nothing was done.
+ */
+export const RunRecoveryOutcome = Schema.Literals(['recovered', 'not_idle', 'already_recovered'])
+
+export const RecoverRunResult = Schema.Struct({ outcome: RunRecoveryOutcome })
+
+export const RecoverRunStep = defineStep({
+  id: 'recoverRun',
+  kind: 'recover_run',
+  capability: undefined,
+  request: RecoverRunRequest,
+  result: RecoverRunResult,
+  double: () => Effect.succeed({ outcome: 'recovered' as const })
+})
+
 export const MissionPmRequest = Schema.Struct({ missionId: Schema.String, childRunId: Schema.String })
 
 export const MissionPmClaimed = Schema.TaggedStruct('Claimed', {})
@@ -1921,6 +1944,7 @@ export const hostSteps = [
   ReadEventsStep,
   ListMissionsStep,
   GetMissionStep,
+  RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
   RetryRunStep,
@@ -2199,6 +2223,13 @@ export const getMission = (name: string, missionId: string) => GetMissionStep.st
  */
 export const claimMissionPm = (name: string, missionId: string, childRunId: string) =>
   ClaimMissionPmStep.step(name, { missionId, childRunId })
+
+/**
+ * Recovers a Run of the Mission Kitman reported idle, as `runs.recover` does, with `reason` on its record. Only the
+ * Mission's driving Child Run may: any other Run's Step fails with code `not_the_pm`. A Run whose record already holds
+ * a Run's recovery with this `reason` is left as it is and answers `already_recovered`.
+ */
+export const recoverRun = (name: string, request: typeof RecoverRunRequest.Type) => RecoverRunStep.step(name, request)
 
 /**
  * Retries a failed or stopped Run its Delivery Owner may see, resuming it from its checkpoints as runs.resume does. Its

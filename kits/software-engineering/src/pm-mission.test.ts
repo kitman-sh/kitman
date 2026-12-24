@@ -27,6 +27,7 @@ import pmMission, {
   DiagnosisNeeded,
   diagnosisNeededOf,
   missionEventTypes,
+  recoveryReason,
   retryRunReason
 } from './pm-mission'
 import shepherd from './shepherd'
@@ -580,6 +581,103 @@ describe('pm-mission and its gate Task', () => {
 
     expect(gateStarts(again)).toEqual(gateStarts(ran))
     expect(again.activities).toEqual([])
+  })
+})
+
+const idle = (runId: string) => event('run.idle', { runId, taskId: `task-of-${runId}`, missionId })
+
+const recoveries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+  ran.steps.filter(step => step.kind === 'recover_run').map(step => step.name)
+
+const agentSteps = (ran: { readonly steps: readonly { readonly kind: string }[] }) =>
+  ran.steps.filter(step => step.kind === 'agent_work')
+
+describe('pm-mission and an idle Run', () => {
+  it('recovers an idle Run of its Mission once through runs.recover, and records nothing for one no longer idle', async () => {
+    const first = idle('run-1')
+    const second = idle('run-2')
+
+    const ran = await run({
+      recordedEvents: [first, second, completed()],
+      hostSteps: { [`recover:${second.sequence}`]: { outcome: 'not_idle' } }
+    })
+
+    expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+    expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${second.sequence}`])
+    expect(actions(ran.journal.activities)).toEqual([
+      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason }
+    ])
+    expect(agentSteps(ran)).toEqual([])
+  })
+
+  it('recovers a Run, and hands its second idle stretch on to diagnosis in the same PM Run', async () => {
+    const first = idle('run-1')
+    const again = idle('run-1')
+
+    const script = {
+      recordedEvents: [first, again, completed()],
+      hostSteps: {
+        [`recover:${first.sequence}`]: { outcome: 'recovered' },
+        [`recover:${again.sequence}`]: { outcome: 'already_recovered' }
+      }
+    }
+
+    const ran = await run(script)
+
+    expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${again.sequence}`])
+    expect(actions(ran.journal.activities)).toEqual([
+      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason },
+      {
+        kind: 'handed_on',
+        subject: { type: 'task', id: diagnosisNeededOf({ taskId: 'task-of-run-1', runId: 'run-1' }).taskId },
+        reason: 'Handed on to diagnosis: the PM recovered this Run once and nothing is moving it again'
+      }
+    ])
+    expect(agentSteps(ran)).toEqual([])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(recoveries(replayed)).toEqual(recoveries(ran))
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('recovers in one PM Run, and a PM Run started after a restart reads the recovery from the Run and hands it on', async () => {
+    const first = await run({ recordedEvents: [idle('run-1'), completed()] })
+
+    expect(actions(first.journal.activities).map(action => action.kind)).toEqual(['recovered'])
+
+    // Kitman answers from the Run's record, which holds the earlier PM Run's recovery with this reason.
+    const again = idle('run-1')
+
+    const restarted = await run({
+      recordedEvents: [again, completed()],
+      hostSteps: { [`recover:${again.sequence}`]: { outcome: 'already_recovered' } }
+    })
+
+    expect(recoveries(restarted)).toEqual([`recover:${again.sequence}`])
+    expect(actions(restarted.journal.activities)).toEqual([
+      expect.objectContaining({ kind: 'handed_on', subject: { type: 'task', id: 'task-of-run-1' } })
+    ])
+    expect(agentSteps(first)).toEqual([])
+    expect(agentSteps(restarted)).toEqual([])
+  })
+
+  it('journals a recovery Kitman refuses as not recovered, and goes on driving its Mission', async () => {
+    const closed = idle('run-1')
+
+    const ran = await run({
+      recordedEvents: [closed, completed()],
+      hostSteps: { [`recover:${closed.sequence}`]: scriptedFailure('Run run-1 of Mission mission-1 not found') }
+    })
+
+    expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_recovered',
+        subject: { type: 'run', id: 'run-1' },
+        reason: 'Not recovered: Kitman refused its recovery: Run run-1 of Mission mission-1 not found'
+      }
+    ])
   })
 })
 

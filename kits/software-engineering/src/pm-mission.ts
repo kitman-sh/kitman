@@ -20,6 +20,7 @@ import {
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent,
+  recoverRun,
   releaseBacklog,
   retryRun,
   startGate,
@@ -47,12 +48,19 @@ export const missionEventTypes = [
   'task.state_changed',
   'feedback.fixed',
   'run.failed',
+  'run.idle',
   'run.partial',
   'run.question_asked',
   questionSettledEvent
 ] as const
 
-/** A Task whose Build failed again after the PM retried it, for pm-nonconvergence to diagnose. */
+/** The reason the PM recovers an idle Run with; a Run whose record holds it was already recovered once. */
+export const recoveryReason = 'The PM recovered this Run: nothing was moving it'
+
+/**
+ * A Task whose Build failed again after the PM retried it, or whose Run went idle again after the PM recovered it, for
+ * pm-nonconvergence to diagnose.
+ */
 export class DiagnosisNeeded extends Schema.TaggedClass<DiagnosisNeeded>()('DiagnosisNeeded', {
   taskId: Schema.String,
   runIds: Schema.Array(Schema.String)
@@ -821,6 +829,56 @@ export const steeredTurn = (
       )
   })
 
+/**
+ * A Run of the Mission Kitman reported idle: recovered once, and handed on to diagnosis when its record shows a PM Run
+ * recovered it before. One no longer idle records nothing.
+ */
+const recoverIdle = (missionId: string, event: RecordedEvent) =>
+  Effect.gen(function* () {
+    const runId = text(event.data.runId)
+    const taskId = text(event.data.taskId)
+
+    if (runId === undefined) return
+
+    const at = event.occurredAt
+    const run = { type: 'run' as const, id: runId }
+
+    const outcome = yield* recoverRun(`recover:${event.sequence}`, { missionId, runId, reason: recoveryReason }).pipe(
+      Effect.map(recovery => recovery.outcome),
+      Effect.catchTag('StepFailed', refused =>
+        action(`not_recovered:${event.sequence}`, {
+          v: 1,
+          at,
+          kind: 'not_recovered',
+          subject: run,
+          reason: `Not recovered: Kitman refused its recovery: ${refused.reason}`
+        }).pipe(Effect.as('refused' as const))
+      )
+    )
+
+    if (outcome === 'recovered')
+      yield* action(`recovered:${event.sequence}`, {
+        v: 1,
+        at,
+        kind: 'recovered',
+        subject: run,
+        reason: recoveryReason
+      })
+
+    if (outcome !== 'already_recovered') return
+
+    const needed = taskId === undefined ? undefined : diagnosisNeededOf({ taskId, runId })
+
+    // Until pm-nonconvergence consumes the hand-on, it is only journaled.
+    yield* action(`handed_on:${event.sequence}`, {
+      v: 1,
+      at,
+      kind: 'handed_on',
+      subject: needed === undefined ? run : { type: 'task', id: needed.taskId },
+      reason: 'Handed on to diagnosis: the PM recovered this Run once and nothing is moving it again'
+    })
+  })
+
 /** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
 const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
 
@@ -1320,7 +1378,8 @@ const observed = (missionId: string, event: RecordedEvent) =>
 
 /**
  * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events and journals each as an
- * action, and ends once it has handled `mission.completed`. Pausing the Mission pauses it, with the Events it has not
+ * action, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers once,
+ * and hands on to diagnosis when it goes idle again. Pausing the Mission pauses it, with the Events it has not
  * read yet left for when it resumes.
  */
 export default defineLoop({
@@ -1328,7 +1387,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    'Drives one Mission for its PM until it completes: retries a failed Build once, shepherds stalled ChangeRequests and asks a person about other failed Runs.',
+    'Drives one Mission for its PM until it completes: retries a failed Build and recovers an idle Run once, shepherds stalled ChangeRequests or asks a person.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -1425,6 +1484,11 @@ export default defineLoop({
         if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
 
         for (const event of read.events) {
+          if (event.type === 'run.idle') {
+            yield* recoverIdle(missionId, event)
+            continue
+          }
+
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
             yield* followAnswer(event, asked)
