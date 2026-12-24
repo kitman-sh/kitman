@@ -1,0 +1,2 @@
+ALTER TABLE "change_request_tasks" ADD COLUMN "merge_held_by_run_id" text;--> statement-breakpoint
+CREATE INDEX "change_request_tasks_merge_held_idx" ON "change_request_tasks" ("merge_held_by_run_id") WHERE "merge_held_by_run_id" IS NOT NULL;

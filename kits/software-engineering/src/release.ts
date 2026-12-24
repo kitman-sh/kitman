@@ -213,7 +213,8 @@ type Notes = typeof Notes.Type
 const Output = Schema.Struct({
   ...ReleaseRoleOutput.fields,
   status: ReleaseRoleStatus.annotate({
-    description: 'How the Release ended, such as deployed, published, gate_failed or not_due.'
+    description:
+      'How the Release ended, such as deployed, published or not_due; gate_failed only from a Release before a failed gate failed the Run.'
   }),
   reason: Schema.String.annotate({ description: 'Why it stopped, or what happened, in a line.' }),
   tag: Schema.optional(Schema.String).annotate({ description: 'The tag it released, when it got that far.' }),
@@ -566,6 +567,12 @@ const releaseChanges = (contents: ComparedSide | undefined): readonly ReleaseCha
 const releaseResource = (input: Input, context: RunContext) =>
   `release:${input.repoBindingId ?? context.repository?.repoBinding.id ?? 'repository'}`
 
+/** Leads the reason of a Release a person ended at its failed gate, so a caller can tell nothing was tagged. */
+export const gateLeftUnreleased = 'The Release gate failed and a person left it unreleased, so nothing was tagged'
+
+/** Whether a Release, or its Child Run, failed at its gate with nothing tagged. */
+export const leftUnreleasedAtGate = (reason: string) => reason.includes(gateLeftUnreleased)
+
 /**
  * Proves the revision to release before anyone is asked: the approved checks pass on it. A failed check runs once more
  * in a fresh checkout; one that passes there is recorded as an environment failure.
@@ -628,6 +635,43 @@ export const gate = step('gate', {
         })
 
       return new Gated({ revision: first.revision })
+    })
+})
+
+/**
+ * Asks a person, even in full auto, what to do once the gate failed at `revision`: run it again there, gate the branch
+ * head instead when `movable`, or fail the Run with nothing tagged.
+ */
+export const gateRetried = step('gateRetried', {
+  payload: { revision: Schema.String, reason: Schema.String, movable: Schema.Boolean },
+  success: Schema.Literals(['Release again', 'Release the branch head']),
+  run: ({ revision, reason, movable }) =>
+    Effect.gen(function* () {
+      const answer = yield* ask('ask', {
+        prompt: `The Release gate failed at ${revision}, so nothing was tagged and it is unreleased. ${reason}`,
+        options: [
+          {
+            value: 'Release again',
+            description: `Runs the gate again at ${revision}, for a flaky check or a fixed environment, and releases it if the checks pass.`
+          },
+          ...(movable
+            ? [
+                {
+                  value: 'Release the branch head',
+                  description: `Gates the branch head instead, for a fix committed after ${revision}, and releases the head if its checks pass.`
+                }
+              ]
+            : []),
+          { value: 'Leave it unreleased', description: 'Ends this Release failed, with nothing tagged.' }
+        ],
+        recommended: 'Release again',
+        recommendationReason: 'The gate runs the failing checks first, so nothing is tagged unless they pass.',
+        default: null
+      })
+
+      if (answer === 'Release again' || answer === 'Release the branch head') return answer
+
+      return yield* new StepFailed({ step: 'gateRetried', reason: `${gateLeftUnreleased}: ${reason}` })
     })
 })
 
@@ -1012,7 +1056,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
-        "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+        "The Output's `status` is one of `drafted`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, or `gate_failed` from an older Release Run, as a failed gate now asks a person and fails the Run when left unreleased, and its `reason` says why the Run ended there.",
         "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
       ]
     },
@@ -1244,14 +1288,38 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
         // The commit the gate proved: never the branch head read again later. A draft's revision is proved again, as
         // anything that starts Release can name one.
-        const toProve = resumed?.revision ?? input.revision
+        let toProve = resumed?.revision ?? input.revision
 
-        const proved = yield* gate(toProve === undefined ? {} : { revision: toProve }).pipe(
-          Effect.catchTag('GateFailed', failed => Effect.succeed(failed))
-        )
+        // Named, as a Run started at a revision verifies that revision when none is given.
+        const branchHead = () => {
+          const branch = context.baseBranch?.branch ?? input.branch ?? context.repository?.defaultBranch
 
-        if (proved._tag === 'GateFailed')
-          return { status: 'gate_failed', reason: proved.reason, revision: proved.revision } satisfies Output
+          return branch === undefined ? undefined : `origin/${branch}`
+        }
+
+        // The review the Input carries is of its revision, not of a branch head gated in its place.
+        let review = input.review
+
+        const proving = () =>
+          gate(toProve === undefined ? {} : { revision: toProve }).pipe(
+            Effect.catchTag('GateFailed', failed => Effect.succeed(failed))
+          )
+
+        let proved = yield* proving()
+
+        while (proved._tag === 'GateFailed') {
+          const again = yield* gateRetried({
+            revision: proved.revision,
+            reason: proved.reason,
+            // A draft's notes and approval are of its revision, so only a Release that drafted nothing moves to the head.
+            movable: toProve !== undefined && resumed === undefined
+          })
+
+          if (again === 'Release the branch head') review = undefined
+          toProve = again === 'Release the branch head' ? branchHead() : proved.revision
+
+          proved = yield* proving()
+        }
 
         const gated = proved.revision
 
@@ -1312,7 +1380,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
                 notes: draft.notes,
                 ...(intro === undefined ? undefined : { intro }),
                 ...(landing === undefined ? undefined : { lands: landing }),
-                ...(input.review === undefined || revision !== gated ? undefined : { review: input.review }),
+                ...(review === undefined || revision !== gated ? undefined : { review }),
                 head: revision
               }).pipe(Effect.catchTag('Rejected', rejected => Effect.succeed(rejected)))
 

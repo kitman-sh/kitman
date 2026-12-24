@@ -263,6 +263,11 @@
       "exported": "steps.gate"
     },
     {
+      "name": "gateRetried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.gateRetried"
+    },
+    {
       "name": "cut",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.cut"
@@ -524,6 +529,11 @@
       "name": "released",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.released"
+    },
+    {
+      "name": "releaseRetried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.releaseRetried"
     }
   ],
   "sweep": [

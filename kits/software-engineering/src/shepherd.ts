@@ -55,7 +55,7 @@ import { approved } from './approved'
 import { DeliveryFields, epicOf, ownDeliveryTarget } from './delivery'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
-import release, { approvalRef } from './release'
+import release, { approvalRef, gateLeftUnreleased } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ShepherdOutput } from './shepherd-output'
@@ -1673,6 +1673,92 @@ export const epicLanded = step('epicLanded', {
     })
 })
 
+/** Release's Input for the merge at `revision`, or the branch head when left out. */
+const releaseInputOf = (
+  charge: Charge,
+  revision: string | undefined,
+  approval: string | undefined,
+  epic: EpicDelivery | undefined
+) => ({
+  ...(revision === undefined ? undefined : { revision }),
+  ...(approval === undefined ? undefined : { review: approval }),
+  // Release resolves the same layers for the same Task; only this Run's own choice needs passing on.
+  ...(charge.releaseWhen.layer === 'run' ? { releaseTrigger: charge.releaseWhen.trigger } : undefined),
+  // A sub-task merged straight into the default branch ships past its unlanded epic; the epic's own merge
+  // lands the epic, so its Release resolves the same layers.
+  ...(epic !== undefined && epic.own !== true
+    ? { deliveryTarget: 'default_branch' as const }
+    : ownDeliveryTarget(charge))
+})
+
+/** What Shepherd reads of a Release it started again. */
+const RetriedRelease = Schema.Struct({
+  status: Schema.String,
+  reason: Schema.String,
+  /** The commit it gated. */
+  revision: Schema.optional(Schema.String),
+  tag: Schema.optional(Schema.String),
+  leftUndeployed: Schema.optional(Schema.Boolean)
+})
+
+/**
+ * Asks a person, even in full auto, about a merge whose Release ended gate_failed, and starts Release again on it or on
+ * the branch head; left unreleased, the Run fails.
+ */
+export const releaseRetried = step('releaseRetried', {
+  payload: {
+    charge: Charge,
+    revision: Schema.String,
+    reason: Schema.String,
+    review: Schema.optional(Schema.String),
+    epic: Schema.optional(EpicDelivery)
+  },
+  success: RetriedRelease,
+  run: ({ charge, revision, reason, review: approval, epic }) =>
+    Effect.gen(function* () {
+      const answer = yield* ask('ask', {
+        prompt: `The Release gate failed at ${revision}, so nothing was tagged and the merge is unreleased: ${reason}`,
+        options: [
+          {
+            value: 'Release again',
+            description: `Starts Release on ${revision} again, for a flaky check or a fixed environment.`
+          },
+          {
+            value: 'Release the branch head',
+            description: `Starts Release on the branch head, for a fix committed after ${revision}.`
+          },
+          { value: 'Leave it unreleased', description: 'Ends this Run failed, with nothing tagged.' }
+        ],
+        recommended: 'Release again',
+        recommendationReason: 'Release gates it first, so nothing is tagged unless the checks pass.',
+        default: null
+      })
+
+      if (answer === 'Leave it unreleased')
+        return yield* new StepFailed({
+          step: 'releaseRetried',
+          reason: `Unreleased at ${revision}: ${gateLeftUnreleased}: ${reason}`
+        })
+
+      // The review is of the merge, so it goes only with that revision.
+      const again = yield* call(
+        'release',
+        release,
+        answer === 'Release the branch head'
+          ? releaseInputOf(charge, undefined, undefined, epic)
+          : releaseInputOf(charge, revision, approval, epic)
+      )
+
+      return {
+        status: again.status,
+        reason: again.reason,
+        ...(again.revision === undefined ? undefined : { revision: again.revision }),
+        ...(again.tag === undefined ? undefined : { tag: again.tag }),
+        ...(again.leftUndeployed === undefined ? undefined : { leftUndeployed: again.leftUndeployed })
+      }
+    })
+})
+
 /** Starts Release on the merge, once a person or full auto says so, and reports what it did. */
 export const released = step('released', {
   payload: {
@@ -1686,8 +1772,6 @@ export const released = step('released', {
   success: ShepherdOutput,
   run: ({ charge, at, fixRounds, revision, review: approval, epic }) =>
     Effect.gen(function* () {
-      const { releaseWhen } = charge
-
       const ship = yield* ask('ship', {
         prompt: `Merged at ${revision}. Release it now?`,
         options: [
@@ -1704,50 +1788,24 @@ export const released = step('released', {
 
       if (ship === 'Not now') return done(charge, at, fixRounds, 'merged', `Merged at ${revision}`, revision)
 
-      const releasing = yield* call('release', release, {
-        revision,
-        ...(approval === undefined ? undefined : { review: approval }),
-        // Release resolves the same layers for the same Task; only this Run's own choice needs passing on.
-        ...(releaseWhen.layer === 'run' ? { releaseTrigger: releaseWhen.trigger } : undefined),
-        // A sub-task merged straight into the default branch ships past its unlanded epic; the epic's own merge
-        // lands the epic, so its Release resolves the same layers.
-        ...(epic !== undefined && epic.own !== true
-          ? { deliveryTarget: 'default_branch' as const }
-          : ownDeliveryTarget(charge))
-      })
+      let releasing: typeof RetriedRelease.Type = yield* call(
+        'release',
+        release,
+        releaseInputOf(charge, revision, approval, epic)
+      )
 
-      // A failed gate changed nothing in production, and the next merge's Release gates this revision with its own.
-      const handedOn =
-        releasing.status === 'gate_failed' &&
-        (yield* ask('release-gate-failed', {
-          prompt: `Merged at ${revision}, but its Release gate failed: ${releasing.reason}`,
-          options: [
-            {
-              value: 'Next Release',
-              description: 'Leaves the revision to the next Release, which gates it with the next merge.'
-            },
-            { value: 'Taken over', description: 'A person looks at the failing checks from here.' }
-          ],
-          recommended: 'Next Release',
-          recommendationReason:
-            'Nothing was tagged or deployed, and the gate already ran the failure again in a fresh checkout.',
-          // No default: outside full auto a person decides.
-          default: null,
-          auto: 'Next Release'
-        })) === 'Next Release'
+      // Only an older Release Run ends gate_failed, at the revision it gated, which is retried.
+      while (releasing.status === 'gate_failed') {
+        const failedAt = releasing.revision ?? revision
 
-      if (handedOn)
-        return {
-          ...done(
-            charge,
-            at,
-            fixRounds,
-            'merged',
-            `Merged at ${revision}; its Release gate failed, so the next Release ships it`,
-            revision
-          ),
-          release: { runStatus: releasing.status, reason: releasing.reason }
-        }
+        releasing = yield* releaseRetried({
+          charge,
+          revision: failedAt,
+          reason: releasing.reason,
+          ...(approval === undefined || failedAt !== revision ? undefined : { review: approval }),
+          ...(epic === undefined ? undefined : { epic })
+        })
+      }
 
       // It merged either way; a Release that did not deploy needs a person, unless it only published a candidate, was rejected, found it released or a person left it.
       if (
@@ -1755,7 +1813,6 @@ export const released = step('released', {
         releasing.status !== 'deployed' &&
         releasing.status !== 'published' &&
         releasing.status !== 'rejected' &&
-        releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&
         releasing.status !== 'nothing_to_release'
       )

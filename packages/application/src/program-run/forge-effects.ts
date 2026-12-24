@@ -21,7 +21,8 @@ import {
   runVerifications,
   stepAttempts,
   tasks,
-  teams
+  teams,
+  workUnits
 } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -29,7 +30,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError } from '../errors'
 import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
-import { observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
+import { mergeHolderOf, observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
 import type { Transaction } from '../program-journal'
 import { latestReportedPipeline, type ReportedPipeline } from '../reported-pipeline'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
@@ -1075,12 +1076,15 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          yield* lockMergeHolder(tx, lease)
+
           const run = yield* requireGranted(tx, lease, 'merge_change_request')
 
           yield* recordMergeIn(tx, {
             workspaceId: run.workspaceId,
             changeRequestId,
             observationId: `run:${run.id}:merged`,
+            mergedByRunId: run.id,
             revision,
             ...(commit === undefined ? undefined : { commit })
           })
@@ -1125,6 +1129,22 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       .pipe(noticed)
 })
 
+/** Locks the Run that would hold the lease's merge, an ancestor of it, before the lease's Run, as stopping it does. */
+const lockMergeHolder = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const [owned] = yield* tx
+      .select({ runId: workUnits.runId, workspaceId: runs.workspaceId })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .where(and(eq(workUnits.id, lease.workUnitId), eq(workUnits.kind, 'orchestration')))
+      .limit(1)
+
+    const holder = owned === undefined ? undefined : yield* mergeHolderOf(tx, owned.workspaceId, owned.runId)
+
+    if (holder !== undefined && holder.runId !== owned?.runId)
+      yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, holder.runId)).for('share')
+  })
+
 /**
  * Records a ChangeRequest as merged, as `revision` where known, and applies that to the Tasks it delivers, unless it is
  * merged already: whichever of a Run's merge and the forge's report of it comes first applies it, once. The first
@@ -1136,6 +1156,8 @@ export const recordMergeIn = (
     readonly workspaceId: string
     readonly changeRequestId: string
     readonly observationId: string
+    /** The Run that made the merge, when it reports it. */
+    readonly mergedByRunId?: string
     readonly revision?: string
     /** The merge revision's parents, and the head that merged, where read. */
     readonly commit?: { readonly parents: readonly string[]; readonly head: string }
@@ -1194,7 +1216,8 @@ export const recordMergeIn = (
       before,
       after,
       taskIds: yield* tasksOf(tx, after.id),
-      observationId: merge.observationId
+      observationId: merge.observationId,
+      ...(merge.mergedByRunId === undefined ? undefined : { mergedByRunId: merge.mergedByRunId })
     })
     yield* announceDelivery(tx, before, after)
   })

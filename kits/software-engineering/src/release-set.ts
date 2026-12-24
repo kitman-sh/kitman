@@ -10,7 +10,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import releaseLoop, { ReleaseDraft } from './release'
+import releaseLoop, { leftUnreleasedAtGate, ReleaseDraft } from './release'
 
 /** One repository a closed Milestone or Mission ships, as `release.due` names it for the set. */
 export const SetRepository = Schema.Struct({
@@ -108,7 +108,10 @@ const failedStatus = 'failed'
 
 /** A Release that failed outright: the set records it, and what it may have tagged, rather than failing with it. */
 const failedRelease = (failure: ChildFailed | StepFailed) =>
-  Effect.succeed<ReleaseEnd>({ status: failedStatus, reason: failure.reason })
+  Effect.succeed<ReleaseEnd>({
+    status: leftUnreleasedAtGate(failure.reason) ? 'gate_failed' : failedStatus,
+    reason: failure.reason
+  })
 
 /** A Release's ends that left a tag published. */
 const taggedStatuses = new Set([

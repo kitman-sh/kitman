@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { scriptedFailure, testLoop, type TestLoopScript } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import { gateLeftUnreleased } from './release'
 import releaseSet, { ordered } from './release-set'
 
 const draftOf = (tag: string, revision: string) => ({
@@ -229,6 +230,43 @@ describe('release-set', () => {
               tagged: 'unknown',
               deployed: false
             }
+          ]
+        })
+      })
+    ))
+
+  it('reports gate_failed, with nothing tagged, when a person leaves a Release unreleased at its gate', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const leftAtGate = `Step "gate" failed: ${gateLeftUnreleased}: The checks fail at web-1, and again in a fresh checkout: test`
+
+        const drafting = yield* run({
+          input: { repositories },
+          children: {
+            'setDrafted[repo-api]/release': drafted('v2.0.0', 'api-1'),
+            'setDrafted[repo-web]/release': scriptedFailure(leftAtGate)
+          }
+        })
+
+        expect(value(drafting.result)).toMatchObject({
+          status: 'gate_failed',
+          repositories: [
+            { repoBindingId: 'repo-api', status: 'not_started', tagged: false },
+            { repoBindingId: 'repo-web', status: 'gate_failed', tagged: false }
+          ]
+        })
+
+        const releasing = yield* run({
+          input: { repositories, order: ['repo-web'] },
+          answers: { 'setApproved/ask': 'Approve' },
+          children: { ...bothDrafted, 'setReleased[repo-web]/release': scriptedFailure(leftAtGate) }
+        })
+
+        expect(value(releasing.result)).toMatchObject({
+          status: 'not_released',
+          repositories: [
+            { repoBindingId: 'repo-web', status: 'gate_failed', tagged: false, deployed: false },
+            { repoBindingId: 'repo-api', status: 'not_started', tagged: false }
           ]
         })
       })

@@ -14,10 +14,12 @@ import {
   type ReviewThreads,
   StepFailed
 } from '@kitman-sh/sdk/loop'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import { gateLeftUnreleased } from './release'
 import shepherd, { ciFixed } from './shepherd'
 
 const green = (head: string): PipelineStatus => ({ head, status: 'success', source: 'forge', jobs: [] })
@@ -461,13 +463,19 @@ describe('shepherd', () => {
     expect(run.steps.map(step => step.name)).not.toContain('released/release-failed')
   })
 
-  it('hands a revision whose Release gate failed to the next Release in full auto, with nobody asked', async () => {
-    const gateFailed = (fullAuto: boolean) =>
+  it('asks a person to release again, at the merge or the branch head, while a Release ends gate_failed, and fails when left unreleased', async () => {
+    const gateFailedRelease = {
+      status: 'gate_failed',
+      reason: 'The checks fail at merged-1, and again in a fresh checkout: test',
+      revision: 'merged-1'
+    }
+
+    const gateFailed = (answers: Record<string, string>) =>
       Effect.runPromise(
         shepherdOn([green('h1')], {
-          fullAuto,
+          fullAuto: true,
           input: { merge: true },
-          answers: { 'released/ship': 'Release' },
+          answers: { 'released/ship': 'Release', ...answers },
           events: {
             'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
             'looked/approved': event('change_request.approval', {
@@ -477,30 +485,77 @@ describe('shepherd', () => {
             })
           },
           children: {
-            'released/release': {
-              status: 'gate_failed',
-              reason: 'The checks fail at merged-1, and again in a fresh checkout: test',
-              revision: 'merged-1'
-            }
+            'released/release': gateFailedRelease,
+            'released/releaseRetried/release': gateFailedRelease,
+            'released/releaseRetried#2/release': {
+              ...gateFailedRelease,
+              reason: 'The checks fail at head-2, and again in a fresh checkout: test',
+              revision: 'head-2'
+            },
+            'released/releaseRetried#3/release': gateFailedRelease
           }
         })
       )
 
-    const run = await gateFailed(true)
+    const left = await gateFailed({ 'released/releaseRetried/ask': 'Leave it unreleased' })
 
-    expect(output(run.result)).toMatchObject({
-      status: 'merged',
-      reason: 'Merged at merged-1; its Release gate failed, so the next Release ships it',
-      release: { runStatus: 'gate_failed' }
+    expect(String(Exit.isFailure(left.result) && left.result.cause)).toContain(gateLeftUnreleased)
+    expect(left.steps.map(step => step.name)).not.toContain('released/release-failed')
+
+    const again = await gateFailed({
+      'released/releaseRetried/ask': 'Release again',
+      'released/releaseRetried#2/ask': 'Release the branch head',
+      'released/releaseRetried#3/ask': 'Release again',
+      'released/releaseRetried#4/ask': 'Leave it unreleased'
     })
-    expect(run.steps.map(step => step.name)).toContain('released/release-gate-failed')
-    expect(run.steps.map(step => step.name)).not.toContain('released/release-failed')
 
-    // Outside full auto it waits for a person, as before.
-    const attended = await gateFailed(false)
+    expect(Exit.isFailure(again.result)).toBe(true)
+    expect(
+      again.childLaunches.map(launch => [
+        launch.step,
+        RuntimeType.isJsonObject(launch.input) ? launch.input.revision : undefined
+      ])
+    ).toEqual([
+      ['released/release', 'merged-1'],
+      ['released/releaseRetried/release', 'merged-1'],
+      ['released/releaseRetried#2/release', undefined],
+      // Release again retries the commit that failed last, the branch head the last Release gated.
+      ['released/releaseRetried#3/release', 'head-2']
+    ])
+    expect(again.questions.map(question => question.step)).toEqual([
+      'released/ship',
+      'released/releaseRetried/ask',
+      'released/releaseRetried#2/ask',
+      'released/releaseRetried#3/ask',
+      'released/releaseRetried#4/ask'
+    ])
+    expect(again.questions[3]?.prompt).toContain('failed at head-2')
+  })
 
-    expect(Exit.isFailure(attended.result)).toBe(true)
-    expect(attended.steps.map(step => step.name).at(-1)).toBe('released/release-gate-failed')
+  it('never succeeds after a failed Release gate, even in full auto: its merged work is unreleased', async () => {
+    const run = await Effect.runPromise(
+      shepherdOn([green('h1')], {
+        fullAuto: true,
+        input: { merge: true },
+        events: landed,
+        children: {
+          'released/release': {
+            status: 'gate_failed',
+            reason: 'The checks fail at merged-1, and again in a fresh checkout: test',
+            revision: 'merged-1'
+          }
+        }
+      })
+    )
+
+    expect(Exit.isSuccess(run.result)).toBe(false)
+
+    const said = [
+      ...(Exit.isFailure(run.result) ? [String(run.result.cause)] : []),
+      ...run.questions.map(question => question.prompt)
+    ].join('\n')
+
+    expect(said).toContain('test')
   })
 
   it('merges only the head it was told was approved, or a catch-up of it, and stops for a person at any other', async () => {

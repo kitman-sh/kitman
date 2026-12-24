@@ -1,0 +1,91 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "622103ae-33be-4207-b813-31487c350b4c",
+  "prevIds": [
+    "9a455b81-a309-4064-b8b2-a7f98b920005"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_tasks",
+        "merge_held_by_run_id"
+      ],
+      "writes": [
+        "s|col|public.change_request_tasks.merge_held_by_run_id",
+        "n|col|public.change_request_tasks.merge_held_by_run_id",
+        "e|col|public.change_request_tasks.merge_held_by_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_tasks",
+        "change_request_tasks_merge_held_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_tasks_merge_held_idx",
+        "n|idx|public.change_request_tasks_merge_held_idx",
+        "e|idx|public.change_request_tasks_merge_held_idx",
+        "n|rel|public.change_request_tasks_merge_held_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_tasks",
+        "n|sch|public",
+        "n|col|public.change_request_tasks.merge_held_by_run_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "merge_held_by_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_tasks_merge_held_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "merge_held_by_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"merge_held_by_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

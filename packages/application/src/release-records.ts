@@ -52,6 +52,7 @@ import { Notifications, TaskProgress } from '@kitman/tasks/application'
 import { TaskId } from '@kitman/tasks/domain'
 import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import { linked } from './change-request-tasks'
+import { landedBy } from './delivery-target'
 import { KitmanDb, type KitmanDbValue } from './db'
 import {
   deployKey,
@@ -653,22 +654,89 @@ const releasedDue = (db: Transaction, taskId?: string) =>
     .groupBy(changeRequestTasks.taskId, releases.id)
     .orderBy(desc(releases.publishedAt), desc(releases.id), asc(changeRequestTasks.taskId))
 
+/** Each merge held for its Run that a full Release of its repository shipped, so it no longer waits on that Run. */
+const shippedHolds = (db: Transaction, taskId?: string) =>
+  db
+    .selectDistinct({
+      taskId: changeRequestTasks.taskId,
+      changeRequestId: changeRequests.id,
+      workspaceId: changeRequests.workspaceId,
+      repoBindingId: changeRequests.repoBindingId,
+      targetBranch: changeRequests.targetBranch
+    })
+    .from(changeRequestTasks)
+    .innerJoin(
+      changeRequests,
+      and(
+        eq(changeRequests.id, changeRequestTasks.changeRequestId),
+        eq(changeRequests.status, 'merged'),
+        isNull(changeRequests.revertedAt)
+      )
+    )
+    .innerJoin(releaseCommits, eq(releaseCommits.revision, changeRequests.mergeRevision))
+    .innerJoin(
+      releases,
+      and(
+        eq(releases.id, releaseCommits.releaseId),
+        eq(releases.repoBindingId, changeRequests.repoBindingId),
+        eq(releases.prerelease, false)
+      )
+    )
+    .where(
+      and(
+        isNotNull(changeRequestTasks.mergeHeldByRunId),
+        linked,
+        taskId === undefined ? undefined : eq(changeRequestTasks.taskId, taskId)
+      )
+    )
+
 /**
- * Gives `released` to each Task due it, whichever came last: the Release, a merge revision or a link. Each Task moves in
- * a transaction of its own, so its row and the Tasks it blocks are locked before its Event's Workspace lock.
+ * Gives `released` to each Task due it, whichever came last: the Release, a merge revision or a link, after the merge a
+ * Release shipped while its Run held it. Each Task moves in a transaction of its own, so its row and the Tasks it blocks
+ * are locked before its Event's Workspace lock.
  */
 export const applyReleasedMilestones = Effect.gen(function* () {
   const db = yield* KitmanDb
   const progress = yield* TaskProgress
-  const due = new Set((yield* releasedDue(db)).map(row => row.taskId))
+
+  const due = new Set([...(yield* shippedHolds(db)), ...(yield* releasedDue(db))].map(row => row.taskId))
 
   for (const taskId of due)
     yield* db
       .transaction(tx =>
         Effect.gen(function* () {
+          // A hold's link comes before its Task, as when its Run settles; only a hold this write clears moves the Task.
+          const released = []
+
+          for (const shipped of yield* shippedHolds(tx, taskId)) {
+            const cleared = yield* tx
+              .update(changeRequestTasks)
+              .set({ mergeHeldByRunId: null })
+              .where(
+                and(
+                  eq(changeRequestTasks.changeRequestId, shipped.changeRequestId),
+                  eq(changeRequestTasks.taskId, taskId),
+                  isNotNull(changeRequestTasks.mergeHeldByRunId),
+                  linked
+                )
+              )
+              .returning({ taskId: changeRequestTasks.taskId })
+
+            if (cleared.length > 0) released.push(shipped)
+          }
+
           yield* tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
 
           yield* settleTaskReleasesIn(tx, [taskId])
+
+          // A branch the Task no longer targets releases the hold without landing it.
+          for (const shipped of released)
+            if ((yield* landedBy(tx, shipped.workspaceId, [taskId], shipped)).has(taskId))
+              yield* progress.applyMilestone({
+                taskId: TaskId.make(taskId),
+                milestone: 'merged',
+                source: { kind: 'change_request', id: shipped.changeRequestId }
+              })
 
           // The newest Release moves the Task; the older ones are only marked applied.
           for (const { releaseId } of yield* releasedDue(tx, taskId))

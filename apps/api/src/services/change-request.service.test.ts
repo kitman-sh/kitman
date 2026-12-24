@@ -237,6 +237,7 @@ function linkRow(
     changeRequestId: 'cr-1',
     taskId: 'task-1',
     workspaceId: 'ws-1',
+    mergeHeldByRunId: null,
     linkedByActorType: 'human',
     linkedByActorId: 'user-1',
     unlinkedAt: null,

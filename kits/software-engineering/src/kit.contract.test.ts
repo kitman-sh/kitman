@@ -330,7 +330,7 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "The Output's `status` is one of `drafted`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, or `gate_failed` from an older Release Run, as a failed gate now asks a person and fails the Run when left unreleased, and its `reason` says why the Run ended there.",
       "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },

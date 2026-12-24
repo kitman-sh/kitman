@@ -29,7 +29,19 @@ import * as Schema from 'effect/Schema'
 import deployLoop from './deploy'
 import { loops } from './index'
 import land from './land'
-import release, { approve, Cut, cut, deployStep, Drafted, gate, landStep, notes, publish, releaseWith } from './release'
+import release, {
+  approve,
+  Cut,
+  cut,
+  deployStep,
+  Drafted,
+  gate,
+  gateLeftUnreleased,
+  landStep,
+  notes,
+  publish,
+  releaseWith
+} from './release'
 
 const drafted = { title: 'Release 1.4.0', notes: '- Faster order totals (!41)\n- Fix refund rounding (!42)' }
 
@@ -273,7 +285,7 @@ describe('release', () => {
       })
     ))
 
-  it('stops before asking anyone when the gate fails and fails again in a fresh checkout, naming the failing check', () =>
+  it('asks a person when the gate fails and fails again in a fresh checkout, and fails naming the failing check when left unreleased', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
@@ -281,18 +293,145 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { revision: 'abc123' },
           verifications: { 'gate/verify': failing, 'gate/retry': failing },
+          answers: { 'gateRetried/ask': 'Leave it unreleased' },
           activities
         })
 
-        expect(value(run.result)).toEqual({
-          releaseWhen: releaseContext.releaseTrigger,
-          status: 'gate_failed',
-          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
-          revision: 'abc123'
-        })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
+        expect(String(Exit.isFailure(run.result) && run.result.cause)).toContain(
+          'The checks fail at abc123, and again in a fresh checkout: test'
+        )
+        expect(String(Exit.isFailure(run.result) && run.result.cause)).toContain(gateLeftUnreleased)
+        expect(run.questions.map(question => question.step)).toEqual(['gateRetried/ask'])
+        expect(run.questions[0]?.prompt).toContain('test')
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gateRetried/ask'])
         expect(stored).toEqual([])
         expect(released).toEqual([])
+      })
+    ))
+
+  it('gates again and releases when a person answers Release again after a failed gate', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { revision: 'abc123' },
+          outputs: { 'notes/draft': drafted },
+          verifications: {
+            'gate/verify': failing,
+            'gate/retry': failing,
+            'gate#2/verify': { ...failing, passed: true, checks: [] }
+          },
+          answers: { 'gateRetried/ask': 'Release again', 'approve/ask': 'Approve' },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'abc123' })
+        expect(run.verifyLaunches.map(launch => launch.revision)).toEqual(['abc123', 'abc123', 'abc123'])
+        expect(released).toHaveLength(1)
+      })
+    ))
+
+  it('gates the failed revision again, not a newer branch head, when a Release started with no revision answers Release again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          verifications: {
+            'gate/verify': { ...failing, revision: 'head-1' },
+            'gate/retry': { ...failing, revision: 'head-1' },
+            'gate#2/verify': { ...failing, revision: 'head-1', passed: true, checks: [] }
+          },
+          answers: { 'gateRetried/ask': 'Release again', 'approve/ask': 'Approve' },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ revision: 'head-1' })
+        expect(run.verifyLaunches.at(-1)?.revision).toBe('head-1')
+      })
+    ))
+
+  it('asks again each time the gate fails again, and fails with nothing tagged once left unreleased', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { revision: 'abc123' },
+          verifications: {
+            'gate/verify': failing,
+            'gate/retry': failing,
+            'gate#2/verify': failing,
+            'gate#2/retry': failing
+          },
+          answers: { 'gateRetried/ask': 'Release again', 'gateRetried#2/ask': 'Leave it unreleased' },
+          activities
+        })
+
+        expect(String(Exit.isFailure(run.result) && run.result.cause)).toContain(gateLeftUnreleased)
+        expect(run.questions.map(question => question.step)).toEqual(['gateRetried/ask', 'gateRetried#2/ask'])
+        expect(released).toEqual([])
+      })
+    ))
+
+  it('gates and releases the branch head instead when a person answers Release the branch head, for a fix committed since', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { revision: 'abc123', review: 'review-9' },
+          context: { baseBranch: { branch: 'main', layer: 'input' } },
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: {
+            'gate/verify': failing,
+            'gate/retry': failing,
+            'gate#2/verify': { ...failing, revision: 'fixed-1', passed: true, checks: [] }
+          },
+          answers: { 'gateRetried/ask': 'Release the branch head' },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'fixed-1' })
+        // The branch is named: a Run started at a revision verifies that revision when given none.
+        expect(run.verifyLaunches.map(launch => launch.revision)).toEqual(['abc123', 'abc123', 'origin/main'])
+        expect(released).toHaveLength(1)
+        // The review was of abc123, so the approval of the head records none.
+        expect(run.answers).toContainEqual({
+          step: 'approve/ask',
+          value: 'Approve',
+          byAuto: true,
+          evidence: { head: 'fixed-1' }
+        })
+      })
+    ))
+
+  it('never succeeds after a failed Release gate, even in full auto: it fails or asks a person, naming the failing check', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { revision: 'abc123' },
+          context: { startedBy: { kind: 'run', runId: 'shepherd-1', attended: false } },
+          fullAuto: true,
+          verifications: { 'gate/verify': failing, 'gate/retry': failing },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(false)
+        expect(released).toEqual([])
+
+        const said = [
+          ...(Exit.isFailure(run.result) ? [String(run.result.cause)] : []),
+          ...run.questions.map(question => question.prompt)
+        ].join('\n')
+
+        expect(said).toContain('test')
       })
     ))
 
@@ -329,16 +468,14 @@ describe('release', () => {
               checks: failing.checks.map(check => ({ ...check, preExisting: true, evidenceId: 'e2' }))
             }
           },
+          answers: { 'gateRetried/ask': 'Leave it unreleased' },
           activities
         })
 
-        expect(value(run.result)).toEqual({
-          releaseWhen: releaseContext.releaseTrigger,
-          status: 'gate_failed',
-          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
-          revision: 'abc123'
-        })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
+        expect(String(Exit.isFailure(run.result) && run.result.cause)).toContain(
+          'The checks fail at abc123, and again in a fresh checkout: test'
+        )
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gateRetried/ask'])
         expect(stored).toEqual([])
         expect(released).toEqual([])
       })
@@ -3467,10 +3604,11 @@ describe('release in two halves', () => {
             'gate/verify': { ...failing, revision: 'gated-1' },
             'gate/retry': { ...failing, revision: 'gated-1' }
           },
+          answers: { 'gateRetried/ask': 'Leave it unreleased' },
           activities
         })
 
-        expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'gated-1' })
+        expect(String(Exit.isFailure(run.result) && run.result.cause)).toContain(gateLeftUnreleased)
         expect(released).toEqual([])
         expect(stored).toEqual([])
       })

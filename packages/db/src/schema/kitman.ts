@@ -2439,11 +2439,16 @@ export const changeRequestTasks = pgTable(
     linkedByActorType: text('linked_by_actor_type').$type<ActorType>().notNull(),
     linkedByActorId: text('linked_by_actor_id').notNull(),
     unlinkedAt: timestamp('unlinked_at'),
+    /** The Run whose merge of the ChangeRequest moves this Task only once it is released or the Run settles. */
+    mergeHeldByRunId: text('merge_held_by_run_id'),
     ...timestamps
   },
   table => [
     primaryKey({ columns: [table.changeRequestId, table.taskId] }),
-    index('change_request_tasks_task_idx').on(table.taskId, table.changeRequestId)
+    index('change_request_tasks_task_idx').on(table.taskId, table.changeRequestId),
+    index('change_request_tasks_merge_held_idx')
+      .on(table.mergeHeldByRunId)
+      .where(sql`${table.mergeHeldByRunId} IS NOT NULL`)
   ]
 )
 

@@ -245,6 +245,20 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `Gated` | result | `revision` |
 | `GateFailed` | error | `reason`, `revision` |
 
+### `gateRetried`
+
+`steps.gateRetried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | yes |  |
+| `reason` | `string` | yes |  |
+| `movable` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `'Release again' \| 'Release the branch head'` |
+
 ### `cut`
 
 `steps.cut` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
@@ -684,6 +698,22 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ status: string; reason: string }` |
+
+### `releaseRetried`
+
+`steps.releaseRetried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `revision` | `string` | yes |  |
+| `reason` | `string` | yes |  |
+| `review` | `string` | no |  |
+| `epic` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: string; reason: string; revision?: string \| null; tag?: string \| null; leftUndeployed?: boolean \| null }` |
 
 ### `released`
 

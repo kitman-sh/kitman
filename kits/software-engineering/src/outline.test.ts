@@ -71,12 +71,12 @@ describe('the shipped Loops read for their outlines', () => {
       'land-epic': 4,
       plan: 45,
       'mission-update': 5,
-      release: 31,
+      release: 33,
       'release-set': 6,
       research: 8,
       review: 18,
       revert: 10,
-      shepherd: 112,
+      shepherd: 114,
       sweep: 26,
       tidy: 18
     })
@@ -266,20 +266,19 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its seven Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'gateRetried', 'cut', 'notes', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
     expect(statuses).toEqual(
       new Set([
         'not_due',
-        'gate_failed',
         'version_taken',
         'nothing_to_release',
         'drafted',
@@ -363,7 +362,10 @@ describe('the shipped Loops read for their outlines', () => {
       Schema.Struct({ properties: Schema.Struct({ status: Schema.Struct({ enum: Schema.Array(Schema.String) }) }) })
     )(manifest.output).properties.status.enum
 
-    expect([...statuses].toSorted()).toEqual([...reported].toSorted())
+    // Shepherd still reads gate_failed from a Release that ended with it before a failed gate failed the Run.
+    const retired = id === release.id ? ['gate_failed'] : []
+
+    expect([...statuses].toSorted()).toEqual(reported.filter(status => !retired.includes(status)).toSorted())
   })
 
   it.each([
@@ -710,19 +712,34 @@ describe("a Run's journal laid over the shipped Loops", () => {
     const endsOf = async (steps: RunGraphNode[], status: string) =>
       reachedIn(await drawnOf('release', steps, { status: 'completed', output: { status } })).ends
 
-    const red = journal(
+    const red = [
       ['check', 'gate/verify', 'failed'],
       ['check', 'gate/retry', 'failed'],
       ['activity', 'step/gate', 'failed']
-    )
+    ] as const
 
     const gated = [
       ['check', 'gate/verify'],
       ['activity', 'step/gate']
     ] as const
 
-    // The gate Step ends GateFailed, which the Release ends as gate_failed.
-    expect(await endsOf(red, 'gate_failed')).toEqual(['end failing GateFailed', 'end gate_failed'])
+    const asking = reachedIn(
+      await drawnOf('release', journal(...red, ['question', 'gateRetried/ask']), { status: 'running', output: null })
+    )
+
+    const left = reachedIn(
+      await drawnOf(
+        'release',
+        journal(...red, ['question', 'gateRetried/ask'], ['activity', 'step/gateRetried', 'failed']),
+        { status: 'failed', output: null }
+      )
+    )
+
+    // The gate ends GateFailed and Release asks; left unreleased, it fails rather than ending with a status.
+    expect(asking.places.some(place => place.startsWith('question/gateRetried/ask '))).toBe(true)
+    expect(asking.ends).toEqual(['end failing GateFailed'])
+    expect(left.places.some(place => place.startsWith('activity/step/gateRetried '))).toBe(true)
+    expect(left.ends).toEqual(['end failing GateFailed', 'end failing StepFailed'])
 
     // Release ends each way `cut` cuts no version in one helper, which the outline names together.
     for (const [status, read] of [['version_taken', [['activity', 'versions/cut/version']]]] as const)

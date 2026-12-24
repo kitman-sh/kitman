@@ -1,5 +1,7 @@
 import {
   awaitingApproval,
+  canonicalSha256,
+  decodeJournalExit,
   deliveryEvents,
   workLeftOpen,
   forgeReviewOutcome,
@@ -13,10 +15,12 @@ import {
   changeRequests,
   changeRequestTasks,
   events,
+  externalEffects,
   notifications as notificationRecords,
   organizations,
   missions,
   runEventWaits,
+  runJournalActivities,
   runs,
   tasks,
   teams
@@ -24,14 +28,18 @@ import {
 import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskProgress, type NotificationPayload } from '@kitman/tasks/application'
 import { TaskId, UserId, type NotificationKind } from '@kitman/tasks/domain'
-import { and, desc, eq, inArray, isNull, like, or } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { epicsTargeted, landedBy } from './delivery-target'
 import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifest } from './loop-catalog'
 import { revertLandedIn } from './program-run/reverts'
 import { eligibleRunnerOnline } from './run-displays'
+import { unsettledStatuses } from './program-run/shared'
 import { missingParts } from './runs-below'
 import type { Transaction } from './program-journal'
 import { workspaceNotificationPreferences } from './workspace-preferences'
@@ -213,7 +221,10 @@ const settledProgress = (tx: Transaction, run: RunRow, byUserId: string | undefi
 
     if (taskId === undefined || !['completed', 'failed', 'canceled', 'expired'].includes(run.status)) return
 
-    if (run.status === 'completed')
+    yield* heldMergesLanded(tx, run, taskId)
+
+    // A merge still held is unreleased at its gate, so no Run completes its Task.
+    if (run.status === 'completed' && !(yield* mergeStillHeld(tx, taskId)))
       yield* (yield* TaskProgress).applyMilestone({
         taskId,
         milestone: 'completed',
@@ -571,6 +582,7 @@ type ObservedChangeRequest = {
   readonly status: string
   readonly providerMetadataJson: { readonly reviewState?: string }
   readonly createdByActorId: string
+  readonly mergeRevision?: string | null
 }
 
 type ChangeRequestTransition = 'opened' | 'approved' | 'changes_requested' | 'merged' | 'closed'
@@ -595,6 +607,327 @@ const transitionsOf = (
   ]
 }
 
+/** Merge attempts that may have made the merge: one refused, or abandoned to a person, is in neither. */
+const mergingStates = ['prepared', 'executing', 'unknown', 'reconciling', 'confirmed_applied'] as const
+
+/**
+ * The Run whose attempt made the forge's merge, when no Run reported its own, of the attempts by Runs on `taskIds`: the
+ * earliest the forge confirmed at this merge revision, else the earliest still under way, as the forge takes the first
+ * merge it is sent and refuses those after it.
+ */
+const mergerInLedger = (
+  tx: Transaction,
+  changeRequest: Pick<ObservedChangeRequest, 'id' | 'workspaceId' | 'mergeRevision'>,
+  taskIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const target = (key: string) => sql`${externalEffects.providerTargetJson}->>${key}`
+
+    const attempts = yield* tx
+      .select({
+        runId: externalEffects.runId,
+        state: externalEffects.state,
+        responseDigest: sql<string | null>`${externalEffects.outcomeJson}->>'responseDigest'`
+      })
+      .from(externalEffects)
+      .innerJoin(
+        changeRequests,
+        and(
+          eq(changeRequests.id, changeRequest.id),
+          eq(target('providerPath'), changeRequests.provider),
+          eq(target('providerHostRef'), changeRequests.host),
+          eq(target('repositoryOrProjectId'), changeRequests.providerRepositoryId),
+          eq(target('parentResourceId'), changeRequests.externalId)
+        )
+      )
+      .innerJoin(runs, and(eq(runs.id, externalEffects.runId), inArray(runs.taskId, [...taskIds])))
+      .where(
+        and(
+          eq(externalEffects.workspaceId, changeRequest.workspaceId),
+          eq(externalEffects.operationFamily, 'merge_change_request'),
+          inArray(externalEffects.state, mergingStates)
+        )
+      )
+      .orderBy(asc(externalEffects.createdAt), asc(externalEffects.id))
+
+    // A merge attempt records the revision it merged at, as `{ id }`; a refused one records why.
+    const revision = changeRequest.mergeRevision ?? undefined
+
+    const confirmed =
+      revision === undefined
+        ? new Set<string>()
+        : new Set([revision, revision.toLowerCase()].map(id => canonicalSha256({ id })))
+
+    return (
+      attempts.find(attempt => attempt.state === 'confirmed_applied' && confirmed.has(attempt.responseDigest ?? '')) ??
+      attempts.find(attempt => attempt.state !== 'confirmed_applied')
+    )?.runId
+  })
+
+/** The topmost Run on `runId`'s Task at or above it, which holds a merge `runId` made. */
+export const mergeHolderOf = (tx: Transaction, workspaceId: string, runId: string) =>
+  Effect.gen(function* () {
+    const runOf = (id: string) =>
+      tx
+        .select({ id: runs.id, taskId: runs.taskId, parentRunId: runs.parentRunId })
+        .from(runs)
+        .where(and(eq(runs.id, id), eq(runs.workspaceId, workspaceId)))
+        .limit(1)
+
+    const [merger] = yield* runOf(runId)
+    const taskId = merger?.taskId ?? null
+
+    if (merger === undefined || taskId === null) return undefined
+
+    let holder = merger
+    const seen = new Set([holder.id])
+
+    while (holder.parentRunId !== null && !seen.has(holder.parentRunId)) {
+      const [parent] = yield* runOf(holder.parentRunId)
+
+      if (parent === undefined || parent.taskId !== taskId) break
+      seen.add(parent.id)
+      holder = parent
+    }
+
+    return { runId: holder.id, taskId }
+  })
+
+type MergeHold = { readonly runId: string; readonly taskId: string }
+
+/**
+ * The hold on a merge `mergedByRunId` made, or the ledger says a Run on a landed Task made: its holder, while that Run is
+ * unsettled. A Run that reports its own merge has locked its holder first, as a parent Run comes before its child.
+ */
+const mergeHoldOf = (
+  tx: Transaction,
+  changeRequest: Pick<ObservedChangeRequest, 'id' | 'workspaceId' | 'mergeRevision'>,
+  mergedByRunId: string | undefined,
+  landed: ReadonlySet<string>
+) =>
+  Effect.gen(function* () {
+    const mergerId = mergedByRunId ?? (yield* mergerInLedger(tx, changeRequest, [...landed]))
+    const hold = mergerId === undefined ? undefined : yield* mergeHolderOf(tx, changeRequest.workspaceId, mergerId)
+
+    if (hold === undefined) return undefined
+
+    // A Run settles with its row locked, so it either settled already or sees this hold when it does.
+    const [locked] = yield* tx.select({ status: runs.status }).from(runs).where(eq(runs.id, hold.runId)).for('share')
+
+    return locked !== undefined && unsettledStatuses.includes(locked.status) ? (hold satisfies MergeHold) : undefined
+  })
+
+const holdingRow = (changeRequestId: string, taskId: string) =>
+  and(eq(changeRequestTasks.changeRequestId, changeRequestId), eq(changeRequestTasks.taskId, taskId))
+
+/** Whether a merge of the Task, held for a Run, has not moved it yet. */
+const mergeStillHeld = (tx: Transaction, taskId: string) =>
+  Effect.map(
+    tx
+      .select({ id: changeRequests.id })
+      .from(changeRequestTasks)
+      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+      .where(
+        and(
+          eq(changeRequestTasks.taskId, taskId),
+          isNotNull(changeRequestTasks.mergeHeldByRunId),
+          ChangeRequestTasks.linked,
+          eq(changeRequests.status, 'merged'),
+          isNull(changeRequests.revertedAt)
+        )
+      )
+      .limit(1),
+    rows => rows.length > 0
+  )
+
+/** A Step visit of Release's gate, such as `step/gate` or `step/gate#2`. */
+const gateVisit = /^step\/(?:.+\/)?gate(?:#(\d+))?$/u
+
+/** Whether a journaled Step visit ended in its Step's error, or passed; an interrupted one did neither. */
+const visitOutcome = (exitJson: JsonValue) =>
+  Effect.map(Effect.option(decodeJournalExit(exitJson)), decoded => {
+    if (Option.isNone(decoded) || !Exit.isSuccess(decoded.value)) return undefined
+
+    return RuntimeType.isJsonObject(decoded.value.value) && 'error' in decoded.value.value ? 'failed' : 'passed'
+  })
+
+type GateResult = { readonly at: number; readonly visit: number; readonly failed: boolean }
+
+/** What a Release Run's Input says it gates: none gates its branch head. */
+const ReleaseGating = Schema.Struct({
+  revision: Schema.optional(Schema.String),
+  drafted: Schema.optional(Schema.Struct({ revision: Schema.optional(Schema.String) }))
+})
+
+const gatedRevisionOf = (input: JsonValue | null) => {
+  const gating = Option.getOrUndefined(Schema.decodeUnknownOption(ReleaseGating)(input))
+
+  return gating?.revision ?? gating?.drafted?.revision
+}
+
+/**
+ * Reads the Releases below `holder` once, and says of a held merge whether the last gate any Release of it ran failed:
+ * one of its Task and repository, at its merge revision or its branch head. A Release started again does not clear
+ * that failure until its own gate passes.
+ */
+const gatesBelow = (tx: Transaction, holder: RunRow) =>
+  Effect.gen(function* () {
+    const below = new Set<string>()
+    let level = [holder.id]
+
+    while (level.length > 0) {
+      const children = yield* tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.workspaceId, holder.workspaceId), inArray(runs.parentRunId, level)))
+
+      level = children.map(child => child.id).filter(id => !below.has(id))
+
+      for (const id of level) below.add(id)
+    }
+
+    const releases =
+      below.size === 0
+        ? []
+        : yield* tx
+            .select({
+              id: runs.id,
+              taskId: runs.taskId,
+              repoBindingId: runs.repoBindingId,
+              inputJson: runs.inputJson,
+              outputJson: runs.outputJson,
+              updatedAt: runs.updatedAt
+            })
+            .from(runs)
+            .where(and(inArray(runs.id, [...below]), eq(runs.role, 'release')))
+
+    const visits =
+      releases.length === 0
+        ? []
+        : yield* tx
+            .select({
+              runId: runJournalActivities.runId,
+              name: runJournalActivities.name,
+              exitJson: runJournalActivities.exitJson,
+              createdAt: runJournalActivities.createdAt
+            })
+            .from(runJournalActivities)
+            .where(
+              and(
+                inArray(
+                  runJournalActivities.runId,
+                  releases.map(release => release.id)
+                ),
+                like(runJournalActivities.name, 'step/%gate%')
+              )
+            )
+
+    const results = new Map<string, GateResult[]>()
+
+    for (const visit of visits) {
+      const count = gateVisit.exec(visit.name)
+      const outcome = count === null ? undefined : yield* visitOutcome(visit.exitJson)
+
+      if (outcome !== undefined)
+        results.set(visit.runId, [
+          ...(results.get(visit.runId) ?? []),
+          { at: visit.createdAt.getTime(), visit: Number(count?.[1] ?? 1), failed: outcome === 'failed' }
+        ])
+    }
+
+    // A Release from before its gate asked ends gate_failed.
+    for (const release of releases)
+      if (RuntimeType.isJsonObject(release.outputJson) && release.outputJson.status === 'gate_failed')
+        results.set(release.id, [
+          ...(results.get(release.id) ?? []),
+          { at: release.updatedAt.getTime(), visit: Number.MAX_SAFE_INTEGER, failed: true }
+        ])
+
+    return (held: {
+      readonly taskId: string
+      readonly repoBindingId: string | null
+      readonly mergeRevision: string | null
+    }) => {
+      const last = releases
+        .filter(release => {
+          const gated = gatedRevisionOf(release.inputJson)
+
+          return (
+            release.taskId === held.taskId &&
+            (held.repoBindingId === null || release.repoBindingId === held.repoBindingId) &&
+            (gated === undefined ||
+              held.mergeRevision === null ||
+              gated.toLowerCase() === held.mergeRevision.toLowerCase())
+          )
+        })
+        .flatMap(release => results.get(release.id) ?? [])
+        .reduce<GateResult | undefined>(
+          (latest, result) =>
+            latest === undefined || result.at > latest.at || (result.at === latest.at && result.visit > latest.visit)
+              ? result
+              : latest,
+          undefined
+        )
+
+      return last?.failed === true
+    }
+  })
+
+/**
+ * Moves the Task for each merge `run` held, now it settled, before its `completed` as when the merge moved it at
+ * once; a merge whose Release last failed its gate stays held until a full Release ships it.
+ */
+const heldMergesLanded = (tx: Transaction, run: RunRow, taskId: TaskId) =>
+  Effect.gen(function* () {
+    const held = yield* tx
+      .select({
+        id: changeRequests.id,
+        workspaceId: changeRequests.workspaceId,
+        repoBindingId: changeRequests.repoBindingId,
+        targetBranch: changeRequests.targetBranch,
+        mergeRevision: changeRequests.mergeRevision
+      })
+      .from(changeRequestTasks)
+      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+      .where(
+        and(
+          eq(changeRequestTasks.mergeHeldByRunId, run.id),
+          eq(changeRequestTasks.taskId, taskId),
+          ChangeRequestTasks.linked,
+          eq(changeRequests.status, 'merged'),
+          isNull(changeRequests.revertedAt)
+        )
+      )
+
+    if (held.length === 0) return
+
+    const unreleasedAtGate = yield* gatesBelow(tx, run)
+
+    for (const changeRequest of held) {
+      if (unreleasedAtGate({ taskId, ...changeRequest })) continue
+
+      // Only a hold still on a linked row moves the Task, as an unlink may have committed since the read.
+      const cleared = yield* tx
+        .update(changeRequestTasks)
+        .set({ mergeHeldByRunId: null })
+        .where(
+          and(
+            holdingRow(changeRequest.id, taskId),
+            eq(changeRequestTasks.mergeHeldByRunId, run.id),
+            ChangeRequestTasks.linked
+          )
+        )
+        .returning({ taskId: changeRequestTasks.taskId })
+
+      if (cleared.length > 0 && (yield* landedBy(tx, run.workspaceId, [taskId], changeRequest)).has(taskId))
+        yield* (yield* TaskProgress).applyMilestone({
+          taskId,
+          milestone: 'merged',
+          source: { kind: 'change_request', id: changeRequest.id }
+        })
+    }
+  })
+
 /**
  * Applies what one observation of a ChangeRequest changed, inside the transaction that records it: its Task's
  * milestones, the review it ends, and news for the Task's subscribers. `before` is absent for a new ChangeRequest.
@@ -607,6 +940,8 @@ export const observedChangeRequest = (input: {
   readonly taskIds: readonly string[]
   readonly observationId: string
   readonly byUserId?: string
+  /** The Run that merged it, when that Run reports its own merge. */
+  readonly mergedByRunId?: string
 }) =>
   Effect.gen(function* () {
     const { after } = input
@@ -628,13 +963,32 @@ export const observedChangeRequest = (input: {
       ? yield* landedBy(input.tx, after.workspaceId, input.taskIds, after)
       : new Set<string>()
 
+    const hold = landed.size === 0 ? undefined : yield* mergeHoldOf(input.tx, after, input.mergedByRunId, landed)
+
     for (const transition of transitions)
       for (const taskId of input.taskIds.map(id => TaskId.make(id))) {
         if (transition === 'opened' && !epics.has(taskId))
           yield* (yield* TaskProgress).applyMilestone({ taskId, milestone: 'change_request_opened', source })
 
-        if (transition === 'merged' && landed.has(taskId))
-          yield* (yield* TaskProgress).applyMilestone({ taskId, milestone: 'merged', source })
+        if (transition === 'merged' && landed.has(taskId)) {
+          // `before` may be read before an earlier merge record committed; the link's hold is current.
+          const [link] = yield* input.tx
+            .select({ mergeHeldByRunId: changeRequestTasks.mergeHeldByRunId })
+            .from(changeRequestTasks)
+            .where(holdingRow(after.id, taskId))
+            .for('update')
+
+          const heldAlready = link !== undefined && link.mergeHeldByRunId !== null
+
+          if (heldAlready) {
+            // The merge moves the Task only as its holder says.
+          } else if (hold?.taskId === taskId)
+            yield* input.tx
+              .update(changeRequestTasks)
+              .set({ mergeHeldByRunId: hold.runId })
+              .where(holdingRow(after.id, taskId))
+          else yield* (yield* TaskProgress).applyMilestone({ taskId, milestone: 'merged', source })
+        }
 
         yield* (yield* Notifications).aboutTask({
           taskId,

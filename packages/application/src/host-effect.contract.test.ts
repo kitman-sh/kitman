@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { refusedStep } from '@kitman-sh/sdk/program'
-import { createId } from '@kitman/core'
+import { createId, journalSuccess } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -29,10 +29,12 @@ import {
   taskThreadEntries,
   teams,
   repoBindings,
+  releaseCommits,
   releases as releaseRecords,
   runnerReplicas,
   runners,
   runArtifacts,
+  runJournalActivities,
   runs,
   stepAttempts,
   tasks,
@@ -57,6 +59,9 @@ import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { ApplicationError } from './errors'
 import { ExternalEffectLedgerLive } from './external-effect-ledger'
+import { notifySettled, observedChangeRequest } from './notifications'
+import { recordMergeIn } from './program-run/forge-effects'
+import { applyReleasedMilestones } from './release-records'
 import {
   ForgeWrites,
   HostEffects,
@@ -3449,6 +3454,316 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* merge('merge:delivery', delivered?.id ?? '')).toMatchObject({ status: 'merged' })
       expect(yield* stateOf()).toBe('completed')
     })
+  )
+
+  it.effect(
+    'holds a merge for the Run that made it until it settles, or a full Release ships it after its gate failed',
+    () =>
+      Effect.gen(function* () {
+        const inDb = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E, never>) =>
+          Effect.promise(() => runtime.runPromise(Effect.flatMap(KitmanDb, effect)))
+
+        const stateOf = (task: string) =>
+          inDb(db => db.select({ category: tasks.stateCategory }).from(tasks).where(eq(tasks.id, task))).pipe(
+            Effect.map(([row]) => row?.category)
+          )
+
+        const settle = (runId: string, status: 'completed' | 'failed' | 'canceled') =>
+          Effect.promise(() =>
+            runtime.runPromise(
+              Effect.flatMap(KitmanDb, db =>
+                db.transaction(tx =>
+                  Effect.gen(function* () {
+                    const [settled] = yield* tx.update(runs).set({ status }).where(eq(runs.id, runId)).returning()
+
+                    if (settled !== undefined) yield* notifySettled(tx, settled)
+                  })
+                )
+              )
+            )
+          )
+
+        // A Build opens the ChangeRequest and completes; a later Run on its Task, as a Shepherd it offered, merges it.
+        const mergedBy = (step: string) =>
+          Effect.gen(function* () {
+            const ticket = yield* newTask()
+            const built = yield* run(orchestrate(builder, { input: { branch: 'main' }, taskId: ticket }))
+            const opened = yield* run(openChangeRequest(built.lease, 'change-request', 'Evidence'))
+
+            yield* settle(built.runId, 'completed')
+
+            const merging = yield* run(orchestrate(planner, { input: { branch: 'main' }, taskId: ticket }))
+            const changeRequest = opened?.id ?? ''
+
+            expect(
+              yield* run(
+                Effect.flatMap(HostEffects, effects =>
+                  effects.merge(merging.lease, { step, changeRequestId: changeRequest })
+                )
+              )
+            ).toMatchObject({ status: 'merged' })
+
+            return { ticket, runId: merging.runId, changeRequest }
+          })
+
+        /** A Release below `parentRunId` whose gate visits ended as `gates` says, in order. */
+        const releaseBelow = (
+          parentRunId: string,
+          release: {
+            status: 'failed' | 'canceled'
+            failureSummary: string
+            gates: readonly ('failed' | 'passed')[]
+            taskId?: string
+            revision?: string
+            deferredName?: string
+          }
+        ) =>
+          inDb(db =>
+            Effect.gen(function* () {
+              const [row] = yield* db.select().from(runs).where(eq(runs.id, parentRunId))
+
+              if (row === undefined) return yield* Effect.die(`no Run ${parentRunId}`)
+              const releaseId = createId()
+
+              yield* db.insert(runs).values({
+                ...row,
+                status: release.status,
+                failureSummary: release.failureSummary,
+                taskId: release.taskId ?? row.taskId,
+                ...(release.revision === undefined ? undefined : { inputJson: { revision: release.revision } }),
+                id: releaseId,
+                role: 'release',
+                parentRunId,
+                parentDeferredName: release.deferredName ?? 'call/release'
+              })
+
+              for (const [index, gate] of release.gates.entries())
+                yield* db.insert(runJournalActivities).values({
+                  runId: releaseId,
+                  name: index === 0 ? 'step/gate' : `step/gate#${index + 1}`,
+                  attempt: 1,
+                  exitJson:
+                    gate === 'failed'
+                      ? journalSuccess({ payload: {}, outcome: 'GateFailed', error: { reason: 'test fails' } })
+                      : journalSuccess({ payload: {}, outcome: 'Gated', result: { revision: 'fixed-1' } })
+                })
+            })
+          )
+
+        const gateFailed = { status: 'failed' as const, failureSummary: 'Step gateRetried failed: test fails' }
+
+        const released = yield* mergedBy('merge:released')
+
+        expect(yield* stateOf(released.ticket)).not.toBe('completed')
+
+        yield* settle(released.runId, 'completed')
+        expect(yield* stateOf(released.ticket)).toBe('completed')
+
+        const unreleased = yield* mergedBy('merge:unreleased')
+
+        yield* releaseBelow(unreleased.runId, { ...gateFailed, gates: ['failed', 'failed'] })
+        yield* settle(unreleased.runId, 'failed')
+        expect(yield* stateOf(unreleased.ticket)).not.toBe('completed')
+
+        // A webhook that read the ChangeRequest open before the merge was recorded does not land it.
+        yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx =>
+                Effect.gen(function* () {
+                  const [after] = yield* tx
+                    .select()
+                    .from(changeRequests)
+                    .where(eq(changeRequests.id, unreleased.changeRequest))
+
+                  if (after !== undefined)
+                    yield* observedChangeRequest({
+                      tx,
+                      before: { ...after, status: 'open' },
+                      after,
+                      taskIds: [unreleased.ticket],
+                      observationId: `forge:stale:${after.id}`
+                    })
+                })
+              )
+            )
+          )
+        )
+        expect(yield* stateOf(unreleased.ticket)).not.toBe('completed')
+
+        // Another Run on the Task completing does not land a merge it did not hold.
+        const later = yield* run(orchestrate(builder, { input: { branch: 'main' }, taskId: unreleased.ticket }))
+
+        yield* settle(later.runId, 'completed')
+        expect(yield* stateOf(unreleased.ticket)).not.toBe('completed')
+        // Nor does it give its own `completed`, which a Team may map to Done, while that merge is unreleased.
+        expect(
+          yield* inDb(db =>
+            db
+              .select({ milestone: appliedTaskMilestones.milestone })
+              .from(appliedTaskMilestones)
+              .where(
+                and(eq(appliedTaskMilestones.sourceId, later.runId), eq(appliedTaskMilestones.milestone, 'completed'))
+              )
+          )
+        ).toEqual([])
+
+        // A full Release that ships it lands it.
+        yield* inDb(db =>
+          Effect.gen(function* () {
+            const [merged] = yield* db
+              .select({ revision: changeRequests.mergeRevision, repoBindingId: changeRequests.repoBindingId })
+              .from(changeRequests)
+              .where(eq(changeRequests.id, unreleased.changeRequest))
+
+            if (merged?.revision === null || merged === undefined) return yield* Effect.die('no merge revision')
+            const releaseId = createId()
+
+            yield* db.insert(releaseRecords).values({
+              id: releaseId,
+              workspaceId,
+              repoBindingId: merged.repoBindingId,
+              tag: `v9.${taskNumber}.0`,
+              version: `9.${taskNumber}.0`,
+              prerelease: false,
+              revision: merged.revision,
+              source: 'forge',
+              state: 'read',
+              publishedAt: yield* currentDate
+            })
+            yield* db.insert(releaseCommits).values({ releaseId, revision: merged.revision })
+          })
+        )
+
+        yield* Effect.promise(() => runtime.runPromise(applyReleasedMilestones))
+        expect(yield* stateOf(unreleased.ticket)).toBe('completed')
+
+        // A Run stopped before any Release started lets its merge land.
+        const stopped = yield* mergedBy('merge:stopped')
+
+        yield* settle(stopped.runId, 'canceled')
+        expect(yield* stateOf(stopped.ticket)).toBe('completed')
+
+        // One stopped while a person was asked about its failed gate keeps it, as nothing shipped.
+        const asked = yield* mergedBy('merge:asked')
+
+        yield* releaseBelow(asked.runId, {
+          status: 'canceled',
+          failureSummary: 'Its parent Run was stopped',
+          gates: ['failed']
+        })
+        yield* settle(asked.runId, 'canceled')
+        expect(yield* stateOf(asked.ticket)).not.toBe('completed')
+
+        // One whose gate passed when gated again lands it, however its Release ended.
+        const passed = yield* mergedBy('merge:passed')
+
+        yield* releaseBelow(passed.runId, {
+          status: 'canceled',
+          failureSummary: 'Canceled by a person',
+          gates: ['failed', 'passed']
+        })
+        yield* settle(passed.runId, 'canceled')
+        expect(yield* stateOf(passed.ticket)).toBe('completed')
+
+        // Stopping a Release started again before its gate ran keeps the earlier failure.
+        const retried = yield* mergedBy('merge:retried')
+
+        yield* releaseBelow(retried.runId, { ...gateFailed, gates: ['failed'] })
+        yield* releaseBelow(retried.runId, {
+          status: 'canceled',
+          failureSummary: 'Canceled by a person',
+          gates: [],
+          deferredName: 'releaseRetried/release'
+        })
+        yield* settle(retried.runId, 'canceled')
+        expect(yield* stateOf(retried.ticket)).not.toBe('completed')
+
+        // A Release of another revision failing its gate does not hold this one.
+        const elsewhere = yield* mergedBy('merge:elsewhere')
+
+        yield* releaseBelow(elsewhere.runId, { ...gateFailed, gates: ['failed'], revision: 'f00dfeed' })
+        yield* settle(elsewhere.runId, 'completed')
+        expect(yield* stateOf(elsewhere.ticket)).toBe('completed')
+
+        // A Release of another Task failing its gate does not hold this one.
+        const other = yield* mergedBy('merge:other')
+
+        yield* releaseBelow(other.runId, { ...gateFailed, gates: ['failed'], taskId: yield* newTask() })
+        yield* settle(other.runId, 'completed')
+        expect(yield* stateOf(other.ticket)).toBe('completed')
+
+        // An unlinked ChangeRequest moves its former Task no more.
+        const unlinked = yield* mergedBy('merge:unlinked')
+
+        yield* inDb(db =>
+          Effect.flatMap(currentDate, now =>
+            db
+              .update(changeRequestTasks)
+              .set({ unlinkedAt: now })
+              .where(eq(changeRequestTasks.changeRequestId, unlinked.changeRequest))
+          )
+        )
+        yield* settle(unlinked.runId, 'completed')
+        expect(yield* stateOf(unlinked.ticket)).not.toBe('completed')
+
+        // Reported by the forge rather than the Run, the merge is the ledger's attempt on the same host.
+        const reported = (merge: { readonly changeRequest: string }, host: string) =>
+          Effect.promise(() =>
+            runtime.runPromise(
+              Effect.flatMap(KitmanDb, db =>
+                db.transaction(tx =>
+                  Effect.gen(function* () {
+                    yield* tx
+                      .update(changeRequests)
+                      .set({ status: 'open' })
+                      .where(eq(changeRequests.id, merge.changeRequest))
+                    yield* tx
+                      .update(changeRequestTasks)
+                      .set({ mergeHeldByRunId: null })
+                      .where(eq(changeRequestTasks.changeRequestId, merge.changeRequest))
+                    yield* tx
+                      .update(externalEffects)
+                      .set({
+                        providerTargetJson: sql`jsonb_set(${externalEffects.providerTargetJson}, '{providerHostRef}', to_jsonb(${host}::text))`
+                      })
+                      .where(
+                        and(
+                          eq(externalEffects.workspaceId, workspaceId),
+                          eq(externalEffects.operationFamily, 'merge_change_request'),
+                          sql`${externalEffects.providerTargetJson}->>'parentResourceId' = (select external_id from change_requests where id = ${merge.changeRequest})`
+                        )
+                      )
+                    yield* recordMergeIn(tx, {
+                      workspaceId,
+                      changeRequestId: merge.changeRequest,
+                      observationId: `forge:${merge.changeRequest}`
+                    })
+                  })
+                )
+              )
+            )
+          )
+
+        const forgeHost = yield* inDb(db =>
+          db
+            .select({ host: changeRequests.host })
+            .from(changeRequests)
+            .where(eq(changeRequests.id, released.changeRequest))
+        ).pipe(Effect.map(([row]) => row?.host ?? ''))
+
+        const sameHost = yield* mergedBy('merge:same-host')
+
+        yield* reported(sameHost, forgeHost)
+        expect(yield* stateOf(sameHost.ticket)).not.toBe('completed')
+        yield* settle(sameHost.runId, 'completed')
+        expect(yield* stateOf(sameHost.ticket)).toBe('completed')
+
+        const otherHost = yield* mergedBy('merge:other-host')
+
+        yield* reported(otherHost, `other.${forgeHost}`)
+        expect(yield* stateOf(otherHost.ticket)).toBe('completed')
+      })
   )
 
   const publish = (lease: ProgramLease, step: string) =>
