@@ -109,6 +109,11 @@ const profileFields = {
   ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /**
+   * Whether Kitman signs off the commits it makes here with a `Signed-off-by` line, for a repository that asks for a
+   * Developer Certificate of Origin; it does not when left out.
+   */
+  signOff: Schema.optionalKey(Schema.Boolean),
   sandbox: Schema.optionalKey(RepositorySandbox)
 }
 

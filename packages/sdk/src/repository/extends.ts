@@ -271,6 +271,7 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
 
   const constraints = union(top.constraints, below.constraints)
   const network = union(top.network, below.network)
+  const signOff = top.signOff ?? below.signOff
   const topServices = top.sandbox?.services ?? []
 
   const services =
@@ -289,6 +290,7 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
     ...(commands === undefined ? undefined : { commands }),
     ...(constraints === undefined ? undefined : { constraints }),
     ...(network === undefined ? undefined : { network }),
+    ...(signOff === undefined ? undefined : { signOff }),
     ...(sandbox === undefined ? undefined : { sandbox })
   }
 }
@@ -299,6 +301,8 @@ export type RepositoryProfileSources = {
   readonly commands: Readonly<Record<string, string>>
   readonly constraints: Readonly<Record<string, string>>
   readonly network: Readonly<Record<string, string>>
+  /** By the setting's name. */
+  readonly settings: Readonly<Record<string, string>>
   /** By the service's kind. */
   readonly services: Readonly<Record<string, string>>
 }
@@ -308,6 +312,8 @@ export type ResolvedRepositoryConfig = {
   readonly sources: RepositoryProfileSources
 }
 
+const settingsOf = (profile: RepositoryProfile) => (profile.signOff === undefined ? [] : ['signOff'])
+
 const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
 
@@ -316,6 +322,7 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
     network: all(profile.network ?? []),
+    settings: all(settingsOf(profile)),
     services: all((profile.sandbox?.services ?? []).map(service => service.kind))
   }
 }
@@ -339,6 +346,7 @@ const sourcesIn = (
     commands: pick('commands', Object.keys(profile.commands ?? {})),
     constraints: pick('constraints', profile.constraints ?? []),
     network: pick('network', profile.network ?? []),
+    settings: pick('settings', settingsOf(profile)),
     services: pick(
       'services',
       (profile.sandbox?.services ?? []).map(service => service.kind)

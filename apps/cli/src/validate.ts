@@ -112,6 +112,9 @@ const repositoryLines = (file: string, { profile, sources }: ResolvedRepositoryC
       'Network hosts:',
       (profile.network ?? []).map(host => `${host}${from(sources.network[host])}`)
     ),
+    ...(profile.signOff === undefined
+      ? []
+      : [`Signs off Kitman's commits: ${profile.signOff ? 'yes' : 'no'}${from(sources.settings.signOff)}`]),
     ...section(
       'Sandbox services:',
       (profile.sandbox?.services ?? []).map(
