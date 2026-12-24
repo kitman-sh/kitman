@@ -1,5 +1,6 @@
 import { totalmem } from 'node:os'
 
+import type { ResourcePool } from '@kitman/core/resource-class'
 import { runnerSliceName } from './runner-slice'
 import { effectiveCores, readAtBytePath, readBytes } from './thread-budget'
 
@@ -68,24 +69,38 @@ export type VerificationBudget = {
   readonly containerMemoryBytes: number
 }
 
+/**
+ * The share of a contended CPU each resource pool's scopes get against the other's (systemd `CPUWeight`), so a build an
+ * agent starts by itself yields to checks. An idle CPU is not held back from either. Checks in srt run in the Runner's
+ * own cgroup, at systemd's default of 100, so `io` is far enough below that a dozen agents do not outweigh them.
+ */
+export const cpuWeight: Readonly<Record<ResourcePool, number>> = { io: 5, compute: 500 }
+
+/** `cpuWeight` as Docker's `--cpu-shares`, whose default is 1024 where systemd's is 100. */
+export const cpuShares = (pool: ResourcePool) => Math.round((cpuWeight[pool] / 100) * 1024)
+
+export const cpuSharesArgs = (pool: ResourcePool | undefined) =>
+  pool === undefined ? [] : ['--cpu-shares', String(cpuShares(pool))]
+
 /** Default CPU and memory limits for containers created by a Step or check. */
 export type ContainerResourceBudget = {
   readonly nanoCpus: number
+  readonly cpuShares: number
   readonly memoryBytes: number
 }
 
 /**
- * Derives a per-verification CPU, RAM, and worker budget from host cores, host RAM, and `verificationConcurrency`.
+ * Derives a per-verification CPU, RAM, and worker budget from host cores, host RAM, and the Runner's compute concurrency.
  * Reserves ~15% CPU headroom on multi-core hosts and ~20% RAM headroom for the OS, Runner, and agents.
  */
 export const verificationBudget = (input: {
   readonly cores?: number | undefined
   readonly totalMemoryBytes?: number | undefined
-  readonly verificationConcurrency: number
+  readonly computeConcurrency: number
 }): VerificationBudget => {
   const cores = Math.max(1, input.cores ?? effectiveCores())
   const totalMemoryBytes = Math.max(512 * mib, input.totalMemoryBytes ?? effectiveMemoryBytes())
-  const cap = Math.max(1, Math.floor(input.verificationConcurrency))
+  const cap = Math.max(1, Math.floor(input.computeConcurrency))
 
   const usableCores = cores >= 2 ? cores * 0.85 : cores
   const cpuCores = Math.min(cores, Math.max(1, Number((usableCores / cap).toFixed(2))))
@@ -109,20 +124,21 @@ export const verificationBudget = (input: {
   }
 }
 
-/** Derives default Docker container CPU and RAM limits for an agent Step from host resources and Runner concurrency. */
+/** Derives default Docker container CPU and RAM limits for an agent Step from host resources and the Runner's io concurrency. */
 export const stepContainerBudget = (input: {
   readonly cores?: number | undefined
   readonly totalMemoryBytes?: number | undefined
-  readonly concurrency: number
+  readonly ioConcurrency: number
 }): ContainerResourceBudget => {
   const budget = verificationBudget({
     cores: input.cores,
     totalMemoryBytes: input.totalMemoryBytes,
-    verificationConcurrency: Math.max(1, Math.floor(input.concurrency))
+    computeConcurrency: Math.max(1, Math.floor(input.ioConcurrency))
   })
 
   return {
     nanoCpus: budget.containerNanoCpus,
+    cpuShares: cpuShares('io'),
     memoryBytes: budget.containerMemoryBytes
   }
 }
@@ -208,11 +224,13 @@ export type VerificationSystemdOptions = {
   readonly scoped: boolean
   /** Optional Runner id so verification scopes nest inside `kitman-runner-<id>.slice`. */
   readonly runnerId?: string | undefined
+  /** The scope's unit name; systemd's own choice by default. */
+  readonly unit?: string | undefined
   readonly platform?: NodeJS.Platform | undefined
 }
 
 /**
- * Builds the `systemd-run --user --scope` prefix enforcing `CPUQuota`, `MemoryHigh`, and `MemoryMax` on Linux.
+ * Builds the `systemd-run --user --scope` prefix setting `CPUWeight` and enforcing `CPUQuota`, `MemoryHigh`, and `MemoryMax` on Linux.
  * Returns `undefined` on non-Linux hosts or when no systemd user manager is available.
  */
 export const systemdBudgetArgs = (
@@ -227,7 +245,9 @@ export const systemdBudgetArgs = (
     '--scope',
     '--quiet',
     '--collect',
+    ...(options.unit === undefined ? [] : [`--unit=${options.unit}`]),
     ...(options.runnerId === undefined ? [] : [`--slice=${runnerSliceName(options.runnerId)}`]),
+    `--property=CPUWeight=${cpuWeight.compute}`,
     `--property=CPUQuota=${budget.cpuQuotaPercent}%`,
     `--property=MemoryHigh=${budget.memoryHighBytes}`,
     `--property=MemoryMax=${budget.memoryMaxBytes}`,

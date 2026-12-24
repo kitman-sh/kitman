@@ -1,4 +1,13 @@
-import type { Question, Run, RunArtifact, RunDisplayState, RunGraph, RunGraphNode, RunShow } from '@kitman/core'
+import type {
+  Question,
+  Run,
+  RunArtifact,
+  RunDisplayState,
+  RunGraph,
+  RunGraphNode,
+  RunQueuePlace,
+  RunShow
+} from '@kitman/core'
 import { RunDisplayStates } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
@@ -265,6 +274,43 @@ describe('runHeaderFacts', () => {
       ).toMatchObject({ baseBranch: words })
   })
 
+  test('names the integration branch a plan made, and the base and head it made it from', () => {
+    const shown = shownAs('running', {
+      header: {
+        loopTitle: 'Plan',
+        integrationBranches: [
+          {
+            repoBindingId: 'repo-api',
+            repository: 'acme/api',
+            branch: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000',
+            baseBranch: 'integration/dookz-drive-qa',
+            baseRevision: 'a754bf525c0ffee'
+          },
+          {
+            repoBindingId: 'repo-web',
+            repository: 'acme/web',
+            branch: 'kitman/DOO-108/integration',
+            baseBranch: 'main'
+          }
+        ]
+      }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      integrationBranches: [
+        {
+          label:
+            'Integration: kitman/DOO-108/integration-01a284ee… in acme/api, made from integration/dookz-drive-qa at a754bf525',
+          name: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000'
+        },
+        {
+          label: 'Integration: kitman/DOO-108/integration in acme/web, made from main',
+          name: 'kitman/DOO-108/integration'
+        }
+      ]
+    })
+  })
+
   test('names the layer each Input field came from', () => {
     const shown = shownAs('running', {
       header: {
@@ -299,6 +345,7 @@ describe('runHeaderFacts', () => {
 
   test('says how long a Run has waited on its open Question, failed, stopped or queued', () => {
     const settled = { ...run, completedAt: at(29, 30) }
+    const { startedAt: _started, ...neverStarted } = run
 
     expect(runHeaderFacts(shownAs('needs_you', { questions: [question()] }), undefined, now).duration).toBe(
       'Waiting on you for 6m'
@@ -312,7 +359,8 @@ describe('runHeaderFacts', () => {
     ).toBe('Waiting on you for 6m')
     expect(runHeaderFacts(shownAs('failed', { run: settled }), undefined, now).duration).toBe('Failed after 27m 30s')
     expect(runHeaderFacts(shownAs('stopped', { run: settled }), undefined, now).duration).toBe('Stopped after 27m 30s')
-    expect(runHeaderFacts(shownAs('queued'), undefined, now).duration).toBe('Queued for 23m')
+    expect(runHeaderFacts(shownAs('queued', { run: neverStarted }), undefined, now).duration).toBe('Queued for 23m')
+    expect(runHeaderFacts(shownAs('queued'), undefined, now).duration).toBe('23m since start, waiting for a Runner')
     expect(runHeaderFacts(shownAs('blocked'), undefined, now).duration).toBe('Blocked for 23m')
     expect(runHeaderFacts(shownAs('paused', { run: { ...run, pausedAt: at(20) } }), undefined, now).duration).toBe(
       'Paused for 5m'
@@ -503,6 +551,29 @@ describe('runBanner', () => {
     })
   })
 
+  test('says where a queued Child Run it waits on stands in the queue, among its own places', () => {
+    const place = (name: string, position: number): RunQueuePlace => ({
+      kind: 'queue',
+      name,
+      workUnitId: name,
+      rank: 'in_progress',
+      position,
+      reason: 'behind 1 Run already in progress'
+    })
+
+    const waiting = [{ kind: 'child' as const, name: 'review', runId: 'run-review' }]
+    const queuedBelow = [place('review › pin', 10)]
+
+    expect(runBanner(shownAs('queued', { waiting, queuedBelow }))).toEqual({
+      kind: 'queued',
+      title: 'Waiting for a Runner slot',
+      items: ['review › pin: #10 in the queue, behind 1 Run already in progress']
+    })
+    expect(runBanner(shownAs('queued', { waiting: [...waiting, place('fix', 12)], queuedBelow }))).toMatchObject({
+      items: [expect.stringMatching(/^review › pin: #10 /), expect.stringMatching(/^fix: #12 /)]
+    })
+  })
+
   test("says where a queued Run's work stands in the queue and what is ahead of it", () => {
     const shown = shownAs('queued', {
       waiting: [
@@ -547,7 +618,7 @@ describe('runBanner', () => {
           position: 5,
           reason: 'behind 4 Runs already in progress',
           updating:
-            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
         }
       ]
     })
@@ -556,7 +627,7 @@ describe('runBanner', () => {
       kind: 'queued',
       title: 'Waiting for a Runner to update',
       items: [
-        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
       ]
     })
   })
@@ -634,7 +705,7 @@ describe('runBanner', () => {
           kind: 'claim',
           name: 'turn:1',
           resource: 'merge:repo-1:main',
-          holder: { runId: 'run-7', loopId: 'shepherd' }
+          holder: { runId: 'run-7', loopId: 'conductor' }
         }
       ]
     })
@@ -642,7 +713,7 @@ describe('runBanner', () => {
     expect(runBanner(shown)).toEqual({
       kind: 'turn',
       title: 'Waiting for its turn',
-      items: ['Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd']
+      items: ['Waiting for its turn on merge:repo-1:main, held by Run run-7 of conductor']
     })
   })
 

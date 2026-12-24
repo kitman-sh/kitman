@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { optionalEnv } from './env'
+import { claudeSubscriptionVariable, optionalEnv } from './env'
 
 type DetectableHarness = {
   readonly id: DetectedHarnessId
@@ -15,6 +15,8 @@ type DetectableHarness = {
   /** Provider keys the harness signs in with from its environment. */
   readonly keys: readonly string[]
   readonly login: string
+  /** Set where srt on Linux takes less than `logins` and `keys`: what signs the harness in there, and how to get it. */
+  readonly inLinuxSrt?: Pick<DetectableHarness, 'logins' | 'keys' | 'login'>
 }
 
 const detectable: readonly DetectableHarness[] = [
@@ -30,8 +32,14 @@ const detectable: readonly DetectableHarness[] = [
     name: 'Claude Code',
     // The keychain holds the macOS login; `.claude.json` records the account either way.
     logins: [{ path: '.claude/.credentials.json' }, { path: '.claude.json', contains: '"oauthAccount"' }],
-    keys: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
-    login: 'run `claude` and log in'
+    keys: ['ANTHROPIC_API_KEY', claudeSubscriptionVariable],
+    login: 'run `claude` and log in',
+    // A Step in srt reads no subscription login from the operator's files, only a Console API key.
+    inLinuxSrt: {
+      logins: [{ path: '.claude.json', contains: '"primaryApiKey"' }],
+      keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
+      login: `run \`claude setup-token\` and set ${claudeSubscriptionVariable} for the Runner, or set ANTHROPIC_API_KEY`
+    }
   },
   {
     id: 'codex',
@@ -56,45 +64,77 @@ export type HarnessDetection = {
   readonly unavailable: readonly RunnerHarnessUnavailable[]
 }
 
-/** Which of Pi, Claude Code, Codex and Antigravity this machine has installed and logged in, and what the others lack. */
-export const detectHarnesses: Effect.Effect<HarnessDetection, never, FileSystem.FileSystem | Path.Path> = Effect.gen(
-  function* () {
+const exists = (file: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap(fs => fs.exists(file)),
+    Effect.orElseSucceed(() => false)
+  )
+
+const any = <A, R>(items: readonly A[], test: (item: A) => Effect.Effect<boolean, never, R>) =>
+  Effect.map(Effect.findFirst(items, test), Option.isSome)
+
+/** Whether one of `keys` is set or one of `logins` is there. */
+const signedIn = ({ keys, logins }: Pick<DetectableHarness, 'keys' | 'logins'>) =>
+  Effect.gen(function* () {
+    if (yield* any(keys, key => Effect.map(optionalEnv(key), Boolean))) return true
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const home = (yield* optionalEnv('HOME')) ?? '/'
-    const searchPath = ((yield* optionalEnv('PATH')) ?? '').split(':').filter(Boolean)
-    const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false))
 
-    const any = <A>(items: readonly A[], test: (item: A) => Effect.Effect<boolean>) =>
-      Effect.map(Effect.findFirst(items, test), Option.isSome)
-
-    const loginFound = (login: DetectableHarness['logins'][number]) =>
+    return yield* any(logins, ({ path: login, contains }) =>
       Effect.gen(function* () {
-        const file = path.join(home, login.path)
+        const file = path.join(home, login)
 
         if (!(yield* exists(file))) return false
 
-        if (login.contains === undefined) return true
+        if (contains === undefined) return true
 
-        return (yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ''))).includes(login.contains)
+        return (yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ''))).includes(contains)
       })
+    )
+  })
 
+const installed = ({ id, binary = id }: DetectableHarness) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const searchPath = ((yield* optionalEnv('PATH')) ?? '').split(':').filter(Boolean)
+
+    return yield* any(searchPath, dir => exists(path.join(dir, binary)))
+  })
+
+/** `detection` with only the Harnesses that have a login srt on Linux gives a Step, and what the others lack. */
+export const withLinuxSrtLogins = (detection: HarnessDetection) =>
+  Effect.gen(function* () {
+    const lacking: RunnerHarnessUnavailable[] = []
+
+    for (const harness of detectable) {
+      const { id, name, inLinuxSrt } = harness
+
+      if (inLinuxSrt !== undefined && (yield* installed(harness)) && !(yield* signedIn(inLinuxSrt)))
+        lacking.push({ harness: id, missing: [`${name} has no login it can use in srt: ${inLinuxSrt.login}`] })
+    }
+
+    const lacks = (id: string) => lacking.some(entry => entry.harness === id)
+
+    return {
+      harnesses: detection.harnesses.filter(harness => !lacks(harness)),
+      unavailable: [...detection.unavailable.filter(entry => !lacks(entry.harness)), ...lacking]
+    } satisfies HarnessDetection
+  })
+
+/** Which of Pi, Claude Code, Codex and Antigravity this machine has installed and logged in, and what the others lack. */
+export const detectHarnesses: Effect.Effect<HarnessDetection, never, FileSystem.FileSystem | Path.Path> = Effect.gen(
+  function* () {
     const harnesses: DetectedHarnessId[] = []
     const unavailable: RunnerHarnessUnavailable[] = []
 
     for (const harness of detectable) {
-      const binary = harness.binary ?? harness.id
-
-      if (!(yield* any(searchPath, dir => exists(path.join(dir, binary))))) {
-        unavailable.push({ harness: harness.id, missing: [`\`${binary}\` is not installed`] })
+      if (!(yield* installed(harness))) {
+        unavailable.push({ harness: harness.id, missing: [`\`${harness.binary ?? harness.id}\` is not installed`] })
         continue
       }
 
-      const loggedIn =
-        (yield* any(harness.keys, key => Effect.map(optionalEnv(key), Boolean))) ||
-        (yield* any(harness.logins, loginFound))
-
-      if (loggedIn) harnesses.push(harness.id)
+      if (yield* signedIn(harness)) harnesses.push(harness.id)
       else
         unavailable.push({
           harness: harness.id,

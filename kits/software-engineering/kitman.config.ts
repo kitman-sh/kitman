@@ -19,7 +19,7 @@ import {
   landEpic,
   review,
   revert,
-  shepherd,
+  conductor,
   sweep,
   talkToPm,
   tidy
@@ -74,6 +74,7 @@ export {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -86,6 +87,7 @@ export {
   StopHere,
   Stopped,
   ticketBuilt,
+  ticketCaughtUp,
   opened,
   Opened,
   rallied,
@@ -164,7 +166,7 @@ export {
 /** Build's Output: a ChangeRequest it made, or nothing to do. */
 export { ChangeBuilt, isNothingToDo, NothingToDo } from './src/index'
 
-/** What Shepherd's ci-fix agent answers, for a Layer that replaces `ciFixed`. */
+/** What Conductor's ci-fix agent answers, for a Layer that replaces `ciFixed`. */
 export { CiFix } from './src/index'
 
 /** What Release's Steps end in, for a Layer that replaces one or a Loop of your own that calls them. */
@@ -211,7 +213,7 @@ export default defineKit({
     landEpic,
     review,
     revert,
-    shepherd,
+    conductor,
     sweep,
     tidy
   ],
@@ -234,6 +236,7 @@ export default defineKit({
     },
     'plan-reviewer': {
       extends: 'reviewer',
+      role: 'plan-reviewer',
       instructions: { file: 'agents/plan-reviewer.md' }
     },
     planner: {
@@ -277,7 +280,7 @@ export default defineKit({
     },
     writer: { role: 'writer', effort: 'medium', instructions: { file: 'agents/writer.md' } },
     pm: {
-      role: 'planner',
+      role: 'pm',
       effort: 'high',
       skills: ['pm', 'grilling'],
       instructions: { file: 'agents/pm.md' }

@@ -958,6 +958,28 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('says an offered Build reused the one going on its Task, and --fresh asks for another', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1', activeTeamId: 'team-1' })
+
+        const api = fakeApi({
+          'POST /v1/runs/run-1/actions/build': () =>
+            Response.json({ action: 'build', run: { ...run, id: 'run-2' }, reused: true })
+        })
+
+        yield* kitman(['run', 'action', 'run-1', 'build'], api.fetch)
+        yield* kitman(['run', 'action', 'run-1', 'build', '--fresh'], api.fetch)
+
+        expect(api.requests.map(request => request.body)).toEqual([{}, { fresh: true }])
+        expect(yield* logged).toContain(
+          'build: Reused Build run-2, already going on its Task; pass --fresh to start another'
+        )
+      })
+    )
+  )
+
   it.live("lists the Workspace's Runs by state and Team, each with its label, mini graph and what now", () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2337,6 +2359,22 @@ describe('kitman task assign', () => {
           body: { loop: 'build' }
         })
         expect(yield* logged).toContain('Started Run run-1 of build for KIT-7')
+      })
+    )
+  )
+
+  it.live('refuses --fresh, which assigning cannot take, and points to run start', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        const message = yield* failureMessage(
+          kitman(['task', 'assign', 'KIT-7', '--loop', 'build', '--fresh'], api.fetch)
+        )
+
+        expect(message).toContain('kitman run start build <task> --fresh')
+        expect(api.requests.some(request => request.method === 'POST')).toBe(false)
       })
     )
   )

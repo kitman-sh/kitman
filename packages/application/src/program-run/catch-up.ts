@@ -39,6 +39,9 @@ export type CaughtUpQuestion = {
   readonly questionId: string
   readonly humanOnly: boolean
   readonly occurredAt: string
+  readonly loop: string
+  readonly name: string
+  readonly pmTurnOpen: boolean
 }
 
 export type MissionCatchUp = {
@@ -61,7 +64,8 @@ const canceledCategories: readonly string[] = ['canceled', 'duplicate']
 export interface CatchUpStore {
   /**
    * What of the Mission waits on its PM, as the Run's Delivery Owner may see it: each of its Tasks' latest top-level
-   * Run that is failed, with what its `run.failed` carried, and each open Question in a Run of one of its Tasks.
+   * Run that is failed, with what its `run.failed` carried, and each open Question in a Run of one of its Tasks, with
+   * whether the PM's turn on it is open.
    */
   readonly missionCatchUp: (
     lease: ProgramLease,
@@ -167,7 +171,10 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
             runId: questions.runId,
             questionId: questions.id,
             humanOnly: questions.humanOnly,
-            createdAt: questions.createdAt
+            createdAt: questions.createdAt,
+            loop: runs.loopId,
+            name: questions.stepKey,
+            pmTurn: questions.pmTurn
           })
           .from(questions)
           .innerJoin(runs, eq(runs.id, questions.runId))
@@ -184,9 +191,10 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
 
         return {
           failedRuns,
-          openQuestions: open.map(({ createdAt, ...question }) => ({
+          openQuestions: open.map(({ createdAt, pmTurn, ...question }) => ({
             ...question,
-            occurredAt: createdAt.toISOString()
+            occurredAt: createdAt.toISOString(),
+            pmTurnOpen: pmTurn === 'open'
           }))
         }
       })

@@ -1,7 +1,7 @@
 import type { RepoBinding } from '@kitman/core'
 import { mergeTurnResource, type ResourceClaim, type ResourceHold } from '@kitman/core/resource-claim'
 
-/** A branch's merge turn a person holds, so Shepherd merges nothing into it but what they let through. */
+/** A branch's merge turn a person holds, so Conductor merges nothing into it but what they let through. */
 export type HeldMergeTurn = {
   readonly resource: string
   readonly repository: string

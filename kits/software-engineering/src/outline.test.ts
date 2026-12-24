@@ -60,25 +60,25 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
       backport: 5,
-      build: 62,
+      build: 66,
       deploy: 24,
       errand: 10,
       'file-tasks': 2,
       firewatch: 11,
-      hillclimb: 43,
+      hillclimb: 46,
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 54,
+      plan: 63,
       'mission-update': 5,
-      pm: 21,
-      'pm-mission': 51,
-      release: 33,
+      pm: 33,
+      'pm-mission': 58,
+      release: 35,
       'release-set': 6,
       research: 8,
       review: 18,
       revert: 10,
-      shepherd: 130,
+      conductor: 169,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
@@ -169,12 +169,12 @@ describe('the shipped Loops read for their outlines', () => {
     expect(named.filter(at => !reached.has(at))).toEqual([])
   })
 
-  it("nests the outline of a Step the SDK defines, such as Shepherd's level, in its node", async () => {
-    const level = nodesIn((await outlines).get('shepherd') ?? []).find(
+  it("nests the outline of a Step the SDK defines, such as Conductor's level, in its node", async () => {
+    const level = nodesIn((await outlines).get('conductor') ?? []).find(
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:966' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1028' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -271,13 +271,13 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its seven Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'cut', 'adopt', 'notes', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -291,6 +291,7 @@ describe('the shipped Loops read for their outlines', () => {
         'rejected',
         'not_mergeable',
         'published',
+        'already_released',
         'not_deployed',
         'rolled_back',
         'deploy_failed',
@@ -340,7 +341,7 @@ describe('the shipped Loops read for their outlines', () => {
     { id: 'build', own: /^src\/(?:build|reproduced|implemented|standing|landed|rallied|opened)\.ts:/u },
     { id: 'sweep', own: /^src\/(?:sweep|opened)\.ts:/u },
     { id: 'hillclimb', own: /^src\/(?:hillclimb|rallied|opened)\.ts:/u },
-    { id: 'shepherd', own: /^src\/shepherd\.ts:/u }
+    { id: 'conductor', own: /^src\/conductor\.ts:/u }
   ])('suffixes no Step name by hand in $id or the Steps it defines', async ({ id, own }) => {
     const names = nodesIn((await outlines).get(id) ?? []).flatMap(node =>
       (node.kind === 'step' || node.kind === 'call') && own.test(node.at) ? node.names : []
@@ -441,8 +442,10 @@ describe('the shipped Loops read for their outlines', () => {
 
     const many = nodes.filter(node => node.kind === 'many')
 
-    expect(many).toHaveLength(1)
-    expect(many[0]).toMatchObject({ kind: 'many', nodes: [{ kind: 'step', step: 'ticketBuilt', defined: true }] })
+    expect(many).toMatchObject([
+      { kind: 'many', nodes: [{ kind: 'step', step: 'ticketBuilt', defined: true }] },
+      { kind: 'many', nodes: [{ kind: 'step', step: 'branchVerified', defined: true }] }
+    ])
   })
 
   it('suffixes no Step of Plan by hand', async () => {
@@ -554,7 +557,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
     expect(once.taken).not.toContain('lands !== undefined')
   })
 
-  /** One look of Shepherd that reads a green head and waits for it to be mergeable and approved. */
+  /** One look of Conductor that reads a green head and waits for it to be mergeable and approved. */
   const look = (visit: string) =>
     [
       ['activity', `pipeline_status/${visit}/pipeline`],
@@ -564,7 +567,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       ['wait', `${visit}/approved`]
     ] as const
 
-  it('draws the review of a Shepherd look where the look had got to, and counts its looks', async () => {
+  it('draws the review of a Conductor look where the look had got to, and counts its looks', async () => {
     const first = [
       ...look('looked'),
       ['activity', 'let_go/looked/headReviewed/pass-turn'],
@@ -577,12 +580,12 @@ describe("a Run's journal laid over the shipped Loops", () => {
     const looksOf = ({ counts }: ReturnType<typeof reachedIn>) =>
       counts.filter(count => count.startsWith('repeat for (let cycle'))
 
-    const reviewed = reachedIn(await drawnOf('shepherd', journal(...first)))
-    const asked = reachedIn(await drawnOf('shepherd', journal(...first, ['question', 'looked/merge'])))
+    const reviewed = reachedIn(await drawnOf('conductor', journal(...first)))
+    const asked = reachedIn(await drawnOf('conductor', journal(...first, ['question', 'looked/merge'])))
 
     const next = reachedIn(
       await drawnOf(
-        'shepherd',
+        'conductor',
         journal(
           ...first,
           ['activity', 'step/looked'],
@@ -601,8 +604,8 @@ describe("a Run's journal laid over the shipped Loops", () => {
     expect(looksOf(next)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 2"])
   })
 
-  it("shows Shepherd's looks, rounds, hand-back, merge and release as Steps before it starts, and every end", async () => {
-    const outline = (await outlines).get('shepherd') ?? []
+  it("shows Conductor's looks, rounds, hand-back, merge and release as Steps before it starts, and every end", async () => {
+    const outline = (await outlines).get('conductor') ?? []
 
     const defined = (nodes: LoopOutline) =>
       nodesIn(nodes, { intoSteps: false }).flatMap(node =>
@@ -661,7 +664,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
 
   it('draws the ci-fix a Run took, and the head-fix and hand-back it did not', async () => {
     const drawn = await drawnOf(
-      'shepherd',
+      'conductor',
       journal(
         ['activity', 'pipeline_status/looked/pipeline'],
         ['activity', 'step/looked/targetChecked'],
@@ -749,12 +752,12 @@ describe("a Run's journal laid over the shipped Loops", () => {
           journal(...gated, ['activity', 'claim/repository'], ...read, ['activity', 'step/cut', 'failed']),
           status
         )
-      ).toEqual(expect.arrayContaining(['end Gated', 'end version_taken | nothing_to_release']))
+      ).toEqual(expect.arrayContaining(['end Gated', 'end version_taken | nothing_to_release | already_released']))
   })
 
-  it('marks the end of a Shepherd that left with Steps still ahead', async () => {
+  it('marks the end of a Conductor that left with Steps still ahead', async () => {
     const left = (status: string, ...after: readonly (readonly [RunGraphNode['kind'], string])[]) =>
-      drawnOf('shepherd', journal(...look('looked'), ...after), { status: 'completed', output: { status } })
+      drawnOf('conductor', journal(...look('looked'), ...after), { status: 'completed', output: { status } })
 
     const merged = [
       ['question', 'looked/merge'],
@@ -773,7 +776,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
     expect(reachedIn(await left('merged', ...merged)).ends.slice(-2)).toEqual(['end decided at run time', stopped])
   })
 
-  it('takes no handler in silence for a Shepherd wait that timed out, as one around it can have', async () => {
+  it('takes no handler in silence for a Conductor wait that timed out, as one around it can have', async () => {
     for (const timedOut of [
       [['wait', 'looked/mergeable', 'failed']],
       [
@@ -782,7 +785,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       ]
     ] as const) {
       const drawn = await drawnOf(
-        'shepherd',
+        'conductor',
         journal(...look('looked').slice(0, 3), ...timedOut),
         { status: 'completed', output: { status: 'needs_you' } },
         new Set([`wait/${timedOut.at(-1)?.[1]}`])
@@ -792,7 +795,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
     }
   })
 
-  it('draws the turn a held Shepherd takes to catch up right before its catch-up', async () => {
+  it('draws the turn a held Conductor takes to catch up right before its catch-up', async () => {
     const places = (nodes: readonly RunOutlineNode[]): (readonly [string, string])[] =>
       nodes.flatMap(node => [
         ...(node.steps ?? []).map(step => [step, node.at ?? ''] as const),
@@ -800,7 +803,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       ])
 
     const outline = await drawnOf(
-      'shepherd',
+      'conductor',
       journal(
         ...look('looked').slice(0, 4),
         ['activity', 'claim/looked/caughtUp/turn'],

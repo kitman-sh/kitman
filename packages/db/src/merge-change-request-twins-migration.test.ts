@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261107090000_merge_change_requests_into_their_forge_twins'
 
 contract('Merging ChangeRequests into their forge twins', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('folds a path row into its numeric twin, keeps what hangs off it, and repairs one with no twin', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

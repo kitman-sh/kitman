@@ -13,8 +13,8 @@ afterEach(() => {
 })
 
 const settings: Settings = {
-  concurrency: 3,
-  verificationConcurrency: 'auto',
+  ioConcurrency: 3,
+  computeConcurrency: 'auto',
   priority: 'normal',
   sandbox: 'srt',
   dockerImage: null,
@@ -29,8 +29,8 @@ const runner = {
   id: 'runner-1',
   ownership: { kind: 'personal' },
   state: { kind: 'online' },
-  capabilities: { readsAutoSettings: true },
-  appliedSettings: { ...settings, verificationConcurrency: 1, fullAccessAllowed: false }
+  capabilities: {},
+  appliedSettings: { ...settings, ioConcurrency: 3, computeConcurrency: 1, fullAccessAllowed: false }
 } as Runner
 
 const mountSettings = async (shown: Runner = runner, kept: Settings = settings) => {
@@ -60,28 +60,28 @@ const mountSettings = async (shown: Runner = runner, kept: Settings = settings) 
 const save = (wrapper: Awaited<ReturnType<typeof mountSettings>>['wrapper']) => wrapper.get('button[type="submit"]')
 
 describe('Runner settings form', () => {
-  test('refuses a concurrency that is not a whole number from 1 up, rather than saving another', async () => {
+  test('refuses a concurrency that is neither auto nor a whole number from 1 up, rather than saving another', async () => {
     const { wrapper, sent } = await mountSettings()
-    const concurrency = wrapper.get<HTMLInputElement>('input[aria-label="Concurrency"]')
+    const concurrency = wrapper.get<HTMLInputElement>('input[aria-label="IO concurrency"]')
 
     for (const typed of ['0', '1.5', '']) {
       await concurrency.setValue(typed)
       await concurrency.trigger('blur')
 
       expect(concurrency.element.value).toBe(typed)
-      expect(wrapper.text()).toContain('Enter a whole number from 1 up.')
+      expect(wrapper.text()).toContain('Enter auto or a whole number from 1 up.')
       expect(save(wrapper).attributes('disabled')).toBeDefined()
     }
 
     await concurrency.setValue('40')
 
-    expect(wrapper.text()).not.toContain('Enter a whole number from 1 up.')
+    expect(wrapper.text()).not.toContain('Enter auto or a whole number from 1 up.')
     expect(save(wrapper).attributes('disabled')).toBeUndefined()
 
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ concurrency: 40 }])
+    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ ioConcurrency: 40 }])
   })
 
   test('sets Priority to background, sending only that', async () => {
@@ -110,7 +110,8 @@ describe('Runner settings form', () => {
         ...runner,
         appliedSettings: {
           ...settings,
-          verificationConcurrency: 1,
+          ioConcurrency: 3,
+          computeConcurrency: 1,
           fullAccessAllowed: false,
           priority: 'normal',
           priorityNotApplied: reason
@@ -122,29 +123,17 @@ describe('Runner settings form', () => {
     expect(wrapper.text()).toContain(`Priority: normal now, because ${reason}.`)
   })
 
-  test('gives the explicit number its own field, with its own id, and takes one above the concurrency', async () => {
-    const { wrapper } = await mountSettings()
+  test('takes a compute concurrency above the io one, and shows what auto runs', async () => {
+    const { wrapper, sent } = await mountSettings()
+    const compute = wrapper.get<HTMLInputElement>('input[aria-label="Compute concurrency"]')
 
-    const ids = () => wrapper.findAll('[id]').map(element => element.attributes('id'))
+    expect(compute.element.value).toBe('auto')
+    expect(wrapper.text()).toContain('auto (1 on this machine)')
 
-    expect(wrapper.find('input[aria-label="Verifications at once"]').exists()).toBe(false)
-
-    wrapper.findComponent({ name: 'USelect' }).vm.$emit('update:modelValue', 'number')
+    await compute.setValue('32')
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    const number = wrapper.get<HTMLInputElement>('input[aria-label="Verifications at once"]')
-
-    expect(new Set(ids()).size).toBe(ids().length)
-    expect(wrapper.get(`label[for="${number.attributes('id')}"]`).text()).toContain('Verifications at once')
-
-    await number.setValue('0')
-
-    expect(save(wrapper).attributes('disabled')).toBeDefined()
-
-    await number.setValue('32')
-    await number.trigger('blur')
-
-    expect(number.element.value).toBe('32')
-    expect(save(wrapper).attributes('disabled')).toBeUndefined()
+    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ computeConcurrency: 32 }])
   })
 })

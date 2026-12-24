@@ -35,7 +35,7 @@ const teamsOf = Effect.gen(function* () {
 })
 
 contract('Teams migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'gives every team a Team with a unique key and the default workflow, a first Team to a Workspace without one, and reserves old key prefixes',
       () =>
@@ -118,7 +118,7 @@ const seedTasks = Effect.gen(function* () {
 })
 
 contract('Tasks migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'puts each Task in a Team with a key numbered in it, keeps its old keys resolving, and maps its state',
       () =>
@@ -251,7 +251,7 @@ contract('Tasks migration', () => {
 const labelsMigration = '20261015002438_labels'
 
 contract('Labels migration', () => {
-  layer(databaseBefore(labelsMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(labelsMigration))(it => {
     it.effect('turns each Task’s labels into Workspace Labels, one per name in any case, and links them', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
@@ -305,7 +305,7 @@ contract('Labels migration', () => {
 const taskTypesMigration = '20261015023303_task_types'
 
 contract('Task Types migration', () => {
-  layer(databaseBefore(taskTypesMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(taskTypesMigration))(it => {
     it.effect('gives every Workspace, existing and new, the six Task Types, and existing Tasks Feature', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
@@ -351,7 +351,7 @@ contract('Task Types migration', () => {
 const milestonesMigration = '20261015032259_task_milestones'
 
 contract('Task milestones migration', () => {
-  layer(databaseBefore(milestonesMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(milestonesMigration))(it => {
     it.effect("maps every Team's completed milestone to In Review, else to where its ChangeRequest opens", () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
@@ -388,7 +388,7 @@ contract('Task milestones migration', () => {
 const readyForAgentsMigration = '20261015041850_ready_for_agents'
 
 contract('Ready for agents migration', () => {
-  layer(databaseBefore(readyForAgentsMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(readyForAgentsMigration))(it => {
     it.effect(
       'gives every Team a Ready for agents state, marked for agent pickup, at the end of its unstarted states',
       () =>
@@ -430,7 +430,7 @@ contract('Ready for agents migration', () => {
 const blockedMigration = '20261114195142_blocked_workflow_state'
 
 contract('Blocked state migration', () => {
-  layer(databaseBefore(blockedMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(blockedMigration))(it => {
     it.effect(
       'gives every Team a Blocked state at the end of its started states mapped to blocked, keeping a mapping it has',
       () =>
@@ -492,7 +492,7 @@ contract('Blocked state migration', () => {
 const taskRelationsMigration = '20261015045950_task_relations'
 
 contract('Task Relations migration', () => {
-  layer(databaseBefore(taskRelationsMigration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(taskRelationsMigration))(it => {
     it.effect('makes every TaskDependency a blocks relation from its blocker, and drops task_dependencies', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

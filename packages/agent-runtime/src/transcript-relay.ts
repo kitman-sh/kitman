@@ -26,6 +26,7 @@ import {
   readOpencode,
   sliceBytes,
   type OpencodeFrame,
+  type OpencodeSought,
   type OpencodeStore,
   type OpencodeV2Message,
   type OpencodeV2Part
@@ -932,6 +933,8 @@ type SandboxedSource = Exclude<TranscriptSource, { readonly kind: 'file' }> & { 
 const sandboxed = (source: TranscriptSource): source is SandboxedSource =>
   source.kind !== 'file' && source.confinedTo !== undefined
 
+type SessionPlace = { readonly store: OpencodeStore; readonly sought: OpencodeSought }
+
 /**
  * Relays one agent session as numbered Transcript entries. Each is sent until Kitman acknowledges it, so a failed
  * send leaves its entries for the next; Kitman ignores a sequence number it already holds.
@@ -1348,6 +1351,27 @@ export const transcriptRelay = (input: {
       return !backedUp()
     })
 
+  /** The sandboxed database with its session once a look found it, and until then how to find it. */
+  const sessionIn = (source: SandboxedSource) => {
+    const { database, confinedTo } = source
+
+    if (source.kind !== 'opencode_database') {
+      const { kind, sessionId } = source
+
+      return {
+        store: { database, confinedTo, ...(sessionId === undefined ? undefined : { sessionId }) },
+        sought: { kind }
+      } satisfies SessionPlace
+    }
+
+    return found === undefined
+      ? ({
+          store: { database, confinedTo },
+          sought: { find: { worktree: source.worktree, startedAt: source.startedAt } }
+        } satisfies SessionPlace)
+      : ({ store: { database, confinedTo, sessionId: found.id }, sought: { kind: found.kind } } satisfies SessionPlace)
+  }
+
   const lookAt = (source: SandboxedSource) =>
     Effect.gen(function* () {
       const { stamp, settled } = yield* databaseStamp(source.database)
@@ -1364,20 +1388,12 @@ export const transcriptRelay = (input: {
       }
 
       if (settled && stamp === lookedAt) return
-      const sessionId = source.kind === 'opencode_database' ? found?.id : source.sessionId
+      const { store, sought } = sessionIn(source)
 
       const whole = yield* lookAtOpencode(
+        store,
         {
-          database: source.database,
-          confinedTo: source.confinedTo,
-          ...(sessionId === undefined ? undefined : { sessionId })
-        },
-        {
-          ...(source.kind !== 'opencode_database'
-            ? { kind: source.kind }
-            : found === undefined
-              ? { find: { worktree: source.worktree, startedAt: source.startedAt } }
-              : { kind: found.kind }),
+          ...sought,
           closedTo,
           saidAt: errorReadAt ?? null,
           open: [...stages.keys()],
@@ -1409,6 +1425,32 @@ export const transcriptRelay = (input: {
       return closedTo !== start
     })
 
+  /** What the session and its subagents' sessions spent in this attempt; OpenCode 1.x is not read for it. */
+  const opencodeTokens = (source: Exclude<TranscriptSource, { readonly kind: 'file' }>) =>
+    Effect.gen(function* () {
+      const since = input.startedAt ?? 0
+
+      if (!sandboxed(source))
+        return source.kind === 'opencode_v2' ? yield* readOpencode(source, 'tokens', { since }) : 'none'
+
+      const { store, sought } = sessionIn(source)
+      let spent: AttemptTokens = 'none'
+
+      yield* lookAtOpencode(store, { ...sought, tokensSince: since }, frame =>
+        Effect.sync(() => {
+          if (frame.kind === 'tokens') spent = frame.tokens
+
+          return true
+        })
+      )
+
+      return spent
+    }).pipe(
+      Effect.catch(error =>
+        Effect.as(Effect.logWarning('runner_opencode_tokens_unread', error.message), 'none' as const)
+      )
+    )
+
   return {
     record,
     /** Whether the session gained nothing for `millis` while no `ask` waits on a person. */
@@ -1428,10 +1470,11 @@ export const transcriptRelay = (input: {
     ranModel: Effect.sync(() => opencodeModel ?? tokens.model()),
     /**
      * What the session's lines read so far say the model spent, past those another attempt already relayed, with what
-     * its subagents' files say they spent in this attempt.
+     * its subagents' files say they spent in this attempt. OpenCode's are read from its database when asked for.
      */
     tokens: (source: TranscriptSource | undefined) =>
       Effect.gen(function* () {
+        if (source !== undefined && source.kind !== 'file') return yield* opencodeTokens(source)
         const own = tokens.tokens()
 
         if (source?.kind !== 'file' || source.subagents === undefined) return own

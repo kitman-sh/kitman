@@ -18,7 +18,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import pmMission, { startReadyGate } from './pm-mission'
+import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
 
 const Input = Schema.Struct({
@@ -283,10 +283,21 @@ export default defineLoop({
           }
         })
 
+      /** The Questions this Run decided on a steered turn, each once. */
+      const decided = new Set<string>()
+
       for (let round = 1; ended === undefined || driving.size > 0; round++) {
-        const read = yield* nextEvents(`events:${round}`, { types: pmEventTypes, after: cursor })
+        const read = yield* nextEvents(`events:${round}`, { types: pmEventTypes, after: cursor, steered: true })
 
         cursor = read.cursor
+
+        if (read.steered === true)
+          yield* steeredTurn(
+            round,
+            [...driving.keys()],
+            visionId === undefined ? { type: 'mission', id: missionId ?? '' } : { type: 'vision', id: visionId },
+            decided
+          )
 
         for (const event of read.events) yield* handle(event)
       }

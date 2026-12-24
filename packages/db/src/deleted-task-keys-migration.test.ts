@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261121005916_deleted_task_keys'
 
 contract('Deleted Task keys migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('keeps, under every key its Team had, each number a Team gave a Task that was deleted before', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

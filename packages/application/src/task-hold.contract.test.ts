@@ -227,6 +227,7 @@ const workspace = (name: string) =>
             task: task.id,
             loop: 'build',
             ...(input.overrideBlockers === undefined ? undefined : { overrideBlockers: input.overrideBlockers }),
+            ...(input.fresh === undefined ? undefined : { fresh: input.fresh }),
             actor: { actorType: input.actorType ?? 'human', actorId: ada },
             requestedByUserId: ada,
             authorize: () => Effect.void
@@ -258,7 +259,7 @@ const workspace = (name: string) =>
     })
   )
 
-type Over = { readonly overrideBlockers?: boolean }
+type Over = { readonly overrideBlockers?: boolean; readonly fresh?: boolean }
 
 /** A Run of a Loop that may create Tasks, leased to ada's personal Runner as its program would hold it. */
 const programLease = (workspaceId: string, teamId: string, ada: UserId) =>
@@ -735,9 +736,9 @@ contract('holding blocked Tasks on Postgres', () => {
         { actorType: 'human', actorId: ada, metadata: { taskId: held.id, blockers: [{ key: blocker.key }] } }
       ])
 
-      // The edge stays: nothing is waived.
+      // The edge stays: nothing is waived. A plain start would return the Build the override started.
       expect(yield* run(waitingOn(workspaceId, held))).toBeUndefined()
-      expect(yield* refusal(start(held))).toMatchObject({ code: 'task_blocked' })
+      expect(yield* refusal(start(held, { fresh: true }))).toMatchObject({ code: 'task_blocked' })
     })
   )
 

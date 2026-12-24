@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
 import { caseOf, numberedCases } from './out-of-scope'
-import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck } from './reproducing-test'
+import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck, setUpWith } from './reproducing-test'
 import { splitOffTo, TaskSplitEntry } from './task-split'
 import {
   clashingChecks,
@@ -122,7 +122,7 @@ const implementPrompt = (
     ...(outcome === undefined ? [] : [outcomeGuidance[outcome]]),
     ...(reproducing === undefined ? [] : [rebindPrompt(reproducing)]),
     'Commit nothing yourself: Kitman pushes what you leave in the workspace. Give the ChangeRequest a title and a summary, and list as claims what you believe but Kitman has not checked, such as "the tests pass".',
-    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step is the authoritative full gate.",
+    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step runs the repository's inner checks on what you leave, in every round, and its gate checks, such as its pipeline, run once before the change lands.",
     ...split,
     ...outOfScopeGuidance(cases),
     criteriaGuidance,
@@ -146,6 +146,7 @@ const criteriaPrompt = (
   ].join('\n\n')
 
 type ProofLaunch = {
+  readonly tier: 'inner'
   readonly checks: readonly string[]
   readonly suggested?: readonly SuggestedCheckType[]
   readonly extra: readonly SuggestedCheckType[]
@@ -185,7 +186,12 @@ const runnableProofs = (
 
             return clash === undefined ? Effect.void : Effect.fail(clash)
           })
-        : verified({ checks: [], ...(checks.length === 0 ? undefined : { suggested: checks }), extra: proofs }).pipe(
+        : verified({
+            tier: 'inner',
+            checks: [],
+            ...(checks.length === 0 ? undefined : { suggested: checks }),
+            extra: proofs
+          }).pipe(
             Effect.flatMap(result => {
               const refusal = unstartedRefusal('implemented', result, proofs)
 
@@ -272,7 +278,7 @@ export const implemented = step('implemented', {
     }),
     reproducing: Schema.optional(SuggestedCheck).annotate({
       description:
-        "The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, and the implementer's checks may not take its name for another command."
+        "The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, a person is asked to set the checkout up when it lacks the test runner, and the implementer's checks may not take its name for another command."
     }),
     planReviewed: Schema.optional(Schema.Boolean).annotate({
       description:
@@ -352,7 +358,8 @@ export const implemented = step('implemented', {
               (name, prompt) =>
                 implementer(name, { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) }),
               (attempt, check) =>
-                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] })
+                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] }),
+              setUpWith({ checks: [] })
             )
 
       const reproducingNow = changedCheck(reproducing, running)

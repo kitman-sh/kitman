@@ -746,6 +746,7 @@ const systemdUnit = (spec: RunnerServiceSpec) =>
     'RestartMaxDelaySec=300',
     // A Runner interrupted by its stop exits 130, as Bun's runMain does for an interrupt.
     'SuccessExitStatus=130',
+    `TimeoutStopSec=${RunnerStopTimeout}`,
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -863,34 +864,104 @@ export function runnerServiceState(name: string) {
 }
 
 /**
- * A systemd unit with its `[Service]` `Slice=` set to `slice`, every other line as the person left it. A line ending in
- * a backslash continues on the next, and comment lines inside a continuation do not end it.
+ * A Runner stopping with checks still held is never killed: it hands them back and removes their containers itself,
+ * however long that takes, rather than leaving them half-stopped. `systemctl --user kill --signal=SIGKILL` forces it, losing
+ * its running work.
  */
-export const unitInSlice = (definition: string, slice: string) => {
-  const kept: string[] = []
-  let service: number | undefined
+export const RunnerStopTimeout = 'infinity'
+
+/** A systemd unit with its `[Service]` `Slice=` set to `slice`, every other line as the person left it. */
+export const unitInSlice = (definition: string, slice: string) =>
+  unitWithServiceSetting(definition, 'Slice', slice, 'first')
+
+/** `TimeoutSec=` sets the stop timeout too. */
+const stopTimeoutKeys = ['TimeoutStopSec', 'TimeoutSec']
+
+const ownStopTimeout = `TimeoutStopSec=${RunnerStopTimeout}`
+
+/** A systemd unit with the stop timeout a Runner needs, placed where `kitman init` writes it, every other line kept. */
+export const unitWithStopTimeout = (definition: string) =>
+  unitWithServiceSetting(definition, 'TimeoutStopSec', RunnerStopTimeout, 'last')
+
+/** Whether the unit's `[Service]` section sets a stop timeout. */
+export const setsStopTimeout = (definition: string) => unitLines(definition, stopTimeoutKeys).some(line => line.assigns)
+
+/** The unit without its `[Service]` stop timeout assignments. */
+const unitWithoutStopTimeout = (definition: string) =>
+  unitLines(definition, stopTimeoutKeys)
+    .filter(line => !line.assigns)
+    .map(line => line.text)
+    .join('\n')
+
+/** Whether the unit's stop timeout, if it sets one, is anything but the one Kitman writes. */
+const setsOtherStopTimeout = (definition: string) => {
+  const assigned = unitLines(definition, stopTimeoutKeys)
+    .filter(line => line.assigns)
+    .map(line => line.text.replace(/\s/gu, ''))
+    .join('')
+
+  return assigned !== '' && assigned !== ownStopTimeout
+}
+
+type UnitLine = {
+  readonly text: string
+  readonly section: string
+  readonly header: boolean
+  /** Part of a `[Service]` assignment of one of the keys asked about, its continuation lines included. */
+  readonly assigns: boolean
+  /** The directive this line is part of goes on past it. */
+  readonly continues: boolean
+}
+
+/**
+ * The lines of a systemd unit, each with its section and whether it assigns one of `[Service]` `keys`. A line ending
+ * in a backslash continues on the next, comment lines inside a continuation do not end it, and a blank line does.
+ */
+const unitLines = (definition: string, keys: readonly string[]) => {
+  const assignment = new RegExp(`^\\s*(?:${keys.join('|')})\\s*=`, 'u')
+  const lines: UnitLine[] = []
   let section = ''
   let continued = false
-  let inSliceAssignment = false
+  let inAssignment = false
 
-  for (const line of definition.split('\n')) {
-    const comment = /^\s*[#;]/u.test(line)
-    const header = continued || comment ? undefined : /^\s*(\[[^\]]*\])\s*$/u.exec(line)?.[1]
+  for (const text of definition.split('\n')) {
+    const comment = /^\s*[#;]/u.test(text)
+    const header = continued || comment ? undefined : /^\s*(\[[^\]]*\])\s*$/u.exec(text)?.[1]
 
     if (header !== undefined) section = header
 
-    if (!continued && !comment) inSliceAssignment = section === '[Service]' && /^\s*Slice\s*=/u.test(line)
+    if (!continued && !comment) inAssignment = section === '[Service]' && assignment.test(text)
 
-    if (!comment) continued = line.trimEnd().endsWith('\\')
+    if (!comment) continued = text.trimEnd().endsWith('\\')
 
-    if (comment || !inSliceAssignment) kept.push(line)
-
-    if (header === '[Service]') service ??= kept.length
+    lines.push({ text, section, header: header !== undefined, assigns: inAssignment && !comment, continues: continued })
   }
 
-  if (service === undefined) return [...kept, '[Service]', `Slice=${slice}`, ''].join('\n')
+  return lines
+}
 
-  return [...kept.slice(0, service), `Slice=${slice}`, ...kept.slice(service)].join('\n')
+/**
+ * A systemd unit with its `[Service]` `key=` set to `value`, every other line as the person left it: `first` in its
+ * `[Service]` section, or `last`, after its last directive.
+ */
+const unitWithServiceSetting = (definition: string, key: string, value: string, at: 'first' | 'last') => {
+  const kept = unitLines(definition, [key]).filter(line => !line.assigns)
+  const service = kept.findIndex(line => line.header && line.section === '[Service]')
+
+  if (service === -1) return [...kept.map(line => line.text), '[Service]', `${key}=${value}`, ''].join('\n')
+
+  let after = service
+
+  if (at === 'last')
+    for (let index = service + 1; index < kept.length && !kept[index]?.header; index += 1)
+      if (kept[index]?.text.trim() !== '') after = index
+
+  while (at === 'last' && kept[after]?.continues === true && after + 1 < kept.length) after += 1
+
+  const setting = kept[after]?.continues === true ? ['', `${key}=${value}`] : [`${key}=${value}`]
+  const texts = kept.map(line => line.text)
+
+  return [...texts.slice(0, after + 1), ...setting, ...texts.slice(after + 1)].join('\n')
 }
 
 /** Replaces `file` with `content` whole, so a failed write leaves it as it was. */
@@ -909,7 +980,7 @@ const replaceFile = (file: string, content: string) =>
 
 /**
  * What systemd has loaded of the user unit `name`: whether it is active, whether its files changed since, the slice
- * its loaded definition names, the slice it runs in now, and the file it loaded it from. `Slice` changes on a reload; the process moves only on a
+ * its loaded definition names, the slice it runs in now, the file it loaded it from and its main process. `Slice` changes on a reload; the process moves only on a
  * restart.
  */
 const loadedRunnerService = (name: string) =>
@@ -918,7 +989,7 @@ const loadedRunnerService = (name: string) =>
       '--user',
       'show',
       `${name}.service`,
-      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath'
+      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
     ])
 
     const property = (key: string) => new RegExp(`^${key}=(.*)$`, 'mu').exec(shown)?.[1]?.trim()
@@ -928,7 +999,8 @@ const loadedRunnerService = (name: string) =>
       needsReload: property('NeedDaemonReload') === 'yes',
       slice: property('Slice'),
       runsIn: property('ControlGroup')?.split('/').at(-2),
-      fragment: property('FragmentPath')
+      fragment: property('FragmentPath'),
+      mainPid: property('MainPID')
     }
   })
 
@@ -977,7 +1049,41 @@ export const runnerServiceIntoSlice = (
     return changed ? ('rewritten' as const) : loaded.active ? ('restarted' as const) : ('started' as const)
   })
 
-/** Writes the service definition, and (re)starts it when the definition changed or it is not running. */
+/**
+ * Gives the systemd unit `name`, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
+ * it sets none, and reloads it, as it does a unit whose file changed since systemd loaded it; the stop timeout applies
+ * from the next stop, so the running Runner is not restarted. A unit that sets one, as a person may, is left as it is.
+ * `ownPid`: `unmanaged` unless the unit's main process is this one.
+ */
+export const runnerServiceStopTimeout = (name: string, options: { readonly ownPid?: number } = {}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const manager = yield* ServiceManager
+    const file = yield* runnerServiceFile(manager.platform, name)
+    const definition = yield* fs.readFileString(file)
+    const loaded = yield* loadedRunnerService(name)
+
+    if (
+      loaded.fragment !== file ||
+      !/^Description=Kitman Runner\b/mu.test(definition) ||
+      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid))
+    )
+      return 'unmanaged' as const
+
+    const set = setsStopTimeout(definition)
+
+    if (set && !loaded.needsReload) return 'set' as const
+
+    if (!set) yield* replaceFile(file, unitWithStopTimeout(definition))
+    yield* manager.run('systemctl', ['--user', 'daemon-reload'])
+
+    return set ? ('reloaded' as const) : ('added' as const)
+  })
+
+/**
+ * Writes the service definition, and (re)starts it when the definition changed or it is not running. A stop timeout
+ * the unit sets is kept, and one it lacks is added to a running unit with a reload only.
+ */
 export function runnerService(spec: RunnerServiceSpec) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -995,9 +1101,32 @@ export function runnerService(spec: RunnerServiceSpec) {
 
     if (manager.platform === 'linux') {
       const unit = `${spec.name}.service`
-      const changed = yield* define(yield* runnerServiceFile(manager.platform, spec.name), systemdUnit(spec))
+      const file = yield* runnerServiceFile(manager.platform, spec.name)
+      const content = systemdUnit(spec)
+      const existing = yield* readText(file)
 
-      if (!changed && (yield* runnerServiceState(spec.name)) === 'systemd: active') return 'running'
+      const differsOnlyInStopTimeout =
+        existing !== undefined && unitWithoutStopTimeout(existing) === unitWithoutStopTimeout(content)
+
+      const wanted = differsOnlyInStopTimeout && setsOtherStopTimeout(existing) ? existing : content
+
+      // The stop timeout applies from the next stop, so a running Runner is reloaded for it, not restarted.
+      if (differsOnlyInStopTimeout) {
+        const loaded = yield* loadedRunnerService(spec.name)
+
+        if (loaded.active) {
+          const changed = existing !== wanted
+
+          if (changed) yield* replaceFile(file, wanted)
+
+          if (changed || loaded.needsReload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
+
+          return 'running'
+        }
+      }
+
+      const changed = yield* define(file, wanted)
+
       yield* manager.run('systemctl', ['--user', 'daemon-reload'])
       yield* manager.run('systemctl', ['--user', 'enable', unit])
       yield* manager.run('systemctl', ['--user', 'restart', unit])

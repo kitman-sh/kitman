@@ -14,18 +14,21 @@ import {
   bigint,
   unique
 } from 'drizzle-orm/pg-core'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
   CheckTests,
-  RepositoryCheck,
+  SelectedCheck,
+  GateProof,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
   VersionsSpec,
   CompareSpec,
+  TrainSpec,
   CommandLaunched,
   ControlCommand,
   RunClosureKind,
@@ -152,6 +155,8 @@ export const workUnits = pgTable(
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     kind: text('kind').$type<WorkUnitKind>().notNull(),
+    /** The pool of a Runner's slots it takes, and whether other compute may run beside it. */
+    resourceClass: text('resource_class').$type<ResourceClass>().default('io').notNull(),
     status: text('status').$type<WorkUnitStatus>().default('active').notNull(),
     payloadJson: jsonb('payload_json').$type<JsonValue>().default({}).notNull(),
     leaseOwnerId: text('lease_owner_id'),
@@ -170,6 +175,8 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
+    overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
     rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -199,6 +206,10 @@ export const workUnits = pgTable(
     index('work_units_served_idx')
       .on(table.workspaceId, table.settledAt)
       .where(sql`${table.status} IN ('completed', 'failed')`),
+    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    index('work_units_overdue_idx')
+      .on(table.workspaceId, table.overdueSince)
+      .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
     index('work_units_run_idx').on(table.runId),
     index('work_units_active_lease_replica_idx')
       .on(table.leaseRunnerReplicaId)
@@ -213,6 +224,7 @@ export const workUnits = pgTable(
       foreignColumns: [runnerReplicas.id]
     }),
     check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification')`),
+    check('work_units_resource_class_check', sql`${table.resourceClass} IN ('io', 'compute', 'exclusive')`),
     check('work_units_status_check', sql`${table.status} IN ('active', 'suspended', 'completed', 'failed', 'canceled')`)
   ]
 )
@@ -405,6 +417,8 @@ export const runClaimWaits = pgTable(
     resource: text('resource').notNull(),
     changeRequestId: text('change_request_id'),
     takeOver: boolean('take_over').notNull().default(false),
+    /** What the claim shows the Run holding the resource, such as the head it would merge. */
+    offerJson: jsonb('offer_json').$type<JsonValue>(),
     startedAt: timestamp('started_at').notNull(),
     settledAt: timestamp('settled_at'),
     ...immutableTimestamps
@@ -855,7 +869,7 @@ export const runVerifications = pgTable(
     deferredName: text('deferred_name').notNull(),
     revision: text('revision').notNull(),
     /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
-    checksJson: jsonb('checks_json').$type<readonly RepositoryCheck[]>().notNull(),
+    checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
@@ -870,6 +884,8 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
+    trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one approved command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
@@ -878,6 +894,10 @@ export const runVerifications = pgTable(
     attempt: integer('attempt').default(1).notNull(),
     treeFingerprint: text('tree_fingerprint'),
     baselineTreeFingerprint: text('baseline_tree_fingerprint'),
+    /** The target branch's head when its Runner checked it out, which its checks that read the target ran against. */
+    targetHead: text('target_head'),
+    /** The pipeline that proved its tree, and the checks that then did not run again. */
+    proofJson: jsonb('proof_json').$type<GateProof>(),
     /** The Step's result as the program received it. */
     resultJson: jsonb('result_json').$type<JsonValue>(),
     failureSummary: text('failure_summary'),
@@ -953,8 +973,12 @@ export const verificationEvidence = pgTable(
       .notNull(),
     /** What the check's JUnit reports said of its tests; absent from older Runners. */
     testsJson: jsonb('tests_json').$type<CheckTests>(),
-    /** What the check found holds only for the target it read, so the row belongs to its verification alone. */
+    /** A digest of how the checkout was set up for the check; absent from older Runners. */
+    setupDigest: text('setup_digest'),
+    /** What the check found holds only for the target it read, so each verification that ran it has a row of its own. */
     readsTarget: boolean('reads_target').notNull().default(false),
+    /** The head of the target branch such a check read; absent from older Runners. */
+    targetHead: text('target_head'),
     ...immutableTimestamps
   },
   table => [

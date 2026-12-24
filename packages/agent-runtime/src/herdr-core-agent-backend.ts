@@ -1,5 +1,6 @@
 import type { RunnerExecutionBackend } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
+import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -41,7 +42,8 @@ import {
   attemptTempDirectory,
   writeHarnessFiles
 } from './agent-step-attempt'
-import { providerKeyHosts, sandboxedLaunch } from './harness-adapters'
+import { claudeSubscriptionVariable, optionalEnv } from './env'
+import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -99,7 +101,8 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
-import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { reservedSecretRefusal } from './reserved-secrets'
+import { threadBudgetEnvironment } from './thread-budget'
 
 const launchTimeout = '120 seconds'
 
@@ -724,6 +727,24 @@ const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackend
     )
   })
 
+/**
+ * What signs `adapter` in from the Runner's environment: its provider `keys`, and its owner's subscription token where
+ * neither those nor the Step's `secrets` hold a key.
+ */
+const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const names = referencedLoginSecrets(adapter)
+    const keys = yield* inheritedEnvironment(names)
+    const accepted = names.some(name => name in keys || name in secrets) ? undefined : adapter.subscription
+    const token = accepted === undefined ? undefined : yield* optionalEnv(accepted.variable)
+
+    return {
+      keys,
+      takesSubscription: accepted !== undefined,
+      subscription: accepted === undefined || token === undefined ? undefined : { ...accepted, token }
+    }
+  })
+
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
   Effect.gen(function* () {
     if (!herdrAttemptLeased(request.runnerId, request.attempt))
@@ -739,7 +760,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (Result.isFailure(bound)) return failed(bound.failure.reason, bound.failure.summary)
 
-    const reservedSecrets = threadBudgetCollision('Secrets', Object.keys(secrets))
+    const reservedSecrets = reservedSecretRefusal(Object.keys(secrets), {
+      claudeSubscription: request.sandbox.backend === 'docker'
+    })
 
     if (reservedSecrets !== undefined) return failed('secret_name_reserved', reservedSecrets)
 
@@ -764,6 +787,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       referenced === undefined || request.launch.secrets === undefined
         ? request.launch
         : { ...request.launch, secrets: referenced.references }
+
+    const pool = resourcePool(request.resourceClass ?? 'io')
 
     const prepared = yield* Effect.result(
       prepareHarness({
@@ -858,16 +883,16 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             })
 
           const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
-          const loginValues = yield* inheritedEnvironment(adapter.loginSecrets ?? [])
+          const { keys, subscription } = yield* runnerLogin(adapter, secrets)
 
           const loginReferences = Object.fromEntries(
-            Object.keys(loginValues).map(name => [name, secretReference(runnerSecretOwner, name)])
+            Object.keys(keys).map(name => [name, secretReference(runnerSecretOwner, name)])
           )
 
           const initial: SecretRegistry = {
             ...referenced?.registry,
             ...Object.fromEntries(
-              Object.entries(loginValues).map(([name, value]) => [
+              Object.entries(keys).map(([name, value]) => [
                 secretReference(runnerSecretOwner, name),
                 { value, hosts: providerKeyHosts.get(name) ?? [] }
               ])
@@ -919,6 +944,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             // What srt sets as the agent's TMPDIR, so files its Step MCP saves there go with the attempt.
             CLAUDE_CODE_TMPDIR: attemptTemp,
             ...loginReferences,
+            ...(subscription === undefined ? undefined : { [subscription.variable]: subscription.token }),
             ...srtCacheEnvironment(`${configDir}/cache`),
             ...policy.environment,
             ...attemptEnvironment,
@@ -940,11 +966,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                     options.srtStepCommand ?? pinnedSrtStepCommand(),
                     settingsFile,
                     registry.file,
-                    harnessArgv
+                    harnessArgv,
+                    subscription?.hosts
                   )
             ),
             env,
-            registry
+            registry,
+            // The proxy cannot swap a stored key in TLS it does not open, so the Step gets the subscription alone.
+            holdsStoredLogins: subscription === undefined
           }
         }
 
@@ -988,6 +1017,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             runnerId: request.runnerId,
             attemptId: attempt.id,
             policy,
+            pool,
             workspace,
             configDir,
             ...(secretProxy === undefined ? undefined : { secretProxy }),
@@ -1066,9 +1096,15 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           const verifyQueue = yield* grantedQueue
 
-          // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
+          const { keys, subscription, takesSubscription } = yield* runnerLogin(adapter, secrets)
+
+          // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's
+          // agent and login, and may hold a subscription token this Step may not have.
           const env = {
             ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])),
+            ...(adapter.subscription === undefined ? undefined : keys),
+            ...(takesSubscription ? undefined : { [claudeSubscriptionVariable]: '' }),
+            ...(subscription === undefined ? undefined : { [subscription.variable]: subscription.token }),
             TMPDIR: attemptTemp,
             ...policy.environment,
             ...(yield* options.stepProcesses.dockerEnvironment(request.runnerId, attempt.id)),
@@ -1084,13 +1120,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     })
 
     const command = yield* Effect.result(
-      Effect.tap(sandboxed, ({ registry }) =>
+      Effect.tap(sandboxed, ({ registry, holdsStoredLogins }) =>
         Effect.andThen(
           writeHarnessFiles({
             launch,
             configDir,
             carryOperatorFiles: request.sandbox.backend !== 'docker',
-            ...(registry === undefined
+            ...(registry === undefined || holdsStoredLogins === false
               ? undefined
               : {
                   loginReference: {
@@ -1153,7 +1189,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
     const launchTerminal = Effect.flatMap(
-      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv),
+      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv, pool),
       argv =>
         call(run(argv), connection =>
           Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>

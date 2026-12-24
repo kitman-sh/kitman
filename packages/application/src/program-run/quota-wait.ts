@@ -1,10 +1,14 @@
 import {
+  choicesThatCanRun,
+  harnessesThatCanRun,
   firstHoldToEnd,
+  JudgementNeeds,
   launchChoices,
   offeredChoice,
   type AgentChoice,
   type RunnerHarnessHold,
-  type SkippedChoice
+  type SkippedChoice,
+  type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@kitman/db'
@@ -51,6 +55,10 @@ export const placedStepChoices = (
           .map(({ harness }) => ({ choice: { ...choice, harness }, place }))
   })
 }
+
+/** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
+export const stepNeeds = (launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>): StepNeeds =>
+  launch.untrustedEvidence === undefined ? {} : JudgementNeeds
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
   placedStepChoices(launch).map(({ choice }) => choice)
@@ -145,12 +153,16 @@ export const liveHolds = (tx: Pick<Transaction, 'select'>, runnerIds: readonly s
  */
 export const launchableAt = (
   tx: Transaction,
-  step: { readonly runId: string; readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox'> },
+  step: {
+    readonly runId: string
+    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence'>
+  },
   reportedBy: string,
   now: Date
 ) =>
   Effect.gen(function* () {
-    const choices = openChoices(step.launch)
+    const needs = stepNeeds(step.launch)
+    const choices = choicesThatCanRun(openChoices(step.launch), needs)
 
     if (choices.length === 0) return undefined
 
@@ -194,8 +206,10 @@ export const launchableAt = (
       const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {
         const held = [...holds.filter(hold => hold.runnerId === id), ...passed]
 
-        if (offeredChoice(capabilities, [choice], held, disabledModels) !== undefined) return [now]
-        const end = firstHoldToEnd(capabilities, [choice], held, disabledModels)
+        const runnable = harnessesThatCanRun(capabilities, needs)
+
+        if (offeredChoice(runnable, [choice], held, disabledModels) !== undefined) return [now]
+        const end = firstHoldToEnd(runnable, [choice], held, disabledModels)
 
         return end === undefined ? [] : [toDate(end.until)]
       })

@@ -8,7 +8,7 @@ export const releaseLoop = 'release'
 export const releaseSetLoop = 'release-set'
 
 /** A Release's and a Release Set's ends that are no failure, once they published a tag. */
-export const releaseSucceededStatuses: readonly string[] = ['deployed', 'published', 'released']
+export const releaseSucceededStatuses: readonly string[] = ['deployed', 'published', 'already_released', 'released']
 
 /** A Release's and a Release Set's ends that published nothing and are no failure. */
 export const releaseUnreleasedStatuses: readonly string[] = ['nothing_to_release', 'not_due', 'drafted', 'rejected']

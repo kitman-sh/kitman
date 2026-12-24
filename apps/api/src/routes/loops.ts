@@ -95,7 +95,7 @@ import {
   WorkspaceAccessService,
   teamContent
 } from '../services/workspace-access.service'
-import { BadRequestError, ConflictError, ForbiddenError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, HttpError } from '../http-error'
 import { ChangeRequestService } from '../services/change-request.service'
 import { actorRef } from './lifecycle-support'
 import { TaskCreateForLoop, TaskQueries, TaskView } from '@kitman/tasks/application'
@@ -195,6 +195,12 @@ export function teamAuthorizer(actor: ActorContext, workspaceId: string) {
       })
   })
 }
+
+/** A second Run of a Loop on its Task conflicts with the one that has not settled; programs keep its 423 or 500. */
+const unsettledConflict = <Failure>(failure: Failure) =>
+  failure instanceof ApplicationError && failure.code === 'task_run_unsettled'
+    ? new HttpError(409, failure.code, failure.message)
+    : failure
 
 const settledRunStatuses: readonly RunModel['status'][] = ['completed', 'failed', 'canceled', 'expired']
 
@@ -422,19 +428,21 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const workspaceAccess = yield* WorkspaceAccessService
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return (yield* (yield* RunOperations).start({
-            ...body,
-            actor: actorRef(actor),
-            requestedByUserId,
-            authorize: teamId =>
-              Effect.gen(function* () {
-                const team = yield* teams.get(teamId)
+          return (yield* (yield* RunOperations)
+            .start({
+              ...body,
+              actor: actorRef(actor),
+              requestedByUserId,
+              authorize: teamId =>
+                Effect.gen(function* () {
+                  const team = yield* teams.get(teamId)
 
-                if (team.workspaceId !== body.workspaceId)
-                  return yield* new ForbiddenError('The Team is not in this Workspace')
-                yield* requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
-              })
-          })) as never
+                  if (team.workspaceId !== body.workspaceId)
+                    return yield* new ForbiddenError('The Team is not in this Workspace')
+                  yield* requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
+                })
+            })
+            .pipe(Effect.mapError(unsettledConflict))) as never
         })
       )
     },
@@ -1108,13 +1116,16 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           return yield* authorizedRun(actor, params.runId, () =>
             Effect.gen(function* () {
               // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-              return (yield* (yield* RunOperations).action({
-                runId: params.runId,
-                actionId: params.actionId,
-                overrideBlockers: body?.overrideBlockers,
-                actor: actorRef(actor),
-                requestedByUserId
-              })) as never
+              return (yield* (yield* RunOperations)
+                .action({
+                  runId: params.runId,
+                  actionId: params.actionId,
+                  overrideBlockers: body?.overrideBlockers,
+                  fresh: body?.fresh,
+                  actor: actorRef(actor),
+                  requestedByUserId
+                })
+                .pipe(Effect.mapError(unsettledConflict))) as never
             })
           )
         })
@@ -1237,11 +1248,9 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           if (steer !== undefined) yield* requesterOf(actor, 'Autonomous agents cannot steer Runs')
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return (yield* (yield* RunOperations).resume(
-            run.id,
-            steer === undefined ? undefined : { ...steer, sender: actorRef(actor) },
-            actorRef(actor)
-          )) as never
+          return (yield* (yield* RunOperations)
+            .resume(run.id, steer === undefined ? undefined : { ...steer, sender: actorRef(actor) }, actorRef(actor))
+            .pipe(Effect.mapError(unsettledConflict))) as never
         })
       )
     },

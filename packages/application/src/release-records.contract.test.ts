@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, LiveEventTypes } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -241,6 +241,9 @@ let seeded: Promise<Effect.Success<typeof seed>> | undefined
 const setUp = Effect.promise(() => (seeded ??= runtime.runPromise(seed)))
 
 contract('Release records', () => {
+  // Outside the first test, whose timeout is too short for a first database under full-suite load, and whose failure
+  // would fail the tests that read what it recorded.
+  beforeAll(() => Effect.runPromise(Effect.asVoid(setUp)))
   afterAll(() => runtime.dispose())
 
   const record = (facts: Omit<Parameters<typeof recordReleaseIn>[1], 'workspaceId' | 'repoBindingId'>) =>

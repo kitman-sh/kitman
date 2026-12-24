@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest'
 import type { Runner } from './runner'
 import {
   bestFleetChoiceIndex,
+  harnessesThatCanRun,
+  choicesThatCanRun,
   claimCapabilities,
   evaluateRunnerEligibility,
   firstHoldToEnd,
@@ -373,5 +375,61 @@ describe('firstHoldToEnd', () => {
     expect(firstHoldToEnd(runner, choices, [claude(noon)])).toBeUndefined()
     expect(firstHoldToEnd(runner, choices, [claude(), pi()])).toBeUndefined()
     expect(firstHoldToEnd({ harnesses: [] }, choices, [])).toBeUndefined()
+  })
+})
+
+describe('a tool-less Step', () => {
+  const toolless = { toolless: true }
+
+  test('keeps only the choices whose Harness can run it, and leaves one that names none to the Runner', () => {
+    expect(
+      choicesThatCanRun(
+        [
+          { harness: 'antigravity', model: 'gemini-4-neon' },
+          { harness: 'codex' },
+          { effort: 'high' },
+          { harness: 'claude' }
+        ],
+        toolless
+      )
+    ).toEqual([{ effort: 'high' }, { harness: 'claude' }])
+    expect(choicesThatCanRun([{ harness: 'antigravity' }], {})).toEqual([{ harness: 'antigravity' }])
+  })
+
+  test('sees only the Runner’s Harnesses that can run it, with the next default when its own cannot', () => {
+    expect(
+      harnessesThatCanRun({ harnesses: ['antigravity', 'claude', 'pi'], defaultHarness: 'antigravity' }, toolless)
+    ).toEqual({
+      harnesses: ['claude', 'pi'],
+      defaultHarness: 'pi'
+    })
+    expect(harnessesThatCanRun({ harnesses: ['codex', 'claude'], defaultHarness: 'claude' }, toolless)).toEqual({
+      harnesses: ['claude'],
+      defaultHarness: 'claude'
+    })
+    expect(harnessesThatCanRun({ harnesses: ['antigravity'], defaultHarness: 'antigravity' }, toolless)).toEqual({
+      harnesses: []
+    })
+  })
+
+  test('falls back past a Harness that cannot run it and one the Runner holds out of quota', () => {
+    const runnable = harnessesThatCanRun(
+      { harnesses: ['antigravity', 'claude', 'pi'], defaultHarness: 'antigravity' },
+      toolless
+    )
+
+    expect(
+      offeredChoice(
+        runnable,
+        [{ harness: 'antigravity' }, { harness: 'claude' }, { harness: 'pi' }],
+        [{ harness: 'claude', model: '', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }]
+      )
+    ).toEqual({
+      choice: { harness: 'pi' },
+      skipped: [
+        { harness: 'antigravity', reason: 'not_on_runner' },
+        { harness: 'claude', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }
+      ]
+    })
   })
 })

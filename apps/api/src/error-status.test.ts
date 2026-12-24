@@ -11,6 +11,7 @@ describe('errorStatus', () => {
     ['secret_missing', 400],
     ['personal_runner_missing', 400],
     ['validation_failed', 400],
+    ['no_harness_for_step', 400],
     ['verification_is_command', 400],
     ['task_not_found', 404],
     ['team_not_found', 404],

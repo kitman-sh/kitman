@@ -39,7 +39,7 @@ const reviewPlugin = {
 const loggerPlugin = { name: 'logger', policy: 'required', source: { kind: 'package', packageName: 'logger' } }
 
 contract('Plugin requirement sources migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('lists every stored plugin source as sources, and resets seeded Ponytail Kits to the catalog', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

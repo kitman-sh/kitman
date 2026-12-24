@@ -7,6 +7,7 @@ import {
   ScopeJudgement,
   evidenceGate,
   judgeMeasurement,
+  notRunBeyond,
   scriptedFailure,
   suggestVerification,
   testLoop,
@@ -317,6 +318,23 @@ describe('verify', () => {
       expect(run.steps.map(step => [step.name, step.status])).toEqual([['verify-base', 'failed']])
     })
   )
+})
+
+describe('notRunBeyond', () => {
+  const skipped = (tree: string, test: string) =>
+    `test skipped 1 new test on the tree ${tree}, so verify never ran them: ${test}`
+
+  const sinceBaseline = (tree: string) => `test skipped 1 test on the tree ${tree} that ran on the baseline: a`
+
+  it('leaves out the tests accepted on another tree, and keeps every other', () => {
+    expect(
+      notRunBeyond(
+        [skipped('t2', 'a'), sinceBaseline('t2'), skipped('t2', 'b'), 'e2e: not configured'],
+        [skipped('t1', 'a'), sinceBaseline('t1')]
+      )
+    ).toEqual([skipped('t2', 'b'), 'e2e: not configured'])
+    expect(notRunBeyond(['e2e: not configured'], ['e2e: not configured'])).toEqual([])
+  })
 })
 
 describe('suggestVerification', () => {

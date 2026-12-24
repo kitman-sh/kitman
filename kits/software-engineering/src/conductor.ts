@@ -1,13 +1,16 @@
 import {
   approveChangeRequest,
   ask,
+  branchPipeline,
   call,
   type CalledLoop,
   claim,
+  claimOffers,
   ClaimResult,
   Conflict,
   comment,
   defineLoop,
+  enqueueChangeRequest,
   EpicDelivery,
   green,
   isBlocking,
@@ -17,9 +20,12 @@ import {
   level,
   liveBranches,
   LoopEvent,
+  mergeChangeRequest,
   MergedFinding,
+  mergeQueue,
   mergeTurnResource,
   note,
+  notRunBeyond,
   PipelineCanceled,
   PipelineFailed,
   pipelineMoved,
@@ -50,6 +56,7 @@ import {
   type StepError
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import backport from './backport'
@@ -61,8 +68,21 @@ import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
-import { BackportOffer, BackportStarted, HandBack, ShepherdOutput } from './shepherd-output'
+import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
 import { OneSentence } from './text-limits'
+import {
+  Baton,
+  batonSays,
+  canRide,
+  type Car,
+  emptyBaton,
+  Offer,
+  sameCar,
+  trainCap,
+  trainGateOf,
+  trainTested,
+  withoutTrain
+} from './train'
 
 /** Land epic, by its schemas: it calls this Loop, so its definition may not be ready yet. */
 const landEpicLoop = () => ({ id: 'land-epic', input: LandEpicInput, output: LandEpicOutput })
@@ -100,6 +120,15 @@ const watchLook = '6 hours' as const
 /** The looks it takes, about a week of them, before it leaves the merge to a person for good. */
 const watchLooks = 28
 
+/** How long one look at the forge's merge queue waits for an Event, as GitLab sends none when it drops an entry. */
+const queueLook = '30 minutes' as const
+
+/** The looks at the forge's merge queue, a week of silent ones, before a person looks why it does not move. */
+const queueLooks = 336
+
+/** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
+const evictionLimit = 3
+
 /** Rounds of each kind a Run takes before it asks whether to hand the ChangeRequest back to Build. */
 const roundLimits = { 'ci-fix': 1, 'head-fix': 2 } as const
 
@@ -130,10 +159,18 @@ const Input = Schema.Struct({
   }),
   head: Schema.optional(Schema.String).annotate({
     description:
-      'The head approved to merge, as a Release approved it: Shepherd merges it, or a head its own catch-up pushed from it, and stops for a person at any other.'
+      'The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other.'
   }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each test verify never ran is unverified, for the person asked whether to merge.'
+  }),
+  notRunAccepted: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back.'
+  }),
+  unattended: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran.'
   }),
   branch: Schema.optional(Schema.String).annotate({
     description: "The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own."
@@ -150,7 +187,7 @@ const Input = Schema.Struct({
       'Live branches each merge is backported to without asking, as a Team sets with an Input Default; every other live branch is only offered a Backport.'
   }),
   offersBackports: Schema.optional(Schema.Boolean).annotate({
-    description: "false offers and starts no Backport after the merge, as a Backport's own Shepherd does."
+    description: "false offers and starts no Backport after the merge, as a Backport's own Conductor does."
   }),
   ...DeliveryFields
 })
@@ -160,12 +197,13 @@ const layerWords = { run: 'this Run', mission: 'its Mission', team: 'its Team', 
 const releaseWhenWords = {
   milestone: 'when its Milestone is done',
   mission: 'when its Mission is done',
+  drain: 'once for all that merges, when no Run is landing work here any more',
   manual: 'when a person, a Schedule or a Loop starts it'
 } as const
 
-export { ShepherdOutput }
+export { ConductorOutput }
 
-const Output = ShepherdOutput
+const Output = ConductorOutput
 
 type Output = typeof Output.Type
 
@@ -200,7 +238,7 @@ const failingJobs = (pipeline: PipelineStatus) =>
   pipeline.jobs.flatMap(job => (job.status === 'failed' ? [job.name] : []))
 
 /** A failed report from no Runner whose every failing job a ci-fix ran again at this head and saw pass. */
-const passedWhenRerun = (passed: Shepherding['passedOnRerun'], pipeline: PipelineStatus) => {
+const passedWhenRerun = (passed: Conducting['passedOnRerun'], pipeline: PipelineStatus) => {
   if (pipeline.source !== 'reported' || pipeline.runnerChecks !== undefined || pipeline.status !== 'failed')
     return false
   const failing = failingJobs(pipeline)
@@ -277,7 +315,7 @@ const ciFixPrompt = (
     `The pipeline at ${pipeline.head} failed. These jobs failed, with the end of each log:`,
     ...failedJobs(pipeline),
     failedAgain === undefined
-      ? `Run each failing job once more here to rule out a flake. If every one passes, change nothing, answer flaky and give in reran the commit \`git rev-parse HEAD\` names and the name of each job that passed; Shepherd lands on that only at ${pipeline.head}.`
+      ? `Run each failing job once more here to rule out a flake. If every one passes, change nothing, answer flaky and give in reran the commit \`git rev-parse HEAD\` names and the name of each job that passed; Conductor lands on that only at ${pipeline.head}.`
       : `Kitman ran them again at ${pipeline.head} on the Runner and they failed again, so this is no flake: ${checkWords(failedAgain)}. Do not run a whole failing job to see it fail; run only its failing tests while you fix them, and the whole job once at the end.`,
     ...(onTarget.passed.length === 0
       ? []
@@ -340,6 +378,8 @@ export const Charge = Schema.Struct({
   head: Schema.optionalKey(Schema.String),
   taskId: Schema.optional(Schema.String),
   notRun: Schema.optional(Schema.Array(Schema.String)),
+  notRunAccepted: Schema.optionalKey(Schema.Boolean),
+  unattended: Schema.optionalKey(Schema.Boolean),
   maxCycles: Schema.Int,
   releaseWhen: ResolvedReleaseTrigger,
   deliversTo: Schema.optional(ResolvedDeliveryTarget)
@@ -368,7 +408,7 @@ const Unreviewed = Schema.Struct({
 
 type Unreviewed = typeof Unreviewed.Type
 
-/** A passing review of a head with tests verify never ran: Shepherd's own `review` Step, or another Run's it `reuses`. */
+/** A passing review of a head with tests verify never ran: Conductor's own `review` Step, or another Run's it `reuses`. */
 const UnranReview = Schema.Struct({
   head: Schema.String,
   notRun: Schema.Array(Schema.String),
@@ -381,8 +421,8 @@ const Turn = ClaimResult.members[0]
 
 const FixedFrom = Schema.Struct({ head: Schema.String, changed: Schema.Boolean, looks: Schema.Int })
 
-/** What Shepherd learned of the ChangeRequest so far, which each Step hands the next. */
-export const Shepherding = Schema.Struct({
+/** What Conductor learned of the ChangeRequest so far, which each Step hands the next. */
+export const Conducting = Schema.Struct({
   repository: Schema.optional(Schema.String),
   answered: Schema.Array(Schema.String),
   reranHeads: Schema.Array(Schema.String),
@@ -405,10 +445,10 @@ export const Shepherding = Schema.Struct({
   unreviewed: Schema.optional(Unreviewed),
   /** The head the last catch-up pushed, to review as soon as the forge shows it rather than once its pipeline passes. */
   reviewOnceShown: Schema.optional(Schema.String),
-  /** The head the last catch-up pushed, whose pipeline runs before Shepherd catches up again. */
+  /** The head the last catch-up pushed, whose pipeline runs before Conductor catches up again. */
   pipelineFirst: Schema.optional(Schema.String),
   /**
-   * Heads Shepherd's own review passed, approved or left to a person for tests verify never ran, it reused a Review of,
+   * Heads Conductor's own review passed, approved or left to a person for tests verify never ran, it reused a Review of,
    * or a clean catch-up carried the approval to, so only a change to the branch's own diff is reviewed again.
    */
   reviewedHeads: Schema.Array(Schema.String),
@@ -416,7 +456,7 @@ export const Shepherding = Schema.Struct({
   reused: Schema.Array(Schema.Struct({ review: Schema.String, head: Schema.String })),
   /** Heads it tried to approve with a Review another Run recorded, so a refusal is not asked again. */
   reuseTried: Schema.Array(Schema.String),
-  /** The id of the approval Shepherd's own review recorded, by the head it approved. */
+  /** The id of the approval Conductor's own review recorded, by the head it approved. */
   approvalOf: Schema.Array(Schema.Struct({ head: Schema.String, approval: Schema.String })),
   /** Why an approval of the head is still needed after a catch-up merge, for a person who is left to give it. */
   notCarried: Schema.optional(Schema.String),
@@ -443,6 +483,10 @@ export const Shepherding = Schema.Struct({
   /** The head the checks that read the target last ran at, and the target's head they read then. */
   targetChecked: Schema.optional(Schema.Struct({ head: Schema.String, targetHead: Schema.String })),
   turn: Schema.optional(Turn),
+  /** What the turn came with, and what it goes on with: the train being landed, and what broke one. */
+  baton: Schema.optional(Baton),
+  /** Each head a train or the forge's merge queue threw out, newest last. */
+  evictions: Schema.optionalKey(Schema.Array(Schema.Struct({ head: Schema.String, why: Schema.String }))),
   /** Heads a catch-up pushed from the Charge's `head` or from another of these, each of which merges in its place. */
   caughtUpFrom: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Jobs of a reported pipeline that failed at `head` and passed when a ci-fix ran them again there, changing nothing. */
@@ -456,13 +500,13 @@ export const Shepherding = Schema.Struct({
   redTarget: Schema.optional(
     Schema.Struct({ head: Schema.String, targetHead: Schema.optional(Schema.String), moved: Schema.Boolean })
   ),
-  /** Each red target Shepherd traced and raised, by `redTargetKey`, so a wait that goes round raises it once. */
+  /** Each red target Conductor traced and raised, by `redTargetKey`, so a wait that goes round raises it once. */
   redRaised: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
-type Shepherding = typeof Shepherding.Type
+type Conducting = typeof Conducting.Type
 
-const unshepherded: Shepherding = {
+const unconducted: Conducting = {
   answered: [],
   reranHeads: [],
   ranOnRunner: [],
@@ -484,32 +528,32 @@ const unshepherded: Shepherding = {
 
 /** The look ends here, and the next starts from `at`, and from `read` when it read the pipeline already. */
 export class Again extends Schema.TaggedClass<Again>()('Again', {
-  at: Shepherding,
+  at: Conducting,
   read: Schema.optional(PipelineStatus)
 }) {}
 
 /** The look goes on from `at`. */
-export class Onward extends Schema.TaggedClass<Onward>()('Onward', { at: Shepherding }) {}
+export class Onward extends Schema.TaggedClass<Onward>()('Onward', { at: Conducting }) {}
 
 /** The Run stops for a person, for `reason`; held, with the files a catch-up could not settle in `conflicts`. */
 export class NeedsYou extends Schema.TaggedClass<NeedsYou>()('NeedsYou', {
-  at: Shepherding,
+  at: Conducting,
   reason: Schema.String,
   conflicts: Schema.optional(Schema.Array(Schema.String))
 }) {}
 
 /** The ChangeRequest is ready: held, or left for a person to merge. */
-export class Ready extends Schema.TaggedClass<Ready>()('Ready', { at: Shepherding, reason: Schema.String }) {}
+export class Ready extends Schema.TaggedClass<Ready>()('Ready', { at: Conducting, reason: Schema.String }) {}
 
 /** Someone else merged the ChangeRequest. */
 export class MergedElsewhere extends Schema.TaggedClass<MergedElsewhere>()('MergedElsewhere', {
-  at: Shepherding,
+  at: Conducting,
   reason: Schema.String
 }) {}
 
 /** The ChangeRequest goes back to Build with what still stands. */
 export class HandedBack extends Schema.TaggedClass<HandedBack>()('HandedBack', {
-  at: Shepherding,
+  at: Conducting,
   reason: Schema.String,
   handBack: HandBack
 }) {}
@@ -521,7 +565,7 @@ type Ended = NeedsYou | Ready | MergedElsewhere | HandedBack
 
 /** It merged at `revision`, approved by `review` where Kitman knows the approval. */
 export class Landed extends Schema.TaggedClass<Landed>()('Landed', {
-  at: Shepherding,
+  at: Conducting,
   revision: Schema.String,
   review: Schema.optional(Schema.String)
 }) {}
@@ -541,7 +585,7 @@ const Standing = Schema.Struct({
 
 /** The pipeline at `pipeline`'s head fails on the branch's own account: a ci-fix round is due. */
 export class CiFixDue extends Schema.TaggedClass<CiFixDue>()('CiFixDue', {
-  at: Shepherding,
+  at: Conducting,
   pipeline: PipelineStatus,
   onTarget: OnTarget,
   handBack: Standing
@@ -549,7 +593,7 @@ export class CiFixDue extends Schema.TaggedClass<CiFixDue>()('CiFixDue', {
 
 /** A review found what blocks `head`: a head-fix round fixes it, or the hand-back carries it to Build. */
 export class Wanted extends Schema.TaggedClass<Wanted>()('Wanted', {
-  at: Shepherding,
+  at: Conducting,
   head: Schema.String,
   findings: Schema.Array(MergedFinding),
   /** What the fix is asked to fix, as the prompt names it. */
@@ -561,10 +605,10 @@ export class Wanted extends Schema.TaggedClass<Wanted>()('Wanted', {
 }) {}
 
 /** The review passed; `approved` when it approved the head. */
-export class Passed extends Schema.TaggedClass<Passed>()('Passed', { at: Shepherding, approved: Schema.Boolean }) {}
+export class Passed extends Schema.TaggedClass<Passed>()('Passed', { at: Conducting, approved: Schema.Boolean }) {}
 
 /** The head's approval is left to a person. */
-export class Left extends Schema.TaggedClass<Left>()('Left', { at: Shepherding }) {}
+export class Left extends Schema.TaggedClass<Left>()('Left', { at: Conducting }) {}
 
 /** Another round may run, within `limit`, which a person may have raised by one. */
 export class RoundTaken extends Schema.TaggedClass<RoundTaken>()('RoundTaken', { limit: Schema.Int }) {}
@@ -573,7 +617,7 @@ export class RoundTaken extends Schema.TaggedClass<RoundTaken>()('RoundTaken', {
 export class RoundsSpent extends Schema.TaggedClass<RoundsSpent>()('RoundsSpent', {}) {}
 
 /** The checks that read the target passed against it. */
-export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPassed', { at: Shepherding }) {}
+export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPassed', { at: Conducting }) {}
 
 /** A read of a red target showed the ChangeRequest or the target moved. */
 export class TargetMoved extends Schema.TaggedClass<TargetMoved>()('TargetMoved', {}) {}
@@ -586,9 +630,9 @@ export class Rechecked extends Schema.TaggedClass<Rechecked>()('Rechecked', { pa
 
 const withAdded = (list: readonly string[], item: string) => (list.includes(item) ? list : [...list, item])
 
-const approvalAt = (at: Shepherding, head: string) => at.approvalOf.find(entry => entry.head === head)?.approval
+const approvalAt = (at: Conducting, head: string) => at.approvalOf.find(entry => entry.head === head)?.approval
 
-const unranOf = (at: Shepherding, head: string) => at.unranAt.find(entry => entry.head === head)
+const unranOf = (at: Conducting, head: string) => at.unranAt.find(entry => entry.head === head)
 
 const goalOf = (charge: Charge) => (charge.hold ? 'getting it level, green and approved' : 'landing it')
 
@@ -597,7 +641,7 @@ const stoppedReason = (charge: Charge, looks: number) => `Stopped after ${looks}
 
 const done = (
   charge: Charge,
-  at: Shepherding,
+  at: Conducting,
   fixRounds: number,
   status: Output['status'],
   reason: string,
@@ -631,7 +675,7 @@ const outputOf = (charge: Charge, end: Ended, fixRounds: number): Output =>
 const readsBehind = (charge: Charge) => (charge.hold || charge.level === true ? { behind: true as const } : undefined)
 
 /** Whether `head` is the one the Charge approved to merge, or a catch-up of it. */
-const approvedToMerge = (charge: Charge, at: Shepherding, head: string) =>
+const approvedToMerge = (charge: Charge, at: Conducting, head: string) =>
   charge.head === undefined || charge.head === head || (at.caughtUpFrom ?? []).includes(head)
 
 /** What full auto relies on to take its answer: the approval of the ChangeRequest head, and `head`. */
@@ -642,22 +686,44 @@ const evidenceAt = (review: string | undefined, head: string) => ({
 
 const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
 
-/** Takes the target's turn, waiting for any Run ahead, held until passed or the Run ends; why not, when refused. */
-const takeTurn = (charge: Charge, at: Shepherding) =>
+/**
+ * Takes the target's turn, waiting for any Run ahead, held until passed or the Run ends; why not, when refused. While it
+ * waits, the Run holding the turn sees `head`, which is ready to land, and may take it into its train.
+ */
+const takeTurn = (charge: Charge, at: Conducting, head: string) =>
   at.turn !== undefined
     ? Effect.succeed({ at })
     : claim('turn', {
         resource: mergeTurnResource(at.repository, charge.target),
         changeRequestId: charge.changeRequestId,
-        keep: 'run'
+        keep: 'run',
+        // Level, it merges nothing but its own catch-up, so it rides no train.
+        ...(charge.level === true ? undefined : { offer: { head } })
       }).pipe(
-        Effect.map(granted => ({ at: { ...at, turn: granted } })),
+        Effect.map(({ handed, ...turn }) => ({
+          at: { ...at, turn, baton: Option.getOrUndefined(Schema.decodeUnknownOption(Baton)(handed)) }
+        })),
         Effect.catchTag('StepFailed', error => Effect.succeed({ refused: error.reason }))
       )
 
-/** Gives the target's turn to the next Run waiting, before work that takes a while or once merged. */
-const passTurn = (at: Shepherding) =>
-  at.turn === undefined ? Effect.succeed(at) : Effect.as(letGo('pass-turn', at.turn), { ...at, turn: undefined })
+/** Gives the target's turn, and what it came with, to the next Run waiting, before work that takes a while or once merged. */
+const passTurn = (at: Conducting) =>
+  at.turn === undefined
+    ? Effect.succeed(at)
+    : Effect.as(
+        letGo(
+          'pass-turn',
+          at.turn,
+          at.baton === undefined || !batonSays(at.baton) ? undefined : { hand: Schema.encodeSync(Baton)(at.baton) }
+        ),
+        { ...at, turn: undefined, baton: undefined }
+      )
+
+/** Gives the turn to the next Run before a Question a person may take an hour over; a full-auto Team answers one with an `auto` answer at once. */
+const passTurnToAsk = (at: Conducting, answersAuto: boolean) =>
+  Effect.flatMap(runContext, ({ team }) =>
+    team?.delivery === 'auto' && answersAuto ? Effect.succeed(at) : passTurn(at)
+  )
 
 /** Runs the pipeline at `pipeline`'s head on the Runner or waits for it once: the read after, or why it could not run. */
 const lookOnce = (charge: Charge, pipeline: PipelineStatus) =>
@@ -723,7 +789,7 @@ const redTargetWait = (charge: Charge, repository: string | undefined, since: st
 }
 
 /** How a wait for the target ended this ChangeRequest, when the Event that woke it closed this one. */
-const closedBy = (charge: Charge, at: Shepherding, woke: LoopEvent | undefined, mergedBy: string) =>
+const closedBy = (charge: Charge, at: Conducting, woke: LoopEvent | undefined, mergedBy: string) =>
   woke?.payload.changeRequestId !== charge.changeRequestId
     ? undefined
     : woke.payload.merged === true
@@ -732,7 +798,7 @@ const closedBy = (charge: Charge, at: Shepherding, woke: LoopEvent | undefined, 
 
 /** Stops the Run with what still stands, for Build to fix forward: the hand-back. */
 export const handedBack = step('handedBack', {
-  payload: { charge: Charge, at: Shepherding, ...Standing.fields },
+  payload: { charge: Charge, at: Conducting, ...Standing.fields },
   success: HandedBack,
   run: ({ charge, at, reason, open, review: reviewed }) =>
     Effect.succeed(
@@ -741,7 +807,7 @@ export const handedBack = step('handedBack', {
         reason,
         handBack: {
           changeRequestId: charge.changeRequestId,
-          words: `Shepherd handed ChangeRequest ${charge.changeRequestId} back: ${reason}. Fix it forward on its branch:\n${open}`,
+          words: `Conductor handed ChangeRequest ${charge.changeRequestId} back: ${reason}. Fix it forward on its branch:\n${open}`,
           ...(charge.taskId === undefined ? undefined : { taskId: charge.taskId }),
           // Build's target, over the offer's default of this Run's branch, which is the ChangeRequest's own.
           ...(charge.target === 'HEAD' ? undefined : { branch: charge.target }),
@@ -762,7 +828,7 @@ const ranPastBudget = (error: unknown): error is StepFailed =>
  * stops the Run.
  */
 const endedOn =
-  (charge: Charge, at: Shepherding) =>
+  (charge: Charge, at: Conducting) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | Ended, E | StepError, R | LoopServices> =>
     effect.pipe(
       Effect.catch((error): Effect.Effect<Ended, E | StepError, LoopServices> => {
@@ -815,7 +881,7 @@ export const roundAllowed = step('roundAllowed', {
       if (taken < limit) return new RoundTaken({ limit })
 
       const answer = yield* ask('rounds', {
-        prompt: `Shepherd has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
+        prompt: `Conductor has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
         options: [
           {
             value: handBackAnswer,
@@ -843,7 +909,7 @@ export const roundAllowed = step('roundAllowed', {
  * times at most.
  */
 export const pushSeen = step('pushSeen', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, fixedFrom: FixedFrom },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, fixedFrom: FixedFrom },
   success: Schema.Union([Again, Onward, ...Ended]),
   run: ({ charge, at, pipeline, fixedFrom }) =>
     Effect.gen(function* () {
@@ -897,7 +963,7 @@ export const pushSeen = step('pushSeen', {
 export const reviewReused = step('reviewReused', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     pipeline: PipelineStatus,
     reviewed: Schema.Struct({ review: Schema.String, notRun: Schema.optional(Schema.Array(Schema.String)) })
   },
@@ -922,7 +988,7 @@ export const reviewReused = step('reviewReused', {
       const recorded = yield* approveChangeRequest('reuse', {
         changeRequestId: charge.changeRequestId,
         head,
-        summary: `Review ${reviewed.review} passed the whole change at ${head}, so Shepherd approves it without reviewing it again.`,
+        summary: `Review ${reviewed.review} passed the whole change at ${head}, so Conductor approves it without reviewing it again.`,
         reuses: reviewed.review
       }).pipe(
         Effect.catchTag('StepFailed', error => Effect.succeed({ approved: false as const, reason: error.reason }))
@@ -942,14 +1008,14 @@ export const reviewReused = step('reviewReused', {
 })
 
 /**
- * Merges the target branch in while holding its turn, and carries the approval to the head it pushes when the merge
+ * Merges the target branch in, holding the target's turn only when it has it already, and carries the approval to the head it pushes when the merge
  * left the branch's own change as it was. A conflict it cannot settle hands the ChangeRequest back to Build, or stops a
  * held Run for a person.
  */
 export const caughtUp = step('caughtUp', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     head: Schema.String,
     targetHead: Schema.optional(Schema.String),
     forBlocker: Schema.optional(Schema.Boolean)
@@ -958,37 +1024,30 @@ export const caughtUp = step('caughtUp', {
   run: ({ charge, at: before, head, targetHead, forBlocker }) =>
     Effect.gen(function* () {
       const { changeRequestId, target, hold } = charge
-      const turn = yield* takeTurn(charge, before)
-
-      if ('refused' in turn)
-        return new NeedsYou({ at: before, reason: `The turn to merge into ${target} was refused: ${turn.refused}` })
 
       const synced = yield* level({
         changeRequestId,
         head,
         agent: 'implementer',
         target,
-        ...(turn.at.unreviewed === undefined ? undefined : { unreviewed: turn.at.unreviewed.files })
+        ...(before.unreviewed === undefined ? undefined : { unreviewed: before.unreviewed.files })
       }).pipe(Effect.catchTag('Conflict', conflict => Effect.succeed(conflict)))
 
       if (synced._tag === 'Conflict') {
         const reason = `Merging ${target} in conflicts on ${synced.files.join(', ')}: ${synced.reason}`
 
-        if (hold) return new NeedsYou({ at: turn.at, reason, conflicts: synced.files })
+        if (hold) return new NeedsYou({ at: before, reason, conflicts: synced.files })
 
         return yield* handedBack({
           charge,
-          at: turn.at,
+          at: before,
           reason,
           open: synced.files.map(file => `- ${file}`).join('\n')
         })
       }
 
-      // A held Run merges nothing, so it needs the turn only while it catches up.
-      const held = hold ? yield* passTurn(turn.at) : turn.at
-
-      if (synced._tag === 'Level') return new Again({ at: { ...held, lastSync: 'up_to_date' } })
-      const merged = { ...held, lastSync: 'merged' as const }
+      if (synced._tag === 'Level') return new Again({ at: { ...before, lastSync: 'up_to_date' } })
+      const merged = { ...before, lastSync: 'merged' as const }
       const caught = synced.head === undefined ? undefined : { head: synced.head, from: synced.from }
       const { unreviewed } = merged
 
@@ -1129,7 +1188,7 @@ export const targetReread = step('targetReread', {
     })
 })
 
-/** How many commits down the target's first-parent line Shepherd runs a red target's failing checks. */
+/** How many commits down the target's first-parent line Conductor runs a red target's failing checks. */
 const redTraceDepth = 3
 
 /** Runs the red target's failing checks at `revision`, its head or a commit below it; none when they could not run. */
@@ -1147,9 +1206,9 @@ export const belowChecked = step('belowChecked', {
     )
 })
 
-/** What turned the target red, as far as Shepherd traced it down the target's first-parent line. */
+/** What turned the target red, as far as Conductor traced it down the target's first-parent line. */
 export const RedTarget = Schema.Struct({
-  /** The failing checks seen failing at the target's head: run there by Shepherd, or read there from the forge. */
+  /** The failing checks seen failing at the target's head: run there by Conductor, or read there from the forge. */
   checks: Schema.Array(Schema.String),
   /** The failing checks not seen failing at the target's head: they passed there, or could not be run or read. */
   unconfirmed: Schema.optional(Schema.Array(Schema.String)),
@@ -1267,7 +1326,7 @@ const redTargetTold = (target: string, red: RedTarget) => {
   if (red.checks.length === 0)
     return red.targetHead === undefined && red.onForge !== true
       ? `Kitman could not resolve the head of ${target} to run ${listed(unconfirmed)} there, so it names no commit that turned it red.`
-      : `${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}, so Shepherd names no commit that turned ${target} red.`
+      : `${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}, so Conductor names no commit that turned ${target} red.`
 
   const besides =
     unconfirmed.length === 0 ? '' : ` ${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}.`
@@ -1301,7 +1360,7 @@ const redTargetFound = (target: string, red: RedTarget, at: string) => {
   return `${checks} ${failVerb(red.checks)} at ${at}; Kitman could not run ${them} below that to find the commit that turned ${target} red.`
 }
 
-/** Names a red target Shepherd raised: the head that failed, the checks and the target's head it read. */
+/** Names a red target Conductor raised: the head that failed, the checks and the target's head it read. */
 const redTargetKey = (pipeline: PipelineStatus) =>
   [pipeline.head, listed(failingJobs(pipeline)), pipeline.target?.head ?? ''].join(' ')
 
@@ -1331,7 +1390,7 @@ export const redTargetRaised = step('redTargetRaised', {
         subject: [target, ...(commit === undefined ? [] : [commit]), ...red.checks],
         title: `${target} ${failVerb(red.checks)} ${checks}${commit === undefined ? '' : ` since ${commit.slice(0, 12)}`}`,
         body: [
-          `Shepherd found ${target} red: ${told}`,
+          `Conductor found ${target} red: ${told}`,
           `It waits for ${target} to change rather than fix ${pipeline.head}, since no fix on a ChangeRequest can mend the target. Every ChangeRequest into ${target} waits on it.`
         ].join('\n\n'),
         acceptanceCriteria: [`${checks} ${red.checks.length === 1 ? 'passes' : 'pass'} at the head of ${target}`],
@@ -1350,7 +1409,7 @@ export const redTargetRaised = step('redTargetRaised', {
 
 /** Records why it waits rather than fixing, then waits for something to merge into the target. */
 export const waitedOut = step('waitedOut', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, why: Schema.String },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, why: Schema.String },
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, why }) =>
     Effect.gen(function* () {
@@ -1365,7 +1424,7 @@ export const waitedOut = step('waitedOut', {
           : `. ${raised.told}${raised.taskKey === undefined ? '' : ` Raised as ${raised.taskKey}.`}`
 
       yield* note('target-red', {
-        text: `Shepherd is waiting for ${charge.target} to change instead of fixing ${pipeline.head}: ${why}${told}`
+        text: `Conductor is waiting for ${charge.target} to change instead of fixing ${pipeline.head}: ${why}${told}`
       }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
 
       // Only a read that names the target's head can tell a push straight to it, which makes no Event.
@@ -1385,7 +1444,7 @@ export const waitedOut = step('waitedOut', {
       // Going round with `redTarget` as it stands merges in a target that moved, else checks it there again.
       const steerRead = Effect.as(
         note('steer-read', {
-          text: `Shepherd read a steer while it waited for ${charge.target}: it weighs the failure at ${pipeline.head} again now, merging in ${charge.target} if it moved, else running ${listed(failing)} there once more. An agent Step reads the steer's words when one runs; while ${charge.target} still fails as ${pipeline.head} does, none does.`
+          text: `Conductor read a steer while it waited for ${charge.target}: it weighs the failure at ${pipeline.head} again now, merging in ${charge.target} if it moved, else running ${listed(failing)} there once more. An agent Step reads the steer's words when one runs; while ${charge.target} still fails as ${pipeline.head} does, none does.`
         }).pipe(Effect.catchTag('StepFailed', () => Effect.void)),
         wokeBy(undefined)
       )
@@ -1408,7 +1467,7 @@ export const waitedOut = step('waitedOut', {
 
         if (again._tag === 'Rechecked') {
           yield* note('target-rechecked', {
-            text: `${charge.target} passes ${listed(again.passing)} now, run again at the same head: Shepherd stops waiting and weighs the failure at ${pipeline.head} again`
+            text: `${charge.target} passes ${listed(again.passing)} now, run again at the same head: Conductor stops waiting and weighs the failure at ${pipeline.head} again`
           }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
 
           // Going round without `redTarget` weighs the failure afresh, as this branch's own: a ci-fix.
@@ -1440,7 +1499,7 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
  * there now, so the failure was stale, or `FailedAgain` with what still fails.
  */
 export const failureRechecked = step('failureRechecked', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus },
   success: Schema.Union([Onward, FailedAgain]),
   run: ({ charge, at, pipeline }) =>
     Effect.gen(function* () {
@@ -1467,7 +1526,7 @@ export const failureRechecked = step('failureRechecked', {
       yield* recorded(
         'ci-fix-stale',
         charge.changeRequestId,
-        `Shepherd ran no ci-fix: ${listed(failing)} passed at ${pipeline.head} when Kitman ran them again there, so the failure was stale`
+        `Conductor ran no ci-fix: ${listed(failing)} passed at ${pipeline.head} when Kitman ran them again there, so the failure was stale`
       )
 
       return new Onward({ at })
@@ -1492,7 +1551,7 @@ export const ciFixAimed = step('ciFixAimed', {
     recorded(
       'ci-fix-target',
       charge.changeRequestId,
-      `Shepherd's ci-fix at ${pipeline.head} fixes ${fixingWords(pipeline, failedAgain)}`
+      `Conductor's ci-fix at ${pipeline.head} fixes ${fixingWords(pipeline, failedAgain)}`
     )
 })
 
@@ -1500,7 +1559,7 @@ export const ciFixAimed = step('ciFixAimed', {
 export const ciFixOverran = step('ciFixOverran', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     pipeline: PipelineStatus,
     failedAgain: Schema.optional(Schema.Array(FailingCheck)),
     step: Schema.String
@@ -1519,7 +1578,7 @@ export const ciFixOverran = step('ciFixOverran', {
       yield* recorded(
         'ci-fix-budget',
         charge.changeRequestId,
-        `Shepherd's ci-fix at ${pipeline.head} ran past its ${stepBudget} budget. It tried ${tried}. Still failing at ${pipeline.head}: ${failing}`
+        `Conductor's ci-fix at ${pipeline.head} ran past its ${stepBudget} budget. It tried ${tried}. Still failing at ${pipeline.head}: ${failing}`
       )
 
       return new NeedsYou({
@@ -1553,7 +1612,7 @@ export const ciFixed = step('ciFixed', {
 export const reran = step('reran', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     pipeline: PipelineStatus,
     summary: Schema.String,
     rerun: CiFix.fields.reran
@@ -1617,7 +1676,7 @@ export const replied = step('replied', {
  * code, so the head it pushed is checked.
  */
 export const answered = step('answered', {
-  payload: { charge: Charge, at: Shepherding },
+  payload: { charge: Charge, at: Conducting },
   success: Schema.Union([Again, Onward]),
   run: ({ charge, at: before }) =>
     Effect.gen(function* () {
@@ -1652,7 +1711,7 @@ export const answered = step('answered', {
 
 /** Reviews the files a catch-up merge settled, at the head of `pipeline`, and approves it on a pass. */
 export const filesReviewed = step('filesReviewed', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, files: Unreviewed },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, files: Unreviewed },
   success: Schema.Union([Wanted, Passed]),
   run: ({ charge, at: before, pipeline, files }) =>
     Effect.gen(function* () {
@@ -1730,13 +1789,21 @@ export const filesReviewed = step('filesReviewed', {
  * on a pass: `Left` when its approval is left to a person.
  */
 export const headReviewed = step('headReviewed', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, which: Schema.String },
+  payload: {
+    charge: Charge,
+    at: Conducting,
+    pipeline: PipelineStatus,
+    which: Schema.String,
+    /** Reviews a head with an approved one before it without asking whether to. */
+    unasked: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([Wanted, Passed, Left, NeedsYou]),
-  run: ({ charge, at: before, pipeline, which }) =>
+  run: ({ charge, at: before, pipeline, which, unasked }) =>
     Effect.gen(function* () {
       const { head } = pipeline
       // Only what changed since the last approved head is unreviewed; the rest was approved as it stands.
       const since = pipeline.approved === undefined || pipeline.approved === head ? undefined : pipeline.approved
+      const reviewsUnasked = charge.unattended === true || (since !== undefined && unasked === true)
       const passed = yield* passTurn(before)
 
       if (passed.leftToPerson.includes(head)) return new Left({ at: passed })
@@ -1747,6 +1814,7 @@ export const headReviewed = step('headReviewed', {
         target: charge.target,
         which,
         ...(since === undefined ? undefined : { approved: since }),
+        ...(reviewsUnasked ? { unasked: true } : undefined),
         ...(charge.notRun === undefined ? undefined : { notRun: charge.notRun }),
         ...(passed.headFindings.length === 0 ? undefined : { earlier: passed.headFindings }),
         ...(passed.headFindingsAt === undefined ? undefined : { reviewed: passed.headFindingsAt }),
@@ -1834,7 +1902,7 @@ export const headFixed = step('headFixed', {
 
 /** Runs the checks that read the target against it as it is now, at the head of `pipeline`, and catches up when they fail. */
 export const targetVerified = step('targetVerified', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, targetHead: Schema.optional(Schema.String) },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, targetHead: Schema.optional(Schema.String) },
   success: Schema.Union([TargetPassed, Again, ...Ended]),
   run: ({ charge, at: before, pipeline, targetHead }) =>
     Effect.gen(function* () {
@@ -1868,12 +1936,12 @@ export const targetVerified = step('targetVerified', {
 
 /** Where a watch of the target left off: what it knew, and when it last read the ChangeRequest. */
 export class Watching extends Schema.TaggedClass<Watching>()('Watching', {
-  at: Shepherding,
+  at: Conducting,
   since: Schema.optional(Schema.String)
 }) {}
 
 /** Whether the checks that read the target last ran at `head` against `targetHead`. */
-const checkedAgainst = (at: Shepherding, head: string, targetHead: string | undefined) =>
+const checkedAgainst = (at: Conducting, head: string, targetHead: string | undefined) =>
   targetHead !== undefined && at.targetChecked?.head === head && at.targetChecked.targetHead === targetHead
 
 /**
@@ -1918,7 +1986,7 @@ export const targetLooked = step('targetLooked', {
  * ChangeRequest goes round once more; `Ready`, for `ready`, once the looks run out.
  */
 export const targetWatched = step('targetWatched', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, ready: Schema.String },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, ready: Schema.String },
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, ready }) =>
     Effect.gen(function* () {
@@ -2006,13 +2074,13 @@ export const epicLanded = step('epicLanded', {
 export const released = step('released', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     fixRounds: Schema.Int,
     revision: Schema.String,
     review: Schema.optional(Schema.String),
     epic: Schema.optional(EpicDelivery)
   },
-  success: ShepherdOutput,
+  success: ConductorOutput,
   run: ({ charge, at, fixRounds, revision, review: approval, epic }) =>
     Effect.gen(function* () {
       const { releaseWhen } = charge
@@ -2083,6 +2151,7 @@ export const released = step('released', {
         releasing.leftUndeployed !== true &&
         releasing.status !== 'deployed' &&
         releasing.status !== 'published' &&
+        releasing.status !== 'already_released' &&
         releasing.status !== 'rejected' &&
         releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&
@@ -2191,7 +2260,7 @@ export const backported = step('backported', {
 export const pushShown = step('pushShown', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     pipeline: PipelineStatus,
     pushed: Schema.Struct({ head: Schema.String, stale: Schema.Int, by: Schema.String })
   },
@@ -2219,7 +2288,7 @@ export const pushShown = step('pushShown', {
 })
 
 /** Runs the pipeline at `pipeline`'s head on the Runner, or waits for it, once: `Again` from the read after. */
-const lookedOnce = (charge: Charge, at: Shepherding, pipeline: PipelineStatus) =>
+const lookedOnce = (charge: Charge, at: Conducting, pipeline: PipelineStatus) =>
   Effect.map(lookOnce(charge, pipeline), ran =>
     'failed' in ran
       ? new NeedsYou({ at, reason: `The pipeline could not run on the Runner: ${ran.failed}` })
@@ -2232,7 +2301,7 @@ const lookedOnce = (charge: Charge, at: Shepherding, pipeline: PipelineStatus) =
  * answer meanwhile. It looks again three times, then hands the ChangeRequest back, or stops a held Run for a person.
  */
 export const blockerRechecked = step('blockerRechecked', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, blocker: Schema.String },
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, blocker: Schema.String },
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, blocker }) =>
     Effect.gen(function* () {
@@ -2277,7 +2346,7 @@ export const blockerRechecked = step('blockerRechecked', {
  * A failing pipeline at the head: it merges in a target that moved since the failure was found to be the target's, waits
  * out a target that fails the same checks, and otherwise finds a ci-fix due.
  */
-const failureWeighed = (charge: Charge, at: Shepherding, pipeline: PipelineStatus) =>
+const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus) =>
   Effect.gen(function* () {
     const { target } = charge
     const { head } = pipeline
@@ -2433,7 +2502,7 @@ const commentedSince = (charge: Charge, pipeline: PipelineStatus) => ({
  * answered threads and waited for the approval, so it reads the ChangeRequest again first.
  */
 export const heldReady = step('heldReady', {
-  payload: { charge: Charge, at: Shepherding, head: Schema.String },
+  payload: { charge: Charge, at: Conducting, head: Schema.String },
   success: Schema.Union([Again, NeedsYou, Ready]),
   run: ({ charge, at, head }) =>
     Effect.gen(function* () {
@@ -2462,18 +2531,303 @@ export const heldReady = step('heldReady', {
     })
 })
 
+/** What a train or the forge's merge queue threw the ChangeRequest out for, on record for its next look. */
+const evictedOut = (charge: Charge, at: Conducting, head: string, why: string) => {
+  const before = at.evictions ?? []
+  const evicted = { ...at, evictions: [...before, { head, why }] }
+
+  if (before.some(eviction => eviction.head === head) || before.length + 1 >= evictionLimit)
+    return new NeedsYou({
+      at: evicted,
+      reason: `${head} was kept from landing in ${charge.target} again, though its own pipeline passes: ${why}`
+    })
+
+  // Merging the target in shows what broke in the ChangeRequest's own pipeline, where a ci-fix can mend it.
+  return new Again({ at: { ...evicted, behind: true } })
+}
+
+/** GitHub's reasons for an entry that left its merge queue because it merged. */
+const mergedReasons = ['MERGE', 'ALREADY_MERGED']
+
+const dequeuedFor = ({ payload }: LoopEvent) =>
+  Schema.is(Schema.String)(payload.reason) ? payload.reason : 'no reason given'
+
+/** What a look at the forge's merge queue found. */
+export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
+  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'removed']),
+  revision: Schema.optional(Schema.String),
+  why: Schema.optional(Schema.String),
+  readAt: Schema.optional(Schema.String)
+}) {}
+
+const closedFrom = (event: LoopEvent) =>
+  event.payload.merged === true
+    ? new QueueLooked({
+        status: 'merged',
+        ...(Schema.is(Schema.String)(event.payload.revision) ? { revision: event.payload.revision } : undefined)
+      })
+    : new QueueLooked({ status: 'closed' })
+
+/** Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
+export const queueLooked = step('queueLooked', {
+  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String) },
+  success: QueueLooked,
+  run: ({ changeRequestId, since }) =>
+    Effect.gen(function* () {
+      const closing = { event: 'change_request.closed', filter: { changeRequestId } }
+      const news = { filter: { changeRequestId }, ...(since === undefined ? undefined : { since }) }
+
+      const woke = yield* waitFor('moved', {
+        ...closing,
+        timeout: queueLook,
+        or: [
+          { event: 'change_request.dequeued', ...news },
+          { event: 'change_request.pipeline', ...news },
+          { event: 'change_request.mergeable', ...news }
+        ]
+      }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+      if (woke?.type === closing.event) return closedFrom(woke)
+      const reason = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
+
+      if (reason === 'MANUAL') return new QueueLooked({ status: 'removed' })
+
+      if (reason === undefined || mergedReasons.includes(reason)) {
+        const queue = yield* mergeQueue('queue', { changeRequestId })
+
+        if (queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+
+        // It leaves the queue as it merges too, which its closing says a moment later.
+        const closed = yield* waitFor('closed', { ...closing, timeout: '2 minutes' }).pipe(
+          Effect.catchTag('WaitTimedOut', () => Effect.undefined)
+        )
+
+        if (closed !== undefined) return closedFrom(closed)
+      }
+
+      return new QueueLooked({
+        status: 'evicted',
+        why: `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`
+      })
+    })
+})
+
+/**
+ * Lands the ChangeRequest through the forge's own merge queue: puts `pipeline`'s head in it unless it is `queued`, gives
+ * the turn on, and watches until the queue merges it or throws it out. The queue tests and orders what is in it, so
+ * nothing here batches, merges or checks anything besides.
+ */
+export const queueLanded = step('queueLanded', {
+  payload: {
+    charge: Charge,
+    at: Conducting,
+    head: Schema.String,
+    queued: Schema.Boolean,
+    readAt: Schema.optional(Schema.String),
+    review: Schema.optional(Schema.String)
+  },
+  success: Schema.Union([Again, NeedsYou, MergedElsewhere, Landed]),
+  run: ({ charge, at: before, head, queued, readAt, review }) =>
+    Effect.gen(function* () {
+      const { changeRequestId, target } = charge
+
+      const entered = queued
+        ? { status: 'queued' as const }
+        : yield* enqueueChangeRequest('enqueue', { changeRequestId, head })
+
+      const at = yield* passTurn(before)
+
+      if (entered.status === 'moved') return new Again({ at })
+
+      if (entered.status === 'refused')
+        return evictedOut(charge, at, head, `The forge would not put it in its merge queue: ${entered.reason}`)
+
+      let since = readAt
+
+      for (let look = 1; look <= queueLooks; look++) {
+        const found = yield* queueLooked({ changeRequestId, since })
+
+        switch (found.status) {
+          case 'queued':
+            since = found.readAt
+            continue
+
+          case 'merged':
+            return found.revision === undefined
+              ? new MergedElsewhere({ at, reason: "The forge's merge queue merged the ChangeRequest" })
+              : new Landed({ at, revision: found.revision, review })
+
+          case 'closed':
+            return new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+
+          case 'removed':
+            return new NeedsYou({ at, reason: `Someone took it out of the merge queue of ${target}` })
+
+          case 'evicted':
+            return evictedOut(charge, at, head, found.why ?? "The forge's merge queue took it out")
+        }
+      }
+
+      return new NeedsYou({ at, reason: `Still in the merge queue of ${target} after ${queueLooks} looks` })
+    })
+})
+
+/** Merges the next ChangeRequest of a train that passed, at the head it passed with; the forge may rebase it to do so. */
+export const carLanded = step('carLanded', {
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, review: Schema.optional(Schema.String) },
+  success: Schema.Union([Again, Landed]),
+  run: ({ charge, at, pipeline, review }) =>
+    Effect.gen(function* () {
+      const { changeRequestId } = charge
+      const { head } = pipeline
+      const baton = at.baton ?? emptyBaton
+      // The rest were checked on top of this one, so without it in the target they need a train of their own.
+      const broken = { ...at, baton: withoutTrain(baton) }
+
+      // It may have waited in line, and through the train's checks, since its own look read it.
+      const read = yield* pipelineStatus('read', { changeRequestId })
+
+      if (read.head !== head || (pipeline.approved === head && read.approved !== head))
+        return new Again({ at: yield* passTurn(broken) })
+
+      const merged = yield* mergeChangeRequest('merge', { changeRequestId, head, rebase: true })
+
+      if (merged.status !== 'merged')
+        return new Again({ at: { ...(yield* passTurn(broken)), behind: merged.status === 'conflict' } })
+
+      const passed = yield* passTurn({
+        ...at,
+        baton: { ...baton, riders: baton.riders.slice(1), targetHead: merged.revision }
+      })
+
+      return new Landed({ at: passed, revision: merged.revision, review })
+    })
+})
+
+/**
+ * Lands `pipeline`'s head with the ChangeRequests waiting behind it, on the target's turn. The next car of a train that
+ * passed merges at once; otherwise, when others are ready too, they are checked together and the train goes on to them
+ * with the turn. `Onward` when it is to merge alone: nobody else is ready, or no train can be checked here.
+ */
+export const landedInLine = step('landedInLine', {
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, review: Schema.optional(Schema.String) },
+  success: Schema.Union([Onward, Again, Landed, ...Ended]),
+  run: ({ charge, at, pipeline, review }) =>
+    Effect.gen(function* () {
+      const { changeRequestId, target } = charge
+      const { head } = pipeline
+      const own: Car = { changeRequestId, head }
+      const baton = at.baton ?? emptyBaton
+      const said = baton.evicted.find(evicted => sameCar(evicted, own))
+
+      const thrownOut = (from: Baton, why: string) =>
+        Effect.gen(function* () {
+          yield* comment('evicted', { changeRequestId, body: why }).pipe(
+            Effect.catchTag('StepFailed', () => Effect.void)
+          )
+
+          const others = from.evicted.filter(evicted => evicted.changeRequestId !== changeRequestId)
+
+          return evictedOut(charge, yield* passTurn({ ...at, baton: { ...from, evicted: others } }), head, why)
+        })
+
+      if (said !== undefined) return yield* thrownOut(baton, said.why)
+      const next = baton.riders[0]
+
+      if (next !== undefined && sameCar(next, own)) {
+        const on = yield* branchPipeline('target', { branch: target })
+
+        if (on.head !== undefined && on.head === baton.targetHead)
+          return yield* carLanded({ charge, at, pipeline, review })
+      }
+
+      const cleared = { ...at, baton: withoutTrain(baton) }
+      const gate = trainGateOf(pipeline)
+
+      if (at.turn === undefined || gate === undefined || baton.single === true || target === 'HEAD' || !canRide(own))
+        return new Onward({ at: cleared })
+
+      const line = yield* claimOffers('line', { resource: at.turn.resource })
+
+      const ready = line.waiting.flatMap(({ changeRequestId: id, offer }) => {
+        const offered = Option.getOrUndefined(Schema.decodeUnknownOption(Offer)(offer))
+
+        if (id === undefined || id === changeRequestId || offered === undefined) return []
+        const car = { changeRequestId: id, head: offered.head }
+
+        return canRide(car) && !baton.evicted.some(evicted => sameCar(evicted, car)) ? [car] : []
+      })
+
+      if (ready.length === 0) return new Onward({ at: cleared })
+
+      const tested = yield* trainTested({ target, cars: [own, ...ready].slice(0, trainCap), gate })
+
+      if (tested._tag === 'TrainOff')
+        return new Onward({
+          at: { ...cleared, baton: { ...cleared.baton, ...(tested.single === true ? { single: true } : undefined) } }
+        })
+
+      if (tested._tag === 'TrainTargetRed') {
+        const jobs = tested.checks.map(name => ({ name, status: 'failed' as const }))
+
+        return yield* waitedOut({
+          charge,
+          at: cleared,
+          pipeline: {
+            ...pipeline,
+            status: 'failed',
+            jobs,
+            target: { branch: target, head: tested.targetHead, jobs },
+            ...(tested.readAt === undefined ? undefined : { readAt: tested.readAt })
+          },
+          why: `${target} fails ${listed(tested.checks)} at its own head too, as the train did`
+        })
+      }
+
+      const { evicted } = tested
+
+      if (evicted !== undefined && sameCar(evicted, own)) return yield* thrownOut(cleared.baton, evicted.why)
+
+      return yield* carLanded({
+        charge,
+        at: {
+          ...at,
+          baton: {
+            riders: tested.riders,
+            targetHead: tested.targetHead,
+            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])]
+          }
+        },
+        pipeline,
+        review
+      })
+    })
+})
+
+/** Whether a sync took in the target as `pipeline` read it, at its head. */
+const tookTargetIn = (at: Conducting, { head, target }: PipelineStatus) =>
+  target === undefined ? at.lastSync === 'up_to_date' : at.syncedFor.includes(syncedKey(head, target.head))
+
+/** The checks that read the target which the forge did not run at `pipeline`'s head under the same name. */
+const targetChecksDue = (pipeline: PipelineStatus) =>
+  (pipeline.targetChecks ?? []).filter(
+    name => pipeline.source !== 'forge' || !pipeline.jobs.some(job => job.name === name && job.status === 'success')
+  )
+
 /**
  * Merges the head of `pipeline` on its target's turn, once a person chose to merge a head whose review left it
- * unapproved and Kitman recorded that approval. A head pushed meanwhile, or a target that moved on, goes round again.
+ * unapproved and Kitman recorded that approval. Where the target lands through the forge's own merge queue, that queue
+ * lands it; else it lands with those ready behind it as a train, or at once when it is alone. A head pushed meanwhile, or
+ * a target that moved on, goes round again.
  */
 export const mergedOnTurn = step('mergedOnTurn', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     pipeline: PipelineStatus,
     approvedBy: Schema.optional(LoopEvent)
   },
-  success: Schema.Union([Again, NeedsYou, Landed]),
+  success: Schema.Union([Again, Landed, ...Ended]),
   // What `landed` fails with past the refusals it settles here, as it always failed the Run.
   error: Schema.Union([PipelineFailed, PipelineCanceled, PipelineNotRun, Unapproved, Conflict]),
   run: ({ charge, at: before, pipeline, approvedBy }) =>
@@ -2510,7 +2864,7 @@ export const mergedOnTurn = step('mergedOnTurn', {
           : { ...before, approvalOf: [...before.approvalOf, { head, approval: recorded.reviewId }] }
 
       // A Run ahead of it merges first; its merge moves the target, which this merge then finds and catches up with.
-      const turn = yield* takeTurn(charge, approvedAt)
+      const turn = yield* takeTurn(charge, approvedAt, head)
 
       if ('refused' in turn)
         return new NeedsYou({ at: approvedAt, reason: `The turn to merge into ${target} was refused: ${turn.refused}` })
@@ -2519,6 +2873,21 @@ export const mergedOnTurn = step('mergedOnTurn', {
         return new NeedsYou({
           at: yield* passTurn(turn.at),
           reason: `The head moved to ${head} from ${charge.head ?? head}, the one approved to merge, so it was not merged`
+        })
+
+      const review = approvalAt(turn.at, head) ?? approvalRef(approvedBy)
+
+      // On the turn, so a person who holds it keeps the forge's merge queue from taking anything either.
+      const queue = yield* mergeQueue('queue', { changeRequestId })
+
+      if (queue.available)
+        return yield* queueLanded({
+          charge,
+          at: turn.at,
+          head,
+          queued: queue.queued,
+          ...(queue.readAt === undefined ? undefined : { readAt: queue.readAt }),
+          review
         })
 
       // Read on the turn, so nothing merges into the target between this read and the merge.
@@ -2537,30 +2906,63 @@ export const mergedOnTurn = step('mergedOnTurn', {
           return new Again({ at: { ...turn.at, behind: true } })
       }
 
+      const inLine =
+        charge.level === true
+          ? new Onward({ at: turn.at })
+          : yield* landedInLine({ charge, at: turn.at, pipeline, review })
+
+      if (inLine._tag !== 'Onward') return inLine
+
+      // The forge said it refuses this merge until the target is merged in, which alone on its turn it does now.
+      if (pipeline.needsRebase === true && !tookTargetIn(inLine.at, pipeline))
+        return new Again({ at: { ...inLine.at, behind: true } })
+
+      const due = targetChecksDue(pipeline)
+
+      const targetHead =
+        due.length === 0
+          ? undefined
+          : target === 'HEAD'
+            ? pipeline.target?.head
+            : (yield* branchPipeline('target-head', { branch: target })).head
+
+      const against =
+        due.length === 0 || checkedAgainst(inLine.at, head, targetHead)
+          ? new TargetPassed({ at: inLine.at })
+          : yield* targetVerified({
+              charge,
+              at: inLine.at,
+              pipeline: { ...pipeline, targetChecks: due },
+              targetHead
+            })
+
+      if (against._tag !== 'TargetPassed') return against
+      const { at } = against
+
       const merged = yield* landed({
         changeRequestId,
         agent: 'implementer',
         approve: () => Effect.void,
         ...(target === 'HEAD' ? undefined : { target }),
         // A reported failure whose jobs passed when the ci-fix ran them again lands as that run found it.
-        read: passedWhenRerun(turn.at.passedOnRerun, pipeline) ? { ...pipeline, status: 'success' } : pipeline,
+        read: passedWhenRerun(at.passedOnRerun, pipeline) ? { ...pipeline, status: 'success' } : pipeline,
         catchUp: false,
-        ...(turn.at.repository === undefined ? undefined : { repository: turn.at.repository })
+        ...(at.repository === undefined ? undefined : { repository: at.repository })
       }).pipe(Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)))
 
       if (merged._tag === 'MergeRefused' && merged.cause === 'turn')
-        return new NeedsYou({ at: turn.at, reason: `The turn to merge into ${target} was refused: ${merged.reason}` })
+        return new NeedsYou({ at: at, reason: `The turn to merge into ${target} was refused: ${merged.reason}` })
 
       // Its target moved on, with no Event to say so, or it conflicts: merge the target in, as for a not-mergeable one.
       if (merged._tag === 'MergeRefused')
-        return new Again({ at: merged.cause === 'moved' ? turn.at : { ...turn.at, behind: true } })
+        return new Again({ at: merged.cause === 'moved' ? at : { ...at, behind: true } })
 
-      const passed = yield* passTurn(turn.at)
+      const passed = yield* passTurn(at)
 
       return new Landed({
         at: passed,
         revision: merged.revision,
-        review: approvalAt(passed, head) ?? approvalRef(approvedBy)
+        review
       })
     })
 })
@@ -2574,29 +2976,31 @@ export const mergedOnTurn = step('mergedOnTurn', {
 export const looked = step('looked', {
   payload: {
     charge: Charge,
-    at: Shepherding,
+    at: Conducting,
     cycle: Schema.Int,
     read: Schema.optional(PipelineStatus).annotate({ description: 'The read the last look ended on.' })
   },
   success: Schema.Union([Again, Landed, CiFixDue, Wanted, ...Ended]),
   error: mergedOnTurn.errorSchema,
-  run: ({ charge, at: begun, cycle, read }) =>
+  run: ({ charge, at: looking, cycle, read }) =>
     Effect.gen(function* () {
       const { changeRequestId, target, hold } = charge
       const goal = goalOf(charge)
       const looks = cycle - 1
+      const pastLimit = cycle > charge.maxCycles
+      // A person answers whether to go on, which can take an hour: the next Run takes the turn meanwhile.
+      const begun = pastLimit ? yield* passTurn(looking) : looking
 
-      const goOn =
-        cycle > charge.maxCycles
-          ? yield* ask('continue', {
-              prompt: `Shepherd has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
-              options: ['Keep going', 'Stop'],
-              recommended: 'Stop',
-              recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-              default: 'Stop',
-              timeout: '1 hour'
-            })
-          : undefined
+      const goOn = pastLimit
+        ? yield* ask('continue', {
+            prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
+            options: ['Keep going', 'Stop'],
+            recommended: 'Stop',
+            recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
+            default: 'Stop',
+            timeout: '1 hour'
+          })
+        : undefined
 
       if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: stoppedReason(charge, looks) })
 
@@ -2663,8 +3067,24 @@ export const looked = step('looked', {
           })
 
         const running = { ...reusing.at, ranOnRunner: [...reusing.at.ranOnRunner, head] }
+        const targetChecks = pipeline.targetChecks ?? []
 
-        return yield* lookedOnce(charge, running, pipeline).pipe(endedOn(charge, running))
+        // The pipeline runs the checks that read the target too, so a merge before the target moves runs none again.
+        const reads =
+          targetChecks.length > 0 &&
+          target !== 'HEAD' &&
+          targetChecks.every(name => pipeline.runnerChecks?.includes(name) === true)
+            ? yield* branchPipeline('target-head', { branch: target })
+            : undefined
+
+        const ran = yield* lookedOnce(charge, running, pipeline).pipe(endedOn(charge, running))
+
+        return ran._tag === 'Again' &&
+          ran.read?.head === head &&
+          ran.read.status === 'success' &&
+          reads?.head !== undefined
+          ? new Again({ at: { ...ran.at, targetChecked: { head, targetHead: reads.head } }, read: ran.read })
+          : ran
       }
 
       // A catch-up's head is reviewed once the forge shows it, not once the target stops moving, so the next clean
@@ -2684,7 +3104,9 @@ export const looked = step('looked', {
                   charge,
                   at: shownAt,
                   pipeline,
-                  which: 'the head its catch-up merge pushed'
+                  which: 'the head its catch-up merge pushed',
+                  // Told to merge, it reviews the catch-up of an approved head as a person's "Review" would.
+                  unasked: charge.merge
                 }).pipe(endedOn(charge, shownAt))
               : new Onward({ at: shownAt })
 
@@ -2743,19 +3165,17 @@ export const looked = step('looked', {
 
       if (mergeable?.type === 'change_request.comment') return new Again({ at: replied.at })
 
-      // A read the forge says is behind or conflicts catches up now, as no Event will come, but not again with a target
-      // it already took in, or one the last catch-up found nothing to take in from.
+      // A read the forge says conflicts catches up now, as no Event will come, but not again with a target it already took
+      // in, or one the last catch-up found nothing to take in from. One only behind lands as it is, in a train or by a
+      // merge that finds it behind and catches up on its turn: any sooner, the next merge would undo it.
       const targetHead = pipeline.target?.head
 
-      const takenIn =
-        targetHead === undefined
-          ? replied.at.lastSync === 'up_to_date'
-          : replied.at.syncedFor.includes(syncedKey(head, targetHead))
+      const takenIn = tookTargetIn(replied.at, pipeline)
 
       // After an Event saying `need_rebase`, which GitLab says for a branch behind its target, the merge finds that and
       // catches up on its turn, and a held Run catches up now.
       if (
-        (forgeBlocked(pipeline) && !takenIn) ||
+        ((pipeline.conflicts === true || (hold && forgeBlocked(pipeline))) && !takenIn) ||
         (mergeable !== undefined &&
           mergeable.payload.mergeable === false &&
           (hold || mergeable.payload.mergeState !== 'need_rebase')) ||
@@ -2870,51 +3290,61 @@ export const looked = step('looked', {
 
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
+      const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
+      const mergesUnasked = charge.merge && unaccepted.length === 0
+
+      if (!mergesUnasked && charge.unattended === true)
+        return new NeedsYou({
+          at: yield* passTurn(at),
+          reason: `Reviewed, green and mergeable at ${head}, but verify never ran some of its tests: ${unaccepted.join('; ')}`
+        })
+
+      // The merge takes the turn again.
+      const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
       // A head with tests verify never ran merges only on a person's say.
-      const merge =
-        charge.merge && notRun.length === 0
-          ? 'Merge'
-          : yield* ask('merge', {
-              prompt:
-                notRun.length === 0
-                  ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                  : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
-              options: [
-                { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
-                { value: 'Wait', description: 'Leaves the merge to a person.' }
-              ],
-              recommended: notRun.length === 0 ? 'Merge' : 'Wait',
-              recommendationReason:
-                notRun.length === 0
-                  ? 'It is approved, green and mergeable, which is everything a merge waits for.'
-                  : 'Nobody has seen those tests pass, so run them by hand before it lands.',
-              default: 'Wait',
-              // A full-auto Team merges what its Review approved and its checks passed.
-              ...(notRun.length === 0
-                ? { auto: 'Merge', evidence: evidenceAt(approvalAt(at, head) ?? approvalRef(approvedBy), head) }
-                : undefined),
-              timeout: '1 hour'
-            })
+      const merge = mergesUnasked
+        ? 'Merge'
+        : yield* ask('merge', {
+            prompt:
+              notRun.length === 0
+                ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+            options: [
+              { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
+              { value: 'Wait', description: 'Leaves the merge to a person.' }
+            ],
+            recommended: notRun.length === 0 ? 'Merge' : 'Wait',
+            recommendationReason:
+              notRun.length === 0
+                ? 'It is approved, green and mergeable, which is everything a merge waits for.'
+                : 'Nobody has seen those tests pass, so run them by hand before it lands.',
+            default: 'Wait',
+            // A full-auto Team merges what its Review approved and its checks passed.
+            ...(notRun.length === 0
+              ? { auto: 'Merge', evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head) }
+              : undefined),
+            timeout: '1 hour'
+          })
 
       if (merge === 'Wait')
         return yield* targetWatched({
           charge,
-          at,
+          at: asking,
           pipeline,
           ready:
             unapproved === undefined
               ? 'Approved, green and mergeable; left for a person to merge'
               : 'Reviewed, green and mergeable, but verify never ran some of its tests; left for a person to merge'
-        }).pipe(endedOn(charge, at))
+        }).pipe(endedOn(charge, asking))
 
       // A head pushed while waiting has passed nothing this look checked, so it goes round again.
-      return yield* mergedOnTurn({ charge, at, pipeline, approvedBy }).pipe(endedOn(charge, at))
-    }).pipe(endedOn(charge, begun))
+      return yield* mergedOnTurn({ charge, at: asking, pipeline, approvedBy }).pipe(endedOn(charge, asking))
+    }).pipe(endedOn(charge, looking))
 })
 
 /** What a head-fix round leaves the next look: what it fixed, for the review of what it pushed, and its start. */
-const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
+const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
   const { at, head, findings, files, scope } = wanted
   const fixedFrom = { head, changed, looks: 0 }
 
@@ -2928,11 +3358,13 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  * fixes a pipeline the branch broke (after ruling out a flake and a target branch that fails the same check, which it
  * waits out), answers each new review thread on the thread, merges the target branch in when it is behind, and merges
  * once approved, green and mergeable when told to or when a person says so. A branch the forge says conflicts, or is
- * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one the forge says is only
- * behind catches up once its pipeline passes, with no Event to wait for, and one it does not catches up when its merge
- * finds it behind, on its turn. One whose merge Shepherd cannot settle goes back to Build. It
- * merges the target in and merges only while it holds the target's turn, so ChangeRequests for one target land one at a
- * time, in order. A head with a passed Review of the whole change that any Run recorded, such as the Build that shipped
+ * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one that is only behind
+ * goes on to its approval and its merge, and catches up when the forge refuses that merge as behind. One whose merge
+ * Conductor cannot settle goes back to Build. All of that runs beside the other Conductors of its target. It lands only
+ * while it holds the target's turn: through the forge's own merge queue where the branch has one, else in a train with
+ * the ChangeRequests ready behind it, else alone, so ChangeRequests for one target land one after another, in order. One
+ * a queue or a train threw out catches up and is fixed; the same head thrown out twice, or three in all, needs a person.
+ * A head with a passed Review of the whole change that any Run recorded, such as the Build that shipped
  * it, is approved with that Review instead of being reviewed again. A head nobody approved gets a review of what changed
  * since the last approved head, and the head a catch-up pushed gets its pipeline started and its review as soon as the
  * forge shows it, not once its pipeline passes. It runs one ci-fix and two head-fix rounds, each judged by the pipeline
@@ -2948,15 +3380,15 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  * needs you rather than going back to Build.
  */
 export default defineLoop({
-  id: 'shepherd',
-  version: '2.1.0',
+  id: 'conductor',
+  version: '3.1.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
       "The Output's `status` is one of `merged`, `ready`, `needs_you` and `handed_back`, and its `reason` says why it stopped there."
     ]
   },
-  title: 'Shepherd',
+  title: 'Conductor',
   description:
     'Takes an open ChangeRequest to merge: catches it up, fixes its pipeline, gets it approved and merges it.',
   input: Input,
@@ -3003,6 +3435,8 @@ export default defineLoop({
         merge: input.merge === true,
         ...(input.level === true ? { level: true } : undefined),
         ...(input.head === undefined ? undefined : { head: input.head.toLowerCase() }),
+        ...(input.notRunAccepted === true ? { notRunAccepted: true } : undefined),
+        ...(input.merge === true && input.unattended === true ? { unattended: true } : undefined),
         taskId: input.taskId,
         notRun: input.notRun,
         maxCycles: input.maxCycles ?? 20,
@@ -3015,7 +3449,7 @@ export default defineLoop({
       let limits: Rounds = roundLimits
       let ciFixRuns = 0
       const recheckedHeads = new Set<string>()
-      let next: Again | Landed | Ended = new Again({ at: unshepherded })
+      let next: Again | Landed | Ended = new Again({ at: unconducted })
 
       for (let cycle = 1; next._tag === 'Again'; cycle++) {
         const look: Again | Landed | CiFixDue | Wanted | Ended = yield* looked({
@@ -3150,7 +3584,7 @@ export default defineLoop({
       const { target } = charge
       const epic = epicOf(input)
 
-      // A sub-task's merge into its epic branch, by Shepherd or a person, reaches the others with the epic's own.
+      // A sub-task's merge into its epic branch, by Conductor or a person, reaches the others with the epic's own.
       const backports =
         input.offersBackports === false || (epic !== undefined && target === epic.branch)
           ? Effect.succeed({})
@@ -3197,7 +3631,8 @@ export default defineLoop({
           )
         }
 
-      // A Milestone's or Mission's completion starts its Release; this merge does not, unless the Run says so.
+      // A Milestone's or Mission's completion, or the line going quiet, starts its Release; this merge does not, unless
+      // the Run says so.
       const releases = releasesOn(releaseWhen)
 
       if (releases !== 'merge')

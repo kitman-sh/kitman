@@ -6,7 +6,8 @@ import * as Exit from 'effect/Exit'
 import { assigneeMenu, type AssigneeOption } from '~/utils/assignee-menu'
 import { failureCode, failureMessage, readValue, readView } from '~/utils/kitman-atoms'
 import { type MenuUi, withMinWidth } from '~/utils/menu-ui'
-import { assignTaskLoopAtom, stopTaskAgentAtom, taskLoopsAtom } from '~/utils/task-atoms'
+import { assignTaskLoopAtom, startTaskRunAtom, stopTaskAgentAtom, taskLoopsAtom } from '~/utils/task-atoms'
+import { startedNotice, taskLaunch } from '~/utils/task-runs'
 
 defineOptions({ inheritAttrs: false })
 
@@ -76,6 +77,8 @@ const assignLoop = useAtomSet(() => assignTaskLoopAtom, { mode: 'promiseExit' })
 
 const stopAgent = useAtomSet(() => stopTaskAgentAtom, { mode: 'promiseExit' })
 
+const startRun = useAtomSet(() => startTaskRunAtom, { mode: 'promiseExit' })
+
 const stopping = ref<string>()
 
 const stopPending = ref(false)
@@ -129,8 +132,41 @@ const handTo = async (option: { readonly id: string; readonly label: string }, o
   }
 
   toast.add({
-    title: `${option.label} started on ${props.task.key}`,
-    description: 'You stay the assignee and own its Run.',
+    ...(exit.value.reused === true
+      ? startedNotice(option.label, props.task.key, exit.value)
+      : { title: `${option.label} started on ${props.task.key}`, description: 'You stay the assignee and own its Run.' }),
+    color: 'success',
+    icon: 'i-lucide-bot',
+    actions: [
+      { label: 'Open the Run', to: `/runs/${encodeURIComponent(exit.value.run.id)}` },
+      ...(exit.value.reused === true ? [{ label: 'Start a fresh one', onClick: () => void startFresh(option) }] : [])
+    ]
+  })
+}
+
+/** Starts a second Run of the Loop beside the one already going, as asked. */
+const startFresh = async (option: { readonly id: string; readonly label: string }, overrideBlockers?: true) => {
+  const exit = await startRun(
+    taskLaunch(props.workspaceId, props.task.id, option.id, {
+      fresh: true,
+      ...(overrideBlockers === undefined ? undefined : { overrideBlockers })
+    })
+  )
+
+  if (Exit.isFailure(exit)) {
+    const blocked = failureCode(exit.cause) === 'task_blocked'
+
+    return toast.add({
+      title: `${option.label} did not start on ${props.task.key}`,
+      description: failureMessage(exit.cause),
+      color: blocked ? 'warning' : 'error',
+      icon: blocked ? 'i-lucide-hourglass' : 'i-lucide-circle-alert',
+      ...(blocked ? { actions: [{ label: 'Start anyway', onClick: () => void startFresh(option, true) }] } : undefined)
+    })
+  }
+
+  toast.add({
+    ...startedNotice(option.label, props.task.key, exit.value),
     color: 'success',
     icon: 'i-lucide-bot',
     actions: [{ label: 'Open the Run', to: `/runs/${encodeURIComponent(exit.value.run.id)}` }]

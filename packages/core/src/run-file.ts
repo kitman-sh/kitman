@@ -307,6 +307,11 @@ export const StepRunFileRequest = Schema.Struct({
 
 export const RunFileSlotted = Schema.Struct({ file: RunFileRecord, upload: Schema.optionalKey(RunFileUpload) })
 
+/** A Run File a Step's agent reads, and where it downloads it as stored. */
+export const StepRunFile = Schema.Struct({ file: RunFileView, url: Schema.String, expiresAt: Timestamp })
+
+export type StepRunFile = typeof StepRunFile.Type
+
 export const RunFileSearchModes = ['text', 'regex'] as const
 
 export type RunFileSearchMode = (typeof RunFileSearchModes)[number]

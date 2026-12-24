@@ -102,6 +102,8 @@ export { ConversationGrant, ConversationGrantSubject } from '@kitman/core/conver
 
 export { WorkDomain, WorkDomains } from '@kitman/core'
 
+export { ResourceClass, ResourceClasses } from '@kitman/core/resource-class'
+
 export * from './green'
 
 export {
@@ -177,6 +179,21 @@ export {
   IntegrationBranchStep,
   type KitmanHostStep,
   LiveBranch,
+  claimOffers,
+  branchPipeline,
+  BranchPipeline,
+  BranchPipelineRequest,
+  BranchPipelineStep,
+  mergeQueue,
+  MergeQueue,
+  MergeQueueStep,
+  enqueueChangeRequest,
+  Enqueued,
+  EnqueueChangeRequestRequest,
+  EnqueueChangeRequestStep,
+  ClaimOffers,
+  ClaimOffersRequest,
+  ClaimOffersStep,
   liveBranches,
   LiveBranches,
   LiveBranchesRequest,
@@ -230,6 +247,10 @@ export {
   ReleaseRequest,
   ReleaseResult,
   ReleaseStep,
+  recordRelease,
+  RecordReleaseRequest,
+  RecordReleaseResult,
+  RecordReleaseStep,
   reportPipeline,
   ReportPipelineRequest,
   ReportPipelineResult,
@@ -249,6 +270,9 @@ export {
   taskCriteria,
   TaskCriteria,
   TaskCriteriaStep,
+  taskSplit,
+  TaskSplit,
+  TaskSplitStep,
   listMissions,
   ListMissionsRequest,
   ListMissionsStep,
@@ -257,6 +281,11 @@ export {
   getMission,
   GetMissionStep,
   MissionWithPermissions,
+  recoverRun,
+  RecoverRunRequest,
+  RecoverRunResult,
+  RecoverRunStep,
+  RunRecoveryOutcome,
   claimMissionPm,
   ClaimMissionPmStep,
   MissionPmClaim,
@@ -414,6 +443,8 @@ export {
 
 export { ResolvedRevisions, resolveRevisions } from './resolve'
 
+export { buildTrain, Train, trainBranchPrefix, trainHeadMax } from './train'
+
 export { defaultDeployTarget, DeployOutcome, deployStatusOf, DeployTargetName, runDeploy } from './deploy'
 
 export { TagVersions, versions } from './versions'
@@ -427,7 +458,7 @@ export * from './version-scheme'
 export { claim, type Claim, type ClaimKeep, ClaimResult, letGo, mergeTurnResource } from './claims'
 
 /** What a verification is called, as a Loop's Output names one. */
-export { ApprovedCheck, CheckName } from '@kitman/core/work-unit'
+export { ApprovedCheck, CheckName, GateProof, VerifyTier } from '@kitman/core/work-unit'
 
 export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/question-answer'
 

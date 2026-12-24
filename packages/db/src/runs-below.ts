@@ -10,6 +10,9 @@ export const inRunsBelow = (runIds: readonly string[], each: SQL | undefined) =>
   return sql`${runs.id} in (with recursive below(id) as (select ${runs.id} from ${runs} where ${inArray(runs.parentRunId, [...runIds])} and ${onTheWay} union select ${runs.id} from ${runs} join below on ${runs.parentRunId} = below.id where ${onTheWay}) select id from below)`
 }
 
+/** A judge StepAttempt's deferred name; it belongs to no Loop Step, so no journal waits on it. */
+export const judgementPrefix = 'judgement/'
+
 /** The JSONPath of the string items in a Run output's `unsettled`. */
 export const reportsUnsettled = sql.raw(`'strict $.unsettled[*] ? (@.type() == "string")'`)
 
@@ -56,10 +59,19 @@ const earlier = alias(stepAttempts, earlierName)
 // The Step started before its Run settled, as `runDisplay` leaves out the others.
 const startedBeforeSettled = sql`(${runs.completedAt} is null or exists (select 1 from ${stepAttempts} as ${sql.identifier(earlierName)} where ${earlier.runId} = ${stepAttempts.runId} and ${earlier.stepKey} = ${stepAttempts.stepKey} and ${earlier.deferredName} is not null and ${earlier.createdAt} < ${runs.completedAt}))`
 
+/**
+ * The StepAttempt's Harness ran its agent. Before Kitman recorded `harnessRan`, reported counts or an accepted Output
+ * showed it; a base sync the Runner found up to date stores an Output no agent wrote.
+ */
+export const attemptRanAgent = sql<boolean>`coalesce(${stepAttempts.launchJson} ? 'harnessRan', false) or ${stepAttempts.tokensReported} is true or (${stepAttempts.submittedOutputJson} is not null and not (${stepAttempts.deferredName} like 'sync/%' and ${stepAttempts.submittedOutputJson}->>'status' = 'up_to_date'))`
+
+/** The StepAttempt is a judge whose agent never ran, such as one no Harness could start: it did none of the Run's work. */
+export const unstartedJudge = sql<boolean>`(${stepAttempts.deferredName} like ${`${judgementPrefix}%`} and not (${attemptRanAgent}))`
+
 /** As `missingParts`, reading only the Child Runs whose Team `reader` holds for. */
 export const missingPartsWhere = (reader: ReadableTeam) => {
   // A Step's latest attempt failed: its attempts ordered as `stepsOf` orders them.
-  const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
+  const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and not ${unstartedJudge} and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
 
   const checkFailed = sql`exists (select 1 from ${runVerifications} where ${runVerifications.runId} = ${runs.id} and ${runVerifications.status} = 'failed')`
 

@@ -1,12 +1,15 @@
 import {
   claimCapabilities,
   defaultWorkspaceModelRoutingPolicy,
+  JudgementNeeds,
   type ResolvedAgent,
   type RunnerCapabilities,
-  type RunnerHarnessHold
+  type RunnerHarnessHold,
+  type WorkspaceModelRoutingPolicy
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import type { ProgramStepLaunch } from '@kitman/db'
+import * as Effect from 'effect/Effect'
 import { describe, expect, test } from 'vitest'
 import { platformJudge } from '../judge-agent'
 import type { OnlineRunner, Reach } from '../runner-fit'
@@ -14,7 +17,9 @@ import {
   canClaimAttemptAtFleetBest,
   collectChangedPaths,
   detectAuthoringProvider,
+  NoHarnessForStepError,
   resolveStepRouting,
+  routedThatCanRun,
   type PriorStepAttempt
 } from './model-routing'
 
@@ -71,7 +76,7 @@ const onlineRunner = (
   ...(more.disabledModels === undefined ? undefined : { disabledModels: more.disabledModels }),
   reach: more.reach ?? workspaceReach,
   takesWork: more.takesWork ?? true,
-  takesVerifications: true
+  takesCompute: true
 })
 
 describe('dynamic step routing and domain inference', () => {
@@ -122,11 +127,7 @@ describe('dynamic step routing and domain inference', () => {
       domainSource: 'paths',
       source: 'auto'
     })
-    expect(backendResult.choices[0]).toMatchObject({
-      harness: 'antigravity',
-      model: 'gemini-4-neon',
-      effort: 'high'
-    })
+    expect(backendResult.choices[0]).toMatchObject({ harness: 'claude', model: 'opus', effort: 'high' })
 
     const devopsResult = resolveStepRouting({
       policy: defaultWorkspaceModelRoutingPolicy,
@@ -146,10 +147,7 @@ describe('dynamic step routing and domain inference', () => {
       domain: 'devops',
       domainSource: 'paths'
     })
-    expect(devopsResult.choices[0]).toMatchObject({
-      harness: 'antigravity',
-      model: 'gemini-4-neon'
-    })
+    expect(devopsResult.choices[0]).toMatchObject({ harness: 'claude', model: 'opus' })
   })
 
   test('collects changedPaths from the current Run first and falls back to parent/continued Runs', () => {
@@ -214,7 +212,7 @@ describe('dynamic step routing and domain inference', () => {
       domain: 'backend',
       domainSource: 'explicit'
     })
-    expect(fromTaskDomain.choices[0]).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+    expect(fromTaskDomain.choices[0]).toMatchObject({ harness: 'claude', model: 'opus' })
 
     // Step explicitDomain overrides task.domain
     const stepOverridesTask = resolveStepRouting({
@@ -273,7 +271,7 @@ describe('dynamic step routing and domain inference', () => {
   test('applies workspace policy posture, disabled harnesses, and role overrides', () => {
     const lowEffort = resolveStepRouting({
       policy: { ...defaultWorkspaceModelRoutingPolicy, posture: 'balanced' },
-      agent: { id: 'planned-implementer', role: 'implementer', effort: 'low' },
+      agent: { id: 'planner', role: 'planner', effort: 'low' },
       runId: 'run-1',
       priorAttempts: []
     })
@@ -401,6 +399,146 @@ describe('cross-vendor authoring provider detection', () => {
 
     expect(crossVendorOff.provenance.crossVendorAvoided).toBeUndefined()
     expect(crossVendorOff.choices[0]).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+  })
+
+  test('routes a tool-less judge after a Gemini author to no Harness that cannot run it tool-less', () => {
+    const judge = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: platformJudge,
+      agentId: 'judge',
+      role: 'judge',
+      needs: JudgementNeeds,
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'antigravity',
+            model: 'gemini-4-neon',
+            changedPaths: ['apps/api/src/server.ts']
+          })
+        })
+      ]
+    })
+
+    expect(judge.choices[0]).toMatchObject({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })
+    expect(judge.choices.filter(choice => choice.harness !== 'claude' && choice.harness !== 'pi')).toEqual([])
+  })
+})
+
+describe('reviewing a plan', () => {
+  const planReviewer: ResolvedAgent = { id: 'plan-reviewer', role: 'plan-reviewer', effort: 'high' }
+
+  const planned = (launch: Partial<ProgramStepLaunch>, more: Partial<PriorStepAttempt> = {}) =>
+    priorAttempt({
+      id: 'att-plan',
+      checkout: 'read',
+      deferredName: 'agent_work/plan',
+      launchJson: baseLaunch({ role: 'planner', agentId: 'planner', ...launch }),
+      ...more
+    })
+
+  const reviewers = (priorAttempts: readonly PriorStepAttempt[], policy: WorkspaceModelRoutingPolicy = {}) =>
+    resolveStepRouting({ policy, agent: planReviewer, runId: 'run-1', priorAttempts }).choices.map(
+      ({ harness, model }) => `${harness}/${model}`
+    )
+
+  const neon = 'antigravity/gemini-4-neon'
+  const opus = ['claude/opus', 'antigravity/claude-opus-5-5']
+  const astra = ['codex/gpt-6.3-astra', 'pi/openai-codex/gpt-6.3-astra']
+
+  test.each([true, false])(
+    'puts another family first than the plan’s, with cross-vendor review %s',
+    crossVendorReview => {
+      const policy = { crossVendorReview }
+
+      const flagshipsAfter = (launch: Partial<ProgramStepLaunch>) => reviewers([planned(launch)], policy).slice(0, 5)
+
+      expect(flagshipsAfter({ harness: 'antigravity', model: 'gemini-4-neon' })).toEqual([...astra, ...opus, neon])
+      expect(flagshipsAfter({ harness: 'claude', model: 'opus' })).toEqual([...astra, neon, ...opus])
+      expect(flagshipsAfter({ harness: 'codex', model: 'gpt-6.3-astra' })).toEqual([...opus, neon, ...astra])
+    }
+  )
+
+  test('reads the family the planner ran, and what it launched on when that names none', () => {
+    const launched = { harness: 'antigravity', model: 'gemini-4-neon' }
+
+    expect(reviewers([planned({ ...launched, ranModel: 'gpt-6.3-astra' })])[0]).toBe('claude/opus')
+    expect(reviewers([planned({ harness: 'codex', model: 'gpt-6.3-astra', ranModel: 'unnamed' })])[0]).toBe(
+      'claude/opus'
+    )
+  })
+
+  test('follows the Run’s latest completed planner Step only', () => {
+    const byAstra = { harness: 'codex', model: 'gpt-6.3-astra' }
+    const byOpus = { harness: 'claude', model: 'opus' }
+
+    expect(reviewers([planned(byOpus), planned(byAstra)]).slice(0, 5)).toEqual([...astra, neon, ...opus])
+    expect(reviewers([planned(byAstra, { status: 'failed' }), planned(byOpus)])[0]).toBe('codex/gpt-6.3-astra')
+    expect(reviewers([planned(byAstra, { deferredName: 'sync/base' })])[0]).toBe('codex/gpt-6.3-astra')
+    expect(reviewers([planned(byAstra, { runId: 'run-parent' })])[0]).toBe('codex/gpt-6.3-astra')
+    expect(reviewers([priorAttempt({ launchJson: baseLaunch(byAstra) })])[0]).toBe('codex/gpt-6.3-astra')
+  })
+
+  test('a plan-reviewer Step is no author, even with a write checkout', () => {
+    const reviewed = priorAttempt({
+      launchJson: baseLaunch({
+        role: 'plan-reviewer',
+        agentId: 'plan-reviewer',
+        harness: 'codex',
+        model: 'gpt-6.3-astra'
+      })
+    })
+
+    expect(detectAuthoringProvider([reviewed], 'run-1')).toBeUndefined()
+    expect(
+      detectAuthoringProvider([reviewed, planned({ harness: 'antigravity', model: 'gemini-4-neon' })], 'run-1')
+    ).toBe('google')
+  })
+})
+
+describe('a designer Step', () => {
+  const designer: ResolvedAgent = { id: 'designer' }
+
+  const routed = (policy: WorkspaceModelRoutingPolicy = {}) =>
+    resolveStepRouting({ policy, agent: designer, runId: 'run-1', priorAttempts: [] })
+
+  test('waits while its every flagship is held, though the Runner has a cheaper model and a default Harness', () => {
+    const { choices } = routed()
+
+    const runner = onlineRunner('host-1', {
+      capabilities: { harnesses: ['claude', 'antigravity', 'codex', 'pi', 'opencode'] },
+      preferredHarness: 'claude'
+    })
+
+    const holds = choices.map(({ harness = '', model = '' }) => ({ harness, model, reason: 'out_of_quota' as const }))
+
+    const claims = (held: readonly RunnerHarnessHold[]) =>
+      canClaimAttemptAtFleetBest({
+        runner: { id: runner.id, capabilities: runner.capabilities, holds: held },
+        onlineRunners: [runner],
+        holdsByRunner: new Map(),
+        work: { teamId: 'team-1', requestedByUserId: 'user-1', heldFor: null, heldIn: null },
+        launch: baseLaunch({ role: 'designer', agentId: 'designer', choices }),
+        now: toDate('2026-12-17T18:00:00.000Z')
+      })
+
+    expect(choices).toHaveLength(5)
+    expect(claims(holds)).toBe(false)
+    expect(claims(holds.slice(1))).toBe(true)
+  })
+
+  test('fails naming the missing flagship when the policy disables every one', () => {
+    const none = routed({ disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/opus'] })
+
+    expect(none.choices).toEqual([])
+
+    const failure = Effect.runSync(Effect.flip(routedThatCanRun('designer', none, {})))
+
+    expect(failure).toBeInstanceOf(NoHarnessForStepError)
+    expect(failure).toMatchObject({
+      code: 'no_harness_for_step',
+      message: expect.stringContaining('no flagship is enabled')
+    })
   })
 })
 

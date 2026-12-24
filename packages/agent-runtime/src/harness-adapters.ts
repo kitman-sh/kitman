@@ -1,10 +1,11 @@
 import { homedir } from 'node:os'
 import type { AgentCapability, AgentEffort } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
+import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
 
-/** How a login file holds its tokens: pi's and OpenCode's per provider, Claude Code's under `claudeAiOauth`. */
-export type LoginFormat = 'pi' | 'claude' | 'opencode'
+/** How a login file holds each provider's tokens. */
+export type LoginFormat = 'pi' | 'opencode'
 
 const anthropicHosts = ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
 
@@ -12,16 +13,15 @@ const githubCopilotHosts = ['api.githubcopilot.com', '*.githubcopilot.com']
 
 /** The operator's login as a launch carries it: a copy without refresh tokens, which the Runner renews from `source`. */
 export type RenewedLogin = {
-  /** Where the harness reads the copy: the file, or with `linksDirectory` the directory that holds it. */
+  /** Where the harness reads the copy. */
   readonly path: string
   readonly source: string
   readonly format: LoginFormat
   /** The Harness's own executable, which reads and renews the login on the host; never the launch's wrapper. */
   readonly binary: string
-  readonly linksDirectory?: true
   /** Where each provider's token may go, by its key in the file; a Step held by reference gets no other provider's. */
   readonly hosts: Readonly<Record<string, readonly string[]>>
-  /** Names the references a Step holds the tokens under: itself for a single token, `<name>-<provider>` otherwise. */
+  /** Names the references a Step holds the tokens under, as `<name>-<provider>`. */
   readonly referenceName: string
   /** Providers whose refresh token is the credential the Harness sends, held by reference for these hosts, not blanked. */
   readonly refreshTokenHosts?: Readonly<Record<string, readonly string[]>>
@@ -51,20 +51,12 @@ export type HarnessAdapter = {
   /** The Secrets it can sign in with where the Step's Secrets are its only login, as in docker. */
   readonly loginSecrets?: readonly string[]
   /**
-   * The operator's OAuth login a Step gets as a copy without refresh tokens, in a directory `variable` names. Only the
-   * host refreshes, with `refreshArgs`, so a Step never spends a token the operator's own sessions hold; the Runner
-   * renews the copy from `operatorDir`'s `file`, refreshing it with less than `renewWithin` left.
+   * The owner's subscription token, which only its own harness may use: a Step outside docker gets `variable` from the
+   * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`.
    */
-  readonly renewedLogin?: {
-    readonly operatorDir: string
-    readonly file: string
-    readonly variable: string
-    readonly format: LoginFormat
-    /** The name its token is held under by reference. */
-    readonly referenceName: string
-    readonly refreshArgs: readonly string[]
-    readonly renewWithin: Duration.Input
-  }
+  readonly subscription?: { readonly variable: string; readonly hosts: readonly string[] }
+  /** The operator's login files that no sandboxed Step may read. */
+  readonly deniedLoginFiles?: readonly string[]
   /** The model providers it reaches, which a sandboxed Step's network allows. */
   readonly providerHosts: readonly string[]
   /** Where each provider's token in its login may go, by the provider's key there. */
@@ -188,6 +180,15 @@ export type HarnessAdapter = {
      * session file is not what the harness resumes from, so a new attempt starts afresh.
      */
     readonly resume?: readonly string[]
+    /**
+     * What the harness resumes from beside the session file, under the home directory; `{session}` is its id. It is
+     * kept only once the harness has stopped, and a retry without it starts afresh.
+     */
+    readonly conversation?: {
+      /** SQLite databases, each with its WAL; the first is the conversation's own and must be there. */
+      readonly databases: readonly string[]
+      readonly directories: readonly string[]
+    }
   }
   /**
    * How the harness takes the Step brief into its system prompt, which compaction keeps: `file_flag` a file passed to
@@ -277,20 +278,13 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     modelFlag: '--model',
     auth: ['~/.claude', '~/.claude.json'],
     loginFiles: ['~/.claude.json'],
-    loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
-    // Claude Code moves only its credentials file with the variable, rereads it when it changes, and refuses a linked
-    // file. It refreshes a token with under 5 minutes left on any call, and `/usage` spends no model tokens.
-    renewedLogin: {
-      operatorDir: '.claude',
-      file: '.credentials.json',
-      variable: 'CLAUDE_SECURESTORAGE_CONFIG_DIR',
-      format: 'claude',
-      referenceName: 'claude-code-login',
-      refreshArgs: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
-      renewWithin: '4 minutes'
+    loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
+    subscription: {
+      variable: claudeSubscriptionVariable,
+      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com']
     },
+    deniedLoginFiles: ['~/.claude/.credentials.json'],
     providerHosts: anthropicHosts,
-    loginHosts: { claudeAiOauth: anthropicHosts },
     // Its `/login` with a Console API key keeps the key there, off macOS. The variable also moves its sessions.
     globalConfig: {
       file: '.claude.json',
@@ -538,7 +532,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     ownHome: {
       own: ['.gemini', '.agents'],
       copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt'],
-      directories: ['.gemini/antigravity/conversations']
+      directories: ['.gemini/antigravity-cli/conversations']
     },
     // https://antigravity.google/docs/settings: commands run outside its own sandbox, which would keep the agent out of
     // the Step's tools, and nothing waits for a person to review a plan or to answer a survey.
@@ -564,8 +558,18 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     configFiles: { '.gemini/config/hooks.json': antigravityHooks },
     // https://antigravity.google/docs/skills
     skills: { kind: 'found', root: '.agents/skills' },
-    // The conversation it resumes is a database beside the transcript, so a retry starts afresh.
-    session: { location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true } }
+    // It resumes a conversation from its database, not its transcript.
+    session: {
+      location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true },
+      resume: ['--conversation', '{session}'],
+      conversation: {
+        databases: [
+          '.gemini/antigravity-cli/conversations/{session}.db',
+          '.gemini/antigravity-cli/conversation_summaries.db'
+        ],
+        directories: ['.gemini/antigravity-cli/brain/{session}']
+      }
+    }
   }
 ]
 
@@ -610,13 +614,12 @@ export const harnessNetworkHosts = (adapter: HarnessAdapter | undefined) => [
 ]
 
 /**
- * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's. An
- * Anthropic OAuth token also reaches the hosts Claude Code signs in through.
+ * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's.
+ * `ANTHROPIC_AUTH_TOKEN` also reaches the hosts Claude Code signs in through.
  */
 export const providerKeyHosts = new Map([
   ['ANTHROPIC_API_KEY', ['api.anthropic.com']],
   ['ANTHROPIC_AUTH_TOKEN', ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']],
-  ['CLAUDE_CODE_OAUTH_TOKEN', ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']],
   ['OPENAI_API_KEY', ['api.openai.com']],
   ['GEMINI_API_KEY', ['generativelanguage.googleapis.com']],
   ['OPENROUTER_API_KEY', ['openrouter.ai']]
@@ -625,6 +628,10 @@ export const providerKeyHosts = new Map([
 export function harnessAdapter(id: string): HarnessAdapter | undefined {
   return HarnessAdapters.find(adapter => adapter.id === id)
 }
+
+/** The `loginSecrets` a Step outside docker may hold only by reference: all but its subscription's. */
+export const referencedLoginSecrets = (adapter: HarnessAdapter) =>
+  (adapter.loginSecrets ?? []).filter(name => name !== adapter.subscription?.variable)
 
 /** Whether `secrets` hold none of the Secrets `harness` signs in with; false for a harness that lists none. */
 export function lacksLoginSecret(harness: string, secrets: Readonly<Record<string, string>> | undefined) {
@@ -727,10 +734,7 @@ type LaunchInput = {
 }
 
 export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
-  const kit = renewedLoginLaunch(
-    input,
-    agentDirLaunch(input, briefLaunch(input, kitSetupLaunch(input, skillsLaunch(input))))
-  )
+  const kit = agentDirLaunch(input, briefLaunch(input, kitSetupLaunch(input, skillsLaunch(input))))
 
   const launch = input.adapter.env === undefined ? kit : { ...kit, env: { ...input.adapter.env, ...kit.env } }
 
@@ -957,28 +961,6 @@ function agentDirLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunc
               referenceName: `${input.adapter.id}-provider`
             }
           })
-    }
-  }
-}
-
-function renewedLoginLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
-  const login = input.adapter.renewedLogin
-
-  if (login === undefined) return launch
-  const directory = `${input.configDir}/login`
-
-  return {
-    ...launch,
-    env: { ...launch.env, [login.variable]: directory },
-    renewedLogin: {
-      path: directory,
-      source: `${input.home ?? homedir()}/${login.operatorDir}/${login.file}`,
-      format: login.format,
-      binary: input.adapter.binary,
-      hosts: input.adapter.loginHosts ?? {},
-      referenceName: login.referenceName,
-      linksDirectory: true,
-      refresh: { args: login.refreshArgs, env: {}, within: login.renewWithin }
     }
   }
 }
