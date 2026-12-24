@@ -42,6 +42,19 @@ describe('what bun test runs', () => {
     )
   })
 
+  test('is the package it starts in when given no paths there', () => {
+    const { args } = bunTestPlan(['--bail=1'], {}, root, `${root}/packages/core`)
+
+    expect(workspaceArgs(args)).toEqual([`${root}/packages/core`])
+  })
+
+  test('is only the paths given in a package', () => {
+    const { args } = bunTestPlan(['src/deploy.test.ts'], {}, root, `${root}/packages/core`)
+
+    expect(args.at(-1)).toBe('src/deploy.test.ts')
+    expect(workspaceArgs(args)).toEqual([])
+  })
+
   test('is the file list alone with --files-from', () => {
     const { args } = bunTestPlan(['--files-from=affected.txt'], {}, root)
 
@@ -151,6 +164,30 @@ test(
       expect(result.output).toContain('1 pass')
       expect(result.exitCode).toBe(0)
       expect(junit).toContain('name="runs"')
+    }),
+  60_000
+)
+
+test(
+  "a migrated package's test script runs only the file it is given",
+  () =>
+    runInTree(
+      {
+        'packages/sample/one.test.ts': "import { it } from 'vitest'\nit('one', () => {})\n",
+        'packages/sample/two.test.ts': "import { it } from 'vitest'\nit('two', () => {})\n"
+      },
+      { 'packages/sample/package.json': 'packages/core/package.json' },
+      tree => {
+        const script = [process.execPath, 'run', 'test']
+
+        return {
+          whole: spawn(script, `${tree}/packages/sample`),
+          focused: spawn([...script, 'one.test.ts'], `${tree}/packages/sample`)
+        }
+      }
+    ).then(({ result: { whole, focused } }) => {
+      expect(whole.output).toContain('2 pass')
+      expect(focused.output).toContain('1 pass')
     }),
   60_000
 )

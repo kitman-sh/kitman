@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
-    "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts ."
+    "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts"
   },
   "dependencies": {
     "@kitman/core": "workspace:*",

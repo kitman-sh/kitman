@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
-    "test": "vitest run"
+    "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts"
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.1.6",

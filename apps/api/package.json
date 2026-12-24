@@ -7,8 +7,8 @@
     "dev": "bun --watch src/index.ts",
     "build": "tsc --noEmit",
     "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
-    "test": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts .",
-    "test:postgres": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts . --parallel=1"
+    "test": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts",
+    "test:postgres": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts --parallel=1"
   },
   "dependencies": {
     "@better-auth/agent-auth": "^0.6.2",

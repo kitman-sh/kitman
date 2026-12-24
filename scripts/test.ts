@@ -1,4 +1,5 @@
-// Runs bun test over the given paths, a --files-from list, or every workspace that moved off Vitest (docs/adr/0117).
+// Runs bun test over the given paths or --files-from list, else the package it starts in; from the root, every
+// workspace that moved off Vitest (docs/adr/0117).
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -33,7 +34,7 @@ runScript(
 
     const root = path.resolve(import.meta.dir, '..')
 
-    const { args, env } = bunTestPlan(process.argv.slice(2), process.env, root)
+    const { args, env } = bunTestPlan(process.argv.slice(2), process.env, root, process.cwd())
 
     // The trash drop inherits process.env, and must load no .env either.
     yield* Effect.sync(() => Object.assign(process.env, env))

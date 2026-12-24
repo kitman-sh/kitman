@@ -36,6 +36,10 @@ ENTRYPOINT ["bun", "apps/mcp/src/container.ts"]
 
 FROM dev AS test
 USER 0
+# The test and typecheck scripts run through these.
+COPY scripts/script.ts scripts/test.ts scripts/test-plan.ts scripts/test-preload.ts scripts/test-workspaces.ts scripts/thread-budget.ts scripts/with-threads.ts scripts/
+# The docs index tests check the generated index against the guides.
+COPY apps/web/content/docs apps/web/content/docs
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
 RUN bun --filter @kitman/mcp test && bun --filter @kitman/mcp typecheck
 
