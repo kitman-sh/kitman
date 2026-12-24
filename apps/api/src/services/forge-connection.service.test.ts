@@ -630,23 +630,28 @@ describe('forgeProviderAccess', () => {
     })
   )
 
-  it.effect("refuses a token for another account's repository of the same name", () =>
+  it.effect('refuses a token that is not for exactly the repository asked for', () =>
     Effect.gen(function* () {
       const credentials = { privateKey: yield* privateKey }
 
-      const fetcher = withFakeFetch(() =>
-        Response.json({ token: 'theirs', permissions: {}, repositories: [{ full_name: 'other/platform' }] })
-      )
+      for (const repositories of [
+        [{ full_name: 'other/platform' }],
+        [{ full_name: 'acme/platform' }, { full_name: 'acme/other' }],
+        [],
+        undefined
+      ]) {
+        const fetcher = withFakeFetch(() => Response.json({ token: 'theirs', permissions: {}, repositories }))
 
-      const failure = yield* Effect.flip(
-        forgeProviderAccess(connection('integration-other', 'iv-1'), credentials, {
-          owner: 'acme',
-          name: 'platform',
-          contents: 'read'
-        }).pipe(fetcher.provide)
-      )
+        const failure = yield* Effect.flip(
+          forgeProviderAccess(connection('integration-other', 'iv-1'), credentials, {
+            owner: 'acme',
+            name: 'platform',
+            contents: 'read'
+          }).pipe(fetcher.provide)
+        )
 
-      expect(failure.message).toContain('acme/platform')
+        expect(failure.message).toContain('acme/platform')
+      }
     })
   )
 

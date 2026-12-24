@@ -1,5 +1,5 @@
 import { guard } from '@kitman/core/schema'
-import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeJsonStringSync, storableText } from '@kitman/core/json'
 import { compactVerify, decodeJwt, importJWK, type JWTPayload } from 'jose'
 import * as Clock from 'effect/Clock'
 import * as Config from 'effect/Config'
@@ -2878,14 +2878,18 @@ export const RunnerServiceLive = Layer.effect(
         return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
       })
 
-    /** Audited in the Run's Workspace when the Runner works there, else in the Runner's own. */
+    /**
+     * Audited in the Run's Workspace when the Runner works there, else in the Runner's own. A failure to audit is only
+     * logged: in the refusal's place it would read as an outage, and the Runner would use its own git auth.
+     */
     const auditForgeRefusal = (
       actor: ActorContext,
       runner: RunnerRow,
       refused: { readonly workUnitId: string; readonly purpose: ForgeAccessPurpose; readonly refusal: Error }
     ) =>
       Effect.gen(function* () {
-        const unit = yield* workUnitOf(refused.workUnitId)
+        const workUnitId = storableText(refused.workUnitId)
+        const unit = yield* workUnitOf(workUnitId)
         const served = unit !== undefined && (yield* servesWorkspace(runner, unit.runWorkspaceId))
 
         yield* recordAuditEvent(db, {
@@ -2897,13 +2901,17 @@ export const RunnerServiceLive = Layer.effect(
           metadata: {
             runnerId: runner.id,
             // The Runner's own text: what the audit log does not take would keep the refusal out of it.
-            workUnitId: redactDurableSurface(redactCredentials(refused.workUnitId).slice(0, 240)).value,
+            workUnitId: redactDurableSurface(storableText(redactCredentials(workUnitId).slice(0, 240))).value,
             purpose: refused.purpose,
             reason:
               'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
           }
         })
-      })
+      }).pipe(
+        Effect.catchCause(cause =>
+          Effect.logError('forge_refusal_audit_failed', runner.id, refused.purpose, loggedFailure(cause))
+        )
+      )
 
     const authorizedProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.gen(function* () {
@@ -5143,11 +5151,16 @@ export const RunnerServiceLive = Layer.effect(
           if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
           const runner = yield* findRunner(runnerId)
 
-          const binding = yield* Effect.gen(function* () {
+          return yield* Effect.gen(function* () {
             yield* requireRunnerCredential(actor, runner)
-            yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
-            return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
+            // PostgreSQL text holds no NUL, so such a lease is held by no Runner.
+            if (Object.values(lease).some(value => RuntimeType.isString(value) && value.includes('\u0000')))
+              return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
+            yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
+            const binding = yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
+
+            return yield* bindingCredential(binding, purpose)
           }).pipe(
             Effect.tapError(refusal =>
               errorStatus(refusal) >= 500
@@ -5155,8 +5168,6 @@ export const RunnerServiceLive = Layer.effect(
                 : auditForgeRefusal(actor, runner, { workUnitId: lease.workUnitId, purpose, refusal })
             )
           )
-
-          return yield* bindingCredential(binding, purpose)
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {
