@@ -63,7 +63,7 @@ import {
   worktreeSessionDirectory,
   type TranscriptSource
 } from './harness-sessions'
-import { sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { antigravityLoggedRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -1790,6 +1790,8 @@ const stepAttempt =
       let launched = false
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
+      /** A quota refusal the Harness's own log recorded when its session recorded none. */
+      let loggedRefusal: ProviderRefusal | undefined
       const attemptScope = yield* Effect.scope
 
       const relayed =
@@ -1994,9 +1996,13 @@ const stepAttempt =
                 const sessionError = yield* relay.harnessError
                 const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
 
+                loggedRefusal =
+                  sessionError === undefined
+                    ? antigravityLoggedRefusal(logged, yield* Clock.currentTimeMillis)
+                    : undefined
                 harnessErrorSaid = harnessErrorDiagnosis({
                   ...(sessionError === undefined ? undefined : { sessionError }),
-                  loggedErrors: logged
+                  loggedErrors: logged.map(error => error.said)
                 })
 
                 if (harnessErrorSaid !== undefined) {
@@ -2047,7 +2053,9 @@ const stepAttempt =
 
       // A failed attempt whose session last said its provider refused it, such as a quota line, ends on that provider.
       const refused =
-        ran.status === 'failed' && !('harnessHold' in ran) && relay !== undefined ? yield* relay.refusal : undefined
+        ran.status === 'failed' && !('harnessHold' in ran) && relay !== undefined
+          ? ((yield* relay.refusal) ?? loggedRefusal)
+          : undefined
 
       const deliversOutput = refused !== undefined && (yield* outputSubmitted)
 
@@ -2060,7 +2068,10 @@ const stepAttempt =
         if (refused !== undefined)
           return {
             status: 'failed',
-            failureSummary: refused.summary,
+            failureSummary: refusalSummary(
+              'restart' in ran && ran.restart?.reason === 'harness_error' ? ran.summary : undefined,
+              refused
+            ),
             harnessHold: refusalHold(refused),
             ...spent
           } satisfies WorkUnitOutcome
@@ -2128,6 +2139,20 @@ const stepAttempt =
  * the Output is in, it pushes a write checkout's work to the Run's branch and completes the Step with the revision.
  */
 export const agentStepExecutor = (input: AgentStepExecutorInput) => stepAttempt(input, new Map())
+
+/**
+ * What a held attempt reports: a Harness's error state keeps what its screen said beside the refusal. A refusal too long
+ * for a failure summary is left to the Transcript rather than cut, since Kitman redacts Secrets only in text it gets whole.
+ */
+const refusalSummary = (harnessError: string | undefined, refused: ProviderRefusal) => {
+  const unsaid = 'Its provider refused it; its Transcript records what the provider said.'
+  const said = refused.summary.length > loopSafeTextMaxLength ? undefined : refused.summary
+
+  if (harnessError === undefined) return said ?? unsaid
+  const together = `${harnessError} Its provider refused it: ${said}`
+
+  return said !== undefined && together.length <= loopSafeTextMaxLength ? together : `${harnessError} ${unsaid}`
+}
 
 const failedToStart = (ran: {
   readonly status: string

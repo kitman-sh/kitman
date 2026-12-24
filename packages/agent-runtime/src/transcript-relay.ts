@@ -7,10 +7,12 @@ import {
   type TokenUsage
 } from '@kitman/core'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
+import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Clock from 'effect/Clock'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
@@ -424,20 +426,80 @@ export const antigravityProviderRefusal = (line: JsonValue | undefined): Provide
   if (!RuntimeType.isJsonObject(line) || said === undefined) return undefined
   const summary = bounded(said)
 
-  if (quotaError.test(said)) {
-    const wait = antigravityWait(said)
-    const at = RuntimeType.isString(line.created_at) ? Date.parse(line.created_at) : Number.NaN
-
-    return {
+  if (quotaError.test(said))
+    return antigravityOutOfQuota(
       summary,
-      kind: 'out_of_quota',
-      ...(wait === undefined || wait <= 0 || Number.isNaN(at) ? undefined : { until: toIso(at + wait) })
-    }
-  }
+      RuntimeType.isString(line.created_at) ? Date.parse(line.created_at) : Number.NaN
+    )
 
   if (loginError.test(said)) return { summary, kind: 'login_refused' }
 
   return rateLimitError.test(said) ? { summary, kind: 'rate_limited', retried: true } : undefined
+}
+
+/** The latest a Date can represent, in epoch milliseconds. */
+const latestDate = 8_640_000_000_000_000
+
+/** The reset, when the error names one, counts from `at`; one past what a date can hold is left for Kitman's default. */
+const antigravityOutOfQuota = (said: string, at: number): ProviderRefusal => {
+  const wait = antigravityWait(said)
+  const until = wait === undefined || wait <= 0 ? Number.NaN : at + wait
+
+  return {
+    summary: said,
+    kind: 'out_of_quota',
+    ...(Number.isFinite(until) && until <= latestDate ? { until: toIso(until) } : undefined)
+  }
+}
+
+/** An error Antigravity's model provider answered with, such as `transport error (ResourceExhausted, HTTP 429)`. */
+const antigravityProviderError = /\btransport error\b|\(\w+, HTTP \d{3}\)/i
+
+/** When a glog line's `MMDD hh:mm:ss.ffffff` local time was, in the year before `readAt`. */
+const glogWrittenAt = (written: string, readAt: number) => {
+  const [, month, day, hour, minute, second] = /^(\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(written) ?? []
+
+  if (month === undefined) return Number.NaN
+
+  const local = DateTime.zoneMakeLocal()
+
+  const at = (year: number) =>
+    Option.match(
+      DateTime.makeZoned(
+        {
+          year,
+          month: Number(month),
+          day: Number(day),
+          hour: Number(hour),
+          minute: Number(minute),
+          second: Math.floor(Number(second)),
+          millisecond: Math.floor((Number(second) % 1) * 1000)
+        },
+        { timeZone: local, adjustForTimeZone: true }
+      ),
+      { onNone: () => Number.NaN, onSome: DateTime.toEpochMillis }
+    )
+
+  const year = DateTime.getPart(DateTime.makeZonedUnsafe(readAt, { timeZone: local }), 'year')
+
+  // A log line is never written after it is read, so a time ahead of the read was last year's.
+  return at(year) > readAt + 24 * 3600 * 1000 ? at(year - 1) : at(year)
+}
+
+/**
+ * Antigravity's quota refusal from its own log, for an attempt whose session recorded no error: it can fail to write
+ * its conversation. It stands only when it is the last error the provider answered with, and its reset counts from
+ * when the log recorded it.
+ */
+export const antigravityLoggedRefusal = (
+  errors: readonly { readonly said: string; readonly written: string }[],
+  readAt: number
+): ProviderRefusal | undefined => {
+  const last = errors.findLast(error => antigravityProviderError.test(error.said))
+
+  return last === undefined || !quotaError.test(last.said)
+    ? undefined
+    : antigravityOutOfQuota(bounded(redactCredentials(last.said)), glogWrittenAt(last.written, readAt))
 }
 
 /** Whether `line` is a reply of Pi's, after which an earlier provider error no longer stands. */

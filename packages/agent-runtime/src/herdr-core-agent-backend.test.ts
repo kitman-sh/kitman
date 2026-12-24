@@ -571,6 +571,55 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('quotes the error a Harness in its error state shows above its prompt, not the frame below it', () =>
+    Effect.gen(function* () {
+      const row = (text: string) => text.padEnd(200)
+      const divider = row('─'.repeat(200))
+      const quota = 'Error: Individual quota reached. Please upgrade your subscription to increase your limits.'
+
+      const screen = [
+        row('  Reviewing the change…'),
+        row(`  ${quota}`),
+        row(''),
+        divider,
+        row(' > '),
+        divider,
+        row(''),
+        row(''),
+        divider,
+        ''
+      ].join('\n')
+
+      const core = fakeCore({ quietSend: true, screen })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_error',
+        summary: expect.stringContaining(quota)
+      })
+    })
+  )
+
+  it.live('quotes only whole rows of a long screen in its error state', () =>
+    Effect.gen(function* () {
+      const rows = Array.from({ length: 12 }, (_, n) => `row ${n} ${'x'.repeat(90)}`)
+      const core = fakeCore({ quietSend: true, screen: rows.join('\n') })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+      const ran = yield* Fiber.join(attempt)
+      const said = ('summary' in ran ? ran.summary : '').split('Its screen ended: ')[1] ?? ''
+
+      expect(said.split('\n')).toEqual(rows.slice(-said.split('\n').length))
+      expect(said.length).toBeLessThanOrEqual(600)
+    })
+  )
+
   it.live('settles within the idle grace once its Output is accepted, though the Harness stays working', () =>
     Effect.gen(function* () {
       const core = fakeCore({ holdsTurn: true })

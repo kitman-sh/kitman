@@ -2,15 +2,23 @@ import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
+import {
+  type AgentStepWorkUnit,
+  type RunFileRecord,
+  type TranscriptAppendEntry,
+  type WorkUnitHeartbeatResult,
+  WorkUnitOutcome
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
 import { TestFailure } from '@kitman/core/test-failure'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
+import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import type * as Duration from 'effect/Duration'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import type { PlatformError } from 'effect/PlatformError'
@@ -22,6 +30,7 @@ import * as Logger from 'effect/Logger'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
+import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
 import { DatabaseSync } from 'node:sqlite'
@@ -5020,6 +5029,117 @@ describe('agent Step Transcript', () => {
         ].join('\n')
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  /** Runs an Antigravity attempt that stops in its error state, its screen showing `screen` and its log these errors. */
+  const antigravityErrorState = (logged: readonly string[], screen = '') =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const stopped = `The Harness stopped in its error state before it submitted its Output. Its screen ended: ${screen}`
+
+      return yield* agentStepExecutor({
+        rootDir,
+        home,
+        heartbeat: () => Effect.succeed({ settled: false }),
+        transcripts: () => Effect.void,
+        runAgent: (_work, _worktree, session) =>
+          Effect.gen(function* () {
+            const logs = `${session.configDir}/.gemini/antigravity-cli/log`
+
+            yield* fs.makeDirectory(logs, { recursive: true })
+            yield* fs.writeFileString(`${logs}/cli-20261211_022000.log`, [...logged, ''].join('\n'))
+
+            return { status: 'failed', summary: stopped, restart: { reason: 'harness_error' } } as const
+          })
+      })(
+        work('unused', {
+          checkout: 'none',
+          brief: {
+            stepAttemptId: 'attempt-1',
+            harness: 'antigravity',
+            prompt: 'Review it',
+            outputSchema: { type: 'object' }
+          }
+        })
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+
+  /** A glog error line written at `at`, in the local time glog writes. */
+  const glogError = (at: number, said: string) => {
+    const two = (n: number) => String(n).padStart(2, '0')
+    const local = DateTime.toParts(DateTime.makeZonedUnsafe(at, { timeZone: DateTime.zoneMakeLocal() }))
+
+    return `E${two(local.month)}${two(local.day)} ${two(local.hour)}:${two(local.minute)}:${two(local.second)}.000000 74 executor.go:91] ${said}`
+  }
+
+  const quota = (resets: string) =>
+    `agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${resets}.`
+
+  it.live(
+    'holds an Antigravity out of quota whose log alone says so, until the reset counted from when it logged it',
+    () =>
+      Effect.gen(function* () {
+        const written = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000 - 90_000
+        const shown = 'Error ID: 7f3a9c'
+
+        const outcome = yield* antigravityErrorState(
+          [
+            glogError(written, 'error getting token source: You are not logged into Antigravity.'),
+            glogError(written, quota('61h23m56s')),
+            glogError(written, 'skipping empty or temp file:')
+          ],
+          shown
+        )
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringContaining('Individual quota reached'),
+          harnessHold: {
+            reason: 'out_of_quota',
+            until: DateTime.formatIso(DateTime.makeUnsafe(written + (61 * 3600 + 23 * 60 + 56) * 1000))
+          }
+        })
+        expect('failureSummary' in outcome ? outcome.failureSummary : '').toContain(shown)
+        expect(outcome).not.toHaveProperty('restart')
+      })
+  )
+
+  it.live(
+    'starts afresh an Antigravity whose log has a quota error it did not get from its provider, or got before another',
+    () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+
+        for (const logged of [
+          [glogError(now, 'writing cache: disk quota exceeded')],
+          [
+            glogError(now, quota('1h')),
+            glogError(now, 'agent executor error: transport error (Unavailable, HTTP 503): The service is unavailable.')
+          ]
+        ]) {
+          const outcome = yield* antigravityErrorState(logged)
+
+          expect(outcome).toMatchObject({ status: 'failed', restart: { reason: 'harness_error' } })
+          expect(outcome).not.toHaveProperty('harnessHold')
+        }
+      })
+  )
+
+  it.live(
+    'leaves an implausible logged reset to Kitman, and a logged quota error too long for its summary to the Transcript',
+    () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const implausible = yield* antigravityErrorState([glogError(now, quota('9999999999999h'))])
+        const long = yield* antigravityErrorState([glogError(now, `${quota('1h')} ${'detail '.repeat(700)}`)])
+
+        expect(implausible).toMatchObject({ status: 'failed', harnessHold: { reason: 'out_of_quota' } })
+        expect('harnessHold' in implausible ? implausible.harnessHold : undefined).not.toHaveProperty('until')
+        expect(long).toMatchObject({ status: 'failed', harnessHold: { reason: 'out_of_quota' } })
+        expect(Schema.decodeUnknownExit(WorkUnitOutcome)(long)._tag).toBe('Success')
+      })
   )
 
   it.live('in docker, passes over for the Step alone a Claude Code whose login its provider refused', () =>

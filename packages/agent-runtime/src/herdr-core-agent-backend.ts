@@ -115,6 +115,26 @@ const reconnectDelay = '250 millis'
 /** How much of a blocked agent's screen its failure summary quotes. */
 const blockedScreenChars = 600
 
+/**
+ * The last rows of a screen that fit a failure summary, without padding or the blank and ruled rows of a Harness's
+ * frame. Rows are kept whole, since Kitman redacts Secrets only in text it gets whole.
+ */
+const screenEnd = (screen: string) => {
+  const rows = screen
+    .split('\n')
+    .map(row => row.trimEnd())
+    .filter(row => !/^[\s─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼\-_=|]*$/.test(row))
+
+  const kept: string[] = []
+
+  for (const row of rows.toReversed()) {
+    if ([row, ...kept].join('\n').length > blockedScreenChars) break
+    kept.unshift(row)
+  }
+
+  return kept.join('\n')
+}
+
 /** How many times an agent idle with no Output is told to submit before its Step fails; waking by itself restores them. */
 const idleReminders = 2
 
@@ -1213,11 +1233,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
             if (last.status === 'error') {
               yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
+              const said = screenEnd(shown)
 
               return failed(
                 'harness_error',
                 `The Harness stopped in its error state before it submitted its Output.${
-                  shown === '' ? '' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+                  said === '' ? '' : ` Its screen ended: ${said}`
                 }`
               )
             }
