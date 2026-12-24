@@ -373,6 +373,22 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
+    runFileRoom: (_request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const runFiles = yield* required(runners.runFiles)
+
+        const { store, scope } = yield* call(runFiles(program.as, program.runnerId, lease))
+
+        if (!('lease' in scope))
+          return yield* new RunnerRpcError({
+            code: 'runner_call_refused',
+            message: "Only the Run's program reads its file room",
+            status: 403
+          })
+
+        return yield* call(Effect.map(store.leasedFileRoom(scope), files => ({ files })))
+      }),
     taskSplit: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskSplit(lease)),
     listMissions: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.listMissions(lease, request)),

@@ -794,6 +794,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.deployJson !== null ||
           verification.versionsJson !== null ||
           verification.compareJson !== null ||
+          verification.surfacesJson !== null ||
           verification.commandJson !== null ||
           verification.treeFingerprint === null ||
           result === undefined ||
@@ -1852,7 +1853,7 @@ const reusableReview = (
   })
 
 /** The Run's repository, as a forge target. */
-const runRepository = (
+export const runRepository = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
   repoBindingId: string | null = run.repoBindingId

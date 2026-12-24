@@ -1,5 +1,5 @@
 import type { KitBuild, buildKit } from '@kitman-sh/sdk/build'
-import type { RepositoryCheck, RepositoryCommand, RepositoryStartCommand } from '@kitman-sh/sdk/repository'
+import type { RepositoryCheck, RepositoryCommand } from '@kitman-sh/sdk/repository'
 import type { ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
@@ -66,12 +66,11 @@ const nearestConfig = (start: string, stopAt: string | undefined) =>
     }
   })
 
-const commandLine = (command: RepositoryCommand | RepositoryStartCommand | RepositoryCheck) => {
+const commandLine = (command: RepositoryCommand | RepositoryCheck) => {
   if (Predicate.isString(command)) return command
 
   const details = [
     ...('directory' in command && command.directory !== undefined ? [`in ${command.directory}`] : []),
-    ...('url' in command ? [`at ${command.url}`] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
     ...('secrets' in command && command.secrets !== undefined && command.secrets.length > 0
@@ -98,8 +97,14 @@ const repositoryLines = (file: string, { profile, sources }: ResolvedRepositoryC
     ),
     ...section(
       'Commands:',
-      Object.entries(profile.commands ?? {}).flatMap(([name, command]) =>
-        command === undefined ? [] : [`${name}  ${commandLine(command)}${from(sources.commands[name])}`]
+      Object.entries(profile.commands ?? {}).map(
+        ([name, command]) => `${name}  ${commandLine(command)}${from(sources.commands[name])}`
+      )
+    ),
+    ...section(
+      'Surfaces:',
+      Object.entries(profile.surfaces ?? {}).map(
+        ([name, surface]) => `${name}  ${surface.address}${from(sources.surfaces[name])}`
       )
     ),
     ...section(
@@ -112,9 +117,11 @@ const repositoryLines = (file: string, { profile, sources }: ResolvedRepositoryC
     ),
     ...section(
       'Sandbox services:',
-      (profile.sandbox?.services ?? []).map(
-        service => `${service.kind} for ${service.checks.join(', ')}${from(sources.services[service.kind])}`
-      )
+      (profile.sandbox?.services ?? []).map(service => {
+        const targets = [...(service.checks ?? []), ...(service.surfaces ?? []).map(name => `surface ${name}`)]
+
+        return `${service.kind} for ${targets.join(', ')}${from(sources.services[service.kind])}`
+      })
     )
   ]
 }

@@ -278,6 +278,7 @@ export const otherRunsWords = (count: number) => `${count} other Run${count === 
 /** What a Runner reports it can do that a Work Unit needs, which a Runner from before it was added lacks. */
 export type RunnerCapability =
   | 'compare'
+  | 'surfaces'
   | 'deploy'
   | 'measure'
   | 'resolve'
@@ -308,6 +309,7 @@ export type NoRunner = 'requester_runner_offline' | 'no_requester'
 
 const capabilityWords: Record<RunnerCapability, string> = {
   compare: 'revision comparisons',
+  surfaces: 'Surfaces',
   deploy: 'deploys',
   measure: 'measures',
   resolve: 'revision resolves',
@@ -340,7 +342,7 @@ const lackWords = (runner: LackingRunner) => {
         ? 'has no default Harness'
         : `has none of its Harnesses (${listed(runner.lack.harnesses)})`
     case 'sandbox':
-      return `has no ${runner.lack.sandbox} sandbox`
+      return runner.lack.sandbox === 'host' ? 'does not run Steps on its host' : `has no ${runner.lack.sandbox} sandbox`
   }
 }
 

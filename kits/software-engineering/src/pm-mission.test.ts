@@ -97,7 +97,27 @@ const run = (script: Omit<Parameters<typeof testLoop>[1], 'input'>) =>
 const actions = (journal: Parameters<typeof actionsOfJournal>[0]) =>
   actionsOfJournal(journal)
     .filter(({ entry }) => !entry.kind.includes('.'))
-    .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject, reason: entry.reason }))
+    .map(({ entry: { kind, subject, fact, reason } }) => ({
+      kind,
+      subject,
+      fact,
+      ...(reason === '' ? undefined : { reason })
+    }))
+
+/** What a fact says of a failed Run of `task-1`. */
+const failedRun = (
+  runId: string,
+  step: string,
+  errorClass: string,
+  more: { readonly childErrorClass?: string } = {}
+) => ({
+  runId,
+  taskId: 'task-1',
+  ended: { kind: 'failed' as const, errorClass, step, ...more }
+})
+
+/** What a fact says of a partial Run. */
+const partialRun = (summary: string) => ({ fact: { ended: { kind: 'partial', summary } } })
 
 const retries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'retry_run').map(step => step.name)
@@ -121,12 +141,16 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Retried once after AgentBackendRefusal in implement'
+        fact: {
+          kind: 'retried',
+          ...failedRun('build-1', 'implement', 'AgentBackendRefusal'),
+          cause: { kind: 'failed' }
+        }
       },
       {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
-        reason: 'Build build-1 failed again after its retry, so its Task needs diagnosis'
+        fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
       }
     ])
 
@@ -155,17 +179,25 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Retried once after ChildFailed in review'
+        fact: {
+          kind: 'retried',
+          ...failedRun('build-1', 'review', 'ChildFailed', { childErrorClass: 'HerdrCoreRpcError' }),
+          cause: { kind: 'infrastructure' }
+        }
       },
       {
         kind: 'retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Retried again after HerdrCoreRpcError in review, a failure of its infrastructure'
+        fact: {
+          kind: 'retried',
+          ...failedRun('build-1', 'review', 'ChildFailed', { childErrorClass: 'HerdrCoreRpcError' }),
+          cause: { kind: 'infrastructure' }
+        }
       },
       {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
-        reason: 'Build build-1 failed again after its retry, so its Task needs diagnosis'
+        fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
       }
     ])
   })
@@ -240,13 +272,21 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Not retried: Kitman refused its retry: run_not_resumable: A running Run cannot be resumed'
+        fact: {
+          kind: 'not_retried',
+          ...failedRun('build-1', 'implement', 'AgentBackendRefusal'),
+          cause: { kind: 'refused', detail: 'run_not_resumable: A running Run cannot be resumed' }
+        }
       },
       {
         kind: 'asked',
         subject: { type: 'task', id: 'task-1' },
-        reason:
-          'Asked a person: Kitman refused its retry: run_not_resumable: A running Run cannot be resumed: AgentBackendRefusal in implement'
+        fact: {
+          kind: 'asked',
+          ...failedRun('build-1', 'implement', 'AgentBackendRefusal'),
+          questionId: expect.any(String),
+          cause: { kind: 'refused', detail: 'run_not_resumable: A running Run cannot be resumed' }
+        }
       }
     ])
   })
@@ -264,12 +304,21 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: `Not retried: Kitman refused its retry: ${unsettled}`
+        fact: {
+          kind: 'not_retried',
+          ...failedRun('build-1', 'land', 'StepFailed'),
+          cause: { kind: 'refused', detail: unsettled }
+        }
       },
       {
         kind: 'asked',
         subject: { type: 'task', id: 'task-1' },
-        reason: `Asked a person: Kitman refused its retry: ${unsettled}: StepFailed in land`
+        fact: {
+          kind: 'asked',
+          ...failedRun('build-1', 'land', 'StepFailed'),
+          questionId: expect.any(String),
+          cause: { kind: 'refused', detail: unsettled }
+        }
       }
     ])
   })
@@ -293,13 +342,21 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Not retried: ApprovalRefused in approve is for a person to resolve'
+        fact: {
+          kind: 'not_retried',
+          ...failedRun('build-1', 'approve', 'ApprovalRefused'),
+          cause: { kind: 'person-only' }
+        }
       },
       {
         kind: 'asked',
         subject: { type: 'task', id: 'task-1' },
-        reason:
-          'Asked a person: The PM does not retry it: ApprovalRefused is for a person to resolve: ApprovalRefused in approve'
+        fact: {
+          kind: 'asked',
+          ...failedRun('build-1', 'approve', 'ApprovalRefused'),
+          questionId: expect.any(String),
+          cause: { kind: 'person-only' }
+        }
       }
     ])
   })
@@ -314,14 +371,21 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason:
-          'Not retried: BranchConflict in implement: its work conflicts with its branch, for a person to settle or rebase'
+        fact: {
+          kind: 'not_retried',
+          ...failedRun('build-1', 'implement', 'BranchConflict'),
+          cause: { kind: 'person-only' }
+        }
       },
       {
         kind: 'asked',
         subject: { type: 'task', id: 'task-1' },
-        reason:
-          'Asked a person: The PM does not retry it: BranchConflict: its work conflicts with its branch, for a person to settle or rebase: BranchConflict in implement'
+        fact: {
+          kind: 'asked',
+          ...failedRun('build-1', 'implement', 'BranchConflict'),
+          questionId: expect.any(String),
+          cause: { kind: 'person-only' }
+        }
       }
     ])
   })
@@ -337,7 +401,11 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'left_to_parent',
         subject: { type: 'run', id: 'review-1' },
-        reason: 'Left to its parent Run shepherd-1, which called it: AgentBackendRefusal in implement'
+        fact: {
+          kind: 'left_to_parent',
+          ...failedRun('review-1', 'implement', 'AgentBackendRefusal'),
+          parentRunId: 'shepherd-1'
+        }
       }
     ])
   })
@@ -380,8 +448,16 @@ describe('pm-mission and a failed Build', () => {
     expect(startedRuns(ran)).toEqual(['shepherd_failed:shepherd-1:1'])
     expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started', 'asked'])
-    expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
-    expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+    expect(actions(ran.journal.activities)[0]).toMatchObject({
+      fact: {
+        kind: 'run_started',
+        runId: 'shepherd-1',
+        loop: 'shepherd',
+        changeRequestId: 'cr-1',
+        ended: { childRunId: 'review-1', childErrorClass: 'ForgeUnreachable' },
+        cause: { kind: 'infrastructure' }
+      }
+    })
   })
 
   it('starts a new Shepherd for a Land whose agent Step could not reach the forge', async () => {
@@ -435,12 +511,21 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'retried',
         subject: { type: 'run', id: 'review-1' },
-        reason: 'Retried once after RunnerStopped in review'
+        fact: {
+          kind: 'retried',
+          ...failedRun('review-1', 'review', 'RunnerStopped'),
+          cause: { kind: 'infrastructure' }
+        }
       },
       {
         kind: 'asked',
         subject: { type: 'task', id: 'task-1' },
-        reason: 'Asked a person: It failed again after the PM retried it: RunnerStopped in review'
+        fact: {
+          kind: 'asked',
+          ...failedRun('review-1', 'review', 'RunnerStopped'),
+          questionId: expect.any(String),
+          cause: { kind: 'again' }
+        }
       }
     ])
   })
@@ -485,7 +570,11 @@ describe('pm-mission and its gate Task', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(gateStarts(ran)).toEqual([`gate:${ready.sequence}`])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'gate_started', subject: { type: 'task', id: 'gate-1' }, reason: 'Moved its ready gate Task to pickup' }
+      {
+        kind: 'gate_started',
+        subject: { type: 'task', id: 'gate-1' },
+        fact: { kind: 'moved', taskId: 'gate-1', toStateId: 'ready-for-agents', cause: { kind: 'gate-ready' } }
+      }
     ])
   })
 
@@ -502,7 +591,7 @@ describe('pm-mission and its gate Task', () => {
       {
         kind: 'gate_not_started',
         subject: { type: 'mission', id: missionId },
-        reason: `Not started: ${notAllowed.reason}`
+        fact: { kind: 'gate_not_started', missionId, cause: { kind: 'refused', detail: notAllowed.reason } }
       }
     ])
   })
@@ -625,7 +714,7 @@ describe('pm-mission and a partial Build', () => {
     const acted = actions(ran.journal.activities)
 
     expect(acted).toHaveLength(1)
-    expect(acted[0]?.reason).toContain(partialReason)
+    expect(acted[0]).toMatchObject(partialRun(partialReason))
   })
 
   it('asks a person, and retries no more, when the same Task ends partial again after its action', async () => {
@@ -642,7 +731,7 @@ describe('pm-mission and a partial Build', () => {
     expect(retries(ran)).toEqual([])
     expect(pmActions(ran)).toHaveLength(2)
     expect(pmActions(ran).at(-1)).toBe('open_question')
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject(partialRun('CI stalled again on platform:quality'))
   })
 
   it('goes on following its Mission when a retried Build attempt fails, is resumed and then ends partial', async () => {
@@ -668,7 +757,7 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(pmActions(ran)).toEqual(['open_question'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('ci-fix budget spent')
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject(partialRun('ci-fix budget spent'))
   })
 
   it("asks nothing about the PM's own partial Shepherd whose Task is Done, and recommends parking nothing", async () => {
@@ -682,8 +771,8 @@ describe('pm-mission and a partial Build', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(ran.openedQuestions).toEqual([])
-    expect(actions(ran.journal.activities).map(action => [action.kind, action.reason])).toEqual([
-      ['not_needed', 'Nothing to do: its Task is Done: ci-fix budget spent']
+    expect(actions(ran.journal.activities)).toMatchObject([
+      { fact: { kind: 'not_needed', ended: { summary: 'ci-fix budget spent' }, cause: { kind: 'task-done' } } }
     ])
   })
 
@@ -750,7 +839,9 @@ describe('pm-mission and a partial Build', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran).length).toBeGreaterThan(0)
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('The pipeline at 5dd1d266 still fails')
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject(
+      partialRun('The pipeline at 5dd1d266 still fails after 1 ci-fix rounds')
+    )
   })
 
   it('starts one Shepherd when a Shepherd a person started for the Task ends partial before the PM acted', async () => {
@@ -759,7 +850,7 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(pmActions(ran)).toEqual(['start_run'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject(partialRun(partialReason))
   })
 
   it('asks a person when the partial Build left no open ChangeRequest', async () => {
@@ -787,7 +878,9 @@ describe('pm-mission and a partial Build', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran)).toEqual(['open_question'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CiFixBudgetSpent')
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject({
+      fact: { ended: { errorClass: 'CiFixBudgetSpent' }, cause: { kind: 'shepherd-failed' } }
+    })
   })
 
   it("asks once, and goes on following its Mission, when the PM's Shepherd is resumed and fails again", async () => {
@@ -819,7 +912,7 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(pmActions(ran)).toEqual(['open_question'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject(partialRun(partialReason))
   })
 
   it('asks a person when Kitman refuses its Shepherd', async () => {
@@ -873,6 +966,7 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'answered',
         subject: { type: 'question', id: 'question-1' },
+        fact: { kind: 'answered', questionId: 'question-1', runId: 'build-1' },
         reason: 'Its Task needs saved carts to survive a restart'
       }
     ])
@@ -905,7 +999,15 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'handed_on',
         subject: { type: 'question', id: 'question-1' },
-        reason: 'irreversible, recommending "Keep": Dropping it deletes carts'
+        fact: {
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'question-1',
+          runId: 'build-1',
+          decision: 'irreversible',
+          recommendation: 'Keep'
+        },
+        reason: 'Dropping it deletes carts'
       }
     ])
   })
@@ -925,7 +1027,11 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'passed',
         subject: { type: 'question', id: 'question-1' },
-        reason: 'Passed: Kitman refused its answer: answer_not_accepted: Expected a number'
+        fact: {
+          kind: 'passed',
+          questionId: 'question-1',
+          cause: { kind: 'refused', detail: 'answer_not_accepted: Expected a number' }
+        }
       }
     ])
   })
@@ -946,7 +1052,11 @@ describe("pm-mission and a work Run's Question", () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(passes(ran)).toEqual([])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'skipped', subject: { type: 'question', id: 'question-1' }, reason: `Skipped: ${code}: ${why}` }
+      {
+        kind: 'skipped',
+        subject: { type: 'question', id: 'question-1' },
+        fact: { kind: 'skipped', questionId: 'question-1', cause: { kind: 'refused', detail: `${code}: ${why}` } }
+      }
     ])
   })
 
@@ -975,7 +1085,11 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'passed',
         subject: { type: 'question', id: 'question-1' },
-        reason: 'Passed: its answer Step failed: The agent ran out of time'
+        fact: {
+          kind: 'passed',
+          questionId: 'question-1',
+          cause: { kind: 'step-failed', detail: 'The agent ran out of time' }
+        }
       }
     ])
   })
@@ -1030,8 +1144,15 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'handed_on',
         subject: { type: 'question', id: 'merge-1' },
-        reason:
-          "Handed on: a merge is a person's to make when it merges into master, the repository's default branch; no earlier answer approves it."
+        fact: expect.objectContaining({
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'merge-1',
+          decision: 'irreversible',
+          recommendation: 'Merge',
+          detail:
+            "Handed on: a merge is a person's to make when it merges into master, the repository's default branch; no earlier answer approves it."
+        })
       }
     ])
   })
@@ -1137,7 +1258,13 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'handed_on',
         subject: { type: 'question', id: 'review-1' },
-        reason: expect.stringContaining('points the plan reviewer still disputes, which no default approves')
+        fact: expect.objectContaining({
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'review-1',
+          decision: 'person_approval',
+          detail: expect.stringContaining('points the plan reviewer still disputes, which no default approves')
+        })
       }
     ])
 
@@ -1278,7 +1405,11 @@ describe('pm-mission turned on mid-Mission', () => {
       {
         kind: 'retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Retried once after AgentBackendRefusal in implement'
+        fact: {
+          kind: 'retried',
+          ...failedRun('build-1', 'implement', 'AgentBackendRefusal'),
+          cause: { kind: 'failed' }
+        }
       }
     ])
   })
@@ -1331,7 +1462,10 @@ describe('pm-mission turned on mid-Mission', () => {
     const [retried] = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
 
     expect(retried?.entry).toMatchObject({
-      reason: 'Retried once after ChildFailed in rallied/reviewed/review',
+      fact: {
+        kind: 'retried',
+        ended: { errorClass: 'ChildFailed', step: 'rallied/reviewed/review', childRunId: 'review-child-1' }
+      },
       failure: { runId: 'review-child-1', summary: 'The review agent submitted no Output.' }
     })
   })
@@ -1352,7 +1486,7 @@ describe('pm-mission turned on mid-Mission', () => {
       {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
-        reason: 'Build build-1 failed again after its retry, so its Task needs diagnosis'
+        fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
       }
     ])
   })
@@ -1490,7 +1624,12 @@ describe("pm-mission and a person's answer to its own Question", () => {
     const onTask = onTheAnswer.filter(action => action.subject.type === 'task' && action.subject.id === 'task-1')
 
     expect(asked).toBeGreaterThanOrEqual(0)
-    expect(onTask.some(action => action.reason.includes('Backlog'))).toBe(true)
+    expect(onTask.map(action => action.fact)).toContainEqual({
+      kind: 'moved',
+      taskId: 'task-1',
+      toStateId: 'backlog',
+      cause: { kind: 'answer', questionId: 'test-question/ask_partial:shepherd-1:1' }
+    })
     expect(onTask.some(action => action.kind.includes('finding'))).toBe(true)
   })
 
@@ -1571,8 +1710,17 @@ describe("pm-mission and a person's answer to its own Question", () => {
       {
         kind: 'finding',
         subject: { type: 'task', id: 'task-1' },
-        reason:
-          'Not carried out: Landing by hand is for a person, not the PM, on a person\'s answer to Question test-question/ask_partial:shepherd-1:1: "land it by hand"'
+        fact: {
+          kind: 'finding',
+          runId: 'shepherd-1',
+          taskId: 'task-1',
+          ended: { kind: 'partial', summary: partialReason },
+          questionId: 'test-question/ask_partial:shepherd-1:1',
+          changeRequestId: 'cr-1091',
+          outcome: 'not-carried-out',
+          detail: 'Landing by hand is for a person, not the PM'
+        },
+        reason: 'Landing by hand is for a person, not the PM'
       },
       expect.objectContaining({ kind: 'asked', subject: { type: 'task', id: 'task-1' } })
     ])
@@ -1593,7 +1741,10 @@ describe("pm-mission and a person's answer to its own Question", () => {
     const [finding, again] = onTheAnswer(ran)
 
     expect(finding?.kind).toBe('finding')
-    expect(finding?.reason).toContain('Kitman refused to park it: no Backlog state')
+    expect(finding?.fact).toMatchObject({
+      outcome: 'not-carried-out',
+      detail: 'Kitman refused to park it: no Backlog state'
+    })
     expect(again?.kind).toBe('asked')
   })
 
@@ -1627,7 +1778,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
     expect(onTheAnswer(ran)).toEqual([
       expect.objectContaining({
         kind: 'finding',
-        reason: expect.stringContaining('nothing to ask again: its Task is Done')
+        fact: expect.objectContaining({ outcome: 'not-carried-out', settled: { kind: 'task-done' } })
       })
     ])
     expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:shepherd-1:1'])
@@ -1682,8 +1833,8 @@ describe("pm-mission releasing its Mission's Backlog", () => {
       hostSteps: {
         'release:1': {
           released: [
-            { taskId: 'task-a', stateId: 'ready-for-agents' },
-            { taskId: 'task-b', stateId: 'ready-for-agents' }
+            { taskId: 'task-a', fromStateId: 'backlog', stateId: 'ready-for-agents' },
+            { taskId: 'task-b', fromStateId: 'backlog', stateId: 'ready-for-agents' }
           ]
         }
       }
@@ -1695,12 +1846,24 @@ describe("pm-mission releasing its Mission's Backlog", () => {
       {
         kind: 'released',
         subject: { type: 'task', id: 'task-a' },
-        reason: 'Released from Backlog to pickup state ready-for-agents: nothing blocks it'
+        fact: {
+          kind: 'released',
+          taskId: 'task-a',
+          fromStateId: 'backlog',
+          toStateId: 'ready-for-agents',
+          cause: { kind: 'nothing-blocks' }
+        }
       },
       {
         kind: 'released',
         subject: { type: 'task', id: 'task-b' },
-        reason: 'Released from Backlog to pickup state ready-for-agents: nothing blocks it'
+        fact: {
+          kind: 'released',
+          taskId: 'task-b',
+          fromStateId: 'backlog',
+          toStateId: 'ready-for-agents',
+          cause: { kind: 'nothing-blocks' }
+        }
       }
     ])
   })
@@ -1725,8 +1888,14 @@ describe("pm-mission releasing its Mission's Backlog", () => {
     expect(
       actions(ran.journal.activities)
         .filter(action => action.kind === 'not_released')
-        .map(action => action.reason)
-    ).toEqual(['Not released: Mission mission-1 not found', "Not released: Only the Mission's PM releases its Backlog"])
+        .map(action => action.fact)
+    ).toEqual(
+      ['Mission mission-1 not found', "Only the Mission's PM releases its Backlog"].map(detail => ({
+        kind: 'not_released',
+        missionId,
+        cause: { kind: 'refused', detail }
+      }))
+    )
   })
 })
 
@@ -1789,12 +1958,21 @@ describe('pm-mission steered while it waits on Events', () => {
       {
         kind: 'steered',
         subject: { type: 'mission', id: missionId },
-        reason: 'Steered: I decide each with that steer.'
+        fact: { kind: 'steered' },
+        reason: 'I decide each with that steer.'
       },
       {
         kind: 'handed_on',
         subject: { type: 'question', id: 'question-1' },
-        reason: 'person_approval, recommending "Taken over": The person steered it'
+        fact: {
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'question-1',
+          runId: 'build-1',
+          decision: 'person_approval',
+          recommendation: 'Taken over'
+        },
+        reason: 'The person steered it'
       }
     ])
 

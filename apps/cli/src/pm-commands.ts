@@ -1,4 +1,5 @@
 import { createId } from '@kitman/core/id'
+import { narratePmFacts, pmFactDetails } from '@kitman/core/narration'
 import { tokenCountWords } from '@kitman/core/tokens'
 import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
@@ -66,6 +67,20 @@ const failureLines = (failure: PmShow['actions']['items'][number]['failure']) =>
   return words === '' ? [] : [`    Original failure: ${words}`]
 }
 
+/** An older server, and an action from before facts, tell it in a composed reason. */
+const actionWords = ({ fact, refs, reason }: PmShow['actions']['items'][number]) => {
+  if (fact === undefined) return reason
+
+  if (fact.kind === 'legacy') return fact.text
+
+  return terminalText([narratePmFacts([{ fact, refs: refs ?? [] }]), reason].filter(part => part !== '').join(': '))
+}
+
+const detailLines = ({ fact, reason, failure }: PmShow['actions']['items'][number]) =>
+  fact === undefined || fact.kind === 'legacy'
+    ? []
+    : pmFactDetails(fact, [reason, failure?.summary]).map(detail => `    Details: ${terminalText(detail)}`)
+
 const versionWords = (version: string | undefined) => version ?? 'an unversioned build'
 
 const runVersionLine = (run: NonNullable<PmShow['runs']>[number]) =>
@@ -115,7 +130,8 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
     }`,
     pm.actions.items.length === 0 ? 'Actions: none' : 'Actions:',
     ...pm.actions.items.flatMap(action => [
-      `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`,
+      `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${actionWords(action)}`,
+      ...detailLines(action),
       ...failureLines(action.failure)
     ]),
     ...(pm.actions.nextCursor === undefined

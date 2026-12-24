@@ -8,6 +8,7 @@ import {
   recordProposalRound,
   withdrawMissionProposal
 } from '@kitman-sh/sdk/loop'
+import type { PmCause, PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -93,9 +94,6 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) =>
     ].join('\n')
   ].join('\n\n')
 
-/** Why a PM does not shape a Vision without measures: it ranks Missions by them. */
-const unmeasuredReason = 'Its Vision has no measures to rank Missions by: add measures, then ask it to shape'
-
 const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) => ({
   name: entry.name,
   promise: entry.promise,
@@ -119,49 +117,73 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
 
     if (read.vision.status !== 'active') return read
 
-    const journal = (name: string, kind: string, subject: { type: ActionSubjectType; id: string }, why: string) =>
-      action(name, { v: 1, kind, subject, reason: why, ...(at === undefined ? undefined : { at }) })
+    /** `why` is what the pm agent said for it. */
+    const journal = (
+      name: string,
+      subject: { type: ActionSubjectType; id: string },
+      fact: PmFact,
+      { why, kind = fact.kind }: { readonly why?: string; readonly kind?: string } = {}
+    ) =>
+      action(name, {
+        v: 1,
+        kind,
+        subject,
+        fact,
+        ...(why === undefined ? undefined : { reason: why }),
+        ...(at === undefined ? undefined : { at })
+      })
 
     const vision = { type: 'vision', id: visionId } as const
 
     if (read.measures.length === 0) {
-      yield* journal(`shape_skipped:${key}`, 'shape_skipped', vision, unmeasuredReason)
+      yield* journal(
+        `shape_skipped:${key}`,
+        vision,
+        { kind: 'proposals_skipped', visionId, cause: { kind: 'no-measures' } },
+        { kind: 'shape_skipped' }
+      )
 
       return read
     }
 
     const proposal = (id: string) => ({ type: 'proposal', id }) as const
 
+    const recordFailure = (detail: string) =>
+      journal(
+        `shape_failed:${key}`,
+        vision,
+        { kind: 'proposals_failed', visionId, cause: { kind: 'step-failed', detail } },
+        { kind: 'shape_failed' }
+      )
+
     const ranked = yield* pm(`shape:${key}`, { prompt: proposalPrompt(read, reason), output: RankedMissions }).pipe(
       Effect.asSome,
       Effect.catchTags({
-        StepFailed: failed =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, failed.reason), Option.none()),
-        OutputInvalid: invalid =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, invalid.message), Option.none())
+        StepFailed: failed => Effect.as(recordFailure(failed.reason), Option.none()),
+        OutputInvalid: invalid => Effect.as(recordFailure(invalid.message), Option.none())
       })
     )
 
     if (Option.isNone(ranked)) return read
 
     if (ranked.value.entries.length === 0)
-      yield* journal(
-        `proposed_nothing:${key}`,
-        'proposed_nothing',
-        vision,
-        'It judged that no Mission would serve its measures'
-      )
+      yield* journal(`proposed_nothing:${key}`, vision, { kind: 'proposed_nothing', visionId })
 
     const ours = new Map(read.proposals.filter(open => open.ours).map(open => [open.mission.name, open.proposalId]))
 
     /** What each entry acts on: its Proposal, or the name of a New one; a second entry for the same one is dropped. */
     const handled = new Set<string>()
 
-    const refused = (
-      name: string,
-      subject: { type: ActionSubjectType; id: string },
-      failed: { readonly reason: string }
-    ) => journal(`refused:${name}`, 'refused', subject, `Kitman refused it: ${failed.reason}`)
+    const refused = (name: string, failed: { readonly reason: string }, proposalId?: string) => {
+      const cause: PmCause = { kind: 'refused', detail: failed.reason }
+
+      return journal(`refused:${name}`, proposalId === undefined ? vision : proposal(proposalId), {
+        kind: 'refused',
+        visionId,
+        ...(proposalId === undefined ? undefined : { proposalId }),
+        cause
+      })
+    }
 
     for (const entry of ranked.value.entries.toSorted(
       (a, b) => ('rank' in a ? a.rank : 0) - ('rank' in b ? b.rank : 0)
@@ -178,15 +200,20 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
 
         yield* withdrawMissionProposal(name, visionId, entry.proposalId, entry.reason).pipe(
           Effect.andThen(
-            journal(`withdrawn:${key}:${entry.proposalId}`, 'withdrawn', proposal(entry.proposalId), entry.reason)
+            journal(
+              `withdrawn:${key}:${entry.proposalId}`,
+              proposal(entry.proposalId),
+              { kind: 'withdrawn', proposalId: entry.proposalId },
+              { why: entry.reason }
+            )
           ),
-          Effect.catchTag('StepFailed', failed => refused(name, proposal(entry.proposalId), failed))
+          Effect.catchTag('StepFailed', failed => refused(name, failed, entry.proposalId))
         )
 
         continue
       }
 
-      const why = `Rank ${entry.rank}: ${entry.rationale}`
+      const { name: missionName, rank, rationale } = entry
 
       if (proposalId !== undefined) {
         const name = `revise:${key}:${proposalId}`
@@ -196,9 +223,14 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
             ours.set(entry.name, proposalId)
             handled.add(`name:${entry.name}`)
 
-            return journal(`revised:${key}:${proposalId}`, 'revised', proposal(proposalId), why)
+            return journal(
+              `revised:${key}:${proposalId}`,
+              proposal(proposalId),
+              { kind: 'revised', proposalId, name: missionName, rank },
+              { why: rationale }
+            )
           }),
-          Effect.catchTag('StepFailed', failed => refused(name, proposal(proposalId), failed))
+          Effect.catchTag('StepFailed', failed => refused(name, failed, proposalId))
         )
 
         continue
@@ -213,14 +245,19 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
           ours.set(entry.name, filed.proposalId)
           handled.add(filed.proposalId)
 
-          return journal(`${kind}:${key}:${entry.rank}:${entry.name}`, kind, proposal(filed.proposalId), why)
+          return journal(
+            `${kind}:${key}:${rank}:${missionName}`,
+            proposal(filed.proposalId),
+            { kind, proposalId: filed.proposalId, name: missionName, rank },
+            { why: rationale }
+          )
         }),
-        Effect.catchTag('StepFailed', failed => refused(name, vision, failed))
+        Effect.catchTag('StepFailed', failed => refused(name, failed))
       )
     }
 
     yield* recordProposalRound(`shaped:${key}`, visionId, read.at).pipe(
-      Effect.catchTag('StepFailed', failed => refused(`shaped:${key}`, vision, failed))
+      Effect.catchTag('StepFailed', failed => refused(`shaped:${key}`, failed))
     )
 
     return read

@@ -27,6 +27,7 @@ import {
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq, inArray, like } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
@@ -189,6 +190,7 @@ contract('RunFileStore against Postgres', () => {
   const crowdedRunA = `${id}-run-a-crowded`
   const racingRunA = `${id}-run-a-racing`
   const quotaRunA = `${id}-run-a-quota`
+  const roomRunA = `${id}-run-a-room`
   const runB = `${id}-run-b`
   const expiring = `${id}-expiring`
   const keeping = `${id}-keeping`
@@ -264,7 +266,7 @@ contract('RunFileStore against Postgres', () => {
   beforeAll(() =>
     runtime.runPromise(
       Effect.gen(function* () {
-        a = yield* seedWorkspace(workspaceA, [runA, settlingRunA, crowdedRunA, racingRunA, quotaRunA])
+        a = yield* seedWorkspace(workspaceA, [runA, settlingRunA, crowdedRunA, racingRunA, quotaRunA, roomRunA])
         b = yield* seedWorkspace(workspaceB, [runB])
 
         for (const workspaceId of [expiring, keeping, unset, removing, counting])
@@ -363,6 +365,79 @@ contract('RunFileStore against Postgres', () => {
       ])
       expect((yield* stored(file.id))?.status).toBe('uploading')
     })
+  )
+
+  it.live(
+    "reads a Run's file room under its live lease, leaving room for refused files, and refuses a stale lease",
+    () =>
+      Effect.gen(function* () {
+        const objects = Layer.succeed(ObjectStorage)(yield* run(ObjectStorage.use(storage => Effect.succeed(storage))))
+
+        const fiveFiles = ManagedRuntime.make(
+          Layer.merge(
+            runFileStoreLayer({ maxFileBytes: 2 * 1024 ** 3, maxFilesPerRun: 5 }).pipe(
+              Layer.provide(
+                Layer.mergeAll(db, objects, Layer.succeed(WorkspaceStorage)(makeWorkspaceStorage(quotaBytes)))
+              )
+            ),
+            objects
+          )
+        )
+
+        const inFiveFiles = <A, E>(effect: Effect.Effect<A, E, ObjectStorage | RunFileStore>) =>
+          Effect.promise(() => fiveFiles.runPromiseExit(effect))
+
+        const live = scope(a, roomRunA)
+        const stale = { ...live, lease: { ...live.lease, fencingToken: '0' } }
+
+        const kept = (name: string) =>
+          Effect.gen(function* () {
+            const bytes = text(name)
+            const slotted = yield* slot(live, { name, bytes })
+
+            if (slotted.upload?.kind !== 'single') return yield* Effect.die('a small file uploads in one PUT')
+            yield* upload(slotted.upload.url, bytes)
+
+            return yield* RunFileStore.use(store => store.complete(live, { fileId: slotted.file.id }))
+          })
+
+        const keptOne = yield* inFiveFiles(kept('kept-one.txt'))
+        const keptTwo = yield* inFiveFiles(kept('kept-two.txt'))
+
+        const refusedJson = yield* inFiveFiles(
+          slot(live, { name: 'refused.json', bytes: text('{}') }, { contentType: 'application/json' })
+        )
+
+        const room = yield* inFiveFiles(RunFileStore.use(store => store.leasedFileRoom(live)))
+        const fencedOut = yield* inFiveFiles(RunFileStore.use(store => store.leasedFileRoom(stale)))
+
+        yield* Effect.promise(() => fiveFiles.dispose())
+
+        expect([keptOne, keptTwo].map(exit => (Exit.isSuccess(exit) ? exit.value.status : exit.cause))).toEqual([
+          'available',
+          'available'
+        ])
+        const refusal = Exit.isFailure(refusedJson) ? Cause.squash(refusedJson.cause) : refusedJson.value
+
+        expect(refusal).toBeInstanceOf(RunFileRefused)
+        expect(refusal).toMatchObject({ reason: 'type' })
+        expect(
+          yield* run(
+            KitmanDb.use(kitman =>
+              kitman
+                .select({ name: runFiles.name, status: runFiles.status })
+                .from(runFiles)
+                .where(eq(runFiles.runId, roomRunA))
+            )
+          ).pipe(Effect.map(rows => rows.toSorted((x, y) => x.name.localeCompare(y.name))))
+        ).toEqual([
+          { name: 'kept-one.txt', status: 'available' },
+          { name: 'kept-two.txt', status: 'available' },
+          { name: 'refused.json', status: 'refused' }
+        ])
+        expect(room).toEqual(Exit.succeed(3))
+        expect(Exit.isFailure(fencedOut) && Cause.squash(fencedOut.cause)).toMatchObject({ code: 'stale_lease' })
+      })
   )
 
   it.live('completes a multipart file on a retry after the object store committed it and the digest read failed', () =>

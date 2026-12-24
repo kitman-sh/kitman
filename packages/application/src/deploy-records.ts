@@ -465,6 +465,45 @@ const latestReleasedDeploys = (
   })
 
 /**
+ * Per tag of `released`, every Deploy of it, oldest first, leaving out Deploys of another revision, as where its tag
+ * was moved.
+ */
+export const deploysByTag = (
+  db: Transaction,
+  repoBindingId: string,
+  released: readonly Pick<typeof releases.$inferSelect, 'tag' | 'revision'>[]
+) =>
+  Effect.gen(function* () {
+    const byTag = new Map<string, Pick<Deploy, 'target' | 'status' | 'deployedAt'>[]>()
+    const revisions = new Map(released.map(release => [release.tag, release.revision]))
+
+    if (revisions.size === 0) return byTag
+
+    const rows = yield* db
+      .select({
+        target: deploys.target,
+        tag: deploys.tag,
+        revision: deploys.revision,
+        status: deploys.status,
+        deployedAt: deploys.deployedAt
+      })
+      .from(deploys)
+      .where(and(eq(deploys.repoBindingId, repoBindingId), inArray(deploys.tag, [...revisions.keys()])))
+      .orderBy(asc(deploys.deployedAt), asc(deploys.id))
+
+    for (const { target, tag, revision, status, deployedAt } of rows) {
+      if (!mayBeSameRevision(revision, revisions.get(tag) ?? null)) continue
+      const deploy = { target, status, deployedAt: deployedAt.toISOString() }
+      const ofTag = byTag.get(tag)
+
+      if (ofTag === undefined) byTag.set(tag, [deploy])
+      else ofTag.push(deploy)
+    }
+
+    return byTag
+  })
+
+/**
  * Per tag of `released`, the Deploy Targets a Deploy of it went to in a repository the reader may see, leaving out
  * Deploys of another revision, as where its tag was moved.
  */

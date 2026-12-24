@@ -3,6 +3,7 @@ import {
   createId,
   earlierFullTags,
   previousPrereleaseTag,
+  projectReleaseStatus,
   releasePublishedEvent,
   tagVersion,
   type Event,
@@ -10,6 +11,7 @@ import {
   type ReleaseComparison,
   type ReleaseDeployTarget,
   type ReleaseDetail,
+  type ReleaseProjectedStatus,
   type DeployTargetsView,
   type DeployTargetView,
   type ReleaseListItem,
@@ -21,6 +23,7 @@ import {
   appliedTaskMilestones,
   changeRequests,
   changeRequestTasks,
+  missions,
   releaseCommits,
   releases,
   repoBindings,
@@ -56,6 +59,7 @@ import { linked } from './change-request-tasks'
 import { KitmanDb, type KitmanDbValue } from './db'
 import {
   deployKey,
+  deploysByTag,
   deployTargetsByTag,
   deployTargetsOf,
   latestDeploysOfTags,
@@ -65,6 +69,7 @@ import {
 import { ApplicationError } from './errors'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { storeEventIn } from './event.service'
+import { deliveriesOnto } from './release-trigger'
 import { settleTaskReleasesIn, tasksInRelease } from './task-releases'
 import { intakeIn } from './program-events'
 import { settleReleaseIn } from './mission-events'
@@ -569,9 +574,50 @@ export type ReleaseReader = { readonly workspaceId: string; readonly hiddenTeamI
 const visibleTeam = (reader: ReleaseReader, teamId: string | null) =>
   teamId === null || !reader.hiddenTeamIds.has(teamId)
 
-type BindingName = Pick<typeof repoBindings.$inferSelect, 'owner' | 'name'>
+type NamedBinding = Pick<typeof repoBindings.$inferSelect, 'id' | 'owner' | 'name'>
 
-export const shownRelease = (row: ReleaseRow, binding: BindingName): Release => ({
+/** Per id of `releaseIds`, when the first newer Release of the repository was created, whoever may see that one. */
+const supersededAt = (db: Transaction, repoBindingId: string, releaseIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const ordered = db
+      .select({
+        id: releases.id,
+        at: sql<Date | null>`min(${releases.createdAt}) OVER (ORDER BY ${releases.publishedAt} DESC, ${releases.id} DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`
+          .mapWith(releases.createdAt)
+          .as('superseded_at')
+      })
+      .from(releases)
+      .where(eq(releases.repoBindingId, repoBindingId))
+      .as('ordered')
+
+    const rows = yield* db
+      .select({ id: ordered.id, at: ordered.at })
+      .from(ordered)
+      .where(inArray(ordered.id, releaseIds))
+
+    return new Map(rows.map(row => [row.id, row.at?.toISOString()]))
+  })
+
+/** Shows any of `rows`, Releases of one repository, each with the status it has in every read. */
+export const shownReleases = (db: Transaction, binding: NamedBinding, rows: readonly ReleaseRow[]) =>
+  Effect.gen(function* () {
+    const releaseIds = [...new Set(rows.map(row => row.id))]
+    const superseded = yield* supersededAt(db, binding.id, releaseIds)
+    const deployed = yield* deploysByTag(db, binding.id, rows)
+
+    return (row: ReleaseRow) =>
+      shownRelease(
+        row,
+        binding,
+        projectReleaseStatus({
+          createdAt: row.createdAt.toISOString(),
+          supersededAt: superseded.get(row.id),
+          deploys: deployed.get(row.tag) ?? []
+        })
+      )
+  })
+
+const shownRelease = (row: ReleaseRow, binding: NamedBinding, projectedStatus: ReleaseProjectedStatus): Release => ({
   id: row.id,
   workspaceId: row.workspaceId,
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
@@ -590,7 +636,8 @@ export const shownRelease = (row: ReleaseRow, binding: BindingName): Release => 
   source: row.source,
   state: row.state,
   publishedAt: row.publishedAt.toISOString(),
-  createdAt: row.createdAt.toISOString()
+  createdAt: row.createdAt.toISOString(),
+  projectedStatus
 })
 
 const hiddenTeams = (reader: ReleaseReader) => [...reader.hiddenTeamIds]
@@ -922,6 +969,7 @@ export const listReleases = (
     const rows = found.slice(0, limit)
     const last = found.length > limit ? rows.at(-1) : undefined
 
+    const shown = new Map<string, Release>()
     const contents = new Map<string, readonly ReleaseChangeRequest[]>()
     const deployTargets = new Map<string, readonly ReleaseDeployTarget[]>()
 
@@ -938,15 +986,22 @@ export const listReleases = (
 
       const byTag = yield* deployTargetsByTag(db, reader, binding, ofRepository)
 
-      for (const release of ofRepository) deployTargets.set(release.id, byTag.get(release.tag) ?? [])
+      const show = yield* shownReleases(db, binding, ofRepository)
+
+      for (const release of ofRepository) {
+        shown.set(release.id, show(release))
+        deployTargets.set(release.id, byTag.get(release.tag) ?? [])
+      }
     }
 
     return {
-      items: rows.map((row): ReleaseListItem => ({
-        ...shownRelease(row.release, row.binding),
-        changeRequests: contents.get(row.release.id) ?? [],
-        deployTargets: deployTargets.get(row.release.id) ?? []
-      })),
+      items: rows.flatMap(({ release: { id } }): ReleaseListItem[] => {
+        const release = shown.get(id)
+
+        return release === undefined
+          ? []
+          : [{ ...release, changeRequests: contents.get(id) ?? [], deployTargets: deployTargets.get(id) ?? [] }]
+      }),
       ...(last === undefined
         ? undefined
         : { nextCursor: encodeInstantCursor({ cursorAt: last.cursorAt, id: last.release.id }) })
@@ -980,9 +1035,10 @@ export const releaseDetail = (db: Transaction, reader: ReleaseReader, releaseId:
     if (row === undefined) return undefined
     const changeRequestsIn = yield* contentsOf(db, reader, row.release)
     const byTag = yield* deployTargetsByTag(db, reader, row.binding, [row.release])
+    const show = yield* shownReleases(db, row.binding, [row.release])
 
     const detail: ReleaseDetail = {
-      ...shownRelease(row.release, row.binding),
+      ...show(row.release),
       changeRequests: changeRequestsIn,
       deployTargets: byTag.get(row.release.tag) ?? []
     }
@@ -1103,16 +1159,21 @@ export const deployTargetsView = (db: Transaction, reader: ReleaseReader, repoBi
 
     const latestDeploys = yield* latestDeploysOfTags(db, reader, binding, waitingRows)
 
+    const show = yield* shownReleases(db, binding, [
+      ...waitingRows,
+      ...listed.flatMap(({ runningRelease }) => runningRelease ?? [])
+    ])
+
     const targets = listed.map(({ target, runningRelease, waiting, history }): DeployTargetView => ({
       target: target.target,
       listed: target.listed,
       ...(target.running === undefined ? undefined : { running: target.running }),
-      ...(runningRelease === undefined ? undefined : { runningRelease: shownRelease(runningRelease, binding) }),
+      ...(runningRelease === undefined ? undefined : { runningRelease: show(runningRelease) }),
       waiting: waiting.slice(0, targetViewLimit).map(row => {
         const latestDeploy = latestDeploys.get(deployKey(target.target, row.tag))
 
         return {
-          ...shownRelease(row, binding),
+          ...show(row),
           changeRequests: contents.get(row.id) ?? [],
           ...(latestDeploy === undefined ? undefined : { latestDeploy })
         }
@@ -1134,17 +1195,16 @@ export const deployTargetsView = (db: Transaction, reader: ReleaseReader, repoBi
 const unreleasedLimit = 100
 
 /** A repository's Releases by what follows what: a Release's previous full version, where Kitman recorded it. */
-const releaseLines = (recorded: readonly ReleaseRow[]) => {
+const releaseLines = <Row extends Pick<ReleaseRow, 'tag' | 'previousTag'>>(recorded: readonly Row[]) => {
   const byTag = new Map(recorded.map(release => [release.tag, release]))
 
-  const previousOf = (release: ReleaseRow) =>
-    release.previousTag === null ? undefined : byTag.get(release.previousTag)
+  const previousOf = (release: Row) => (release.previousTag === null ? undefined : byTag.get(release.previousTag))
 
   /** A Release and those it follows by previous full version, newest first. */
-  const lineOf = (release: ReleaseRow) => {
-    const line = new Set<ReleaseRow>()
+  const lineOf = (release: Row) => {
+    const line = new Set<Row>()
 
-    for (let next: ReleaseRow | undefined = release; next !== undefined && !line.has(next); next = previousOf(next))
+    for (let next: Row | undefined = release; next !== undefined && !line.has(next); next = previousOf(next))
       line.add(next)
 
     return [...line]
@@ -1153,14 +1213,100 @@ const releaseLines = (recorded: readonly ReleaseRow[]) => {
   return { previousOf, lineOf }
 }
 
+/** A repository's Releases, newest first, by what decides which merged ChangeRequests they contain. */
+const recordedReleases = (db: Transaction, repoBindingId: string) =>
+  db
+    .select({
+      id: releases.id,
+      teamId: releases.teamId,
+      tag: releases.tag,
+      version: releases.version,
+      branch: releases.branch,
+      previousTag: releases.previousTag,
+      state: releases.state,
+      publishedAt: releases.publishedAt,
+      createdAt: releases.createdAt
+    })
+    .from(releases)
+    .where(eq(releases.repoBindingId, repoBindingId))
+    .orderBy(desc(releases.publishedAt), desc(releases.id))
+
+type RecordedRelease = Effect.Success<ReturnType<typeof recordedReleases>>[number]
+
+type UnreleasedBinding = Pick<typeof repoBindings.$inferSelect, 'id' | 'workspaceId' | 'defaultTargetBranch'>
+
+const mergedAfter = (at: Date) => sql`${changeRequests.mergedAt} > ${at.toISOString()}::timestamp`
+
 /**
- * Per branch of a repository the reader may read, the merged ChangeRequests no Release contains. A ChangeRequest that
- * merged before the repository's first recorded Release counts as released. So does one that merged before the
- * branch's newest Release while its own merge revision is unknown, and one that merged by when what Kitman lacks of the
- * Releases cut from the branch, or followed by its newest, was published: a Release it has not read, or a full version
- * it never recorded, published at the latest with the first Release recorded to follow it. One that merged by when what
- * Kitman lacks of another Release was published, or before the repository's newest Release was published
- * while its own merge revision is unknown, is listed, and its branch says it may be released.
+ * What holds for a merged ChangeRequest the reader may see that no Release of the repository contains, given its
+ * `recorded` Releases. A ChangeRequest that merged before the repository's first recorded Release counts as released.
+ * So does one that merged before the branch's newest Release while its own merge revision is unknown, and one that
+ * merged by when what Kitman lacks of the Releases cut from the branch, or followed by its newest, was published: a
+ * Release it has not read, or a full version it never recorded, published at the latest with the first Release recorded
+ * to follow it.
+ */
+const unreleasedIn = (reader: ReleaseReader, binding: UnreleasedBinding, recorded: readonly RecordedRelease[]) => {
+  const firstPublished = recorded.at(-1)?.publishedAt
+  const { previousOf, lineOf } = releaseLines(recorded)
+
+  const latestOf = (times: readonly Date[]) => [...times].sort((one, other) => other.getTime() - one.getTime())[0]
+
+  const firstFollowing = new Map(recorded.map(release => [release.previousTag, release.publishedAt]))
+
+  /** By when what Kitman lacks of a Release, or of the full version before it, was published. */
+  const gapOf = (release: RecordedRelease) =>
+    release.state !== 'read'
+      ? release.publishedAt
+      : release.previousTag !== null && previousOf(release) === undefined
+        ? firstFollowing.get(release.previousTag)
+        : undefined
+
+  const newestGap = (among: readonly RecordedRelease[]) => latestOf(among.flatMap(release => gapOf(release) ?? []))
+
+  const cutFrom = new Map<string, RecordedRelease[]>()
+
+  for (const release of recorded) {
+    const branch = release.branch ?? binding.defaultTargetBranch
+    cutFrom.set(branch, [...(cutFrom.get(branch) ?? []), release])
+  }
+
+  const branchesCutFrom = [...cutFrom].flatMap(([branch, [newest, ...older]]) => {
+    if (newest === undefined) return []
+
+    return [{ branch, newest, gap: newestGap([newest, ...older, ...lineOf(newest)]) }]
+  })
+
+  return {
+    cutFrom,
+    /** By when what Kitman lacks of any of its Releases was published. */
+    repositoryGap: newestGap(recorded),
+    unreleased: and(
+      eq(changeRequests.repoBindingId, binding.id),
+      eq(changeRequests.workspaceId, binding.workspaceId),
+      eq(changeRequests.status, 'merged'),
+      readableBy(reader, changeRequests.teamId),
+      firstPublished === undefined
+        ? undefined
+        : sql`${changeRequests.mergedAt} >= ${firstPublished.toISOString()}::timestamp`,
+      sql`NOT EXISTS (SELECT 1 FROM ${releaseCommits} INNER JOIN ${releases} ON ${releases.id} = ${releaseCommits.releaseId} WHERE ${releases.repoBindingId} = ${binding.id} AND ${releaseCommits.revision} = ${changeRequests.mergeRevision})`,
+      ...branchesCutFrom.map(({ branch, newest, gap }) =>
+        or(
+          ne(changeRequests.targetBranch, branch),
+          and(
+            gap === undefined ? undefined : mergedAfter(gap),
+            or(isNotNull(changeRequests.mergeRevision), mergedAfter(newest.publishedAt))
+          )
+        )
+      )
+    )
+  }
+}
+
+/**
+ * Per branch of a repository the reader may read, the merged ChangeRequests no Release contains, as `unreleasedIn`
+ * tells. One that merged by when what Kitman lacks of a Release from elsewhere was published, or before the
+ * repository's newest Release was published while its own merge revision is unknown, is listed, and its branch says it
+ * may be released.
  */
 export const unreleasedChanges = (db: Transaction, reader: ReleaseReader, repoBindingId: string) =>
   Effect.gen(function* () {
@@ -1172,46 +1318,9 @@ export const unreleasedChanges = (db: Transaction, reader: ReleaseReader, repoBi
 
     if (binding === undefined || !visibleTeam(reader, binding.teamId)) return undefined
 
-    const recorded = yield* db
-      .select()
-      .from(releases)
-      .where(eq(releases.repoBindingId, binding.id))
-      .orderBy(desc(releases.publishedAt), desc(releases.id))
-
-    const firstPublished = recorded.at(-1)?.publishedAt
-    const { previousOf, lineOf } = releaseLines(recorded)
-
-    const latestOf = (times: readonly Date[]) => [...times].sort((one, other) => other.getTime() - one.getTime())[0]
-
-    const firstFollowing = new Map(recorded.map(release => [release.previousTag, release.publishedAt]))
-
-    /** By when what Kitman lacks of a Release, or of the full version before it, was published. */
-    const gapOf = (release: ReleaseRow) =>
-      release.state !== 'read'
-        ? release.publishedAt
-        : release.previousTag !== null && previousOf(release) === undefined
-          ? firstFollowing.get(release.previousTag)
-          : undefined
-
-    const newestGap = (among: readonly ReleaseRow[]) => latestOf(among.flatMap(release => gapOf(release) ?? []))
-
-    const cutFrom = new Map<string, ReleaseRow[]>()
-
-    for (const release of recorded) {
-      const branch = release.branch ?? binding.defaultTargetBranch
-      cutFrom.set(branch, [...(cutFrom.get(branch) ?? []), release])
-    }
-
-    const branchesCutFrom = [...cutFrom].flatMap(([branch, [newest, ...older]]) => {
-      if (newest === undefined) return []
-
-      return [{ branch, newest, gap: newestGap([newest, ...older, ...lineOf(newest)]) }]
-    })
-
-    const mergedAfter = (at: Date) => sql`${changeRequests.mergedAt} > ${at.toISOString()}::timestamp`
+    const recorded = yield* recordedReleases(db, binding.id)
+    const { cutFrom, repositoryGap, unreleased } = unreleasedIn(reader, binding, recorded)
     const mergedBy = (at: Date) => sql`${changeRequests.mergedAt} <= ${at.toISOString()}::timestamp`
-
-    const repositoryGap = newestGap(recorded)
     const newestPublished = recorded[0]?.publishedAt
 
     const mayBeReleased = or(
@@ -1233,27 +1342,7 @@ export const unreleasedChanges = (db: Transaction, reader: ReleaseReader, repoBi
           ).as('may_be_released')
         })
         .from(changeRequests)
-        .where(
-          and(
-            eq(changeRequests.repoBindingId, binding.id),
-            eq(changeRequests.workspaceId, binding.workspaceId),
-            eq(changeRequests.status, 'merged'),
-            readableBy(reader, changeRequests.teamId),
-            firstPublished === undefined
-              ? undefined
-              : sql`${changeRequests.mergedAt} >= ${firstPublished.toISOString()}::timestamp`,
-            sql`NOT EXISTS (SELECT 1 FROM ${releaseCommits} INNER JOIN ${releases} ON ${releases.id} = ${releaseCommits.releaseId} WHERE ${releases.repoBindingId} = ${binding.id} AND ${releaseCommits.revision} = ${changeRequests.mergeRevision})`,
-            ...branchesCutFrom.map(({ branch, newest, gap }) =>
-              or(
-                ne(changeRequests.targetBranch, branch),
-                and(
-                  gap === undefined ? undefined : mergedAfter(gap),
-                  or(isNotNull(changeRequests.mergeRevision), mergedAfter(newest.publishedAt))
-                )
-              )
-            )
-          )
-        )
+        .where(unreleased)
     )
 
     const listed = yield* db
@@ -1304,6 +1393,157 @@ export const unreleasedChanges = (db: Transaction, reader: ReleaseReader, repoBi
         }
       })
     } satisfies UnreleasedBranches
+  })
+
+/** The earliest of the known times. */
+const earliestOf = (times: readonly (Date | null)[]) =>
+  times.reduce((earliest, at) => (earliest === null || (at !== null && at < earliest) ? at : earliest), null)
+
+/**
+ * The ChangeRequests merged by `mergedBy` into another branch than `branches` whose work no Release contains and which
+ * reached a branch to release from: one of `branches`, or a Mission of theirs' own. Each with when it first did.
+ */
+const reachedSince = (
+  db: Transaction,
+  reader: ReleaseReader,
+  binding: UnreleasedBinding,
+  recorded: readonly RecordedRelease[],
+  { branches, mergedBy }: { readonly branches: readonly string[]; readonly mergedBy: Date }
+) =>
+  Effect.gen(function* () {
+    const elsewhere = yield* db
+      .selectDistinct({
+        id: changeRequests.id,
+        target: changeRequests.targetBranch,
+        mergedAt: changeRequests.mergedAt,
+        missionBranch: missions.targetBranch
+      })
+      .from(changeRequests)
+      .leftJoin(changeRequestTasks, and(eq(changeRequestTasks.changeRequestId, changeRequests.id), linked))
+      .leftJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+      .leftJoin(missions, eq(missions.id, tasks.missionId))
+      .where(
+        and(
+          unreleasedIn(reader, binding, recorded).unreleased,
+          isNull(changeRequests.revertedAt),
+          lte(changeRequests.mergedAt, mergedBy),
+          notInArray(changeRequests.targetBranch, [...branches])
+        )
+      )
+
+    const missionBranches = elsewhere.flatMap(({ missionBranch }) => missionBranch ?? [])
+    const reached = new Map<string, { readonly at: Date | null; readonly through: readonly string[] }>()
+
+    for (const branch of new Set([...branches, ...missionBranches])) {
+      const from = elsewhere.filter(row => branches.includes(branch) || row.missionBranch === branch)
+
+      const deliveries = yield* deliveriesOnto(
+        db,
+        { workspaceId: binding.workspaceId, repoBindingId: binding.id, branch },
+        from.map(row => row.target)
+      )
+
+      for (const { id, target, mergedAt } of from) {
+        const through = deliveries(target, mergedAt)
+
+        if (through === undefined) continue
+
+        const before = reached.get(id)
+        const arrivals = through.length === 0 ? [mergedAt] : through.map(delivery => delivery.mergedAt)
+
+        reached.set(id, {
+          at: earliestOf([before?.at ?? null, ...arrivals]),
+          through: [...(before?.through ?? []), ...through.map(delivery => delivery.id)]
+        })
+      }
+    }
+
+    const through = [...new Set([...reached.values()].flatMap(row => row.through))]
+
+    // Whoever may see the delivering ChangeRequest, it decides whether a Release has the work.
+    const { unreleased } = unreleasedIn({ ...reader, hiddenTeamIds: new Set() }, binding, recorded)
+
+    const waiting = new Set(
+      through.length === 0
+        ? []
+        : (yield* db
+            .select({ id: changeRequests.id })
+            .from(changeRequests)
+            .where(and(unreleased, inArray(changeRequests.id, through)))).map(row => row.id)
+    )
+
+    return new Map(
+      [...reached].flatMap(([id, row]) =>
+        row.through.every(delivery => waiting.has(delivery)) ? [[id, row.at] as const] : []
+      )
+    )
+  })
+
+const waitingLimit = 20
+
+/**
+ * What waits for a repository's next Release: the merged ChangeRequests the reader may see that no Release contains and
+ * no revert took out, merged after its latest Release, or before it into the default branch or the one it was cut from, or
+ * into another whose work is on a branch to release from since (see `reachedSince`); ever, when it was never released.
+ */
+export const waitingChanges = (db: Transaction, reader: ReleaseReader, binding: UnreleasedBinding) =>
+  Effect.gen(function* () {
+    const recorded = yield* recordedReleases(db, binding.id)
+    const [latest] = recorded
+
+    const branches = [
+      ...new Set([
+        binding.defaultTargetBranch,
+        ...(latest === undefined || latest.branch === null ? [] : [latest.branch])
+      ])
+    ]
+
+    const reached =
+      latest === undefined
+        ? new Map<string, Date | null>()
+        : yield* reachedSince(db, reader, binding, recorded, { branches, mergedBy: latest.publishedAt })
+
+    const deliveredSince = [...reached.keys()]
+
+    const waiting = and(
+      unreleasedIn(reader, binding, recorded).unreleased,
+      isNull(changeRequests.revertedAt),
+      latest === undefined
+        ? undefined
+        : or(
+            mergedAfter(latest.publishedAt),
+            inArray(changeRequests.targetBranch, branches),
+            inArray(changeRequests.id, deliveredSince)
+          )
+    )
+
+    const rows = yield* db
+      .select({
+        changeRequest: changeRequests,
+        count: sql<number>`count(*) OVER ()`.mapWith(Number),
+        // Work delivered from another branch waits from its delivery, not from its own merge.
+        firstMergedAt:
+          sql<Date | null>`min(${changeRequests.mergedAt}) FILTER (WHERE ${notInArray(changeRequests.id, deliveredSince)}) OVER ()`.mapWith(
+            changeRequests.mergedAt
+          )
+      })
+      .from(changeRequests)
+      .where(waiting)
+      .orderBy(desc(changeRequests.mergedAt), desc(changeRequests.id))
+      .limit(waitingLimit)
+
+    const listed = rows.map(row => row.changeRequest)
+    const shown = yield* withTasks(db, reader, listed)
+
+    return {
+      latest,
+      latestHidden: latest !== undefined && !visibleTeam(reader, latest.teamId),
+      /** Holds for each of them, listed or not. */
+      waiting,
+      count: rows[0]?.count ?? 0,
+      firstWaitingAt: earliestOf([rows[0]?.firstMergedAt ?? null, ...reached.values()]) ?? undefined,
+      changeRequests: listed.map(shown)
+    }
   })
 
 /** The ids of the merged ChangeRequests whose merge revision is one of some Releases' commits. */
@@ -1383,9 +1623,11 @@ export const compareReleases = (db: Transaction, reader: ReleaseReader, oneId: s
       for (const changeRequest of contents.get(release.id) ?? [])
         if (!had.has(changeRequest.id) && !added.has(changeRequest.id)) added.set(changeRequest.id, changeRequest)
 
+    const show = yield* shownReleases(db, to.binding, [from.release, to.release])
+
     return {
-      from: shownRelease(from.release, from.binding),
-      to: shownRelease(to.release, to.binding),
+      from: show(from.release),
+      to: show(to.release),
       changeRequests: [...added.values()],
       incomplete: !meet || [...toOnly, ...fromOnly].some(release => release.state !== 'read')
     } satisfies ReleaseComparison
@@ -1466,11 +1708,11 @@ export const ReleaseRecordsLive = Layer.effect(
           if (recorded === undefined) return undefined
 
           const [binding] = yield* db
-            .select({ owner: repoBindings.owner, name: repoBindings.name })
+            .select({ id: repoBindings.id, owner: repoBindings.owner, name: repoBindings.name })
             .from(repoBindings)
             .where(eq(repoBindings.id, recorded.repoBindingId))
 
-          return binding === undefined ? undefined : shownRelease(recorded, binding)
+          return binding === undefined ? undefined : (yield* shownReleases(db, binding, [recorded]))(recorded)
         })
       )
 

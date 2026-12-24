@@ -241,12 +241,21 @@ describe('pm shaping its Vision', () => {
     expect(
       actionsOfJournal(ran.journal.activities)
         .filter(({ entry }) => entry.subject.type === 'proposal')
-        .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
+        .map(({ entry }) => [entry.fact, entry.reason])
     ).toEqual([
-      ['withdrawn', 'p-stale', 'No longer serves a measure off target'],
-      ['revised', 'p-by-id', 'Rank 1: Serves Build finish rate (Faster builds).'],
-      ['revised', 'p-by-name', 'Rank 2: Serves Build finish rate (Fewer bugs).'],
-      ['proposed', 'proposal:Fresh start', 'Rank 3: Serves Build finish rate (Fresh start).']
+      [{ kind: 'withdrawn', proposalId: 'p-stale' }, 'No longer serves a measure off target'],
+      [
+        { kind: 'revised', proposalId: 'p-by-id', name: 'Faster builds', rank: 1 },
+        'Serves Build finish rate (Faster builds).'
+      ],
+      [
+        { kind: 'revised', proposalId: 'p-by-name', name: 'Fewer bugs', rank: 2 },
+        'Serves Build finish rate (Fewer bugs).'
+      ],
+      [
+        { kind: 'proposed', proposalId: 'proposal:Fresh start', name: 'Fresh start', rank: 3 },
+        'Serves Build finish rate (Fresh start).'
+      ]
     ])
   })
 
@@ -373,7 +382,7 @@ describe('pm shaping a Vision it cannot or need not change', () => {
 
     expect(skipped.length).toBeGreaterThan(0)
 
-    for (const entry of skipped) expect(entry.reason).toMatch(/no measures/i)
+    for (const entry of skipped) expect(entry.fact).toMatchObject({ cause: { kind: 'no-measures' } })
   })
 
   it('journals that a shape of a measured Vision proposed nothing', async () => {

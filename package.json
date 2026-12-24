@@ -30,6 +30,8 @@
     "check:web-bundle-size": "bun scripts/check-web-bundle-size.ts",
     "db:generate": "bun --filter @kitman/db db:generate",
     "db:migrate": "bun --filter @kitman/db db:migrate",
+    "db:seed:qa": "bun packages/db/src/qa-seed.main.ts",
+    "db:seed:qa:keep-alive": "bun packages/db/src/qa-keep-alive.main.ts",
     "ops:admissions": "bun packages/db/src/admissions.main.ts",
     "db:mission-cutover-check": "bun packages/db/src/mission-cutover.main.ts",
     "db:rebase": "sh -c 'bun --filter @kitman/db db:rebase \"$@\" && bun --filter @kitman/api generate:code-mode-contracts' --",

@@ -32,6 +32,7 @@ export {
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
+  type SurfacesLaunch,
   syncDeferred,
   TakenClaim,
   takeStep,
@@ -64,6 +65,10 @@ export { gateTicketKey } from './plan'
 export { commandDeferred } from './command'
 
 export { compareDeferred } from './compare'
+
+export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
+
+export { captureDeferred, captureVariants } from './capture'
 
 export { firstDeferred } from './first'
 

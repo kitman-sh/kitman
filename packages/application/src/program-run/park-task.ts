@@ -9,7 +9,7 @@ import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 const closedCategories: readonly string[] = ['completed', 'canceled', 'duplicate']
 
-export type TaskParked = { readonly taskId: string; readonly stateId: string }
+export type TaskParked = { readonly taskId: string; readonly fromStateId: string; readonly stateId: string }
 
 export interface ParkTaskStore {
   /**
@@ -55,7 +55,7 @@ export const parkTaskStore = ({ db, taskCommands }: StoreContext): ParkTaskStore
         yield* requireMissionPm(tx, run.id, missionId, 'parks one of its Tasks')
 
         const [task] = yield* tx
-          .select({ id: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })
+          .select({ id: tasks.id, teamId: tasks.teamId, stateId: tasks.stateId, stateCategory: tasks.stateCategory })
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, run.workspaceId), eq(tasks.missionId, missionId)))
           .limit(1)
@@ -87,7 +87,7 @@ export const parkTaskStore = ({ db, taskCommands }: StoreContext): ParkTaskStore
           cause: { kind: 'run', runId: run.id }
         })
 
-        return { taskId: task.id, stateId: backlog.id }
+        return { taskId: task.id, fromStateId: task.stateId, stateId: backlog.id }
       })
     )
 })

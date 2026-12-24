@@ -10,6 +10,14 @@ import { NetworkHost } from './network-host'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
+import {
+  CaptureReport,
+  CaptureRequest,
+  SurfaceFailureClasses,
+  SurfaceRefs,
+  SurfacesReading,
+  SurfacesSpec
+} from './surface'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -183,12 +191,31 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
+  /** The Surfaces the Runner brings up for the Step before the agent starts, each with the definition Kitman approves. */
+  surfaces: Schema.optionalKey(SurfaceRefs),
   /** Run after a clean merge of `mergeTarget`; the agent starts only when it fails or the merge conflicts. */
   afterMerge: Schema.optionalKey(AfterMergeCommand),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
   transcriptSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  storageOrigin: StorageOrigin
+})
+
+/**
+ * A program's `capture` Step: one StepAttempt, which launches no agent. Its Runner brings the Surface up, captures it and
+ * keeps the files as Run Files under this lease.
+ */
+export const CaptureWorkUnit = Schema.Struct({
+  kind: Schema.Literal('capture'),
+  id: Id,
+  teamId: Schema.optionalKey(Id),
+  runId: Id,
+  stepKey: AgentStepWorkUnit.fields.stepKey,
+  attempt: AgentStepWorkUnit.fields.attempt,
+  lease: WorkUnitLease,
+  repoBinding: WorkUnitRepoBinding,
+  capture: CaptureRequest,
   storageOrigin: StorageOrigin
 })
 
@@ -254,14 +281,34 @@ export const RepositoryCheck = Schema.Struct({
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
 })
 
+const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
   checks: Schema.optionalKey(Schema.Array(CheckName)),
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
-  isolated: Schema.optionalKey(Schema.Literal(true))
+  isolated: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
+   * none and those it names.
+   */
+  changedSince: Schema.optionalKey(FullCommitSha)
 })
+
+/** The most changed files a Runner reports for Kitman to select checks by; a larger change runs every check. */
+export const changedFilesLimit = 10_000
+
+/** The files a change touched, which Kitman selects a verification's checks by. */
+export const ChangedFiles = Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096))).check(
+  Schema.isMaxLength(changedFilesLimit)
+)
+
+/** A check a verification did not run: `paths`, its globs matched no file the change touched. */
+export const SkippedCheck = Schema.Struct({ name: CheckName, reason: Schema.Literal('paths') })
+
+export type SkippedCheck = (typeof SkippedCheck)['Type']
 
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
 export const ProfileChecks = Schema.Struct({
@@ -289,7 +336,8 @@ export const ResolvedChecks = Schema.Union([
     /** Files the checks may keep beyond their logs, counted from the checks selected here. */
     checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-    secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
+    secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
+    skipped: Schema.optionalKey(Schema.Array(SkippedCheck).check(Schema.isMaxLength(200)))
   }),
   Schema.Struct({ refused: Schema.String })
 ])
@@ -448,8 +496,6 @@ export const TagVersions = Schema.Struct({
 
 const CompareRevision = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
-const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
-
 /** Compares two revisions' histories, running no checks. */
 export const CompareSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
 
@@ -603,8 +649,9 @@ export const CommandResult = Schema.Union([
  * Runs approved checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
  * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
- * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * approved command at the revision.
+ * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `surfaces`, reads the
+ * Surfaces its Repository Profile declares, or which a change touches; or, with `command`, runs one approved command at
+ * the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -622,6 +669,7 @@ export const VerificationWorkUnit = Schema.Struct({
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  surfaces: Schema.optionalKey(SurfacesSpec),
   command: Schema.optionalKey(CommandWork),
   /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
   isolated: Schema.optionalKey(Schema.Literal(true)),
@@ -632,10 +680,12 @@ export const VerificationWorkUnit = Schema.Struct({
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  /** The commit whose change to `revision` selects the checks: the Runner reports the files changed since it. */
+  changedSince: VerifyRequest.fields.changedSince,
   storageOrigin: StorageOrigin
 })
 
-export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, VerificationWorkUnit])
+export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, CaptureWorkUnit, VerificationWorkUnit])
 
 export const WorkUnitClaimResult = Schema.Struct({
   workUnit: Schema.optionalKey(WorkUnit),
@@ -702,9 +752,15 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a Surface the
+ * Step was given that could not be brought up or was lost.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals([
+  'BranchConflict',
+  'HerdrCoreRpcError',
+  'CheckStalled',
+  ...SurfaceFailureClasses
+])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
@@ -824,7 +880,10 @@ export const VerificationEvidence = Schema.Struct({
   pushed: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
   boundary: Schema.optionalKey(BoundaryChange),
-  history: Schema.optionalKey(CommitHistory)
+  history: Schema.optionalKey(CommitHistory),
+  surfaces: Schema.optionalKey(SurfacesReading),
+  /** The checks the Runner did not run, as Kitman told it; Kitman records its own selection. */
+  skipped: Schema.optionalKey(Schema.Array(SkippedCheck).check(Schema.isMaxLength(200)))
 })
 
 export type BoundaryChange = (typeof BoundaryChange)['Type']
@@ -893,6 +952,8 @@ export const WorkUnitOutcome = Schema.Struct({
   revision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   /** What a verification ran. */
   evidence: Schema.optionalKey(VerificationEvidence),
+  /** What a completed `capture` Step captured. */
+  capture: Schema.optionalKey(CaptureReport),
   boundary: Schema.optionalKey(BoundaryChange),
   /** What a base sync that merged did to the branch's own change. */
   catchUp: Schema.optionalKey(CatchUp),
@@ -937,6 +998,8 @@ export type WorkUnit = (typeof WorkUnit)['Type']
 export type OrchestrationWorkUnit = (typeof OrchestrationWorkUnit)['Type']
 
 export type AgentStepWorkUnit = (typeof AgentStepWorkUnit)['Type']
+
+export type CaptureWorkUnit = (typeof CaptureWorkUnit)['Type']
 
 export type ApprovedCheck = (typeof ApprovedCheck)['Type']
 
@@ -1008,7 +1071,7 @@ export type WorkUnitClaimResult = (typeof WorkUnitClaimResult)['Type']
 
 export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
 
-const agentStepKinds: ReadonlySet<string> = new Set(['agent_step', 'finished_judgement'])
+const agentStepKinds: ReadonlySet<string> = new Set(['agent_step', 'finished_judgement', 'capture'])
 
 /** The kinds a claim tries, in the claim order, less Verifications or agent Steps for a claim that takes none. */
 export const claimedKinds = <Kind extends string>(

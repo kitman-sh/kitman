@@ -46,6 +46,7 @@ import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
+import { recordRunDisplays } from '../run-display-record'
 import { landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
@@ -244,7 +245,12 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...input, parent })
+          const run = yield* admitIn(tx, { ...input, parent })
+
+          // The parent may hold no lease, so no write of its own would record that it now waits on this Child Run.
+          yield* recordRunDisplays(tx, [parent.runId], yield* currentDate)
+
+          return run
         })
       )
       .pipe(noticed),
@@ -428,6 +434,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
     readonly repoBindingId?: string
     readonly byId?: boolean
   }
+  /** The repository a Schedule turned on for one Team and repository starts its Runs in. */
+  readonly scheduledRepoBindingId?: string
   /** An automatic start: the Event that started it, and the When Clause that matched it, with its Kit's values. */
   readonly automatic?: {
     readonly event: Event
@@ -574,8 +582,9 @@ export const usualRepoBinding = (
   })
 
 /**
- * The active repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's,
- * else the Team's default, else the one the Task's or Team's earlier Runs suggest.
+ * The repository its Schedule was turned on for, which must still be an active one of the Team; else the active
+ * repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's, else the
+ * Team's default, else the one the Task's or Team's earlier Runs suggest.
  */
 export const repoBindingFor = (
   tx: Transaction,
@@ -585,6 +594,7 @@ export const repoBindingFor = (
     readonly taskId?: string | undefined
     readonly input: JsonValue
     readonly parent?: { readonly repoBindingId?: string } | undefined
+    readonly scheduledRepoBindingId?: string | undefined
   }
 ) =>
   Effect.gen(function* () {
@@ -597,6 +607,24 @@ export const repoBindingFor = (
         .where(and(eq(repoBindings.workspaceId, input.workspaceId), eq(repoBindings.status, 'active'), condition))
         .orderBy(asc(repoBindings.id))
         .limit(1)
+
+    if (input.scheduledRepoBindingId !== undefined) {
+      const [binding] =
+        input.teamId === undefined
+          ? []
+          : yield* active(
+              and(eq(repoBindings.id, input.scheduledRepoBindingId), eq(repoBindings.teamId, input.teamId)) ??
+                sql`false`
+            )
+
+      if (binding === undefined)
+        return yield* new ApplicationError(
+          'repo_binding_not_in_team',
+          `RepoBinding "${input.scheduledRepoBindingId}" its Schedule was turned on for is no longer an active repository of the Team`
+        )
+
+      return binding
+    }
 
     if (RuntimeType.isString(named)) {
       const [binding] = yield* active(eq(repoBindings.id, named))
@@ -1218,6 +1246,8 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
           : undefined),
         admittedAt: now,
         startedAt: now,
+        displaySince: now,
+        displaySinceKind: 'queued',
         createdAt: now,
         updatedAt: now
       })

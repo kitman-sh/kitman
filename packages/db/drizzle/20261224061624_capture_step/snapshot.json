@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e81b5fa4-fbd4-40eb-a821-3782eaa48a7f",
+  "prevIds": [
+    "fe5d1a42-65f8-480b-8aec-2e0795753728"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "capture_json"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.capture_json",
+        "n|col|public.step_attempts.capture_json",
+        "e|col|public.step_attempts.capture_json"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "capture_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

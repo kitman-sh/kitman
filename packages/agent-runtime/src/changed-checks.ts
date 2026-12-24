@@ -1,21 +1,7 @@
 import type { RepositoryCheck } from '@kitman/core'
+import { checkRunsForChange } from '@kitman/core/check-paths'
 import * as Effect from 'effect/Effect'
 import { runCommand } from './command'
-
-const normalizePath = (file: string) => file.replaceAll('\\', '/').replace(/^\.\//u, '')
-
-/** Whether any changed file matches any of the check's `paths` globs. */
-export function matchesAnyPath(changedFiles: readonly string[], patterns: readonly string[]): boolean {
-  if (patterns.length === 0) return true
-
-  const globs = patterns.map(pattern => new Bun.Glob(normalizePath(pattern)))
-
-  return changedFiles.some(file => {
-    const normalized = normalizePath(file)
-
-    return globs.some(glob => glob.match(normalized))
-  })
-}
 
 export type ChangedCheckSelection<C extends RepositoryCheck> = {
   /** Checks to run, with `changedCommand` substituted for `command` when defined. */
@@ -33,7 +19,7 @@ export function selectChangedChecks<C extends RepositoryCheck>(
   const skipped: C[] = []
 
   for (const check of checks) {
-    if (check.paths !== undefined && check.paths.length > 0 && !matchesAnyPath(changedFiles, check.paths)) {
+    if (!checkRunsForChange(check, changedFiles)) {
       skipped.push(check)
       continue
     }
@@ -89,6 +75,24 @@ export const changedFilesWithGit = <E, R>(
 
     return [...new Set([...splitLines(tracked), ...splitLines(untracked)])].toSorted((a, b) => a.localeCompare(b))
   })
+
+/** The files changed between two commits of `checkout`, a rename as both its paths. */
+export const changedFilesBetween = (checkout: string, from: string, to: string) =>
+  Effect.map(
+    runCommand('git', [
+      '-C',
+      checkout,
+      'diff',
+      '--name-only',
+      '--no-renames',
+      '-z',
+      '--end-of-options',
+      from,
+      to,
+      '--'
+    ]),
+    output => output.split('\0').filter(file => file !== '')
+  )
 
 /** Lists changed files in `checkout` using the host `git` command. */
 export const changedFilesInCheckout = (checkout: string) =>

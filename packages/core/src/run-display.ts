@@ -14,7 +14,7 @@ export type SlotWait = {
 
 export type RunDisplayInput = SlotWait &
   Pick<RunShow, 'run' | 'steps' | 'questions' | 'children' | 'waiting'> & {
-    /** A Runner has leased one of the Run's orchestration Work Units. */
+    /** A Runner claimed the Run's program, and that claim was not released, lost, stopped or failed with work left to do. */
     readonly claimed: boolean
     /** An eligible Runner is online for the Run's Team, or for no Team. */
     readonly runnerOnline: boolean

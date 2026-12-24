@@ -823,10 +823,11 @@ describe('work no online Runner can run', () => {
         { name: 'shared', lack: { kind: 'agent_steps' } },
         { name: 'laptop', lack: { kind: 'harness', harnesses: ['codex', 'claude'] } },
         { name: 'ci', lack: { kind: 'sandbox', sandbox: 'docker' } },
-        { name: 'box', lack: { kind: 'harness', harnesses: [] } }
+        { name: 'box', lack: { kind: 'harness', harnesses: [] } },
+        { name: 'fenced', lack: { kind: 'sandbox', sandbox: 'host' } }
       ])
     ).toBe(
-      'Runner "shared" takes no agent Steps; Runner "laptop" has none of its Harnesses (codex and claude); Runner "ci" has no docker sandbox; Runner "box" has no default Harness'
+      'Runner "shared" takes no agent Steps; Runner "laptop" has none of its Harnesses (codex and claude); Runner "ci" has no docker sandbox; Runner "box" has no default Harness; Runner "fenced" does not run Steps on its host'
     )
   })
 

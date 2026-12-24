@@ -1,4 +1,4 @@
-import type { ProgramLoop, Run, RunDisplay, RunStartPreview, TaskRuns } from '@kitman/core'
+import type { ProgramLoopListing, Run, RunDisplay, RunStartPreview, TaskRuns } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   currentRun,
@@ -83,12 +83,13 @@ describe('starting a Run from a Task', () => {
   })
 
   test('lists the other Loops by title, leaving out the main action’s', () => {
-    const loop = (id: string, title: string): ProgramLoop => ({
+    const loop = (id: string, title: string): ProgramLoopListing => ({
       id,
       title,
       layer: 'workspace',
       digest: 'd',
       offers: [],
+      schedules: [],
       publishedAt: '2026-10-14T00:00:00.000Z',
       kit: '@kitman-sh/software-engineering'
     })

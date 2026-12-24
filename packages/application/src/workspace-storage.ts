@@ -1,4 +1,4 @@
-import { canonicalSha256, createId } from '@kitman/core'
+import { canonicalSha256, createId, kitmanActorIds } from '@kitman/core'
 import {
   lifecycleCases,
   lifecycleResidue,
@@ -9,6 +9,7 @@ import {
   stepAttempts,
   storageDisposals,
   taskAssets,
+  taskEvidence,
   tasks,
   workspaceStorage,
   type RunFilePurpose,
@@ -28,6 +29,7 @@ import {
   lte,
   ne,
   notExists,
+  notInArray,
   or,
   sql,
   type SQL
@@ -211,12 +213,24 @@ const day = 24 * 60 * 60 * 1000
 
 const settledRunStatuses = ['completed', 'failed', 'canceled', 'expired'] as const
 
+/** The state categories of a Task that no longer keeps its evidence. */
+const closedTaskCategories = ['completed', 'canceled', 'duplicate'] as const
+
+/** The Run File is not evidence an open Task keeps: neither retention nor pruning takes one that is. */
+const notKeptByOpenTask = notExists(
+  sql`(SELECT 1 FROM ${taskEvidence} INNER JOIN ${tasks} ON ${tasks.id} = ${taskEvidence.taskId} WHERE ${and(
+    eq(taskEvidence.runFileId, runFiles.id),
+    notInArray(tasks.stateCategory, [...closedTaskCategories])
+  )})`
+)
+
 /** A Workspace's available evidence files whose Run settled more than `days` before `now`. */
 const pastRetention = (workspaceId: string, days: number, now: Date) =>
   and(
     eq(runFiles.workspaceId, workspaceId),
     eq(runFiles.status, 'available'),
     eq(runFiles.purpose, 'evidence'),
+    notKeptByOpenTask,
     inArray(
       runFiles.runId,
       sql`(SELECT ${runs.id} FROM ${runs} WHERE ${and(
@@ -292,8 +306,11 @@ type Room = LedgerChange & { readonly quotaBytes: number }
 const sumBytes = (files: ReadonlyArray<{ readonly byteSize: number }>) =>
   files.reduce((sum, file) => sum + Number(file.byteSize), 0)
 
-/** Serializes the prunings of one Workspace, so two never expire the same files for room. */
-const lockPruning = (tx: Transaction, workspaceId: string) =>
+/**
+ * Serializes what expires a Workspace's Run Files, pruning and retention, with filing them as a Task's evidence, so
+ * neither expires a file a Task links in a transaction it has not yet seen commit.
+ */
+export const lockPruning = (tx: Transaction, workspaceId: string) =>
   tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`workspace-storage-pruning:${workspaceId}`}, 0))`)
 
 /** The Workspace's available evidence files of settled Runs, those of the Run that settled first first, covering `bytes`. */
@@ -318,6 +335,7 @@ const oldestSettledFiles = (tx: Transaction, workspaceId: string, bytes: number)
         eq(runFiles.workspaceId, workspaceId),
         eq(runFiles.status, 'available'),
         eq(runFiles.purpose, 'evidence'),
+        notKeptByOpenTask,
         eq(runs.workspaceId, workspaceId),
         inArray(runs.status, settledRunStatuses)
       )
@@ -479,6 +497,8 @@ export const expireRunFiles = (db: KitmanDbValue, now: Date) =>
       ({ workspaceId, days }) =>
         db.transaction(tx =>
           Effect.gen(function* () {
+            yield* lockPruning(tx, workspaceId)
+
             const expiring = yield* tx
               .update(runFiles)
               .set({ status: 'removing', reason: expiredReason, updatedAt: now })
@@ -712,7 +732,7 @@ export const markScopeForDisposal = (
 
 const retryDelayMillis = (attempts: number) => Math.min(30_000 * 2 ** attempts, 3_600_000)
 
-const disposalActor = { actorType: 'agent', actorId: 'kitman-disposal' } as const
+const disposalActor = { actorType: 'agent', actorId: kitmanActorIds.disposal } as const
 
 /** Resolves the entry's residue on lifecycle cases, and moves a case it was the last unknown residue of on. */
 const resolveResidue = (tx: Transaction, entry: typeof storageDisposals.$inferSelect, now: Date) =>

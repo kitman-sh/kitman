@@ -10413,12 +10413,15 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('launches a Step while its Run is stopped, each taking the Run and then the Work Unit', () =>
+  /** Holds a Run as stopping it does, runs `act` under its lease until that waits on the Run, then takes the Work Unit. */
+  const actsWhileRunStops = (
+    act: (lease: ReturnType<typeof leaseOf>) => Effect.Effect<unknown, Error, ProgramRunStore>
+  ) =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
       const stopperPid = yield* Deferred.make<number>()
-      const launchWaits = yield* Deferred.make<void>()
+      const actWaits = yield* Deferred.make<void>()
       const ofRun = eq(runs.id, admitted.id)
 
       // What stopping a Run does: lock the Run, then its Work Unit.
@@ -10434,7 +10437,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   .for('no key update')
 
                 yield* Deferred.succeed(stopperPid, backend?.pid ?? 0)
-                yield* Deferred.await(launchWaits)
+                yield* Deferred.await(actWaits)
                 yield* tx.execute(sql`set local lock_timeout = '500ms'`)
                 yield* tx
                   .select({ id: workUnits.id })
@@ -10448,9 +10451,9 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       const pid = yield* Deferred.await(stopperPid)
-      const launching = yield* Effect.forkChild(run(launchStep(lease, 'build')))
+      const acting = yield* Effect.forkChild(run(act(lease)))
 
-      // The launch has reached the stop's lock, holding whatever it took first.
+      // It has reached the stop's lock, holding whatever it took first.
       yield* run(
         withDb(db =>
           db
@@ -10461,11 +10464,28 @@ contract('ProgramRunStore journal against Postgres', () => {
             .where(ofRun)
         )
       ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
-      yield* Deferred.succeed(launchWaits, undefined)
+      yield* Deferred.succeed(actWaits, undefined)
 
       yield* Fiber.join(stopping)
-      yield* Fiber.join(launching)
+      yield* Fiber.join(acting)
     })
+
+  it.live('launches a Step while its Run is stopped, each taking the Run and then the Work Unit', () =>
+    actsWhileRunStops(lease => launchStep(lease, 'build'))
+  )
+
+  it.live('starts waiting for an Event while its Run is stopped, each taking the Run and then the Work Unit', () =>
+    actsWhileRunStops(lease =>
+      withStore(store =>
+        store.awaitEvent(lease, {
+          deferredName: 'wait_for/approval',
+          step: 'approval',
+          event: 'change_request.approval',
+          startedAt: toDate(wallClockMillis()),
+          timeoutAt: toDate(wallClockMillis() + 60_000)
+        })
+      )
+    )
   )
 
   /**
@@ -10473,7 +10493,8 @@ contract('ProgramRunStore journal against Postgres', () => {
    * the Child Run as the parent's stop goes on to; it times out if `settle` took the Child first.
    */
   const settlesChildWhileParentStops = (
-    settle: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore>
+    settle: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore | RunOperations>,
+    before: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore> = () => Effect.void
   ) =>
     Effect.gen(function* () {
       const parent = yield* run(admit())
@@ -10486,6 +10507,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       yield* run(withStore(store => store.suspend(parentLease)))
+      yield* run(before(child.runId))
       const stopperPid = yield* Deferred.make<number>()
       const childWaits = yield* Deferred.make<void>()
 
@@ -10531,6 +10553,13 @@ contract('ProgramRunStore journal against Postgres', () => {
 
   it.live('stops a Child Run while its parent stops, each taking the parent and then the Child', () =>
     settlesChildWhileParentStops(childRunId => withStore(store => store.stop(childRunId)))
+  )
+
+  it.live('resumes a Child Run while its parent stops, each taking the parent and then the Child', () =>
+    settlesChildWhileParentStops(
+      childRunId => withOperations(operations => operations.resume(childRunId)),
+      childRunId => withStore(store => store.stop(childRunId))
+    )
   )
 
   it.live('finishes a Child Run while its parent stops, each taking the parent and then the Child', () =>
@@ -11784,7 +11813,11 @@ contract('ProgramRunStore journal against Postgres', () => {
       const shown = yield* run(withOperations(operations => operations.show(admitted.id)))
 
       expect(shown.events.filter(event => event.type.startsWith('run.'))).toEqual([
-        expect.objectContaining({ type: 'run.paused', actor: operator }),
+        expect.objectContaining({
+          type: 'run.paused',
+          actor: operator,
+          refs: [expect.objectContaining({ id: operator.actorId, kind: 'person' })]
+        }),
         expect.objectContaining({ type: 'run.resumed', actor: operator })
       ])
     })
@@ -14390,6 +14423,50 @@ contract('ProgramRunStore journal against Postgres', () => {
         ['ask approve', 'upcoming', undefined]
       ])
       expect(detail?.outline).toEqual(outline)
+    })
+  )
+
+  it.live("gives a Loop's Steps as its phases, or as its outline's top-level Steps by name when it has none", () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+
+      const stepsWith = (outline: JsonValue) =>
+        withOutline(
+          admitted.id,
+          outline,
+          Effect.map(run(withDb(db => programLoopDetail(db, { workspaceId, teamId, loop: loopSlug }))), detail => ({
+            steps: detail?.steps,
+            stepsSource: detail?.stepsSource
+          }))
+        )
+
+      const verify = { kind: 'step', step: 'verify', names: ['verify'], at: 'src/hello.ts:5' }
+
+      const reviewed = {
+        kind: 'step',
+        step: 'reviewed',
+        names: [],
+        defined: true,
+        outline: [verify],
+        at: 'src/hello.ts:4'
+      }
+
+      expect(
+        yield* stepsWith([
+          { kind: 'step', step: 'agentWork', names: ['write'], agent: 'implementer', at: 'src/hello.ts:3' },
+          { kind: 'repeat', label: 'for', nodes: [reviewed], at: 'src/hello.ts:4' },
+          { kind: 'step', step: 'ask', names: ['approve'], at: 'src/hello.ts:6' }
+        ])
+      ).toEqual({
+        stepsSource: 'outline',
+        steps: [{ title: 'implementer' }, { title: 'reviewed' }, { title: 'Question' }]
+      })
+      expect(
+        yield* stepsWith([
+          { kind: 'phase', title: 'Check', nodes: [reviewed], at: 'src/hello.ts:4' },
+          { kind: 'step', step: 'ask', names: ['approve'], at: 'src/hello.ts:6' }
+        ])
+      ).toEqual({ stepsSource: 'phases', steps: [{ title: 'Check' }] })
     })
   )
 
@@ -17011,7 +17088,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               const hiddenState = yield* run(stateOf(hidden.gateTaskId))
 
               expect(yield* run(startGate(led.missionId))).toEqual(
-                GateStarted.make({ taskId: led.gateTaskId, stateId: `${id}-team:Ready for agents` })
+                GateStarted.make({
+                  taskId: led.gateTaskId,
+                  fromStateId: `${id}-team:Backlog`,
+                  stateId: `${id}-team:Ready for agents`
+                })
               )
               expect(yield* run(stateOf(led.gateTaskId))).toBe(`${id}-team:Ready for agents`)
               expect(yield* run(startGate(led.missionId))).toEqual(
@@ -17083,7 +17164,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* failure(parkTask(taskId, otherLease))).toBe('not_the_pm')
               expect(yield* run(stateOf(taskId))).toBe(inReview)
 
-              expect(yield* run(parkTask(taskId))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId))).toEqual({ taskId, fromStateId: inReview, stateId: backlog })
               expect(yield* run(stateOf(taskId))).toBe(backlog)
               expect(yield* failure(parkTask(outside))).toBe('not_found')
 
@@ -17096,7 +17177,11 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(parkTask(taskId, childLease))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId, childLease))).toEqual({
+                taskId,
+                fromStateId: inReview,
+                stateId: backlog
+              })
 
               const doneState = seededStateId(`${id}-team`, 'Done')
 
@@ -17179,7 +17264,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: free, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: free, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(stateOf(free))).toBe(pickup)
               expect(yield* run(stateOf(blocked))).toBe(backlog)
               expect(yield* run(stateOf(parked))).toBe(backlog)
@@ -17188,6 +17275,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               expect(yield* run(withStore(store => store.parkTask(lease, { taskId: free, missionId })))).toEqual({
                 taskId: free,
+                fromStateId: pickup,
                 stateId: backlog
               })
 
@@ -17213,7 +17301,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: blocked, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: blocked, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(releaseBacklog())).toEqual({ released: [] })
               expect(yield* run(stateOf(free))).toBe(backlog)
             })

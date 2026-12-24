@@ -60,6 +60,19 @@ export const workUnitProcessEnvironment = (
   outer: Readonly<Record<string, string | undefined>> = process.env
 ) => ({ [workUnitVariable]: listing(outer[workUnitVariable], workUnitId) })
 
+/** The Work Unit a StepAttempt's Surfaces run as: not its own, whose processes are stopped as soon as its agent ends. */
+export const surfacesWorkUnitId = (attemptId: string) => `${attemptId}-surfaces`
+
+/** What a StepAttempt's Surfaces are given so their processes can be found once it ends, or its Runner starts again. */
+export const surfaceProcessEnvironment = (
+  runnerId: string,
+  attemptId: string,
+  outer: Readonly<Record<string, string | undefined>> = process.env
+) => ({
+  [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
+  ...workUnitProcessEnvironment(surfacesWorkUnitId(attemptId), outer)
+})
+
 const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
 
 export type StepProcess = { readonly pid: number; readonly command: string }

@@ -463,6 +463,7 @@ const runner = (
               idempotencyKey,
               finishedJudgement: true
             }),
+            capture: store.claimCapture({ ...claimant, idempotencyKey, turn }),
             verification: store.claimVerification({
               ...claimant,
               idempotencyKey,
@@ -2797,7 +2798,7 @@ contract('Claiming the oldest Run first', () => {
       expect(listed).toMatchObject({
         display: { state: 'running', summary: expect.stringContaining(queueWords(place)) }
       })
-      expect(listed?.steps.toSorted()).toEqual(['queued', 'running'])
+      expect(listed !== undefined && 'steps' in listed ? listed.steps.toSorted() : []).toEqual(['queued', 'running'])
       expect([...(yield* listedIn(space, ['queued'])).keys()]).not.toContain(build)
     })
   )

@@ -1,5 +1,6 @@
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { createId } from '@kitman/core'
+import { actorEntities, createId, idsNamedIn } from '@kitman/core'
+import { toJsonObject } from '@kitman/core/runtime-type'
 import {
   appliedTaskMilestones,
   deletedTaskKeys,
@@ -15,6 +16,7 @@ import {
   workFollows
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
+import { entityRefsOf } from '@kitman/db/entity-refs'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -606,12 +608,26 @@ export const TaskRepositoryLive = Layer.effect(
             entries.flatMap(({ cause }) => (cause.kind === 'release' ? [cause.releaseId] : []))
           )
 
+          const idsOf = ({ actor, cause, change }: (typeof entries)[number]) => [
+            ...actorEntities(actor),
+            ...idsNamedIn(toJsonObject(cause)),
+            ...idsNamedIn(toJsonObject(change))
+          ]
+
+          const [task] = yield* db.select({ workspaceId: tasks.workspaceId }).from(tasks).where(eq(tasks.id, taskId))
+
+          const refsOf = yield* entityRefsOf(db, entries.flatMap(idsOf), {
+            workspaceId: task?.workspaceId ?? '',
+            reader: yield* TeamReader
+          })
+
           return entries.map(entry => {
             const release = entry.cause.kind === 'release' ? named.get(entry.cause.releaseId) : undefined
+            const refs = refsOf(idsOf(entry))
 
             return release === undefined || entry.cause.kind !== 'release'
-              ? entry
-              : { ...entry, cause: { ...entry.cause, release } }
+              ? { ...entry, refs }
+              : { ...entry, cause: { ...entry.cause, release }, refs }
           })
         }).pipe(Effect.orDie),
       inTriage: input =>

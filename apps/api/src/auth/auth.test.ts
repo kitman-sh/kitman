@@ -114,7 +114,8 @@ describe('Better Auth CLI OAuth configuration', () => {
     expect(options.socialProviders).toEqual({
       github: {
         clientId: 'github-client-id',
-        clientSecret: 'github-client-secret'
+        clientSecret: 'github-client-secret',
+        mapProfileToUser: expect.any(Function)
       }
     })
   })
@@ -124,17 +125,24 @@ describe('Better Auth CLI OAuth configuration', () => {
     {
       environment: 'GitHub only',
       config: { githubClientId: 'gh-id', githubClientSecret: 'gh-secret' },
-      providers: { github: { clientId: 'gh-id', clientSecret: 'gh-secret' } }
+      providers: { github: { clientId: 'gh-id', clientSecret: 'gh-secret', mapProfileToUser: expect.any(Function) } }
     },
     {
       environment: 'GitLab.com only',
       config: { gitlabClientId: 'gl-id', gitlabClientSecret: 'gl-secret' },
-      providers: { gitlab: { clientId: 'gl-id', clientSecret: 'gl-secret' } }
+      providers: { gitlab: { clientId: 'gl-id', clientSecret: 'gl-secret', mapProfileToUser: expect.any(Function) } }
     },
     {
       environment: 'a self-managed GitLab',
       config: { gitlabClientId: 'gl-id', gitlabClientSecret: 'gl-secret', gitlabBaseUrl: 'https://gitlab.example.com' },
-      providers: { gitlab: { clientId: 'gl-id', clientSecret: 'gl-secret', issuer: 'https://gitlab.example.com' } }
+      providers: {
+        gitlab: {
+          clientId: 'gl-id',
+          clientSecret: 'gl-secret',
+          issuer: 'https://gitlab.example.com',
+          mapProfileToUser: expect.any(Function)
+        }
+      }
     },
     {
       environment: 'both',
@@ -145,8 +153,8 @@ describe('Better Auth CLI OAuth configuration', () => {
         gitlabClientSecret: 'gl-secret'
       },
       providers: {
-        github: { clientId: 'gh-id', clientSecret: 'gh-secret' },
-        gitlab: { clientId: 'gl-id', clientSecret: 'gl-secret' }
+        github: { clientId: 'gh-id', clientSecret: 'gh-secret', mapProfileToUser: expect.any(Function) },
+        gitlab: { clientId: 'gl-id', clientSecret: 'gl-secret', mapProfileToUser: expect.any(Function) }
       }
     },
     { environment: 'a GitLab id without its secret', config: { gitlabClientId: 'gl-id' }, providers: undefined }

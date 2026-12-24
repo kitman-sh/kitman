@@ -16,6 +16,7 @@ import {
   choiceLaunch,
   createId,
   firstChoice,
+  kitmanActorIds,
   mergeAgentInstructions,
   RunSteerInput,
   safeFailureSummary,
@@ -448,7 +449,7 @@ const ownerNotificationsOn = (db: Queryable) =>
     }))
   )
 
-const oversightActor = { actorType: 'agent', actorId: 'kitman-oversight' } as const
+const oversightActor = { actorType: 'agent', actorId: kitmanActorIds.oversight } as const
 
 const steerable = guard(RunSteerInput)
 

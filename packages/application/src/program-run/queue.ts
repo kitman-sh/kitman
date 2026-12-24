@@ -61,6 +61,7 @@ import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  captureNeed,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -68,8 +69,10 @@ import {
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
+  stepCapability,
   takesBesideSlots,
   takesNeed,
+  launchHas,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
@@ -131,6 +134,8 @@ const workNeed = (
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
     readonly appliesChange: boolean | null
+    readonly usesSurfaces: boolean | null
+    readonly captures: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
@@ -138,6 +143,7 @@ const workNeed = (
     readonly resolve: boolean
     readonly versions: boolean
     readonly compare: boolean
+    readonly surfaces: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly isolated: boolean
@@ -148,12 +154,14 @@ const workNeed = (
     case 'orchestration':
       return { kind: 'orchestration', openNetwork: row.openNetwork }
     case 'agent_step':
-      return {
-        kind: 'agent_step',
-        harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
-        sandbox: row.sandbox,
-        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
-      }
+      return row.captures
+        ? captureNeed
+        : {
+            kind: 'agent_step',
+            harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
+            sandbox: row.sandbox,
+            ...stepCapability(row)
+          }
     case 'verification':
       return verificationNeed(row)
   }
@@ -196,10 +204,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
   Effect.gen(function* () {
     const reader = yield* TeamReader
 
-    const workspaces = db
-      .select({ id: runs.workspaceId })
+    // Only a running Run's work queues, and planning the read of the queue is costly.
+    const workspaces = yield* db
+      .selectDistinct({ id: runs.workspaceId })
       .from(runs)
-      .where(inArray(runs.id, [...runIds]))
+      .where(and(inArray(runs.id, [...runIds]), eq(runs.status, 'running')))
+
+    if (workspaces.length === 0) return new Map<string, QueueEntry[]>()
 
     const readerIsMember =
       reader === undefined
@@ -239,7 +250,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
             ProgramStepLaunch['cannotServe']
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          appliesChange: launchHas('applyChange'),
+          usesSurfaces: launchHas('surfaces'),
+          captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
@@ -279,7 +292,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       }))
 
     const wanted = new Set(runIds)
-    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaces)))
+    const workspaceIds = workspaces.map(workspace => workspace.id)
+    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaceIds)))
     const ownOnline = yield* onlineRunnersIn(db, own, now)
     const ownWorkspaces = [...ownOnline.keys()]
 

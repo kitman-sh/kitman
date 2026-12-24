@@ -1,10 +1,12 @@
 import {
+  currentStepTitle,
   releaseLoop,
   releaseSetLoop,
   releaseSucceededStatuses,
   releaseUnreleasedStatuses,
   runMiniGraph,
   runStepStates,
+  type GraphlessRunList,
   type RunDisplayState,
   type RunList
 } from '@kitman/core'
@@ -48,6 +50,7 @@ import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { runManifests } from './loop-catalog'
 import type { ProgramRunStore } from './program-run.store'
 import { runRequester } from './program-run/shared'
+import { programClaimed } from './run-display-record'
 import { runDisplays } from './run-displays'
 import { onlineRunnersOf, type OnlineRunner } from './runner-fit'
 import { runGraphsOf } from './run-graph'
@@ -69,6 +72,8 @@ export type RunListInput = {
   readonly search?: string
   readonly limit?: number
   readonly cursor?: string
+  /** `false` leaves out each Run's mini graph and Step states, and reads no Run journal for them. */
+  readonly graph?: boolean
 }
 
 /** A `runs` row the Runner reaches, as `reaches` reads it for a Run's orchestration. */
@@ -221,8 +226,6 @@ const displayFacts = (
 
   const waitsOnPerson = or(asked, askedBelow)
 
-  const claimed = sql`exists (select 1 from ${workUnits} where ${workUnits.runId} = ${runs.id} and ${workUnits.kind} = 'orchestration' and ${workUnits.leaseAttempt} > 0)`
-
   const runnerOnline = sql`coalesce(${or(sql`false`, ...online.map(servedBy))}, false)`
 
   const missing = missingParts(reader)
@@ -257,8 +260,14 @@ const displayFacts = (
     paused,
     needs_you: and(unpaused, waitsOnPerson),
     blocked: and(unpaused, not(waitsOnPerson ?? sql`false`), not(runnerOnline)),
-    queued: and(going, or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), or(not(claimed), inQueueBelow)))),
-    running: and(going, or(and(eq(runs.status, 'running'), claimed, not(inQueueBelow)), eq(runs.status, 'blocked'))),
+    queued: and(
+      going,
+      or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), or(not(programClaimed), inQueueBelow)))
+    ),
+    running: and(
+      going,
+      or(and(eq(runs.status, 'running'), programClaimed, not(inQueueBelow)), eq(runs.status, 'blocked'))
+    ),
     failed: or(inArray(runs.status, ['failed', 'expired']), releaseFailed),
     stopped: eq(runs.status, 'canceled'),
     succeeded: and(
@@ -324,13 +333,16 @@ const searchFilter = (db: KitmanDb['Service'], search: string, reader: TeamReade
   return words.length === 0 ? undefined : and(...words.map(word => wordFilter(db, word, reader)))
 }
 
-/** The Workspace's top-level Runs, newest first, each with its Loop, Task, display state and mini graph (ADR-0072). */
+/**
+ * The Workspace's top-level Runs, newest first, each with its Loop, Task, display state and, unless `graph` is false,
+ * mini graph, Step states and the title of the Step it is in (ADR-0072, ADR-0118).
+ */
 export const listRuns = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   input: RunListInput,
   now: Date
-): Effect.Effect<RunList, Error> =>
+): Effect.Effect<RunList | GraphlessRunList, Error> =>
   Effect.gen(function* () {
     const limit = input.limit ?? 25
     const after = input.cursor === undefined ? undefined : yield* decodeInstantCursor(input.cursor)
@@ -370,7 +382,7 @@ export const listRuns = (
       {
         manifestOf: runManifests(db, shown),
         displayOf: runDisplays(db, store, shown.map(runFromRow), now),
-        graphOf: runGraphsOf(db, store, shown, now),
+        graphOf: input.graph === false ? Effect.undefined : runGraphsOf(db, store, shown, now),
         named:
           taskIds.length === 0
             ? Effect.succeed([])
@@ -391,27 +403,42 @@ export const listRuns = (
     const taskOf = new Map(named.map(task => [task.id, task]))
     const last = page.at(-1)
 
+    const items = shown.map(row => {
+      const run = runFromRow(row)
+      const manifest = manifestOf(row)
+      const task = row.taskId === null ? undefined : taskOf.get(row.taskId)
+
+      return {
+        run,
+        loop: {
+          id: row.loopId,
+          title:
+            RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
+        },
+        ...(task === undefined ? undefined : { task }),
+        display: displayOf(run)
+      }
+    })
+
+    const next =
+      rows.length > limit && last !== undefined
+        ? { next: encodeInstantCursor({ cursorAt: last.cursorAt, id: last.run.id }) }
+        : undefined
+
+    if (graphOf === undefined) return { items, ...next }
+
     return {
-      items: shown.map(row => {
-        const run = runFromRow(row)
-        const manifest = manifestOf(row)
-        const task = row.taskId === null ? undefined : taskOf.get(row.taskId)
+      items: items.map(item => {
+        const graph = graphOf(item.run.id)
+        const stepTitle = currentStepTitle(item.run.status, graph.steps ?? [])
 
         return {
-          run,
-          loop: {
-            id: row.loopId,
-            title:
-              RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
-          },
-          ...(task === undefined ? undefined : { task }),
-          display: displayOf(run),
-          miniGraph: runMiniGraph(graphOf(row.id)),
-          steps: runStepStates(graphOf(row.id))
+          ...item,
+          miniGraph: runMiniGraph(graph),
+          steps: runStepStates(graph),
+          ...(stepTitle === undefined ? undefined : { stepTitle })
         }
       }),
-      ...(rows.length > limit && last !== undefined
-        ? { next: encodeInstantCursor({ cursorAt: last.cursorAt, id: last.run.id }) }
-        : undefined)
+      ...next
     }
   })

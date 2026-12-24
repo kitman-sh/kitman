@@ -61,6 +61,18 @@ It measures a machine with real Node, not the CI image, where `node` is Bun.
 
 It leaves out the web build, npm-release tests and vitest, which `benchmark-gate.ts` holds, and what the editor's language server does.
 
+## Loop Runs benchmark
+
+[`loop-runs-benchmark.main.ts`](../../packages/application/src/loop-runs-benchmark.main.ts) times the Loop page's three Runs reads through `RunOperations.list`. Run it from the repository root:
+
+```sh
+bun --no-env-file packages/application/src/loop-runs-benchmark.main.ts
+```
+
+Each run creates a fresh database and seeds it with the same rows: 10,000 top-level Runs of other Loops and 500 Builds, each with the journal in `packages/application/fixtures/build-journal.json`, which the Build Loop wrote under `testLoop` with scripted Outputs over two review rounds, and its two Review Child Runs. It creates the database on the server `POSTGRES_URL` names, or else starts a Postgres with Docker and removes it afterwards. After 20 warm-up rounds it times 60 rounds of all three reads.
+
+Its last line is the metrics. `recent_ms`, `week_ms` and `typical_ms` are medians. `recent_queries`, the statements the recent read sends, does not vary between runs; an index does not lower it, a read left out does. The times depend on the machine, so alternate runs of the two commits you compare. It leaves out HTTP, authentication and the browser.
+
 ## Runner benchmark
 
 [`scripts/benchmark-runner.ts`](../../scripts/benchmark-runner.ts) measures one Runner's CPU under a batch: 8 Verifications of a pinned commit of this repository, each running `bun run typecheck`, `bun run lint` and `bun run test` with its disposable Postgres, beside 8 idle StepAttempts. It calls no model. Run it from the repository root on the Runner's machine:
@@ -133,6 +145,12 @@ When changing API contracts, inspect [the contract generator](../../apps/api/scr
 
 Database commands are separate: `db:generate` generates migrations, while `db:migrate` applies them to the configured database. Select the command that matches the requested work.
 
+## QA Workspace
+
+`bun run db:seed:qa` fills a migrated, empty database with the QA Workspace: people, Tasks, Missions, Runners, the software-engineering Kit of this checkout, Runs in every display state, notifications, Review items and evidence. It needs `POSTGRES_URL` and `QA_PASSWORD`, the password of `qa@kitman.test` and `qa-member@kitman.test`. It refuses a database that holds any other Workspace, and running it again changes no row. It stores the evidence images where the API at the same `KITMAN_ASSET_*` settings reads them, so give both processes the same absolute `KITMAN_ASSET_LOCAL_DIR`. The first seed fetches the Kit's pinned git sources into `kitman-qa` in the user's cache directory; later ones reuse them.
+
+The Workspace's Runners stop reading as online 120 seconds after the seed, and its running and queued Runs with them. `bun run db:seed:qa:keep-alive` renews their heartbeats and leases until interrupted, every `KITMAN_QA_KEEP_ALIVE_INTERVAL_MS` milliseconds (30000 by default, and less than 120000). It can start before the seed, waits while the database cannot be read, leaves the offline Runners offline, and stops with an error at a database that holds another Workspace.
+
 ## Error-class catalog
 
 `packages/core/src/kitman-error-classes.ts` lists every tagged error in the tracked sources under `packages`, `apps`, `kits` and `scripts`, so bug evidence can name the error class it carries. Adding, renaming or removing a tagged error makes it stale, and `kitman_error_classes` in `packages/core/src/bug-evidence.test.ts` fails until you regenerate it with `bun --filter @kitman/core generate:error-classes` and keep the result with the change. Don't edit it by hand.
@@ -167,7 +185,7 @@ Program Run transactions take row locks in one order, so two of them never wait 
 4. its orchestration Work Unit;
 5. its Questions and steers.
 
-A claim locks its RunnerReplica's row, `FOR NO KEY UPDATE`, before any of these, and takes its Work Unit `SKIP LOCKED`. That lock serialises the claims of one replica so they count its leases one at a time, and it does not conflict with the key-share lock a lease's foreign key takes.
+A claim locks its RunnerReplica's row, `FOR NO KEY UPDATE`, before any of these, and takes its Work Unit `SKIP LOCKED`. A claim of a Run's program finds the Work Unit without a lock, then locks its Run and then the Work Unit; it waits only for the first Run, and passes over any later one that is locked. That lock serialises the claims of one replica so they count its leases one at a time, and it does not conflict with the key-share lock a lease's foreign key takes.
 
 A resource's claim lock, the advisory lock in [`program-run/claims.ts`](../../packages/application/src/program-run/claims.ts), comes after the Run, and a Run settling takes its resources' locks in name order. A hand-on then locks the waiting Run it would grant the resource to, after the resource's lock, and passes over one that has settled, so a Run settling at the same time is never granted anything. Two Runs that settle at once, each waiting for a resource the other holds, can wait on each other there; Postgres breaks that deadlock and the transaction runs again.
 
@@ -179,9 +197,11 @@ A Task's row comes after all of these, `FOR NO KEY UPDATE`. Release locks the Ta
 
 Stopping the Builds of a Task that moved to Done or Canceled ([`task-closes-builds.ts`](../../packages/application/src/task-closes-builds.ts)), and pausing or resuming a Task's Builds as its blockers change ([`task-blocked-builds.ts`](../../packages/application/src/task-blocked-builds.ts)), run with `afterCommit` from [`@kitman/db/pg`](../../packages/db/src/pg.ts), in a transaction of their own after the Task's change commits, so they never lock a Run after that Task's row. Pausing locks every dependant's Builds in one query, newest first, before it pauses any, so a Run's Questions are never locked before another Run.
 
-Recording `run.idle` ([`run-idle.ts`](../../packages/application/src/run-idle.ts)) runs just before commit, after a transaction's own locks, and takes the Workspace's Event waits lock after the Run's. Releasing or sweeping an orchestration lease checks the Run in a transaction of its own, so the Run's lock never follows its Work Unit's. Where Event delivery holds the Event waits lock and waits on the same Run, Postgres breaks the deadlock and the transaction runs again.
+Recording `run.idle` ([`run-idle.ts`](../../packages/application/src/run-idle.ts)) runs just before commit, after a transaction's own locks, and takes the Workspace's Event waits lock after the Run's. Releasing or sweeping an orchestration lease locks the Run before its Work Unit, as it records when the Run entered its display state ([`run-display-record.ts`](../../packages/application/src/run-display-record.ts)). Where Event delivery holds the Event waits lock and waits on the same Run, Postgres breaks the deadlock and the transaction runs again.
 
 A Workspace's storage ledger row in [`workspace-storage.ts`](../../packages/application/src/workspace-storage.ts) comes after all of these and after any lifecycle case, so a transaction changes its bytes last. A Run File's reservation first tries the ledger in a savepoint, so a refusal leaves no lock on it, even one Postgres took re-checking a row another transaction changed. Past the quota it takes the Workspace's pruning advisory lock, so one transaction prunes a Workspace at a time, then, in a savepoint per attempt, locks the `storage_disposals` rows of files retention expired by `id`, then the available `run_files` it expires by `id`, then the ledger, which it changes once to free what it pruned and hold the reservation. An attempt that cannot make room rolls back, expiring nothing; one the Workspace changed under, as an upload that needed no pruning can, tries again a few times. Deleting a Workspace locks its `organizations` row first and then its lifecycle cases, before any other row.
+
+Two more transactions take the pruning advisory lock, so no file is pruned or expired while a Task starts keeping it. `createTasks` with evidence takes it after the Run, its Work Unit and the Mission gate locks, then locks the evidence `run_files` `FOR SHARE`, before any Task row; an upload slot locks the Run before the advisory lock too, so the two never wait on each other. Age retention (`expireRunFiles`) takes it in a transaction of its own per Workspace, before the `run_files` it expires.
 
 Read a row's ids without a lock to find what comes earlier, as [`requireRunLease`](../../packages/application/src/program-run/shared.ts) and `answerQuestion` do. Real-Postgres tests in `program-run.store.contract.test.ts` and `verification.store.contract.test.ts` hold one of these locks and take the next under a short `lock_timeout`. They cover every step except steers and the Harness Hold. Sweeping expired holds is a transaction of its own, so it locks no other row, and so is waking Runners at quota resets, which locks only Work Units. `claim-order.contract.test.ts` does the same for the replica's lock.
 

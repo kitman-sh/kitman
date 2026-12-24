@@ -121,8 +121,20 @@ Turning a start off stops new Runs from it. Runs it already started go on. `kitm
 
 Schedules start Runs at set times, and they come from Kits. There are two ways to get one:
 
-- **Turn on a Loop's offered Schedule.** A Loop can offer one, such as Hindsight's weekly run. Its page shows a switch for it under Starts when; turning it on schedules it for the Workspace, and its Runs act for whoever turned it on. When a Team has no Schedules, its Schedules page lists the Loops that offer one.
+- **Turn on a Loop's offered Schedule.** A Loop can offer one, such as Hindsight's weekly run. Its page shows a switch for it under Starts when; turning it on schedules it for the Workspace, and its Runs act for whoever turned it on. When a Team has no Schedules, its Schedules page lists the Loops that offer one. Installing or deploying a Kit never turns an offered Schedule on.
+- **Turn a Schedule on for a Team and repository.** A Loop whose `schedule` declares `scope: 'team-repository'` turns on once for each Team and repository: `loops.setSchedule(workspaceId, loop, { on: true, teamId, repoBindingId })` names a Team of the Workspace and a repository attached to it, and each scheduled Run starts in that Team on that repository. Turning it off with the same Team and repository stops that one alone. The Loop's detail and the Loops list show each place it is on, with its Team, repository, who turned it on and its next run.
 - **Declare it in a Kit.** A Kit's `defineKit` can declare Schedules, each naming a Loop, a rule and a timezone. Deploying the Kit creates them, and the Kit owns them: a rename in the web lasts until its next deploy.
+
+The Loop's detail (`loops.show`) and the Loops list (`loops.listPrograms`) return every Schedule of a Loop you may see as `schedules`, each with its rule, its timezone and the rule in words, such as "Every Monday at 09:00":
+
+- An `offered` one is `offered` until someone turns it on, then `on` or `off` once for the Workspace or for each Team and repository. Switch it with `loops.setSchedule` and the same Team and repository. A Schedule for the Workspace is offered only by a Kit of the Workspace; a Team's own Kit offers one for its Team and repositories. When the Loop stops offering it there, it stays listed while it is on, and the same call turns it off.
+- A `team` one is a Team's own, `on` or `off`. Switch it with `schedules.setEnabled({ scheduleId, enabled })`, which publishes a new version of it and takes the same access as publishing one for that Team. A person or their agent can switch it, an autonomous agent cannot, and its Runs then act for the person who turned it on. A Kit that owns it turns it back on at its next deploy.
+
+Schedules with no Loop to start are in `schedules.listUnbound(workspaceId)` instead:
+
+- A Team's from before Schedules named a Loop, which starts nothing until it is published with one.
+- One whose Loop its Team, or the Workspace, no longer has, such as after a Kit deploy removed it. It names the Loop as `loopId` and starts nothing. Switch a Team's own with `schedules.setEnabled`; one marked `offered` turns off with `loops.setSchedule` and the same Team and repository, and is then no longer listed.
+- Those a Vision's catalog measures record on, which only the measure's settings change.
 
 The Schedules page and a Loop's page show each daily or weekly time in your own time zone, and in UTC when you hover it. A cron rule is read in its Schedule's timezone, so it is shown as written, with that timezone.
 

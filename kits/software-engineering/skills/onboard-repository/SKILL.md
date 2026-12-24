@@ -18,7 +18,7 @@ Run `kitman verify list` to confirm what Kitman resolves today.
 Kitman reads these task names from mise, a justfile, a Makefile or `package.json` scripts, in that order:
 
 - checks: `lint`, `typecheck` (or `type-check`), `test`, `check`
-- Repository Commands: `setup` (prepares a fresh checkout), `start` (starts the software), `after-merge`, `deploy`
+- Repository Commands: `setup` (prepares a fresh checkout), `after-merge`, `deploy`
 
 Add the checks the repository can run to the task runner it already has. Only where it has none, add a `mise.toml` with `[tasks.<name>]` entries, for example for Go:
 
@@ -36,17 +36,24 @@ Each check must be fast and deterministic and must not change the checkout: no `
 
 ## 3. Write `kitman.config.ts` only for what tasks cannot say
 
-Tasks cannot give a check a working directory other than the task runner's, Secrets, a pipeline or `readsTarget` flag, a `start` command's `url`, standing constraints, network hosts or Postgres services. Write a `kitman.config.ts` only when the repository needs one of those:
+Tasks cannot give a check a working directory other than the task runner's, Secrets, a pipeline or `readsTarget` flag, a Surface, standing constraints, network hosts or Postgres services. Write a `kitman.config.ts` only when the repository needs one of those:
 
 ```ts
 import { defineRepository } from '@kitman-sh/sdk/repository'
 
 export default defineRepository({
-  commands: { start: { command: 'mise run start', url: 'http://localhost:8080' } }
+  surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['apps/web/**']
+    }
+  }
 })
 ```
 
-A `kitman.config.ts` replaces the conventions entirely, so once you write one, declare every check in it. Run `kitman validate` on it.
+A `kitman.config.ts` replaces the conventions entirely, so once you write one, declare every check in it. Run `kitman validate` on it, and `kitman surface run <name> -- true` for each Surface it declares, which fails when the Surface does not come up.
 
 ## 4. Prove each check
 

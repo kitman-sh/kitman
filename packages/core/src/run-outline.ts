@@ -11,6 +11,7 @@ import {
   type OutlineEnd,
   type OutlineNode,
   type OutlinePath,
+  type OutlinePhase,
   type OutlineStep
 } from './loop-outline'
 import {
@@ -23,6 +24,7 @@ import {
   type ScopeEnd
 } from './run-outline-align'
 import type { FirstSettled } from './run-outline-condition'
+import type { RunPhase } from './run-phases'
 
 /** Where a Run is on one node of its Loop's outline (ADR-0102). */
 export const OutlineStates = ['upcoming', 'running', 'needs_you', 'succeeded', 'failed', 'not_taken'] as const
@@ -68,7 +70,19 @@ export type RunOutlineVisit = {
 const Nodes = Schema.Array(Schema.suspend((): Schema.Codec<RunOutlineNode> => RunOutlineNode))
 
 export const RunOutlineNode: Schema.Codec<RunOutlineNode> = Schema.Struct({
-  kind: Schema.Literals(['step', 'branch', 'repeat', 'many', 'all', 'first', 'call', 'end', 'runtime', 'journaled']),
+  kind: Schema.Literals([
+    'step',
+    'branch',
+    'repeat',
+    'many',
+    'all',
+    'first',
+    'phase',
+    'call',
+    'end',
+    'runtime',
+    'journaled'
+  ]),
   label: Schema.String,
   state: Schema.Literals(OutlineStates),
   at: Schema.optionalKey(Schema.String),
@@ -405,11 +419,26 @@ const assign = (
   outline: readonly OutlineNode[],
   entries: readonly Entry[],
   records: readonly Entry[],
-  { firsts, failures }: Scope,
+  { firsts, failures, phasesEntered }: Scope,
   prefix: string,
   ending: Ending | undefined
 ) => {
   const candidates = nodesOf(outline)
+  const phaseAround = phasesAround(outline)
+
+  /** Of `options`, those in no phase the Run had yet to enter at `start`; all when that leaves none. */
+  const enteredBy = (start: number, options: readonly HappeningOption[]) => {
+    if (phasesEntered.size === 0) return options
+
+    const entered = options.filter(({ node }) => {
+      const title = phaseAround.get(node)
+
+      return title === undefined || (phasesEntered.get(title) ?? Number.POSITIVE_INFINITY) <= start
+    })
+
+    return entered.length === 0 ? options : entered
+  }
+
   const definedSteps = [...new Set(candidates.flatMap(node => (isDefined(node) ? [node.step] : [])))]
 
   type FoundVisit = Visit & { readonly capture?: string; readonly step: string }
@@ -559,7 +588,7 @@ const assign = (
 
     if (options === undefined) unmatched.push(entry)
 
-    return options === undefined ? [] : [{ entry, options }]
+    return options === undefined ? [] : [{ entry, options: enteredBy(entry.start, options) }]
   })
 
   const keyOf = itemKeys(
@@ -595,8 +624,11 @@ const assign = (
       name: visit.name,
       start: visit.start,
       visit,
-      options: candidates.flatMap(node =>
-        isDefined(node) && node.step === visit.step ? [{ node, filled: new Map<string, string>() }] : []
+      options: enteredBy(
+        visit.start,
+        candidates.flatMap(node =>
+          isDefined(node) && node.step === visit.step ? [{ node, filled: new Map<string, string>() }] : []
+        )
       ),
       ...(visit.record === undefined && stoppedAt.has(visit.name)
         ? { ended: stoppedAt.get(visit.name) ?? visit.start }
@@ -680,6 +712,8 @@ type Scope = {
   readonly firsts: readonly SettledFirst[]
   /** The Steps, by id, that resolved as a failure. */
   readonly failures: ReadonlySet<string>
+  /** When the Run first entered each phase, by its title. */
+  readonly phasesEntered: ReadonlyMap<string, number>
 }
 
 /** How a scope that ended did: a settled Run, with what names the value it returned, or a defined Step's visit. */
@@ -965,6 +999,8 @@ const overlayScope = (
         }
       }
 
+      case 'phase':
+        return { ...base, nodes: sequence(node.nodes, allowed) }
       case 'end':
         return {
           ...base,
@@ -1536,6 +1572,28 @@ const settle = (nodes: readonly Draft[], done: boolean): void => {
   })
 }
 
+/** `nodes` with each run of them the source has in one phase held by it again. */
+const stripped = (nodes: readonly Draft[]): RunOutlineNode[] => {
+  const groups: { readonly phase: OutlinePhase | undefined; readonly nodes: Draft[] }[] = []
+
+  for (const node of nodes) {
+    const last = groups.at(-1)
+    const phase = node.source === undefined ? last?.phase : phaseOf.get(node.source)
+
+    if (last !== undefined && last.phase === phase) last.nodes.push(node)
+    else groups.push({ phase, nodes: [node] })
+  }
+
+  return groups.flatMap(({ phase, nodes: held }) => {
+    const inner = held.map(strip)
+
+    if (phase === undefined) return inner
+    const state = held.every(node => node.state === 'not_taken') ? 'not_taken' : aggregate(held)
+
+    return [{ kind: phase.kind, label: outlineLabel(phase), state, at: phase.at, nodes: inner }]
+  })
+}
+
 const strip = (node: Draft): RunOutlineNode => {
   const {
     last: _last,
@@ -1554,14 +1612,14 @@ const strip = (node: Draft): RunOutlineNode => {
 
   return {
     ...rest,
-    ...(tried === undefined ? undefined : { tried: tried.map(strip) }),
+    ...(tried === undefined ? undefined : { tried: stripped(tried) }),
     ...(paths === undefined
       ? undefined
-      : { paths: paths.map(({ entry: _entry, ...path }) => ({ ...path, nodes: path.nodes.map(strip) })) }),
-    ...(nodes === undefined ? undefined : { nodes: nodes.map(strip) }),
+      : { paths: paths.map(({ entry: _entry, ...path }) => ({ ...path, nodes: stripped(path.nodes) })) }),
+    ...(nodes === undefined ? undefined : { nodes: stripped(nodes) }),
     ...(visits === undefined
       ? undefined
-      : { visits: visits.map(({ over: _over, ...visit }) => ({ ...visit, nodes: visit.nodes.map(strip) })) })
+      : { visits: visits.map(({ over: _over, ...visit }) => ({ ...visit, nodes: stripped(visit.nodes) })) })
   }
 }
 
@@ -1605,6 +1663,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
     task_criteria: ['taskCriteria'],
+    run_file_room: ['runFileRoom'],
     task_split: ['taskSplit'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
@@ -1656,6 +1715,9 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     deploy: ['runDeploy'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
+    surfaces: ['surfaces'],
+    changed_surfaces: ['changedSurfaces'],
+    capture: ['capture'],
     versions: ['versions'],
     sync: ['syncBase'],
     apply: ['applyChange'],
@@ -1692,7 +1754,7 @@ const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key:
   })
 
 /** An Activity's name under the visit it ran in, where `deploy/count` can also be one of an author's own in `deploy`. */
-const activityKey = (outline: LoopOutline, name: string) => {
+export const activityKey = (outline: LoopOutline, name: string) => {
   const launch = launchOf(name)
 
   if (launch === undefined) return name
@@ -1703,7 +1765,7 @@ const activityKey = (outline: LoopOutline, name: string) => {
     : key
 }
 
-const launchOf = (name: string) => {
+export const launchOf = (name: string) => {
   const prefix = name.slice(0, Math.max(0, name.indexOf('/')))
   const steps = launchPrefixes.get(prefix)
 
@@ -1723,14 +1785,16 @@ const settledStatuses: readonly Run['status'][] = ['completed', 'failed', 'expir
  * A Loop's outline with a Run's journal laid over it (ADR-0102): each node upcoming, running, waiting on a person,
  * succeeded, failed or not taken, as the Steps the Run reached say. A Step is matched to the node by its name as
  * written, so `redraft:${round}` is each round's. Without a Run, every node is upcoming. `failures` holds the id of
- * each Step that resolved as a failure, as a red check does not; by default, of each that reads failed.
+ * each Step that resolved as a failure, as a red check does not; by default, of each that reads failed. `phases`, the
+ * ones the Run entered, tell apart a Step written both in a phase and outside it.
  */
 export const runOutline = (
   outline: LoopOutline,
   nodes: readonly RunGraphNode[] = [],
   run?: ReturnedRun,
   firsts: readonly SettledFirst[] = [],
-  failures: ReadonlySet<string> = new Set(nodes.flatMap(node => (node.status === 'failed' ? [node.id] : [])))
+  failures: ReadonlySet<string> = new Set(nodes.flatMap(node => (node.status === 'failed' ? [node.id] : []))),
+  phases: readonly RunPhase[] = []
 ): RunOutlineNode[] => {
   const settled = run !== undefined && settledStatuses.includes(run.status)
   const entries: Entry[] = []
@@ -1759,13 +1823,30 @@ export const runOutline = (
 
   const inOrder = firsts.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at))
 
-  return overlayScope(outline, entries, records, { settled, firsts: inOrder, failures }, '', settled, ending).map(strip)
+  const phasesEntered = new Map(phases.toReversed().map(({ title, enteredAt }) => [title, Date.parse(enteredAt)]))
+  const scope: Scope = { settled, firsts: inOrder, failures, phasesEntered }
+
+  return stripped(overlayScope(outline, entries, records, scope, '', settled, ending))
 }
 
-/** The outline with every node an object of its own, as one drawn in two places has to be. */
+/** The phase that holds each node `apart` took out of one. */
+const phaseOf = new WeakMap<OutlineNode, OutlinePhase>()
+
+/**
+ * The outline with every node an object of its own, as one drawn in two places has to be, and each phase's nodes in its
+ * place, so the journal is laid over them as if the Loop marked none.
+ */
 const apart = (nodes: readonly OutlineNode[]): OutlineNode[] =>
-  nodes.map(node => {
+  nodes.flatMap((node): OutlineNode | OutlineNode[] => {
     switch (node.kind) {
+      case 'phase': {
+        const held = apart(node.nodes)
+
+        for (const inner of held) phaseOf.set(inner, node)
+
+        return held
+      }
+
       case 'branch':
         return {
           ...node,
@@ -1782,6 +1863,25 @@ const apart = (nodes: readonly OutlineNode[]): OutlineNode[] =>
         return { ...node }
     }
   })
+
+/** The title of the phase around each node of an outline `apart` gave. */
+const phasesAround = (outline: readonly OutlineNode[]): ReadonlyMap<OutlineNode, string> => {
+  const around = new Map<OutlineNode, string>()
+
+  const walk = (nodes: readonly OutlineNode[], outer: string | undefined) => {
+    for (const node of nodes) {
+      const title = outer ?? phaseOf.get(node)?.title
+
+      if (title !== undefined) around.set(node, title)
+
+      for (const inner of sequencesOf(node)) walk(inner, title)
+    }
+  }
+
+  walk(outline, undefined)
+
+  return around
+}
 
 const stateWords: Record<OutlineState, string> = {
   upcoming: 'upcoming',

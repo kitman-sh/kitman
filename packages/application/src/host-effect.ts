@@ -7,6 +7,9 @@ import {
   GitLabDeliveryError,
   type RequestDigestInput,
   runActorId,
+  surfaceDefinitionDigest,
+  type SurfaceDefinition,
+  type SurfaceRef,
   tagVersion
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -41,6 +44,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import { surfaceRefused } from './program-run/surfaces'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -534,6 +538,13 @@ export class HostEffects extends Context.Service<
       { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
       Error
     >
+    /**
+     * The approved definition of a Surface an agent Step was given, under that Step's lease. Refused, with a
+     * `SurfaceRefusal` as its code, unless the reference is of the Run's repository, its `baseCommit` is on the Run's
+     * target branch, and its digest is the approved definition's. A Run without the `surfaces` capability is refused with
+     * `capability_denied`.
+     */
+    readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -1746,6 +1757,43 @@ export const HostEffectsLive = Layer.effect(
           })
 
           return { approved: true, reviewId: recorded.reviewId } as const
+        }),
+      approvedSurface: (lease, ref) =>
+        Effect.gen(function* () {
+          const { repository, branches, definition } = yield* programs.surfaceStanding(lease, ref)
+          const forge = yield* forges.changeRequests(repository)
+
+          let target: { readonly branch: string; readonly head: string } | undefined
+
+          for (const branch of branches) {
+            const head = yield* forge.branchHead({ branch })
+
+            if (head === null) continue
+            target = { branch, head }
+            break
+          }
+
+          if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+            return yield* surfaceRefused(
+              'SurfaceCommitRefused',
+              `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+            )
+
+          if (definition === undefined)
+            return yield* surfaceRefused(
+              'SurfaceNotDescribed',
+              `No \`surfaces\` Step of this Run read a Surface ${ref.name} at ${ref.baseCommit}`
+            )
+
+          const approved = surfaceDefinitionDigest(definition)
+
+          if (approved !== ref.definitionDigest)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `Surface ${ref.name} is referred to with the definition ${ref.definitionDigest}, and the one approved at ${ref.baseCommit} is ${approved}`
+            )
+
+          return definition
         }),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {

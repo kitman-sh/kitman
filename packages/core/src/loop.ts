@@ -13,6 +13,7 @@ import { AgentModelSelector, AgentReference, RunActorRef, RunResourceRef } from 
 import { ProposalApprovalPolicy } from './proposal'
 import { LoopReferenceSchema } from './loop-version'
 import { AgentCapabilities, AgentEfforts, LoopLayers } from './loop-layers'
+import { ShownRunEvent } from './run-event'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
@@ -20,6 +21,7 @@ import { redactCredentialText } from './redaction'
 import { storableText } from './json'
 import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
+import { DisplayStep, RunStepsSource } from './display-step'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
@@ -1780,7 +1782,10 @@ export const RunGraph = Schema.Struct({
   /** A Plan Run's tickets in their waves, once it implements them. */
   waves: Schema.optionalKey(Schema.Array(Schema.Array(RunGraphTicket))),
   /** The Loop's outline with the journal laid over it; a Loop built before outlines has none (ADR-0102). */
-  outline: Schema.optionalKey(RunOutline)
+  outline: Schema.optionalKey(RunOutline),
+  /** The Run's Steps by display name, in outline order for phases and in journal order otherwise (ADR-0118). */
+  steps: Schema.optionalKey(Schema.Array(DisplayStep)),
+  stepsSource: Schema.optionalKey(RunStepsSource)
 })
 
 export type RunGraph = (typeof RunGraph)['Type']
@@ -1866,9 +1871,7 @@ export const RunShow = Schema.Struct({
   artifacts: Schema.Array(RunArtifact),
   /** The `review-findings` artifacts of every Run in this Run's lineage. */
   findings: Schema.Array(RunArtifact),
-  events: Schema.Array(
-    Schema.Struct({ id: Id, type: Schema.String, actor: Schema.optionalKey(RunActorRef), occurredAt: Timestamp })
-  ),
+  events: Schema.Array(ShownRunEvent),
   /** What Runners proved for the Run's `verify` Steps; Step Outputs stay claims. */
   evidence: Schema.Array(RunEvidence),
   steers: Schema.Array(RunSteer),
@@ -2011,16 +2014,25 @@ export const ProgramAgentList = Schema.Struct({ items: Schema.Array(ProgramAgent
 
 export type ProgramAgentList = (typeof ProgramAgentList)['Type']
 
-/** A top-level Run as a list row shows it (ADR-0072). */
-export const RunListItem = Schema.Struct({
+/** A top-level Run as a list read with `graph: false` shows it: no mini graph or Step states. */
+export const GraphlessRunListItem = Schema.Struct({
   run: Run,
   loop: Schema.Struct({ id: Schema.String, title: Schema.String }),
   task: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, title: Schema.String })),
-  display: RunDisplay,
+  display: RunDisplay
+})
+
+export type GraphlessRunListItem = (typeof GraphlessRunListItem)['Type']
+
+/** A top-level Run as a list row shows it (ADR-0072). */
+export const RunListItem = Schema.Struct({
+  ...GraphlessRunListItem.fields,
   /** The worst node status of each Run graph column. */
   miniGraph: Schema.Array(Schema.Literals(RunDisplayStates)),
   /** The status of each Step the Run reached, in graph order. */
-  steps: Schema.Array(Schema.Literals(RunDisplayStates))
+  steps: Schema.Array(Schema.Literals(RunDisplayStates)),
+  /** The Step an unsettled Run is in, as its graph's `steps` title it. */
+  stepTitle: Schema.optionalKey(Schema.String)
 })
 
 export type RunListItem = (typeof RunListItem)['Type']
@@ -2032,6 +2044,14 @@ export const RunList = Schema.Struct({
 })
 
 export type RunList = (typeof RunList)['Type']
+
+export const GraphlessRunList = Schema.Struct({
+  items: Schema.Array(GraphlessRunListItem),
+  /** The cursor for the next page, while more Runs remain. */
+  next: Schema.optionalKey(Schema.String)
+})
+
+export type GraphlessRunList = (typeof GraphlessRunList)['Type']
 
 /** The newest top-level Run of each named Loop that has one. */
 export const LatestLoopRuns = Schema.Struct({

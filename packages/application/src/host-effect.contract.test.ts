@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { refusedStep } from '@kitman-sh/sdk/program'
-import { createId } from '@kitman/core'
+import { createId, surfaceDefinitionDigest, type SurfaceDefinition, type SurfaceRef } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -117,6 +117,8 @@ const tidier = { slug: `${id}-tidy`, digest: digestSha256(`${id}:tidy`, 'hex') }
 const approver = { slug: `${id}-approver`, digest: digestSha256(`${id}:approver`, 'hex') }
 
 const lander = { slug: `${id}-lander`, digest: digestSha256(`${id}:lander`, 'hex') }
+
+const looker = { slug: `${id}-looker`, digest: digestSha256(`${id}:looker`, 'hex') }
 
 /** A review Loop of its own id, declaring the review role. */
 const secondOpinion = { slug: `${id}-second-opinion`, digest: digestSha256(`${id}:second-opinion`, 'hex') }
@@ -724,7 +726,8 @@ const seed = Effect.gen(function* () {
     [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
     [shepherd, ['read_change_request', 'verify'], 'none'],
     [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write'],
-    [lander, ['create_branch', 'change_request'], 'none']
+    [lander, ['create_branch', 'change_request'], 'none'],
+    [looker, ['agent_work', 'verify', 'surfaces'], 'read']
   ] as const)
     yield* deployedLoop({
       workspaceId,
@@ -6876,6 +6879,268 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  const sha = (name: string) => Buffer.from(name).toString('hex').padEnd(40, '0').slice(0, 40)
+
+  const web: SurfaceDefinition = {
+    name: 'web',
+    address: 'http://localhost:$PORT',
+    up: { command: 'serve' },
+    capture: { module: './capture.ts' },
+    ports: ['PORT'],
+    secrets: [],
+    variants: { wide: { width: 1440 }, narrow: { width: 390 } },
+    postgres: false,
+    paths: ['apps/web/**'],
+    guide: 'apps/web/DESIGN.md',
+    skills: ['browse']
+  }
+
+  const admin: SurfaceDefinition = { ...web, name: 'admin', secrets: ['QA_PASSWORD'], guide: 'apps/admin/GUIDE.md' }
+
+  const missingGuide = { surface: 'admin', path: 'apps/admin/GUIDE.md', message: 'It is not there' }
+
+  const claimant = {
+    workspaceId,
+    teamIds: [teamId],
+    runnerId,
+    runnerReplicaId: replica,
+    personalOwnerUserId: 'user-1',
+    leaseDurationSeconds: 60
+  }
+
+  /** Runs a `surfaces` Step of a Run with no Task, on a Runner that reads `web` and `admin` at `main`'s head. */
+  const described = Effect.gen(function* () {
+    const store = yield* ProgramRunStore
+    const { runId, lease } = yield* orchestrate(looker, { fresh: true })
+    const baseCommit = host.branches.get('main') ?? ''
+
+    yield* store.startVerification(lease, {
+      step: 'surfaces',
+      deferredName: 'surfaces/surfaces',
+      surfaces: { kind: 'describe' }
+    })
+    yield* store.suspend(lease)
+
+    const before = yield* store.claimVerification({ ...claimant, capacitySlot: 'slot-2', idempotencyKey: createId() })
+
+    if (before?.verification.runId === runId)
+      return yield* Effect.die('a Runner that brings up no Surfaces claimed the read of them')
+
+    const claimed = yield* store.claimVerification({
+      ...claimant,
+      capacitySlot: 'slot-2',
+      idempotencyKey: createId(),
+      bringsUpSurfaces: true
+    })
+
+    if (claimed?.verification.runId !== runId) return yield* Effect.die('the read of Surfaces was not claimed')
+
+    yield* store.completeVerification(
+      {
+        workUnitId: claimed.verification.id,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.verification.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-2'
+      },
+      {
+        status: 'completed',
+        evidence: {
+          head: { revision: baseCommit, tree: sha('tree'), checks: [] },
+          surfaces: {
+            kind: 'described',
+            baseCommit,
+            surfaces: [
+              { definition: web, guide: { path: 'apps/web/DESIGN.md', text: '# Web' } },
+              { definition: admin, guide: null }
+            ],
+            problems: [missingGuide]
+          }
+        }
+      }
+    )
+
+    const [settled] = yield* (yield* KitmanDb)
+      .select({ result: runVerifications.resultJson })
+      .from(runVerifications)
+      .where(eq(runVerifications.runId, runId))
+
+    return { runId, baseCommit, result: settled?.result }
+  })
+
+  /** Gives an agent Step of the Run `refs`, and claims it on a Runner that brings Surfaces up. */
+  const looking = (runId: string, refs: readonly SurfaceRef[]) =>
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+
+      const orchestration = yield* store.claimOrchestration({
+        ...claimant,
+        capacitySlot: 'slot-1',
+        idempotencyKey: createId()
+      })
+
+      if (orchestration?.runId !== runId) return yield* Effect.die('the Run does not go on')
+
+      const { stepAttemptId } = yield* store.startAgentStep(leaseOf(orchestration), {
+        step: 'look',
+        deferredName: 'agent_work/look',
+        role: 'reviewer',
+        agentId: 'agent-reviewer',
+        prompt: 'Look at it',
+        outputSchema: { type: 'object' },
+        surfaces: refs
+      })
+
+      yield* store.suspend(leaseOf(orchestration))
+
+      const claim = (bringsUpSurfaces: boolean) =>
+        store.claimAgentStep({
+          ...claimant,
+          capacitySlot: 'slot-3',
+          idempotencyKey: createId(),
+          harnesses: ['pi'],
+          defaultHarness: 'pi',
+          sandboxBackends: ['host'],
+          bringsUpSurfaces
+        })
+
+      const before = yield* claim(false)
+
+      if (before?.attempt.id === stepAttemptId)
+        return yield* Effect.die('a Runner that brings up no Surfaces claimed the agent Step')
+
+      const claimed = yield* claim(true)
+
+      if (claimed?.attempt.id !== stepAttemptId) return yield* Effect.die('the agent Step was not claimed')
+
+      const lease: ProgramLease = {
+        workUnitId: stepAttemptId,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.attempt.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-3'
+      }
+
+      return { lease, launch: claimed.attempt.launchJson }
+    })
+
+  const mainAt = (name: string) => Effect.sync(() => host.branches.set('main', sha(name)))
+
+  it.effect("describes the repository's Surfaces at the target branch head for a Run with no Task", () =>
+    Effect.gen(function* () {
+      yield* mainAt('described')
+
+      const { runId, baseCommit, result } = yield* run(described)
+
+      expect(baseCommit).toBe(sha('described'))
+      expect(yield* run(runRow(runId))).toMatchObject({ taskId: null })
+      expect(result).toEqual({
+        binding: { repoBindingId, baseCommit },
+        surfaces: [
+          {
+            name: 'web',
+            paths: ['apps/web/**'],
+            guide: { path: 'apps/web/DESIGN.md', text: '# Web' },
+            variants: ['wide', 'narrow'],
+            hasCapture: true,
+            skills: ['browse'],
+            definitionDigest: surfaceDefinitionDigest(web)
+          },
+          {
+            name: 'admin',
+            paths: ['apps/web/**'],
+            guide: null,
+            variants: ['wide', 'narrow'],
+            hasCapture: true,
+            skills: ['browse'],
+            definitionDigest: surfaceDefinitionDigest(admin)
+          }
+        ],
+        problems: [missingGuide]
+      })
+    })
+  )
+
+  it.effect('gives an agent Step the approved definition of its Surface, and lists its skills', () =>
+    Effect.gen(function* () {
+      yield* mainAt('approved')
+
+      const { runId, baseCommit } = yield* run(described)
+
+      // The target branch moves on; the commit the Surface was read at stays on it.
+      host.branches.set('main', sha('later'))
+      host.parents.set(sha('later'), [baseCommit])
+
+      const ref: SurfaceRef = {
+        name: 'web',
+        repoBindingId,
+        baseCommit,
+        definitionDigest: surfaceDefinitionDigest(web),
+        commit: sha('head')
+      }
+
+      const { lease, launch } = yield* run(looking(runId, [ref]))
+
+      expect(launch).toMatchObject({ surfaces: [ref], skills: ['browse'] })
+
+      const approved = (asked: SurfaceRef, under = lease) =>
+        run(Effect.exit(Effect.flatMap(HostEffects, effects => effects.approvedSurface(under, asked))))
+
+      const refusal = (asked: SurfaceRef, under = lease) =>
+        Effect.map(approved(asked, under), exit => {
+          const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+
+          return error instanceof ApplicationError ? { code: error.code, message: error.message } : undefined
+        })
+
+      expect(yield* approved(ref)).toEqual(Exit.succeed(web))
+
+      const other = 'f'.repeat(64)
+      const mismatch = yield* refusal({ ...ref, definitionDigest: other })
+
+      expect(mismatch?.code).toBe('SurfaceDefinitionMismatch')
+      expect(mismatch?.message).toContain('Surface web')
+      expect(mismatch?.message).toContain(other)
+      expect(mismatch?.message).toContain(surfaceDefinitionDigest(web))
+
+      expect((yield* refusal({ ...ref, repoBindingId: 'another-repo' }))?.code).toBe('SurfaceBindingRefused')
+      expect((yield* refusal({ ...ref, baseCommit: sha('head') }))?.code).toBe('SurfaceCommitRefused')
+      expect((yield* refusal({ ...ref, name: 'gone' }))?.code).toBe('SurfaceNotDescribed')
+
+      expect(yield* approved({ ...ref, name: 'admin', definitionDigest: surfaceDefinitionDigest(admin) })).toEqual(
+        Exit.succeed(admin)
+      )
+
+      expect((yield* refusal(ref, { ...lease, fencingToken: '0' }))?.code).toBe('stale_lease')
+    })
+  )
+
+  it.effect('fails a surfaces Step of a Run with no repository, saying so', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(looker, { fresh: true }))
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ repoBindingId: null }).where(eq(runs.id, runId))))
+
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'surfaces',
+              deferredName: 'surfaces/surfaces',
+              surfaces: { kind: 'describe' }
+            })
+          )
+        )
+      )
+
+      expect(refused.message).toBe('The Run has no repository to read Surfaces of')
     })
   )
 })

@@ -27,7 +27,9 @@ import {
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
-  type WorkUnitFailureClass
+  type WorkUnitFailureClass,
+  type SkippedCheck,
+  type SurfacesSpec
 } from '@kitman/core'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
@@ -71,10 +73,12 @@ import {
   type TeamReach
 } from './shared'
 import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
+import { describedSurfaces } from './surfaces'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
 import { declaredSecrets, runManifest } from '../loop-catalog'
+import { checksForChange } from '@kitman/core/check-paths'
 
 type Verification = typeof runVerifications.$inferSelect
 
@@ -115,6 +119,8 @@ export interface VerificationsStore {
       readonly rerunFailed?: boolean
       /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
       readonly isolated?: boolean
+      /** Runs only the checks whose `paths` match a file changed since this commit, those with none and those it names. */
+      readonly changedSince?: string
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
       /** Resolves these revisions to the commits they name now, in place of checks. */
@@ -125,6 +131,8 @@ export interface VerificationsStore {
       readonly versions?: VersionsSpec
       /** Compares two revisions' histories, in place of checks. */
       readonly compare?: CompareSpec
+      /** Reads the repository's Surfaces at its base branch head, or which of them a change touches, in place of checks. */
+      readonly surfaces?: SurfacesSpec
       /**
        * Runs the repository's approved command of this name at the revision, in place of checks; settles at once as
        * missing when the repository approves none.
@@ -158,6 +166,8 @@ export interface VerificationsStore {
     readonly readsVersions?: boolean
     /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
     readonly compares?: boolean
+    /** The Runner reports it reads a repository's Surfaces; otherwise it is offered no such read. */
+    readonly bringsUpSurfaces?: boolean
     /** The Runner reports it runs approved commands; otherwise it is offered no command. */
     readonly runsCommands?: boolean
     /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
@@ -197,12 +207,18 @@ export interface VerificationsStore {
   >
   /**
    * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, or from the
-   * approved checks without one; refused, with why, when the `verify` names one the repository does not have.
+   * approved checks without one; refused, with why, when the `verify` names one the repository does not have. A
+   * change-scoped `verify` given the files its change touched skips each check whose `paths` match none of them.
    */
   readonly resolveChecks: (
     lease: ProgramLease,
-    profile: ProfileChecks | undefined
-  ) => Effect.Effect<{ readonly checks: readonly RepositoryCheck[] } | { readonly refused: string }, Error>
+    profile: ProfileChecks | undefined,
+    changedFiles?: readonly string[]
+  ) => Effect.Effect<
+    | { readonly checks: readonly RepositoryCheck[]; readonly skipped?: readonly SkippedCheck[] }
+    | { readonly refused: string },
+    Error
+  >
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -365,6 +381,7 @@ export const offeredVerification = (
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
+    readonly bringsUpSurfaces?: boolean | undefined
     readonly runsCommands?: boolean | undefined
     readonly readsProfiles?: boolean | undefined
     readonly isolates?: boolean | undefined
@@ -420,6 +437,15 @@ export const offeredVerification = (
             .select({ id: runVerifications.id })
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.compareJson)))
+        ),
+    // A Runner from before Surfaces would run it as a verification with no checks, and report no Surface.
+    input.bringsUpSurfaces === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.surfacesJson)))
         ),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
     input.runsCommands === true
@@ -500,7 +526,12 @@ export const verificationsStore = ({
         if (launched !== undefined) return { verificationId: launched.id }
 
         if (run.repoBindingId === null)
-          return yield* new ApplicationError('step_refused', 'The Run has no repository to verify')
+          return yield* new ApplicationError(
+            'step_refused',
+            launch.surfaces === undefined
+              ? 'The Run has no repository to verify'
+              : 'The Run has no repository to read Surfaces of'
+          )
 
         const approved = yield* tx
           .select()
@@ -600,7 +631,8 @@ export const verificationsStore = ({
           launch.resolve !== undefined ||
           launch.deploy !== undefined ||
           launch.versions !== undefined ||
-          launch.compare !== undefined
+          launch.compare !== undefined ||
+          launch.surfaces !== undefined
         ) {
           const verificationId = createId()
 
@@ -625,7 +657,8 @@ export const verificationsStore = ({
             ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
             ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
             ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
-            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare })
+            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
+            ...(launch.surfaces === undefined ? undefined : { surfacesJson: launch.surfaces })
           })
 
           return { verificationId }
@@ -661,6 +694,7 @@ export const verificationsStore = ({
         const approvedChecks = approved.map(approvedCheck)
 
         const request: VerifyRequest = {
+          ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
           ...(launch.suggested === undefined || launch.suggested.length === 0
             ? undefined
@@ -841,7 +875,7 @@ export const verificationsStore = ({
         })
       )
     }),
-  resolveChecks: (lease, profile) =>
+  resolveChecks: (lease, profile, changedFiles) =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const verification = yield* requireVerificationLease(tx, lease)
@@ -872,21 +906,33 @@ export const verificationsStore = ({
               ? withConventionalChecks(yield* approved(), profile.checks)
               : profile.checks
 
+        const request = verification.requestJson
+
         const selected = selectChecks(
           available,
-          verification.requestJson,
+          request,
           profile === undefined || (profile.conventional === true && available.length === 0)
             ? approvedSource
             : { profile: profile.file }
         )
 
-        if ('checks' in selected)
-          yield* tx
-            .update(runVerifications)
-            .set({ checksJson: selected.checks, updatedAt: yield* currentDate })
-            .where(eq(runVerifications.id, verification.id))
+        if ('refused' in selected) return selected
 
-        return selected
+        // A check the verify named runs whatever its change touched.
+        const { run, skipped } =
+          request.changedSince === undefined || changedFiles === undefined
+            ? { run: selected.checks, skipped: [] }
+            : checksForChange(selected.checks, changedFiles, [
+                ...(request.checks ?? []),
+                ...(request.extra ?? []).map(check => check.name)
+              ])
+
+        yield* tx
+          .update(runVerifications)
+          .set({ checksJson: run, skippedJson: skipped, updatedAt: yield* currentDate })
+          .where(eq(runVerifications.id, verification.id))
+
+        return { checks: run, ...(skipped.length === 0 ? undefined : { skipped }) }
       })
     ),
   knownEvidence: (lease, trees) =>
@@ -1091,6 +1137,35 @@ export const verificationsStore = ({
           )
         }
 
+        if (verification.surfacesJson !== null) {
+          const read = outcome.evidence.surfaces
+
+          const result =
+            verification.surfacesJson.kind === 'changed'
+              ? read?.kind === 'changed'
+                ? [...read.surfaces]
+                : undefined
+              : read?.kind === 'described'
+                ? describedSurfaces(verification.repoBindingId, read)
+                : undefined
+
+          if (result === undefined)
+            return yield* new ApplicationError('evidence_missing', 'A read of Surfaces came back without them')
+
+          yield* tx
+            .update(runVerifications)
+            .set({
+              status: 'completed',
+              resultJson: result,
+              ...(read?.kind === 'described' ? { surfacesReadJson: read } : undefined),
+              completedAt: now,
+              updatedAt: now
+            })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(result), now)
+        }
+
         if (verification.resolveJson !== null) {
           const { resolved } = outcome.evidence
 
@@ -1144,6 +1219,7 @@ export const verificationsStore = ({
         yield* recordEvidence(tx, verification, head)
 
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
+
         const result = yield* verifyResult(tx, verification, head, baseline?.tree, outcome.evidence.environment)
 
         yield* tx
@@ -1753,6 +1829,7 @@ const verifyResult = (
 ) =>
   Effect.gen(function* () {
     const headTree = checked.tree
+    const skipped = verification.skippedJson ?? []
     const checks = yield* verificationChecks(tx, verification, headTree, baselineTree)
     const missing = checks.filter(entry => entry.head === undefined).map(entry => entry.check.name)
 
@@ -1812,6 +1889,7 @@ const verifyResult = (
       ...(baselineTree === undefined ? { unchanged: true } : undefined),
       checks: recorded,
       ...(environment === undefined ? undefined : { environment }),
+      ...(skipped.length === 0 ? undefined : { skipped }),
       ...(runnable === undefined ? undefined : { runnable })
     }
   })

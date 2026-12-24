@@ -7,6 +7,7 @@ import {
   type LoopServices,
   Measurement,
   MergedFinding,
+  phase,
   rallyStop,
   Rebuttal,
   RebuttalVerdict,
@@ -337,6 +338,7 @@ export const reviewed = step('reviewed', {
   payload: {
     ...given,
     round: Schema.Int,
+    maxRounds: Schema.optional(Schema.Int).annotate({ description: 'The rounds the rally has before it stops.' }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
     known: Schema.optional(Known).annotate({
       description:
@@ -365,37 +367,52 @@ export const reviewed = step('reviewed', {
         judgedCriteria
       } = payload
 
-      // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
-      const synced =
-        verified === undefined
-          ? yield* syncBase('sync', { agent: fixer, ...(target === undefined ? undefined : { target }) })
-          : undefined
-
-      // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
-      const reviewBase = base ?? synced?.base
-
-      if (reviewBase === undefined)
-        return yield* new BaseUnpinned({
-          message:
+      const checked = yield* phase(
+        'Verify',
+        Effect.gen(function* () {
+          // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
+          const synced =
             verified === undefined
-              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
-              : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
-        })
+              ? yield* syncBase('sync', { agent: fixer, ...(target === undefined ? undefined : { target }) })
+              : undefined
 
-      const verifiedHead =
-        verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
+          // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
+          const reviewBase = base ?? synced?.base
 
-      // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
-      if (verifiedHead.revision === reviewBase)
-        return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
-
-      const { head, rebound } =
-        verified === undefined && reproducing !== undefined
-          ? yield* reboundHead(verifiedHead, reproducing, fixer, {
-              suggested,
-              ...(extra === undefined ? undefined : { extra })
+          if (reviewBase === undefined)
+            return yield* new BaseUnpinned({
+              message:
+                verified === undefined
+                  ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
+                  : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
             })
-          : { head: verifiedHead, rebound: undefined }
+
+          const verifiedHead =
+            verified ??
+            (yield* verify('verify', {
+              suggested,
+              ...(extra === undefined ? undefined : { extra }),
+              changedSince: reviewBase
+            }))
+
+          // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
+          if (verifiedHead.revision === reviewBase) return { isUnchanged: true as const, head: verifiedHead }
+
+          const { head, rebound } =
+            verified === undefined && reproducing !== undefined
+              ? yield* reboundHead(verifiedHead, reproducing, fixer, {
+                  suggested,
+                  ...(extra === undefined ? undefined : { extra })
+                })
+              : { head: verifiedHead, rebound: undefined }
+
+          return { isUnchanged: false as const, reviewBase, synced, head, rebound }
+        })
+      )
+
+      if (checked.isUnchanged) return new Unchanged({ head: checked.head, reverted: payload.round > 1 })
+
+      const { reviewBase, synced, head, rebound } = checked
 
       const found = {
         head,
@@ -408,56 +425,62 @@ export const reviewed = step('reviewed', {
       const failing = brokenChecks(head).map(check => check.name)
       const notRun = testsNotRunReasons(head)
 
-      // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
-      const criteria =
-        answeredCriteria === undefined && judgedCriteria === undefined
-          ? undefined
-          : (yield* taskCriteria('criteria')).acceptanceCriteria
+      return yield* phase(
+        'Review',
+        Effect.gen(function* () {
+          // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
+          const criteria =
+            answeredCriteria === undefined && judgedCriteria === undefined
+              ? undefined
+              : (yield* taskCriteria('criteria')).acceptanceCriteria
 
-      const answersEdited =
-        criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
+          const answersEdited =
+            criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
 
-      const judgedEdited =
-        criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
+          const judgedEdited =
+            criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
 
-      const current = (named: readonly string[] = []) =>
-        criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
+          const current = (named: readonly string[] = []) =>
+            criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
 
-      const unmetCriteria = current(payload.unmetCriteria)
-      const metCriteria = current(payload.metCriteria)
-      const afterMergeCriteria = current(payload.afterMergeCriteria)
-      const unsplitCriteria = current(payload.unsplitCriteria)
-      const judged = judgedEdited ? undefined : payload.scope
+          const unmetCriteria = current(payload.unmetCriteria)
+          const metCriteria = current(payload.metCriteria)
+          const afterMergeCriteria = current(payload.afterMergeCriteria)
+          const unsplitCriteria = current(payload.unsplitCriteria)
+          const judged = judgedEdited ? undefined : payload.scope
 
-      const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
-        base: reviewBase,
-        head: head.revision,
-        ...(deliveredBy === undefined ? undefined : { deliveredBy }),
-        ...(rebuttals.length === 0 ? undefined : { rebuttals }),
-        ...(earlier.length === 0 ? undefined : { earlier }),
-        ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
-        ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-        ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
-        ...(metCriteria.length === 0 ? undefined : { metCriteria }),
-        ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
-        ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
-        ...(judged === undefined ? undefined : { scope: judged }),
-        ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
-        ...(outcome === undefined ? undefined : { outcome }),
-        ...(failing.length === 0 ? undefined : { failing }),
-        ...(notRun.length === 0 ? undefined : { notRun }),
-        claims
-      })
+          const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
+            base: reviewBase,
+            head: head.revision,
+            ...(deliveredBy === undefined ? undefined : { deliveredBy }),
+            ...(rebuttals.length === 0 ? undefined : { rebuttals }),
+            ...(earlier.length === 0 ? undefined : { earlier }),
+            ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
+            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+            ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
+            ...(metCriteria.length === 0 ? undefined : { metCriteria }),
+            ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
+            ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
+            ...(judged === undefined ? undefined : { scope: judged }),
+            ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
+            ...(outcome === undefined ? undefined : { outcome }),
+            ...(failing.length === 0 ? undefined : { failing }),
+            ...(notRun.length === 0 ? undefined : { notRun }),
+            claims
+          })
 
-      return new Reviewed({
-        ...found,
-        findings,
-        verdicts,
-        ...(scope === undefined ? undefined : { scope }),
-        ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
-        ...(criteria === undefined ? undefined : { criteria }),
-        review: yield* stepName('review')
-      })
+          return new Reviewed({
+            ...found,
+            findings,
+            verdicts,
+            ...(scope === undefined ? undefined : { scope }),
+            ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
+            ...(criteria === undefined ? undefined : { criteria }),
+            review: yield* stepName('review')
+          })
+        }),
+        payload.maxRounds === undefined ? undefined : { round: payload.round, maxRounds: payload.maxRounds }
+      )
     })
 })
 
@@ -584,6 +607,7 @@ export const rallied = step('rallied', {
           extra,
           reproducing,
           round,
+          maxRounds,
           claims: [...claims],
           rebuttals,
           earlier,
@@ -697,12 +721,15 @@ export const rallied = step('rallied', {
 
         for (const { id, detail } of checks) shown.push({ id, detail })
 
-        const fix = yield* fixed({
-          fixer: payload.fixer,
-          prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
-          rebuts: fixesOpen,
-          reproducing
-        })
+        const fix = yield* phase(
+          'Implement',
+          fixed({
+            fixer: payload.fixer,
+            prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
+            rebuts: fixesOpen,
+            reproducing
+          })
+        )
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)
 

@@ -62,7 +62,7 @@ const kindsTaken = (options: ClaimOptions | undefined): readonly RunningKind[] =
 
   return [
     'orchestration',
-    ...(options?.takesAgentSteps === false ? [] : (['agent_step'] as const)),
+    ...(options?.takesAgentSteps === false ? [] : (['agent_step', 'capture'] as const)),
     ...(options?.takesVerifications === false ? [] : (['verification'] as const))
   ]
 }
@@ -91,6 +91,7 @@ export const claimWatch = (workSignalled: Effect.Effect<number>): ClaimWatch => 
   const kinds: Record<RunningKind, KindWatch> = {
     orchestration: unwatched(),
     agent_step: unwatched(),
+    capture: unwatched(),
     verification: unwatched(),
     resolve: unwatched()
   }

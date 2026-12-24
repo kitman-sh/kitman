@@ -29,6 +29,7 @@ const relocated = (node: OutlineNode): OutlineNode => {
       return { ...node, at, paths: paths(node.paths) }
     case 'repeat':
     case 'many':
+    case 'phase':
       return { ...node, at, nodes: node.nodes.map(relocated) }
     default:
       return { ...node, at }

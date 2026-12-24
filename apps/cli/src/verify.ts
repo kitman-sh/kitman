@@ -37,7 +37,7 @@ export const CheckOutput = Context.Reference<(text: string) => Effect.Effect<voi
 const waitPollChunkMs = 2_000
 
 /** The git checkout the working directory is in, and the working directory's path in it. */
-const workingCheckout = Effect.gen(function* () {
+export const workingCheckout = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const git = yield* Git
@@ -125,6 +125,18 @@ const readEnv = (name: string) =>
   Config.option(Config.String(name)).pipe(
     Effect.map(value => (Option.isSome(value) && value.value.trim() !== '' ? value.value.trim() : undefined)),
     Effect.orElseSucceed(() => undefined)
+  )
+
+/** The Secrets `names` that environment variables of the same names give; one no variable gives is left out. */
+export const environmentSecrets = (names: readonly string[]) =>
+  Effect.map(
+    Effect.forEach([...new Set(names)], name =>
+      Config.option(Config.String(name)).pipe(
+        Effect.map(value => (Option.isSome(value) ? [[name, value.value] as const] : [])),
+        Effect.orElseSucceed(() => [])
+      )
+    ),
+    given => Object.fromEntries(given.flat())
   )
 
 const runnerQueueConfig = Effect.gen(function* () {
@@ -380,16 +392,7 @@ export const verifyRunCommand = <
 
     if (selected.length === 0) return yield* new CliError({ message: 'This repository resolves no checks' })
 
-    const secretNames = [...new Set(selected.flatMap(check => check.secrets ?? []))]
-
-    const secrets = Object.fromEntries(
-      (yield* Effect.forEach(secretNames, name =>
-        Config.option(Config.String(name)).pipe(
-          Effect.map(value => (Option.isSome(value) ? [[name, value.value] as const] : [])),
-          Effect.orElseSucceed(() => [])
-        )
-      )).flat()
-    )
+    const secrets = yield* environmentSecrets(selected.flatMap(check => check.secrets ?? []))
 
     const queue = yield* runnerQueueConfig
 

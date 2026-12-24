@@ -8,6 +8,7 @@ import type { Transaction } from './program-journal'
 import { programDigest } from './program-run/admission'
 import { endPmTurnsHeldByIn } from './program-run/pm-turn'
 import { unsettledStatuses as unsettled } from './program-run/shared'
+import { recordRunDisplays } from './run-display-record'
 
 export const recordControlEvent = (
   tx: Transaction,
@@ -74,6 +75,7 @@ export const pauseIn = (tx: Transaction, runId: string, actor: RunActorRef, reas
       .where(eq(runs.id, run.id))
       .returning()
 
+    yield* recordRunDisplays(tx, [run.id], now)
     yield* recordControlEvent(tx, run, 'run.paused', actor, now, reason)
     yield* endPmTurnsHeldByIn(tx, run.id, 'The PM was paused')
 
@@ -96,6 +98,7 @@ export const unpauseIn = (
       .where(eq(runs.id, run.id))
       .returning()
 
+    yield* recordRunDisplays(tx, [run.id], now)
     yield* recordControlEvent(tx, run, 'run.resumed', actor, now, reason)
     yield* tx.execute(
       sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`

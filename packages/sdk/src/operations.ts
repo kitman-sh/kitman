@@ -1246,7 +1246,7 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     readOnly: true,
     summary:
-      "Show a Vision's PM: off, running or paused and its Run; its actions with reasons, newest first, paged with a cursor; and its token spend, total and per Task released while a PM was on, over the Missions you can see."
+      "Show a Vision's PM: off, running or paused and its Run; its actions as typed facts with the names in them, newest first, paged with a cursor; and its token spend, total and per Task released while a PM was on, over the Missions you can see."
   },
   {
     name: 'showMissionPm',
@@ -1255,7 +1255,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     readOnly: true,
     summary:
-      "Show a Mission's PM: off, running or paused and its Run; its actions with reasons, newest first, from the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
+      "Show a Mission's PM: off, running or paused and its Run; its actions as typed facts with the names in them, newest first, from the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
+  },
+  {
+    name: 'listMissionActivity',
+    parameters: ['workspaceId', 'missionId', 'options'],
+    namespacePath: ['missions', 'activity'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      'List the Events about a Mission you can see, newest first, paged with a cursor: each with its type, its data and the name of each id in that data.'
   },
   {
     name: 'startVisionPm',
@@ -1948,7 +1957,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['releases', 'list'],
     tags: ['releases'],
     summary:
-      "The Workspace's Releases newest first, or with `repoBindingId` one repository's, with `tag` only those of that tag, with `prereleases: false` full versions only, and with `cursor`, a page's `nextCursor`, the older ones after it: each tag a Run's `release` Step cut or a person or tool published on the forge, with its version, `prerelease`, revision, branch, `previousTag` (the previous full version), notes, the Run that cut it, `state`, `pending` until Kitman has read its contents from the forge, `changeRequests`, those it contains with their Tasks, and `deployTargets`, where it was deployed: each `target` with `since` when it runs the Release and its `latest` Deploy of it. A Release in a Team, or of a repository, you may not see is left out."
+      "The Workspace's Releases newest first, or with `repoBindingId` one repository's, with `tag` only those of that tag, with `prereleases: false` full versions only, and with `cursor`, a page's `nextCursor`, the older ones after it: each tag a Run's `release` Step cut or a person or tool published on the forge, with its version, `prerelease`, revision, branch, `previousTag` (the previous full version), notes, the Run that cut it, `state`, `pending` until Kitman has read its contents from the forge, `changeRequests`, those it contains with their Tasks, `deployTargets`, where it was deployed: each `target` with `since` when it runs the Release and its `latest` Deploy of it, and `projectedStatus`: `deploy-failed` while its latest Deploy to a target failed, else `latest` or `superseded`, the same in every read of the Release. A Release in a Team, or of a repository, you may not see is left out."
+  },
+  {
+    name: 'listReleaseStatuses',
+    parameters: ['workspaceId'],
+    namespacePath: ['releases', 'statuses'],
+    tags: ['releases'],
+    summary:
+      "Each repository's release standing, by name: its `latestRelease`, `changeRequests`, those merged since it, or ever, that no Release contains (at most 20, `truncated` when more wait), the `missions` whose Tasks they deliver, and `projectedStatus`: `never-released`, `up-to-date` or `changes-waiting`, with the count in `facts.changesWaiting` and, where Missions can be released, a first Release included, the `release-now` action with those Missions. Release one with `missions.release` and its `repoBindingId`. A repository, ChangeRequest or Mission you may not see is left out."
   },
   {
     name: 'getRelease',
@@ -2192,7 +2209,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'listPrograms'],
     tags: ['loops'],
     summary:
-      'Each Loop a Run can start in the Workspace, or in `teamId`: the Kit that declares it, the layer it resolves from (team or workspace) and the bundle digest a new Run pins.'
+      'Each Loop a Run can start in the Workspace, or in `teamId`: the Kit that declares it, the layer it resolves from (team or workspace), the bundle digest a new Run pins, and `schedules`, every Schedule of it you may see.'
   },
   {
     name: 'showProgramLoop',
@@ -2200,7 +2217,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'show'],
     tags: ['loops'],
     summary:
-      "A Loop as it resolves: the Kit that declares it, its layer, the bundle digest a new Run pins, each Input field with its description, type, whether it is required and its default, its Input and Output JSON Schemas, the ends its outline reads, the capabilities its Run needs, and each When Clause with its name, Event and filter. The Input, Output, ends and capabilities are what a Run's `callableLoops` Step lists for it."
+      "A Loop as it resolves: the Kit that declares it, its layer, the bundle digest a new Run pins, each Input field with its description, type, whether it is required and its default, its Input and Output JSON Schemas, the ends its outline reads, the capabilities its Run needs, each When Clause with its name, Event and filter, and `schedules`: every Schedule of it you may see, its offered one (`offered` until someone turns it on, then `on` or `off` in each place) and each Team's own, with its rule in words. The Input, Output, ends and capabilities are what a Run's `callableLoops` Step lists for it."
   },
   {
     name: 'setLoopSchedule',
@@ -2208,7 +2225,25 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'setSchedule'],
     tags: ['loops'],
     summary:
-      "Turns the Loop's offered Schedule on or off for the Workspace; its scheduled Runs act for the person who turned it on."
+      "Turns the Loop's offered Schedule on or off. A Loop whose Schedule's scope is `team-repository` turns on for one Team (`teamId`) and one of its RepoBindings (`repoBindingId`) at a time, and each scheduled Run starts in that Team on that repository; turning off stops that opt-in alone, also where the Loop no longer offers its Schedule. Installing or deploying a Kit turns no Schedule on. Its scheduled Runs act for the person who turned it on."
+  },
+  {
+    name: 'setScheduleVersionEnabled',
+    parameters: ['input'],
+    namespacePath: ['schedules', 'setEnabled'],
+    tags: ['schedules'],
+    idempotent: true,
+    summary:
+      "Turns a Team's Schedule on or off, by the `scheduleId` a `team` entry of a Loop's `schedules` or `schedules.listUnbound` gives. It publishes a new current version with the other status and nothing else changed, for a person, or their agent, who may publish a version for that Team; the scheduled Runs then act for the person who turned it on. A Loop's offered Schedule turns on and off with `loops.setSchedule` instead, and a measure's in its Vision's settings.",
+    examples: ["await kitman.schedules.setEnabled({ scheduleId: 'schedule-1', enabled: false })"]
+  },
+  {
+    name: 'listUnboundSchedules',
+    parameters: ['workspaceId'],
+    namespacePath: ['schedules', 'listUnbound'],
+    tags: ['schedules'],
+    summary:
+      "The Schedules with no Loop to start: a Team's from before Schedules named one, one whose Loop (`loopId`) its Team or the Workspace no longer has, and those catalog measures record on, each with its Team or measure, name, rule, the rule in words and whether it is on. The first two start nothing until published with a Loop the Team has. `schedules.setEnabled` switches a Team's; one that is `offered` turns off with `loops.setSchedule` and its Team and repository."
   },
   {
     name: 'setLoopWhenClause',
@@ -2350,7 +2385,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'list'],
     tags: ['runs'],
     summary:
-      'The Workspace’s top-level Runs, newest first, by `loop`, `states`, `teamId`, `task` (id or any key), `createdAfter`, `search` (words in the Task’s key or title, or the Loop), `limit` (1–100) and `cursor`: each with its Loop, Task, display state and mini graph, and `next` while more remain.'
+      'The Workspace’s top-level Runs, newest first, by `loop`, `states`, `teamId`, `task` (id or any key), `createdAfter`, `search` (words in the Task’s key or title, or the Loop), `limit` (1–100), `cursor` and `graph`: each with its Loop, Task, display state and, unless `graph` is false, mini graph and Step states, and `next` while more remain. `graph: false` builds no Run graph, so it is cheaper.'
   },
   {
     name: 'listTaskRuns',
@@ -2634,6 +2669,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runners']
   },
   {
+    name: 'getRunnerSummary',
+    parameters: ['workspaceId'],
+    namespacePath: ['runners', 'summary'],
+    tags: ['runners'],
+    summary:
+      'How many of the Runners you can see are online, slowed, needing attention and offline, and the one line that says so.'
+  },
+  {
     name: 'listRunnerActivity',
     parameters: ['workspaceId'],
     namespacePath: ['runners', 'activity'],
@@ -2893,6 +2936,14 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Full-text search over the Team's Run artifacts: plans, findings, conclusions and notes."
   },
   { name: 'getTask', parameters: ['taskId'], namespacePath: ['tasks', 'get'], tags: ['tasks'] },
+  {
+    name: 'getTaskEvidence',
+    parameters: ['taskId'],
+    namespacePath: ['tasks', 'getEvidence'],
+    tags: ['tasks'],
+    summary:
+      "A Task's evidence: its Run Files, or only how many there are to a reader who may not see the filing Run's Transcript."
+  },
   { name: 'listTaskMembers', parameters: ['taskId'], namespacePath: ['taskMembers', 'list'], tags: ['task-members'] },
   {
     name: 'addTaskMember',

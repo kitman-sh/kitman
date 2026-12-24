@@ -6,6 +6,7 @@ import { AgentCapabilities, AgentEfforts } from './loop-layers'
 import { AgentFallback, LoopDescription, LoopVersion, ProgramLoop } from './loop'
 import { LoopInputField } from './loop-input-fields'
 import { LoopOutline } from './loop-outline'
+import { LoopDisplayStep, LoopStepsSource } from './display-step'
 import { ReadProjectCapability } from './mission-persisted-values'
 import { RoutingRole, WorkDomain } from './model-routing'
 import { TaskOutcome } from './task-outcome'
@@ -49,7 +50,9 @@ export const LoopCapabilities = [
   ReadProjectCapability.literal,
   'draft_update',
   'record_measure',
-  'run_command'
+  'run_command',
+  /** Brings the repository's Surfaces up for its Steps, with the Secrets their approved prepare hooks name. */
+  'surfaces'
 ] as const
 
 /** The roles a Loop can declare; the control plane gives a role's powers to any Loop that declares it. */
@@ -95,6 +98,19 @@ export const LoopRequirements = Schema.Struct({
 
 export type LoopRequirements = typeof LoopRequirements.Type
 
+export const LoopScheduleScopes = ['workspace', 'team-repository'] as const
+
+export type LoopScheduleScope = (typeof LoopScheduleScopes)[number]
+
+/** A Schedule a Loop offers; `team-repository` turns on per Team and RepoBinding, `workspace` (the default) once. */
+export const LoopScheduleOffer = Schema.Struct({
+  rule: ScheduleRule,
+  timezone: Schema.String,
+  scope: Schema.optionalKey(Schema.Literals(LoopScheduleScopes))
+})
+
+export type LoopScheduleOffer = typeof LoopScheduleOffer.Type
+
 /** What the control plane reads from a Loop without running it. */
 export const LoopManifest = Schema.Struct({
   id: Schema.String,
@@ -126,7 +142,7 @@ export const LoopManifest = Schema.Struct({
   /** The hosts the program calls besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** A Schedule a Workspace can turn on for the Loop; it is off until someone does. */
-  schedule: Schema.optionalKey(Schema.Struct({ rule: ScheduleRule, timezone: Schema.String })),
+  schedule: Schema.optionalKey(LoopScheduleOffer),
   /** What a Run of the Loop is held to; a manifest built before it has none. */
   intent: Schema.optionalKey(LoopIntent),
   /** Whenever the Loop's own review judged the Task's scope, its Output holds that scope as `scope` and the head it delivered as `revision`. */
@@ -139,8 +155,101 @@ export const LoopManifest = Schema.Struct({
 
 export type LoopManifest = typeof LoopManifest.Type
 
-/** A Loop as the catalog lists it, with the Schedule it offers. */
-export const ProgramLoopListing = Schema.Struct({ ...ProgramLoop.fields, schedule: LoopManifest.fields.schedule })
+/** Where an offered Schedule is turned on: one opt-in for the Workspace, or one for each Team and repository. */
+export const OfferedScheduleOptIn = Schema.Struct({
+  team: Schema.optionalKey(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  repository: Schema.optionalKey(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** The person who turned it on, whom its scheduled Runs act for. */
+  by: Schema.String,
+  nextRunAt: Schema.optionalKey(Schema.String)
+})
+
+export type OfferedScheduleOptIn = typeof OfferedScheduleOptIn.Type
+
+/** The Schedule a Loop offers, with each place it is turned on; `on` and `nextRunAt` read the soonest of them. */
+export const OfferedSchedule = Schema.Struct({
+  ...LoopScheduleOffer.fields,
+  on: Schema.Boolean,
+  nextRunAt: Schema.optionalKey(Schema.String),
+  optIns: Schema.Array(OfferedScheduleOptIn)
+})
+
+export type OfferedSchedule = typeof OfferedSchedule.Type
+
+const NamedRecord = Schema.Struct({ id: Schema.String, name: Schema.String })
+
+const scheduleTiming = {
+  rule: ScheduleRule,
+  timezone: Schema.String,
+  /** The rule in words, at `timezone`'s times: "Every Monday at 09:00". */
+  ruleText: Schema.String
+}
+
+/**
+ * A Schedule of a Loop. An `offered` one comes from the Loop's Kit, once for each place it was ever turned on, or once
+ * as `offered` when the reader sees none; `loops.setSchedule` switches it with its scope. Where the Loop no longer
+ * offers it, it is listed while `on` and can only be turned off. A `team` one is a Team's own, which
+ * `schedules.setEnabled` switches by `scheduleId`.
+ */
+export const LoopSchedule = Schema.Union([
+  Schema.Struct({
+    source: Schema.Literal('offered'),
+    ...scheduleTiming,
+    state: Schema.Literals(['on', 'offered', 'off']),
+    /** A `team-repository` one names both once it was turned on there. */
+    scope: Schema.Struct({
+      kind: Schema.Literals(LoopScheduleScopes),
+      team: Schema.optionalKey(NamedRecord),
+      repository: Schema.optionalKey(NamedRecord)
+    })
+  }),
+  Schema.Struct({
+    source: Schema.Literal('team'),
+    scheduleId: Schema.String,
+    name: Schema.optionalKey(Schema.String),
+    ...scheduleTiming,
+    state: Schema.Literals(['on', 'off']),
+    scope: Schema.Struct({
+      kind: Schema.Literal('team'),
+      team: NamedRecord,
+      repository: Schema.optionalKey(NamedRecord)
+    })
+  })
+])
+
+export type LoopSchedule = typeof LoopSchedule.Type
+
+/**
+ * A Schedule with no Loop to start: a Team's from before Schedules named one, one whose Loop its Team, or the Workspace,
+ * no longer has, or the one a Vision's catalog measure records on. The first two start nothing.
+ */
+export const UnboundSchedule = Schema.Struct({
+  scheduleId: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  team: Schema.optionalKey(NamedRecord),
+  repository: Schema.optionalKey(NamedRecord),
+  /** The missing Loop it names. */
+  loopId: Schema.optionalKey(Schema.String),
+  /** An opt-in to the Schedule the missing Loop offered; `loops.setSchedule` turns it off with its Team and repository. */
+  offered: Schema.optionalKey(Schema.Literal(true)),
+  /** The measure whose settings set and stop it; `schedules.setEnabled` refuses it. */
+  measure: Schema.optionalKey(Schema.Struct({ id: Schema.String, visionId: Schema.String })),
+  ...scheduleTiming,
+  state: Schema.Literals(['on', 'off'])
+})
+
+export type UnboundSchedule = typeof UnboundSchedule.Type
+
+export const UnboundScheduleList = Schema.Struct({ items: Schema.Array(UnboundSchedule) })
+
+export type UnboundScheduleList = typeof UnboundScheduleList.Type
+
+/** A Loop as the catalog lists it, with the Schedule it offers and every Schedule of it the reader may see. */
+export const ProgramLoopListing = Schema.Struct({
+  ...ProgramLoop.fields,
+  schedule: Schema.optionalKey(OfferedSchedule),
+  schedules: Schema.Array(LoopSchedule)
+})
 
 export type ProgramLoopListing = (typeof ProgramLoopListing)['Type']
 
@@ -188,6 +297,9 @@ export const LoopDetail = Schema.Struct({
       input: Schema.Array(LoopInputField),
       /** The Loop's outline, read from its source; a Loop built before outlines has none (ADR-0102). */
       outline: Schema.optionalKey(LoopOutline),
+      /** Its Steps by display name; a Loop built before outlines has none (ADR-0118). */
+      steps: Schema.optionalKey(Schema.Array(LoopDisplayStep)),
+      stepsSource: Schema.optionalKey(LoopStepsSource),
       inputSchema: CallableLoop.fields.inputSchema,
       output: CallableLoop.fields.output,
       ends: CallableLoop.fields.ends,
@@ -203,15 +315,10 @@ export const LoopDetail = Schema.Struct({
           offBy: Schema.optionalKey(Schema.Literals(['team', 'workspace']))
         })
       ),
-      /** The Schedule the Loop offers: whether this Workspace turned it on, and when it next runs. */
-      schedule: Schema.optionalKey(
-        Schema.Struct({
-          rule: ScheduleRule,
-          timezone: Schema.String,
-          on: Schema.Boolean,
-          nextRunAt: Schema.optionalKey(Schema.String)
-        })
-      )
+      /** The Schedule the Loop offers, and each Team and repository, or the Workspace, that turned it on. */
+      schedule: Schema.optionalKey(OfferedSchedule),
+      /** Every Schedule of the Loop the reader may see, offered or a Team's. */
+      schedules: Schema.Array(LoopSchedule)
     })
   )
 })

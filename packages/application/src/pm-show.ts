@@ -1,4 +1,13 @@
-import { tokenTotal, type TokenTotal } from '@kitman/core'
+import {
+  type EntityId,
+  type EntityKind,
+  type EntityRef,
+  idsNamedIn,
+  PmFact,
+  type ReadPmFact,
+  tokenTotal,
+  type TokenTotal
+} from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
@@ -16,6 +25,7 @@ import {
   tasks,
   visions
 } from '@kitman/db'
+import { entityRefsOf } from '@kitman/db/entity-refs'
 import {
   readableMission,
   readableRunAs,
@@ -24,9 +34,10 @@ import {
   TeamReader,
   type TeamReaderValue
 } from '@kitman/db/team-reader'
-import { ActionEntry } from '@kitman-sh/sdk/loop'
+import { ActionEntry, type ActionSubjectType } from '@kitman-sh/sdk/loop'
 import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
@@ -39,7 +50,13 @@ const pmMissionLoop = 'pm-mission'
 
 export type PmState = 'off' | 'running' | 'paused'
 
-export type PmAction = ActionEntry & { readonly runId: string }
+/** An action of a PM: what it did as a typed fact, or `legacy` with its words when it recorded none this server knows. */
+export type PmAction = Omit<ActionEntry, 'fact'> & {
+  readonly runId: string
+  readonly fact: ReadPmFact
+  /** What each id in it names. */
+  readonly refs: readonly EntityRef[]
+}
 
 export type PmSpend = {
   /** Tokens of the subject's PM Runs and of the Child Runs driving Missions the reader can see. */
@@ -132,7 +149,41 @@ const hiddenRecordOf = (alias: string, reader: TeamReaderValue) =>
 const namesHiddenWork = (ids: SQL, reader: TeamReaderValue) =>
   sql`(EXISTS (SELECT 1 FROM ${tasks} AS hidden_task WHERE hidden_task.id = ANY(${ids}) AND (${readableTeam(sql.raw('hidden_task.team_id'), reader)}) IS NOT TRUE) OR EXISTS (SELECT 1 FROM ${releases} AS hidden_release WHERE hidden_release.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS hidden_deploy WHERE hidden_deploy.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_deploy', reader)}) OR EXISTS (WITH RECURSIVE covered(id) AS (SELECT named_run.id FROM ${runs} AS named_run WHERE named_run.id = ANY(${ids}) UNION SELECT named_release.run_id FROM ${releases} AS named_release WHERE named_release.id = ANY(${ids}) AND named_release.run_id IS NOT NULL UNION SELECT named_deploy.run_id FROM ${deploys} AS named_deploy WHERE named_deploy.id = ANY(${ids}) AND named_deploy.run_id IS NOT NULL UNION SELECT started.id FROM ${runs} AS started JOIN ${runs} AS starter ON starter.id = started.parent_run_id JOIN covered ON covered.id = starter.id WHERE starter.role = 'release' OR starter.loop_id IN ('release', 'release-set')) SELECT 1 FROM covered JOIN ${runs} AS hidden_run ON hidden_run.id = covered.id WHERE (${readableRunAs('hidden_run', reader)}) IS NOT TRUE OR EXISTS (SELECT 1 FROM ${repoBindings} AS run_repository WHERE run_repository.id IN (SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repositories[*].repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.context_json, 'lax $.repository.repoBinding.id') #>> '{}') AND ${unreadableRepository('run_repository', reader)}) OR EXISTS (SELECT 1 FROM ${releases} AS run_release WHERE run_release.run_id = hidden_run.id AND ${hiddenRecordOf('run_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS run_deploy WHERE run_deploy.run_id = hidden_run.id AND ${hiddenRecordOf('run_deploy', reader)})))`
 
-const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
+// A fact a newer Kit wrote must not drop its action, so it decodes apart from its entry.
+const isJournaledAction = Schema.is(
+  Schema.TaggedStruct('Success', {
+    value: Schema.Struct({ ...ActionEntry.fields, fact: Schema.optionalKey(Schema.Unknown) })
+  })
+)
+
+const decodeFact = Schema.decodeUnknownOption(PmFact)
+
+type SubjectKinds = { readonly [Type in ActionSubjectType]?: EntityKind }
+
+const subjectKinds: SubjectKinds = {
+  mission: 'mission',
+  vision: 'vision',
+  task: 'task',
+  run: 'run',
+  // Its subject is the Release's Run.
+  release: 'run'
+}
+
+const actionOf = ({ fact, ...entry }: Omit<ActionEntry, 'fact'> & { readonly fact?: unknown }) =>
+  Option.match(decodeFact(fact), {
+    onNone: () => ({ ...entry, reason: '', fact: { kind: 'legacy' as const, text: entry.reason } }),
+    onSome: known => ({ ...entry, fact: known })
+  })
+
+const idsOf = ({ fact, subject, failure }: ReturnType<typeof actionOf>): readonly EntityId[] => {
+  const kind = subjectKinds[subject.type]
+
+  return [
+    ...idsNamedIn(RuntimeType.toJsonObject(fact)),
+    ...(kind === undefined ? [] : [{ kind, id: subject.id }]),
+    ...(failure?.runId === undefined ? [] : [{ kind: 'run' as const, id: failure.runId }])
+  ]
+}
 
 /** The subject as the reader may see it, with the PM Run that drives it now and where its PM Runs are recorded. */
 const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
@@ -286,8 +337,9 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const subjectType = sql`${entry}->'subject'->>'type'`
     const subjectId = sql`${entry}->'subject'->>'id'`
-    // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
-    const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
+    const factText = sql`(SELECT string_agg(carried #>> '{}', ' ') FROM jsonb_path_query(${entry}->'fact', 'strict $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`
+    // A reason or fact names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
+    const subjectAndNamed = sql`array_append(regexp_split_to_array(concat_ws(' ', ${entry}->>'reason', ${factText}), '[^[:alnum:]_-]+'), ${subjectId})`
     const observedSequence = sql`CASE WHEN ${runJournalActivities.name} ~ '^action/event:[0-9]+$' THEN substring(${runJournalActivities.name} from 14)::bigint END`
 
     // A Child Run reads as its Delivery Owner, so it journals about work of private Teams this reader may not be in.
@@ -333,7 +385,12 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
     const page = journaled.slice(0, limit)
     const last = journaled.length > limit ? page.at(-1) : undefined
 
-    const actions = page.flatMap(row => (isJournaledAction(row.exit) ? [{ ...row.exit.value, runId: row.runId }] : []))
+    const taken = page.flatMap(row =>
+      isJournaledAction(row.exit) ? [{ ...actionOf(row.exit.value), runId: row.runId }] : []
+    )
+
+    const refsOf = yield* entityRefsOf(tx, taken.flatMap(idsOf), { workspaceId, reader })
+    const actions: readonly PmAction[] = taken.map(action => ({ ...action, refs: refsOf(idsOf(action)) }))
 
     const [current] =
       found.pmRunId === null

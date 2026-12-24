@@ -652,12 +652,12 @@ export const runnerRpcLayer = Effect.gen(function* () {
           Effect.flatMap(authorize(runner.actor, runner.runnerId, lease), store => store.knownEvidence(lease, trees))
         )
       }),
-    ResolveChecks: ({ lease, profile }, { client }) =>
+    ResolveChecks: ({ lease, profile, changedFiles }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
         const resolve = yield* required(runners.resolveVerificationChecks)
 
-        return yield* call(resolve(runner.actor, runner.runnerId, lease, profile))
+        return yield* call(resolve(runner.actor, runner.runnerId, lease, profile, changedFiles))
       }),
     HoldConstraints: ({ lease, profile }, { client }) =>
       Effect.gen(function* () {
@@ -665,6 +665,20 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const hold = yield* required(runners.holdProfileConstraints)
 
         return yield* call(hold(runner.actor, runner.runnerId, lease, profile))
+      }),
+    ApprovedSurface: ({ lease, ref }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const approved = yield* required(runners.approvedSurface)
+
+        return yield* call(approved(runner.actor, runner.runnerId, lease, ref))
+      }),
+    SurfacePrepareSecrets: ({ lease, ref, names }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const prepareSecrets = yield* required(runners.surfacePrepareSecrets)
+
+        return yield* call(prepareSecrets(runner.actor, runner.runnerId, lease, ref, names))
       })
   })
 
@@ -746,6 +760,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
       ),
     StartAgentStep: ({ lease, ...step }, { client }) =>
       journal(client.id, lease, store => store.startAgentStep(lease, step)),
+    StartCapture: ({ lease, ...capture }, { client }) =>
+      journal(client.id, lease, store => store.startCapture(lease, capture)),
     StartVerification: ({ lease, checks, ...verification }, { client }) =>
       journal(client.id, lease, store =>
         store.startVerification(lease, { ...verification, ...(checks === undefined ? undefined : { checks }) })

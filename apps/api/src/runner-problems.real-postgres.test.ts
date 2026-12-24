@@ -118,6 +118,20 @@ const sandboxMissing: RunnerProblemReport = {
   fix: 'Start Docker, then run `kitman runner restart`.'
 }
 
+const hostOverloaded: RunnerProblemReport = {
+  code: 'host_overloaded',
+  message: 'Processes outside the Runner contend for the host CPU.',
+  fix: 'Stop or lower the competing workloads on the host.',
+  reading: 'other processes use 62% of the host CPU, CPU PSI some=31.0%'
+}
+
+const memoryPressure: RunnerProblemReport = {
+  code: 'memory_pressure',
+  message: 'The host is short of memory.',
+  fix: 'Free memory on the host.',
+  reading: '9% RAM free'
+}
+
 /** A Workspace whose owner and admin run it, a member who owns a personal Runner, and another who set up a shared one. */
 const seedWorkspace = Effect.gen(function* () {
   const workspaceId = `${id}-workspace-${createId()}`
@@ -207,6 +221,13 @@ const runnerProblemNotifications = (runnerId: string) =>
         )
     )
   )
+
+const storedProblems = (runnerId: string) =>
+  inApp(
+    Effect.flatMap(KitmanDb, db =>
+      db.select({ problems: runners.problemsJson }).from(runners).where(eq(runners.id, runnerId))
+    )
+  ).pipe(Effect.map(rows => rows.flatMap(({ problems }) => problems)))
 
 const heartbeatEvents = (workspaceId: string) =>
   inApp(
@@ -372,6 +393,76 @@ contract('Runner Problems on real PostgreSQL', () => {
       })
   )
 
+  it.effect(
+    'a heartbeat under host pressure stores the measurement that opened the Problem, and keeps it while open',
+    () =>
+      Effect.gen(function* () {
+        const { laptop } = yield* seedWorkspace
+
+        const opening = {
+          cpu: { otherProcessesPercent: 62 },
+          memory: { availablePercent: 41.5 },
+          psi: { cpuSomeAvg10: 31, memorySomeAvg10: 0.4 }
+        }
+
+        const later = { cpu: { otherProcessesPercent: 38 } }
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, {
+          problems: [{ ...hostOverloaded, measurement: opening }]
+        })
+
+        const [opened] = yield* storedProblems(laptop)
+
+        expect(opened).toEqual({ ...hostOverloaded, measurement: opening, startedAt: expect.any(String) })
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, {
+          problems: [{ ...hostOverloaded, reading: 'other processes use 38% of the host CPU', measurement: later }]
+        })
+
+        expect(yield* storedProblems(laptop)).toEqual([
+          { ...opened, reading: 'other processes use 38% of the host CPU' }
+        ])
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [] })
+        yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [{ ...hostOverloaded, measurement: later }] })
+
+        expect(yield* storedProblems(laptop)).toMatchObject([{ measurement: later }])
+      })
+  )
+
+  it.effect('a heartbeat under host pressure without measurements stores none, also when a later one has them', () =>
+    Effect.gen(function* () {
+      const { laptop } = yield* seedWorkspace
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [hostOverloaded] })
+
+      const unmeasured = [{ ...hostOverloaded, startedAt: expect.any(String) }]
+
+      expect(yield* storedProblems(laptop)).toStrictEqual(unmeasured)
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, {
+        problems: [{ ...hostOverloaded, measurement: { cpu: { otherProcessesPercent: 62 } } }]
+      })
+
+      expect(yield* storedProblems(laptop)).toStrictEqual(unmeasured)
+    })
+  )
+
+  it.effect('refuses a heartbeat whose measurement is not a percentage', () =>
+    Effect.gen(function* () {
+      const { laptop } = yield* seedWorkspace
+
+      const refused = yield* asRunner(laptop)
+        .heartbeatRunner(laptop, {
+          problems: [{ ...hostOverloaded, measurement: { cpu: { otherProcessesPercent: 162 } } }]
+        })
+        .pipe(Effect.flip)
+
+      expect(refused.status).toBe(400)
+      expect(yield* storedProblems(laptop)).toEqual([])
+    })
+  )
+
   it.effect("keeps one replica's Problem open through another replica's heartbeats, and tells the owner once", () =>
     Effect.gen(function* () {
       const { workspaceId, ada, laptop } = yield* seedWorkspace
@@ -455,6 +546,26 @@ contract('Runner Problems on real PostgreSQL', () => {
 
       expect(yield* listed(owner, workspaceId, shared)).toBeUndefined()
       expect(yield* listed(owner, workspaceId, laptop)).toBeDefined()
+    })
+  )
+
+  it.effect('host pressure tells nobody, while a Problem to fix that opens beside it tells the owner once', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [hostOverloaded, memoryPressure] })
+
+      expect((yield* storedProblems(laptop)).map(({ code }) => code)).toEqual(['host_overloaded', 'memory_pressure'])
+      expect(yield* runnerProblemNotifications(laptop)).toEqual([])
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [hostOverloaded, memoryPressure, sandboxMissing] })
+
+      expect(yield* runnerProblemNotifications(laptop)).toEqual([
+        {
+          recipient: ada,
+          payload: { runnerName: 'mk-desktop', problem: sandboxMissing.message, fix: sandboxMissing.fix }
+        }
+      ])
     })
   )
 
@@ -544,4 +655,171 @@ contract('Runner Problems on real PostgreSQL', () => {
         expect(yield* runnerProblemNotifications(laptop)).toHaveLength(1)
       })
   )
+
+  describe('projects the status of a Runner', () => {
+    /** Heartbeats once, then again after the staleness window has passed, so Kitman knows since when it is online. */
+    const returned = (runnerId: string, problems: readonly RunnerProblemReport[] = []) =>
+      Effect.gen(function* () {
+        yield* asRunner(runnerId).heartbeatRunner(runnerId, {})
+        yield* lastSeen(runnerId, 3600)
+
+        return yield* asRunner(runnerId).heartbeatRunner(runnerId, { problems })
+      })
+
+    /** Moves the Runner's last heartbeat to `seconds` ago. */
+    const lastSeen = (runnerId: string, seconds: number) => {
+      const at = toDate(wallClockMillis() - seconds * 1000)
+
+      return inApp(
+        Effect.flatMap(KitmanDb, db => db.update(runners).set({ lastHeartbeatAt: at }).where(eq(runners.id, runnerId)))
+      ).pipe(Effect.as(at))
+    }
+
+    const statusOf = (userId: string, runnerId: string) =>
+      as(userId)
+        .getRunner(runnerId)
+        .pipe(Effect.map(runner => runner.projectedStatus))
+
+    it.effect('in every read and change a person makes, and not in what the Runner is answered', () =>
+      Effect.gen(function* () {
+        const { workspaceId, owner, ada, laptop } = yield* seedWorkspace
+        const teamId = `${workspaceId}-team`
+
+        yield* inApp(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(teams).values({
+              id: teamId,
+              organizationId: workspaceId,
+              name: 'Platform',
+              createdAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        const measurement = { cpu: { otherProcessesPercent: 89.2 } }
+        const heartbeat = yield* returned(laptop, [{ ...hostOverloaded, measurement }])
+
+        expect(heartbeat).not.toHaveProperty('projectedStatus')
+
+        const slowed = {
+          entity: 'runner',
+          kind: 'slowed',
+          role: 'warning',
+          word: 'Slowed',
+          reason: 'Other processes use 89% of the CPU',
+          since: heartbeat.lastHeartbeatAt,
+          action: { kind: 'see-load' },
+          facts: { openProblems: 1, otherProcessesCpuPercent: 89 }
+        }
+
+        expect((yield* listed(ada, workspaceId, laptop))?.projectedStatus).toEqual(slowed)
+        expect(yield* statusOf(ada, laptop)).toEqual(slowed)
+        expect((yield* asRunner(laptop).getRunner(laptop)).projectedStatus).toEqual(slowed)
+        expect((yield* as(ada).listForegroundRunners(teamId)).items).toMatchObject([
+          { id: laptop, projectedStatus: slowed }
+        ])
+
+        const flightDeck = yield* as(owner).getRunnerFlightDeck(workspaceId)
+
+        expect(flightDeck.runners.find(runner => runner.runnerId === laptop)?.projectedStatus).toEqual(slowed)
+        expect((yield* as(ada).updateRunner(laptop, { name: 'mk-tower' })).projectedStatus).toEqual(slowed)
+        expect((yield* as(ada).updateRunnerSettings(laptop, { concurrency: 2 })).projectedStatus).toEqual(slowed)
+        expect(
+          (yield* as(owner).rescopeRunner(laptop, {
+            ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' }
+          })).projectedStatus
+        ).toEqual(slowed)
+      })
+    )
+
+    it.effect('since the heartbeat that brings it back after the staleness window, and not since any other', () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'offline', since: null })
+
+        const first = yield* asRunner(laptop).heartbeatRunner(laptop, {})
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'online', since: first.lastHeartbeatAt })
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, {})
+
+        expect((yield* statusOf(ada, laptop)).since).toBe(first.lastHeartbeatAt)
+
+        const seen = yield* lastSeen(laptop, 3600)
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({
+          kind: 'offline',
+          reason: 'Last seen 1h ago',
+          since: toDate(seen.getTime() + 120_000).toISOString()
+        })
+
+        const back = yield* asRunner(laptop).heartbeatRunner(laptop, {})
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'online', since: back.lastHeartbeatAt })
+        expect(
+          yield* inApp(
+            Effect.flatMap(KitmanDb, db =>
+              db.select({ onlineSince: runners.onlineSince }).from(runners).where(eq(runners.id, laptop))
+            )
+          )
+        ).toEqual([{ onlineSince: toDate(back.lastHeartbeatAt ?? '') }])
+      })
+    )
+
+    it.effect('since an unknown time for a Runner that was already online when Kitman began to record it', () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        yield* lastSeen(laptop, 30)
+        yield* asRunner(laptop).heartbeatRunner(laptop, {})
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'online', since: null })
+      })
+    )
+
+    it.live('since each Problem was resolved, whichever it leaves open', () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        yield* returned(laptop, [sandboxMissing, hostOverloaded])
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'needs-attention', reason: sandboxMissing.fix })
+
+        yield* Effect.sleep(5)
+        const fixed = yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [hostOverloaded] })
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({
+          kind: 'slowed',
+          reason: 'The host is busy',
+          since: fixed.lastHeartbeatAt
+        })
+
+        yield* Effect.sleep(5)
+        const eased = yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [] })
+
+        expect(yield* statusOf(ada, laptop)).toMatchObject({ kind: 'online', since: eased.lastHeartbeatAt })
+      })
+    )
+
+    it.effect('in one summary of the Runners the person can see', () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, carol, laptop, shared } = yield* seedWorkspace
+
+        yield* returned(laptop, [hostOverloaded])
+        yield* returned(shared)
+
+        expect(yield* as(ada).getRunnerSummary(workspaceId)).toEqual({
+          total: 2,
+          counts: { online: 1, slowed: 1, needsAttention: 0, offline: 0 },
+          word: '1 Runner slowed'
+        })
+        expect(yield* as(carol).getRunnerSummary(workspaceId)).toEqual({
+          total: 1,
+          counts: { online: 1, slowed: 0, needsAttention: 0, offline: 0 },
+          word: 'All Runners online'
+        })
+      })
+    )
+  })
 })

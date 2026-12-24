@@ -45,7 +45,7 @@ const loadNow = (
       freeMemoryMb: Math.max(0, Math.floor(machine.freeMemoryMb())),
       otherWork: {
         verifications: counted('verification'),
-        agentSteps: counted('agent_step'),
+        agentSteps: counted('agent_step') + counted('capture'),
         programs: counted('orchestration')
       }
     }

@@ -109,7 +109,11 @@ describe('startsWhen', () => {
 })
 
 describe('scheduleSwitch', () => {
-  const weekly = { rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 }, timezone: 'UTC' }
+  const weekly = {
+    rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 },
+    timezone: 'UTC',
+    optIns: []
+  }
 
   const viewer = { now, timeZone: 'Europe/Copenhagen' }
 

@@ -55,7 +55,8 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       './loop': 'src/loop/index.ts',
       './program': 'src/program/index.ts',
       './build': 'src/build/index.ts',
-      './repository': 'src/repository/index.ts'
+      './repository': 'src/repository/index.ts',
+      './surface': 'src/surface/index.ts'
     },
     published: [],
     types: true
@@ -72,6 +73,7 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       'egress-proxy.ts': 'packages/agent-runtime/src/egress-proxy.ts',
       'tcp-forwarder.ts': 'packages/agent-runtime/src/tcp-forwarder.ts',
       'half-close-relay.ts': 'packages/agent-runtime/src/half-close-relay.ts',
+      'surface-hook.ts': 'packages/agent-runtime/src/surface-hook.ts',
       'opencode-reader.main.ts': 'packages/npm-release/assets/opencode-reader.main.ts'
     },
     types: false

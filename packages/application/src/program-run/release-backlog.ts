@@ -85,7 +85,7 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
 
         // Held until the moves commit, so a second release reads them moved.
         const backlog = yield* tx
-          .select({ id: tasks.id, teamId: tasks.teamId })
+          .select({ id: tasks.id, teamId: tasks.teamId, stateId: tasks.stateId })
           .from(tasks)
           .where(
             and(
@@ -150,7 +150,7 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
             cause: { kind: 'run', runId: run.id }
           })
 
-          released.push({ taskId: task.id, stateId: pickup.id })
+          released.push({ taskId: task.id, fromStateId: task.stateId, stateId: pickup.id })
         }
 
         return { released }

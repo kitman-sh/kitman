@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|surface|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -29,7 +29,7 @@ export const Usage = [
   '  kitman run file read <run> <id> [--offset <bytes>] [--length <bytes>] [--align]',
   '  kitman run file search "<query>" [--regex] [--case-sensitive] [--task <key|id>] [--run <id>] [--loop <loop>] [--check <name>] [--status <status>] [--since <iso>] [--until <iso>] [--name <text>] [--limit <n>] [--cursor <token>]',
   '  kitman run test-failures [--task <key|id>] [--run <id>] [--loop <loop>] [--check <name>] [--test <text>] [--since <iso>] [--until <iso>] [--limit <n>]',
-  '  kitman run list [--team <id>] [--loop <loop>] [--state <state>[,<state>…]] [--limit <n>]',
+  '  kitman run list [--team <id>] [--loop <loop>] [--state <state>[,<state>…]] [--limit <n>] [--no-graph] [--json]   (--no-graph leaves out mini graphs and reads faster)',
   '  kitman run wait <run> [--until attention|finished]',
   '  kitman run answer <run> ["<option or words>"] [--question <name>]   (on a terminal, with no answer: asks each open Question)',
   '  kitman run steer <run> "<note for the agent>"',
@@ -85,6 +85,11 @@ export const Usage = [
   '  kitman constraint add "<constraint>"',
   '  kitman constraint remove <constraint>',
   '',
+  'Surfaces this checkout declares, brought up on this machine; needs no login:',
+  '  kitman surface up <name>   (brings it up, prints its address and state directory, and keeps it up until you stop it)',
+  "  kitman surface run <name> -- <command>   (runs the command against it, tears it down and exits with the command's code)",
+  '  kitman surface capture <name> --targets <json> [--variant <name>]... --out <dir>   (captures each target in every variant, or those named, and prints the captures and problems as JSON)',
+  '',
   'Secrets, for the Workspace or with --team for one Team; values are write-only:',
   '  <command> | kitman secret set <name> [--host <host>...] [--team <team>]   (reads the value from stdin; a Step may send it only to these hosts, kept when none is given)',
   '  kitman secret delete <name> [--team <team>]',
@@ -118,12 +123,13 @@ export const Usage = [
   `  kitman release task <task> branch [<name>|none]   (its own, whatever its Milestone and ${missionNoun.noun} say; none takes theirs)`,
   '  kitman release list [<repository>] [--no-prereleases] [--limit <n>] [--after <cursor>] [--json]   (each Release Kitman recorded, newest first, with where it is deployed, its ChangeRequests and Tasks; with a repository, what each branch merged that no Release contains)',
   '  kitman release show <tag> | <release id> | <repository> <tag> [--since <tag>] [--json]   (where it is deployed, and the ChangeRequests and Tasks it contains, as read from the forge; --since, those between an earlier Release and it)',
+  `  kitman release status [--json]   (each repository's latest Release, what merged since that no Release contains, and the ${missionNoun.plural} whose work it is, with how to release one now)`,
   '  kitman release targets [<repository>] [--json]   (each Deploy Target in its order: the Release it runs and since when, the Releases cut since that have not reached it with their Tasks and how to deploy one, and its deploys, failures and rollbacks with their Runs)',
   '  kitman vision measure list <vision> [--json]   (each measure with its latest value, target, which way is better, and its values since the Vision first became active)',
   '  kitman vision measure add <vision> <name> (--unit <unit> --direction up|down | --source <catalog key>) --target <number> [--baseline <number>] [--json]   (a catalog key sets the unit and direction; its owner or a Workspace admin only)',
   '  kitman vision measure record <vision> <measure> <value> [--at <time>] [--json]   (a value as at that time, now when left out; never in the future)',
   '  kitman pm <vision|mission>   (talks to its PM: starts a talk-to-pm Run and attaches your own Harness to its conversation, which writes only Memory about it, steers to its running PM, and for a Vision its Proposals and shaping; name a subject called on, off, show or shape by its id)',
-  '  kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>] [--json]   (the PM: off, running or paused and its Run, its token spend total and per Task released while a PM was on over the Missions you can see, and its actions with reasons, newest first)',
+  '  kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>] [--json]   (the PM: off, running or paused and its Run, its token spend total and per Task released while a PM was on over the Missions you can see, and its actions, newest first, each as a sentence with any words of the PM and any details)',
   '  kitman pm on <vision|mission> [--json]   (turns on the PM of a Vision, or of a Mission that serves none: one PM Run you own drives its active Missions; its owner, lead or a Workspace admin only)',
   '  kitman pm off <vision|mission> [--json]   (turns the PM off: ends its PM Run and the Child Runs driving its Missions as abandoned)',
   "  kitman pm shape <vision> [--json]   (asks the Vision's PM to propose, ranked, the Missions it judges serve its measures; its owner or a Workspace admin only)",
@@ -162,7 +168,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, validate, verify, constraint, secret, claim, deploy, dev and kit command takes --json.'
+  'Every docs, run, loop, agent, validate, verify, surface, constraint, secret, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -373,6 +379,9 @@ const examples: readonly string[] = [
   'kitman verify run test',
   'kitman verify add unit-tests "bun run test" --cwd apps/cli',
   'kitman verify remove unit-tests',
+  'kitman surface up web',
+  'kitman surface run web -- bun scripts/measure-layout.ts',
+  'kitman surface capture web --targets \'[{"id":"home","locator":{"path":"/"}}]\' --variant phone --out captures',
   'kitman constraint list',
   'kitman constraint add "Never edit generated migrations by hand"',
   'kitman constraint remove 01a1e9d6-3e8c-7a19-b6f4-2c7d0e5a9f55',
@@ -404,6 +413,7 @@ const examples: readonly string[] = [
   'kitman release list acme/platform',
   'kitman release show acme/platform v1.3.0',
   'kitman release show v1.3.0 --since v1.2.0',
+  'kitman release status',
   'kitman release targets acme/platform',
   'kitman vision measure list Growth',
   'kitman vision measure add Growth "Weekly users" --unit users --direction up --target 1000 --baseline 400',
@@ -571,13 +581,22 @@ export const optionsOf = (command: string, lines: readonly string[]) => {
   return [...options.values()]
 }
 
+/** The arguments Kitman reads: those after `--` are the command's it runs. */
+export const ownArguments = (args: readonly string[]) => {
+  const separator = args.indexOf('--')
+
+  return separator === -1 ? args : args.slice(0, separator)
+}
+
 const isHelpFlag = (arg: string) => arg === '--help' || arg === '-h'
 
 /**
  * Help for the command `args` name, when they ask for it with `--help` or `-h`: its usage lines, options and examples.
  * Undefined when they do not ask, or name no command Kitman documents.
  */
-export const commandHelp = (args: readonly string[]) => {
+export const commandHelp = (given: readonly string[]) => {
+  const args = ownArguments(given)
+
   if (!args.some(isHelpFlag)) return undefined
 
   const words = args.filter(arg => !arg.startsWith('-'))

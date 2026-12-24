@@ -67,6 +67,8 @@ type Candidate = {
   readonly resolved: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
   /** The person who published the Schedule version that fired. */
   readonly scheduledBy?: string
+  /** The repository the Schedule that fired was turned on for. */
+  readonly scheduledRepoBindingId?: string
 }
 
 /** One transaction's Loop listings by Workspace and Team; nothing that takes in Events deploys a Kit. */
@@ -157,7 +159,8 @@ const candidatesFor = (tx: Transaction, event: Event, read: ListingsRead) =>
         .select({
           input: scheduleVersions.inputJson,
           createdByActorType: scheduleVersions.createdByActorType,
-          createdByActorId: scheduleVersions.createdByActorId
+          createdByActorId: scheduleVersions.createdByActorId,
+          repoBindingId: scheduleVersions.repoBindingId
         })
         .from(scheduleVersions)
         .where(
@@ -173,7 +176,8 @@ const candidatesFor = (tx: Transaction, event: Event, read: ListingsRead) =>
         {
           ...bundle,
           input: schedule?.input ?? {},
-          ...(schedule?.createdByActorType === 'human' ? { scheduledBy: schedule.createdByActorId } : undefined)
+          ...(schedule?.createdByActorType === 'human' ? { scheduledBy: schedule.createdByActorId } : undefined),
+          ...(schedule?.repoBindingId == null ? undefined : { scheduledRepoBindingId: schedule.repoBindingId })
         }
       ]
     }
@@ -246,6 +250,9 @@ const admitAutomatically = (tx: Transaction, event: Event, candidate: Candidate,
         workspaceId: event.workspaceId,
         ...(teamId === undefined ? undefined : { teamId }),
         ...(taskId === undefined ? undefined : { taskId }),
+        ...(candidate.scheduledRepoBindingId === undefined
+          ? undefined
+          : { scheduledRepoBindingId: candidate.scheduledRepoBindingId }),
         loop: candidate.loop,
         input: candidate.input,
         actor: { actorType: 'human', actorId: starter.actsFor },

@@ -36,6 +36,7 @@ import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
+import { lockRuns, recordRunDisplays } from '../run-display-record'
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
@@ -411,6 +412,18 @@ const programRefusal = (tx: Transaction, runId: string) =>
     return `Kitman refused its program: ${kit} was built for Runner protocol ${pinned.protocolVersion}, which this Kitman no longer serves. Run it again on a version of the Kit built for protocol ${servedProtocolVersions.join(', ')}.`
   })
 
+/** Before the lease's own Work Unit is locked, as lock order has it. */
+const lockLeasedRun = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const [leased] = yield* tx
+      .select({ runId: workUnits.runId })
+      .from(workUnits)
+      .where(eq(workUnits.id, lease.workUnitId))
+      .limit(1)
+
+    if (leased !== undefined) yield* lockRuns(tx, [leased.runId])
+  })
+
 /**
  * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes`, or one of a program
  * Kitman refuses, keeps the lease, so its holder can finish the Run under it: `exhausted`, and `refused` says why.
@@ -418,6 +431,7 @@ const programRefusal = (tx: Transaction, runId: string) =>
 export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
   db.transaction(tx =>
     Effect.gen(function* () {
+      if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
       const unit = yield* requireLease(tx, lease, kind)
       const now = yield* currentDate
       const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
@@ -428,6 +442,8 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
         .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
+      if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
+
       return { exhausted, refused, runId: unit.runId }
     })
   )
@@ -435,12 +451,16 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
 /** Clears the lease of a Work Unit that never started under it, leaving its crashes in a row as they were. */
 export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind) =>
   Effect.gen(function* () {
+    if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
     const unit = yield* requireLease(tx, lease, kind)
+    const now = yield* currentDate
 
     yield* tx
       .update(workUnits)
-      .set({ ...noLease, updatedAt: yield* currentDate })
+      .set({ ...noLease, updatedAt: now })
       .where(eq(workUnits.id, lease.workUnitId))
+
+    if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
 
     return unit
   })
@@ -476,16 +496,22 @@ export const requireRunLease = (tx: Transaction, lease: ProgramLease, settling =
     return { run, unit: yield* requireLease(tx, lease) }
   })
 
+export const requireCapability = (run: Pick<typeof runs.$inferSelect, 'grantedCapabilities'>, capability: string) =>
+  (run.grantedCapabilities ?? []).includes(capability)
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationError(
+          'capability_denied',
+          `This Run was not granted the "${capability}" capability its Loop needs for this Step`
+        )
+      )
+
 /** Locks the program's Run and its lease, and checks the Run was granted `capability`. */
 export const requireGranted = (tx: Transaction, lease: ProgramLease, capability: string) =>
   Effect.gen(function* () {
     const { run } = yield* requireRunLease(tx, lease)
 
-    if (!(run.grantedCapabilities ?? []).includes(capability))
-      return yield* new ApplicationError(
-        'capability_denied',
-        `This Run was not granted the "${capability}" capability its Loop needs for this Step`
-      )
+    yield* requireCapability(run, capability)
 
     return run
   })

@@ -112,6 +112,15 @@ const adasLaptop = () =>
     .listRunners(workspaceId)
     .pipe(Effect.map(list => list.items.find(runner => runner.id === laptop)))
 
+/** When a Runner may last have lost reach to the Workspace's work. */
+const reachChangedAt = insert(db =>
+  db
+    .select({ at: organizations.runnerReachChangedAt })
+    .from(organizations)
+    .where(eq(organizations.id, workspaceId))
+    .pipe(Effect.map(([workspace]) => workspace?.at?.getTime()))
+)
+
 contract('Runner access over HTTP on real PostgreSQL', () => {
   it.effect('the owner of a personal Runner narrows it to selected Teams and grants and revokes them', () =>
     Effect.gen(function* () {
@@ -179,6 +188,11 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
           'mk-desktop already reaches every Team its owner can access. Switch it to selected Teams before granting one.'
       })
 
+      yield* as(ada).rescopeRunner(laptop, {
+        ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' }
+      })
+      expect(yield* reachChangedAt).toBeUndefined()
+
       const narrowed = yield* as(ada).rescopeRunner(laptop, {
         ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'selected' }
       })
@@ -186,7 +200,13 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
       expect(narrowed.ownership).toEqual({ kind: 'personal', ownerUserId: ada, teamAccess: 'selected' })
       expect(narrowed.teamGrantIds).toEqual([])
 
+      const narrowedAt = yield* reachChangedAt
+      const [stored] = yield* insert(db => db.select().from(runners).where(eq(runners.id, laptop)))
+      expect(narrowedAt).toBeGreaterThanOrEqual(now.getTime())
+      expect(stored?.reachChangedAt?.getTime()).toBe(narrowedAt)
+
       const grant = yield* as(ada).addRunnerTeamGrant(laptop, { teamId: platform })
+      expect(yield* reachChangedAt).toBe(narrowedAt)
 
       expect(grant).toMatchObject({ runnerId: laptop, teamId: platform })
       expect((yield* adasLaptop())?.teamGrantIds).toEqual([platform])
@@ -201,6 +221,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
       ).toEqual({ status: 403, message: 'Only a Workspace admin can change who owns mk-desktop.' })
 
       expect(yield* as(ada).removeRunnerTeamGrant(laptop, platform)).toEqual({ removed: true })
+      expect(yield* reachChangedAt).toBeGreaterThan(narrowedAt ?? Infinity)
       expect((yield* adasLaptop())?.teamGrantIds).toEqual([])
     })
   )
@@ -219,7 +240,9 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
         message: "Only ada-desktop's owner or a Workspace admin can change it."
       })
 
+      const before = yield* reachChangedAt
       expect(yield* as(ada).removeRunner(laptop)).toEqual({ removed: true })
+      expect(yield* reachChangedAt).toBeGreaterThan(before ?? Infinity)
       expect(yield* adasLaptop()).toBeUndefined()
       expect(yield* refusal(as(ada).removeRunner(laptop))).toMatchObject({ status: 404 })
     })

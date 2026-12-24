@@ -271,6 +271,13 @@ describe('evidenceGate', () => {
     expect(
       evidenceGate({ outcome: 'performance', head: result('head', check('test', 'failed')), measurement: measured(80) })
     ).toEqual({ settled: false, reasons: ['test fails on the head tree tree-head'] })
+    expect(
+      evidenceGate({
+        outcome: 'performance',
+        head: { ...result('head'), skipped: [{ name: 'web', reason: 'paths' }] },
+        measurement: measured(80)
+      })
+    ).toEqual({ settled: true })
   })
 
   it.effect('with no Outcome only the approved verifications count, and a pre-existing failure is not blamed', () =>
@@ -302,6 +309,33 @@ describe('evidenceGate', () => {
         settled: false,
         reasons: ['No approved verification ran on the head tree tree-head']
       })
+    })
+  )
+
+  it.effect('settles on a head whose every check was skipped for its paths', () =>
+    Effect.gen(function* () {
+      const skippedOnly: VerifyResult = { ...result('head'), skipped: [{ name: 'web', reason: 'paths' }] }
+
+      expect(yield* gate(undefined, { ...green, head: skippedOnly })).toEqual({ settled: true })
+      expect(yield* gate('refactor', { ...green, head: skippedOnly })).toEqual({ settled: true })
+      expect(evidenceGate({ outcome: 'feature', head: skippedOnly, review: { met: true, unmet: [] } })).toEqual({
+        settled: true
+      })
+      expect(yield* gate('migration', { ...green, head: skippedOnly })).toEqual({
+        settled: false,
+        reasons: ['No evidence for rollback on the head tree tree-head']
+      })
+    })
+  )
+
+  it.effect('a check skipped for its paths hides no failure of one that ran', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* gate(undefined, {
+          ...green,
+          head: { ...result('head', check('lint', 'failed')), skipped: [{ name: 'web', reason: 'paths' }] }
+        })
+      ).toEqual({ settled: false, reasons: ['lint fails on the head tree tree-head'] })
     })
   )
 })

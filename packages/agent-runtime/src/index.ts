@@ -94,6 +94,10 @@ export * from './program-process'
 
 export * from './agent-step-executor'
 
+export * from './step-surfaces'
+
+export * from './capture-executor'
+
 export * from './changed-checks'
 
 export * from './local-verification-queue'
