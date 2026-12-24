@@ -68,7 +68,7 @@ const runtime = ManagedRuntime.make(
 const run = <A, E, R extends ManagedRuntime.ManagedRuntime.Services<typeof runtime>>(effect: Effect.Effect<A, E, R>) =>
   Effect.promise(() => runtime.runPromise(effect))
 
-/** A Loop's manifest whose Input declares where its delivery lands, as Build, Shepherd and Land epic do. */
+/** A Loop's manifest whose Input declares where its delivery lands, as Build, Conductor and Land epic do. */
 const delivering = (
   loop: string,
   extra: Record<string, { readonly type: string }> = {},
@@ -225,7 +225,7 @@ const workspace = (name: string) =>
         source: string,
         target: string,
         named: readonly Task[],
-        { openedBy = 'shepherd', merge = true }: { readonly openedBy?: string; readonly merge?: boolean } = {}
+        { openedBy = 'conductor', merge = true }: { readonly openedBy?: string; readonly merge?: boolean } = {}
       ) =>
         run(
           Effect.flatMap(KitmanDb, db =>
@@ -454,7 +454,7 @@ contract('where delivery lands, on Postgres', () => {
         expect(yield* stateOf(first)).toBe('completed')
         expect(yield* stateOf(epic)).not.toBe('completed')
 
-        // Shepherd's Land epic syncs the epic branch and waits on the second sub-task.
+        // Conductor's Land epic syncs the epic branch and waits on the second sub-task.
         const early = yield* run(start('land-epic', epic))
 
         expect(early.branch).toBe(epicBranch)
@@ -472,7 +472,7 @@ contract('where delivery lands, on Postgres', () => {
         // Its Milestone closed, but their work is on the epic branch, not on master: nothing releases yet.
         expect(yield* eventsOf('release.due')).toEqual([])
 
-        // The busy branch refused epic.ready's Land epic, so the second sub-task's Shepherd calls it again once the
+        // The busy branch refused epic.ready's Land epic, so the second sub-task's Conductor calls it again once the
         // first landing ends; it sees every sub-task done and works on the epic branch as the forge has it.
         expect(yield* runsOf('land-epic', epic)).toHaveLength(1)
         expect(yield* run(Effect.flip(start('land-epic', epic)))).toMatchObject({ code: 'task_branch_busy' })
@@ -485,10 +485,10 @@ contract('where delivery lands, on Postgres', () => {
         expect(landing.headRevision).toBe(`origin/${epicBranch}`)
         expect(landing.inputJson).toMatchObject({ deliversTo: fromProject, epic: { subTasksDone: true, done: false } })
 
-        // A Shepherd calling Land epic now is told the epic is landing already, so it leaves the landing to that Run.
+        // A Conductor calling Land epic now is told the epic is landing already, so it leaves the landing to that Run.
         expect(yield* run(Effect.flip(start('land-epic', epic)))).toMatchObject({ code: 'epic_landing' })
 
-        // Once it opens the epic's ChangeRequest a Shepherd's call would continue that, and is told the same.
+        // Once it opens the epic's ChangeRequest a Conductor's call would continue that, and is told the same.
         const toMaster = yield* openChangeRequest(epicBranch, 'master', [epic], { openedBy: landing.id, merge: false })
 
         expect(yield* run(Effect.flip(start('land-epic', epic)))).toMatchObject({ code: 'epic_landing' })

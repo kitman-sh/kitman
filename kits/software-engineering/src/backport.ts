@@ -12,7 +12,7 @@ import {
 import * as Effect from 'effect/Effect'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { evidenceTable } from './change-request-body'
-import shepherd from './shepherd'
+import conductor from './conductor'
 
 type Output = BackportOutput
 
@@ -20,7 +20,7 @@ type Output = BackportOutput
  * Applies a merged ChangeRequest's change to another branch and lands it there. The Run starts from `branch`;
  * `applyChange` cherry-picks the change with no agent unless it conflicts, a branch that has it already ends as nothing
  * to do, and the change is verified, opened as a ChangeRequest into `branch` that names the original, and handed to
- * Shepherd, which reviews and lands it like any other. Kitman links the ChangeRequest to the original's Tasks. Shepherd
+ * Conductor, which reviews and lands it like any other. Kitman links the ChangeRequest to the original's Tasks. Conductor
  * offers a Backport after each merge for every other live branch of the repository.
  */
 const backport = defineLoop({
@@ -40,7 +40,7 @@ const backport = defineLoop({
   agents: { implementer: 'implementer' },
   checkout: 'write',
   capabilities: ['agent_work', 'read_change_request', 'verify', 'change_request', 'call'],
-  calls: (): readonly CalledLoop[] => [shepherd],
+  calls: (): readonly CalledLoop[] => [conductor],
   run: input =>
     Effect.gen(function* () {
       const original = yield* mergedChangeRequest('original', { changeRequestId: input.mergedChangeRequestId })
@@ -95,7 +95,7 @@ const backport = defineLoop({
 
       const notRun = testsNotRunReasons(head)
 
-      const landed = yield* call('shepherd', shepherd, {
+      const landed = yield* call('conductor', conductor, {
         changeRequestId: opened.id,
         branch: input.branch,
         offersBackports: false,
@@ -106,7 +106,7 @@ const backport = defineLoop({
 
       return {
         status: 'opened',
-        reason: `${opened.url} backports ${original.url} to ${input.branch}; Shepherd ended ${landed.status}: ${landed.reason}`,
+        reason: `${opened.url} backports ${original.url} to ${input.branch}; Conductor ended ${landed.status}: ${landed.reason}`,
         original: named,
         changeRequest: opened,
         landed

@@ -705,7 +705,7 @@ describe('runBanner', () => {
           kind: 'claim',
           name: 'turn:1',
           resource: 'merge:repo-1:main',
-          holder: { runId: 'run-7', loopId: 'shepherd' }
+          holder: { runId: 'run-7', loopId: 'conductor' }
         }
       ]
     })
@@ -713,7 +713,7 @@ describe('runBanner', () => {
     expect(runBanner(shown)).toEqual({
       kind: 'turn',
       title: 'Waiting for its turn',
-      items: ['Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd']
+      items: ['Waiting for its turn on merge:repo-1:main, held by Run run-7 of conductor']
     })
   })
 

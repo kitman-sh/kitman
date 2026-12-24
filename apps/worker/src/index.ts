@@ -13,6 +13,7 @@ import {
   ProgramRunStore,
   pruneExpiredRunFiles,
   pruneExpiredTranscripts,
+  releaseDrained,
   pruneSentPushes,
   pruneSettledWorkUnits,
   PushDispatcher,
@@ -112,6 +113,14 @@ export const overdueRecordIntervalMs = 10_000
 export const recordOverdueWork = ProgramRunStore.use(programs => programs.recordOverdueWork()).pipe(
   Effect.catch(error => Effect.logWarning('overdue_record_failed', error.message)),
   logDefect('overdue_record_failed')
+)
+
+/** Merges waiting under a `drain` release trigger release within about this long of their line going quiet. */
+export const releaseDrainIntervalMs = 5_000
+
+export const startDrainedReleases = releaseDrained().pipe(
+  Effect.catch(error => Effect.logWarning('release_drain_failed', error.message)),
+  logDefect('release_drain_failed')
 )
 
 /** Unreferenced Kit bundles go a week after their last reference, so an hourly sweep is plenty. */
@@ -361,6 +370,9 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(fireProgramClocks, Effect.sleep(programClockPollIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(recordOverdueWork, Effect.sleep(overdueRecordIntervalMs))))
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(startDrainedReleases, Effect.sleep(releaseDrainIntervalMs)))
+      )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneKitBundles, Effect.sleep(kitBundlePruneIntervalMs))))
       // Retention is counted in days, so the bundle sweep's hour suits it too.
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneTranscripts, Effect.sleep(kitBundlePruneIntervalMs))))

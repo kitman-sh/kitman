@@ -30,7 +30,7 @@ import pmMission, {
   recoveryReason,
   retryRunReason
 } from './pm-mission'
-import shepherd from './shepherd'
+import conductor from './conductor'
 
 const missionId = 'mission-1'
 
@@ -329,7 +329,7 @@ describe('pm-mission and a failed Build', () => {
 
   it('leaves a failed Child Run to the parent Run that called it', async () => {
     const ran = await run({
-      recordedEvents: [buildFailed({ runId: 'review-1', loop: 'review', parentRunId: 'shepherd-1' }), completed()]
+      recordedEvents: [buildFailed({ runId: 'review-1', loop: 'review', parentRunId: 'conductor-1' }), completed()]
     })
 
     expect(retries(ran)).toEqual([])
@@ -338,7 +338,7 @@ describe('pm-mission and a failed Build', () => {
       {
         kind: 'left_to_parent',
         subject: { type: 'run', id: 'review-1' },
-        reason: 'Left to its parent Run shepherd-1, which called it: AgentBackendRefusal in implement'
+        reason: 'Left to its parent Run conductor-1, which called it: AgentBackendRefusal in implement'
       }
     ])
   })
@@ -346,11 +346,11 @@ describe('pm-mission and a failed Build', () => {
   const startedRuns = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
     ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)
 
-  /** A Shepherd whose review Child Run could not fetch from the forge, as run.failed carries it. */
-  const shepherdForgeFailed = (fields: RecordedEvent['data'] = {}) =>
+  /** A Conductor whose review Child Run could not fetch from the forge, as run.failed carries it. */
+  const conductorForgeFailed = (fields: RecordedEvent['data'] = {}) =>
     buildFailed({
-      runId: 'shepherd-1',
-      loop: 'shepherd',
+      runId: 'conductor-1',
+      loop: 'conductor',
       purpose: 'land',
       changeRequestId: 'cr-1',
       step: 'rallied/reviewed/review',
@@ -362,14 +362,14 @@ describe('pm-mission and a failed Build', () => {
       ...fields
     })
 
-  it('starts a new Shepherd, once, for a Shepherd whose Child Run could not reach the forge, and records it', async () => {
+  it('starts a new Conductor, once, for a Conductor whose Child Run could not reach the forge, and records it', async () => {
     const ran = await run({
       recordedEvents: [
-        shepherdForgeFailed(),
+        conductorForgeFailed(),
         buildFailed({
-          runId: 'shepherd-2',
-          loop: 'shepherd',
-          purpose: 'pm:shepherd-again',
+          runId: 'conductor-2',
+          loop: 'conductor',
+          purpose: 'pm:conductor-again',
           changeRequestId: 'cr-1',
           errorClass: 'ForgeUnreachable'
         }),
@@ -378,14 +378,14 @@ describe('pm-mission and a failed Build', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(startedRuns(ran)).toEqual(['shepherd_failed:shepherd-1:1'])
+    expect(startedRuns(ran)).toEqual(['conductor_failed:conductor-1:1'])
     expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started', 'asked'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started', 'asked'])
     expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
     expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
   })
 
-  it('starts a new Shepherd for a Land whose agent Step could not reach the forge', async () => {
+  it('starts a new Conductor for a Land whose agent Step could not reach the forge', async () => {
     const ran = await run({
       recordedEvents: [
         buildFailed({ runId: 'land-1', loop: 'land', changeRequestId: 'cr-1', errorClass: 'ForgeUnreachable' }),
@@ -393,20 +393,20 @@ describe('pm-mission and a failed Build', () => {
       ]
     })
 
-    expect(startedRuns(ran)).toEqual(['shepherd_failed:land-1:1'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started'])
+    expect(startedRuns(ran)).toEqual(['conductor_failed:land-1:1'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started'])
   })
 
-  it("starts a new Shepherd when the PM's own Shepherd from a partial Build fails on its infrastructure", async () => {
+  it("starts a new Conductor when the PM's own Conductor from a partial Build fails on its infrastructure", async () => {
     const ran = await run({
-      recordedEvents: [shepherdForgeFailed({ purpose: 'pm:shepherd' }), completed()]
+      recordedEvents: [conductorForgeFailed({ purpose: 'pm:conductor' }), completed()]
     })
 
-    expect(startedRuns(ran)).toEqual(['shepherd_failed:shepherd-1:1'])
+    expect(startedRuns(ran)).toEqual(['conductor_failed:conductor-1:1'])
   })
 
-  it('asks, recommending to start it again, about a Shepherd that failed on its infrastructure with no open ChangeRequest', async () => {
-    const { changeRequestId: _, ...noChangeRequest } = shepherdForgeFailed().data
+  it('asks, recommending to start it again, about a Conductor that failed on its infrastructure with no open ChangeRequest', async () => {
+    const { changeRequestId: _, ...noChangeRequest } = conductorForgeFailed().data
     const ran = await run({ recordedEvents: [event('run.failed', noChangeRequest), completed()] })
 
     expect(pmActions(ran)).toEqual(['open_question'])
@@ -681,7 +681,7 @@ describe('pm-mission and an idle Run', () => {
   })
 })
 
-const partialReason = 'Shepherd went past its 45-minute ci-fix budget after platform:quality failed twice'
+const partialReason = 'Conductor went past its 45-minute ci-fix budget after platform:quality failed twice'
 
 const buildPartial = (fields: RecordedEvent['data'] = {}) =>
   event('run.partial', {
@@ -757,10 +757,15 @@ describe('pm-mission and a partial Build', () => {
     expect(pmActions(ran).at(-1)).toBe('open_question')
   })
 
-  it("asks a person when the PM's own Shepherd for the Task ends partial", async () => {
+  it("asks a person when the PM's own Conductor for the Task ends partial", async () => {
     const ran = await run({
       recordedEvents: [
-        buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', reason: 'ci-fix budget spent' }),
+        buildPartial({
+          runId: 'conductor-1',
+          loop: 'conductor',
+          purpose: 'pm:conductor',
+          reason: 'ci-fix budget spent'
+        }),
         completed()
       ]
     })
@@ -769,13 +774,18 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('ci-fix budget spent')
   })
 
-  it("asks nothing about the PM's own partial Shepherd whose Task is Done, and recommends parking nothing", async () => {
+  it("asks nothing about the PM's own partial Conductor whose Task is Done, and recommends parking nothing", async () => {
     const ran = await run({
       recordedEvents: [
-        buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', reason: 'ci-fix budget spent' }),
+        buildPartial({
+          runId: 'conductor-1',
+          loop: 'conductor',
+          purpose: 'pm:conductor',
+          reason: 'ci-fix budget spent'
+        }),
         completed()
       ],
-      hostSteps: { 'standing_partial:shepherd-1:1': { needed: false, why: 'task_done' } }
+      hostSteps: { 'standing_partial:conductor-1:1': { needed: false, why: 'task_done' } }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -785,7 +795,7 @@ describe('pm-mission and a partial Build', () => {
     ])
   })
 
-  it('starts no Shepherd for a partial Build a later Run took on', async () => {
+  it('starts no Conductor for a partial Build a later Run took on', async () => {
     const ran = await run({
       recordedEvents: [buildPartial(), completed()],
       hostSteps: { 'standing_partial:build-1:1': { needed: false, why: 'superseded', byRunId: 'build-2' } }
@@ -795,19 +805,19 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['not_needed'])
   })
 
-  it("leaves a partial Child Run, such as a Build's land Shepherd, to the Run that called it", async () => {
+  it("leaves a partial Child Run, such as a Build's land Conductor, to the Run that called it", async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'land-1', loop: 'shepherd', parentRunId: 'build-1' }), completed()]
+      recordedEvents: [buildPartial({ runId: 'land-1', loop: 'conductor', parentRunId: 'build-1' }), completed()]
     })
 
     expect(pmActions(ran)).toEqual([])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['left_to_parent'])
   })
 
-  it('follows a partial Build after its partial land Shepherd with the one Shepherd it starts per Task', async () => {
+  it('follows a partial Build after its partial land Conductor with the one Conductor it starts per Task', async () => {
     const ran = await run({
       recordedEvents: [
-        buildPartial({ runId: 'land-1', loop: 'shepherd', parentRunId: 'build-1' }),
+        buildPartial({ runId: 'land-1', loop: 'conductor', parentRunId: 'build-1' }),
         buildPartial(),
         completed()
       ]
@@ -825,21 +835,21 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
   })
 
-  it('acts on a top-level Shepherd a person started with a purpose of their own', async () => {
+  it('acts on a top-level Conductor a person started with a purpose of their own', async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'land' }), completed()]
+      recordedEvents: [buildPartial({ runId: 'conductor-1', loop: 'conductor', purpose: 'land' }), completed()]
     })
 
     expect(pmActions(ran)).toEqual(['start_run'])
   })
 
-  it('acts or asks when a Shepherd a person started for the Task ends partial after earlier PM partials', async () => {
+  it('acts or asks when a Conductor a person started for the Task ends partial after earlier PM partials', async () => {
     const ran = await run({
       recordedEvents: [
         buildPartial({
-          runId: 'person-shepherd-1',
-          loop: 'shepherd',
-          taskRunPurposes: ['build', 'pm:shepherd'],
+          runId: 'person-conductor-1',
+          loop: 'conductor',
+          taskRunPurposes: ['build', 'pm:conductor'],
           reason: 'The pipeline at 5dd1d266 still fails after 1 ci-fix rounds'
         }),
         completed()
@@ -851,9 +861,9 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('The pipeline at 5dd1d266 still fails')
   })
 
-  it('starts one Shepherd when a Shepherd a person started for the Task ends partial before the PM acted', async () => {
+  it('starts one Conductor when a Conductor a person started for the Task ends partial before the PM acted', async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'person-shepherd-1', loop: 'shepherd' }), completed()]
+      recordedEvents: [buildPartial({ runId: 'person-conductor-1', loop: 'conductor' }), completed()]
     })
 
     expect(pmActions(ran)).toEqual(['start_run'])
@@ -875,10 +885,15 @@ describe('pm-mission and a partial Build', () => {
     expect(ran.openedQuestions[0]?.request.pm?.missionId).toBe(missionId)
   })
 
-  it("asks a person when the PM's own Shepherd for the Task fails", async () => {
+  it("asks a person when the PM's own Conductor for the Task fails", async () => {
     const ran = await run({
       recordedEvents: [
-        buildFailed({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', errorClass: 'CiFixBudgetSpent' }),
+        buildFailed({
+          runId: 'conductor-1',
+          loop: 'conductor',
+          purpose: 'pm:conductor',
+          errorClass: 'CiFixBudgetSpent'
+        }),
         completed()
       ]
     })
@@ -888,14 +903,14 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CiFixBudgetSpent')
   })
 
-  it("asks once, and goes on following its Mission, when the PM's Shepherd is resumed and fails again", async () => {
-    const shepherdFailed = () =>
-      buildFailed({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', errorClass: 'CiFixBudgetSpent' })
+  it("asks once, and goes on following its Mission, when the PM's Conductor is resumed and fails again", async () => {
+    const conductorFailed = () =>
+      buildFailed({ runId: 'conductor-1', loop: 'conductor', purpose: 'pm:conductor', errorClass: 'CiFixBudgetSpent' })
 
     const ran = await run({
       recordedEvents: [
-        shepherdFailed(),
-        shepherdFailed(),
+        conductorFailed(),
+        conductorFailed(),
         buildPartial({ runId: 'build-2', taskId: 'task-2' }),
         completed()
       ]
@@ -905,25 +920,25 @@ describe('pm-mission and a partial Build', () => {
     expect(pmActions(ran)).toEqual(['open_question', 'start_run'])
   })
 
-  it('is granted all a Shepherd it starts needs, so Kitman admits it', () => {
+  it('is granted all a Conductor it starts needs, so Kitman admits it', () => {
     const granted = capabilitiesOf(pmMission)
 
-    expect(capabilitiesOf(shepherd).filter(capability => !granted.includes(capability))).toEqual([])
+    expect(capabilitiesOf(conductor).filter(capability => !granted.includes(capability))).toEqual([])
   })
 
-  it('asks a person, after a restart, when a Shepherd a PM started for the Task came before the partial Build', async () => {
+  it('asks a person, after a restart, when a Conductor a PM started for the Task came before the partial Build', async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'build-2', taskRunPurposes: ['land', 'pm:shepherd'] }), completed()]
+      recordedEvents: [buildPartial({ runId: 'build-2', taskRunPurposes: ['land', 'pm:conductor'] }), completed()]
     })
 
     expect(pmActions(ran)).toEqual(['open_question'])
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
   })
 
-  it('asks a person when Kitman refuses its Shepherd', async () => {
+  it('asks a person when Kitman refuses its Conductor', async () => {
     const ran = await run({
       recordedEvents: [buildPartial(), completed()],
-      hostSteps: { 'shepherd:build-1:1': scriptedFailure('not_found: no such Loop') }
+      hostSteps: { 'conductor:build-1:1': scriptedFailure('not_found: no such Loop') }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -1078,12 +1093,12 @@ describe("pm-mission and a work Run's Question", () => {
     ])
   })
 
-  it("hands on a Land's Shepherd's Merge Question in a manual-release Mission, though its answer Step answers Merge", async () => {
+  it("hands on a Land's Conductor's Merge Question in a manual-release Mission, though its answer Step answers Merge", async () => {
     const { task: _, ...withoutTask } = grounds('merge-1')
 
     const ran = await run({
       recordedEvents: [
-        questionAsked({ questionId: 'merge-1', runId: 'shepherd-1', loop: 'shepherd', name: 'looked/merge' }),
+        questionAsked({ questionId: 'merge-1', runId: 'conductor-1', loop: 'conductor', name: 'looked/merge' }),
         completed()
       ],
       hostSteps: {
@@ -1096,7 +1111,7 @@ describe("pm-mission and a work Run's Question", () => {
             recommended: 'Merge',
             recommendationReason: 'It is approved, green and mergeable, which is everything a merge waits for.'
           },
-          run: { id: 'shepherd-1', loop: 'shepherd', steps: [{ name: 'looked/merge', status: 'running' }] },
+          run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
           changeRequest: {
             id: 'cr-879',
             sourceBranch: 'integration/courier-web',
@@ -1115,7 +1130,7 @@ describe("pm-mission and a work Run's Question", () => {
       outputs: {
         'answer:merge-1': answered(
           'Merge',
-          'A person already chose to land the courier ChangeRequests through Shepherds, so this merge is the step they approved.'
+          'A person already chose to land the courier ChangeRequests through Conductors, so this merge is the step they approved.'
         )
       }
     })
@@ -1148,7 +1163,7 @@ describe("pm-mission and a work Run's Question", () => {
         options: ['Merge', 'Wait'],
         recommended: 'Merge'
       },
-      run: { id: 'shepherd-1', loop: 'shepherd', steps: [{ name: 'looked/merge', status: 'running' }] },
+      run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
       ...(changeRequest === undefined ? undefined : { changeRequest }),
       mission: { id: missionId, name: 'Courier web', releaseTrigger, targetBranch: 'integration/courier-web' }
     }
@@ -1157,11 +1172,11 @@ describe("pm-mission and a work Run's Question", () => {
   const askedToMerge = (mergeGround: PmQuestionGrounds) =>
     run({
       recordedEvents: [
-        questionAsked({ questionId: 'merge-1', runId: 'shepherd-1', loop: 'shepherd', name: 'looked#2/merge' }),
+        questionAsked({ questionId: 'merge-1', runId: 'conductor-1', loop: 'conductor', name: 'looked#2/merge' }),
         completed()
       ],
       hostSteps: { 'grounds:merge-1': mergeGround },
-      outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Shepherds.') }
+      outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Conductors.') }
     })
 
   const intoMaster = {
@@ -1455,14 +1470,14 @@ describe('pm-mission turned on mid-Mission', () => {
     ])
   })
 
-  it('starts a new Shepherd for a Shepherd it caught up on that failed on its infrastructure', async () => {
+  it('starts a new Conductor for a Conductor it caught up on that failed on its infrastructure', async () => {
     const ran = await turnedOn({
       hostSteps: {
         catch_up: {
           failedRuns: [
             caughtUpFailure({
-              runId: 'shepherd-1',
-              loop: 'shepherd',
+              runId: 'conductor-1',
+              loop: 'conductor',
               purpose: 'land',
               changeRequestId: 'cr-1',
               step: 'rallied/reviewed/review',
@@ -1478,9 +1493,9 @@ describe('pm-mission turned on mid-Mission', () => {
     })
 
     expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
-      'shepherd_failed:shepherd-1:1'
+      'conductor_failed:conductor-1:1'
     ])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started'])
   })
 
   it('journals each Run it caught up on, a failed one and one with an open Question', async () => {
@@ -1517,14 +1532,14 @@ describe('pm-mission turned on mid-Mission', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['retried'])
   })
 
-  it('asks nothing about a failed Shepherd it caught up on whose Task is Done', async () => {
+  it('asks nothing about a failed Conductor it caught up on whose Task is Done', async () => {
     const ran = await turnedOn({
       hostSteps: {
         catch_up: {
           failedRuns: [
             caughtUpFailure({
-              runId: 'shepherd-1',
-              loop: 'shepherd',
+              runId: 'conductor-1',
+              loop: 'conductor',
               purpose: 'land',
               changeRequestId: 'cr-1',
               step: 'rallied/reviewed/review',
@@ -1536,7 +1551,7 @@ describe('pm-mission turned on mid-Mission', () => {
           ],
           openQuestions: []
         },
-        'standing:shepherd-1:1': { needed: false, why: 'task_done' }
+        'standing:conductor-1:1': { needed: false, why: 'task_done' }
       }
     })
 
@@ -1559,9 +1574,9 @@ describe('pm-mission turned on mid-Mission', () => {
 describe("pm-mission and a person's answer to its own Question", () => {
   it("parks the Task on the answer 'park it' at its next turn: moves it to Backlog and journals a finding", async () => {
     const stalled = buildPartial({
-      runId: 'shepherd-1',
-      loop: 'shepherd',
-      purpose: 'pm:shepherd',
+      runId: 'conductor-1',
+      loop: 'conductor',
+      purpose: 'pm:conductor',
       changeRequestId: 'cr-1091'
     })
 
@@ -1569,9 +1584,9 @@ describe("pm-mission and a person's answer to its own Question", () => {
 
     const ran = await run({
       recordedEvents: [stalled],
-      answers: { 'ask_partial:shepherd-1:1': 'park it' },
+      answers: { 'ask_partial:conductor-1:1': 'park it' },
       outputs: {
-        'read_answer:test-question/ask_partial:shepherd-1:1': { action: 'park', reason: 'It asks to park the Task' }
+        'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to park the Task' }
       },
       // Its Mission completes only after the turn the answer is recorded in.
       hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
@@ -1579,7 +1594,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(ran.openedQuestions.map(question => [question.step, question.settled])).toEqual([
-      ['ask_partial:shepherd-1:1', true]
+      ['ask_partial:conductor-1:1', true]
     ])
 
     const journaled = actions(ran.journal.activities)
@@ -1592,16 +1607,16 @@ describe("pm-mission and a person's answer to its own Question", () => {
     expect(onTask.some(action => action.kind.includes('finding'))).toBe(true)
   })
 
-  const stalledShepherd = () =>
-    buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', changeRequestId: 'cr-1091' })
+  const stalledConductor = () =>
+    buildPartial({ runId: 'conductor-1', loop: 'conductor', purpose: 'pm:conductor', changeRequestId: 'cr-1091' })
 
   const answered = async (answer: string, script: Omit<Parameters<typeof testLoop>[1], 'input'> = {}) => {
-    const stalled = stalledShepherd()
+    const stalled = stalledConductor()
     const done = completed()
 
     const ran = await run({
       recordedEvents: [stalled],
-      answers: { 'ask_partial:shepherd-1:1': answer },
+      answers: { 'ask_partial:conductor-1:1': answer },
       ...script,
       hostSteps: { 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
     })
@@ -1618,37 +1633,37 @@ describe("pm-mission and a person's answer to its own Question", () => {
   }
 
   const readAs = (action: string) => ({
-    outputs: { 'read_answer:test-question/ask_partial:shepherd-1:1': { action, reason: 'It asks for it' } }
+    outputs: { 'read_answer:test-question/ask_partial:conductor-1:1': { action, reason: 'It asks for it' } }
   })
 
   it("has the pm agent read every answer, and matches none of the answer's words itself", async () => {
     const ran = await answered("Again, I'd park it", readAs('park'))
 
-    expect(ran.steps.map(step => step.name)).toContain('read_answer:test-question/ask_partial:shepherd-1:1')
+    expect(ran.steps.map(step => step.name)).toContain('read_answer:test-question/ask_partial:conductor-1:1')
     expect(retries(ran)).toEqual([])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['parked', 'finding'])
   })
 
-  it('starts a Shepherd on its ChangeRequest on the answer "shepherd it"', async () => {
-    const ran = await answered('shepherd it', readAs('shepherd'))
+  it('starts a Conductor on its ChangeRequest on the answer "conductor it"', async () => {
+    const ran = await answered('conductor it', readAs('conductor'))
 
     expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
-      'shepherd_answer:test-question/ask_partial:shepherd-1:1'
+      'conductor_answer:test-question/ask_partial:conductor-1:1'
     ])
-    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['shepherd_started'])
+    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['conductor_started'])
   })
 
   it('starts the stalled Run again on the answer "start it again"', async () => {
     const ran = await answered('start it again', readAs('again'))
 
-    expect(retries(ran)).toEqual(['retry_answer:test-question/ask_partial:shepherd-1:1'])
+    expect(retries(ran)).toEqual(['retry_answer:test-question/ask_partial:conductor-1:1'])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['retried'])
   })
 
   it('has the pm agent read an answer in other words, and carries out what it reads', async () => {
     const ran = await answered('Leave the MR alone and stop working on it for now', {
       outputs: {
-        'read_answer:test-question/ask_partial:shepherd-1:1': { action: 'park', reason: 'It asks to stop the work' }
+        'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to stop the work' }
       }
     })
 
@@ -1658,7 +1673,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
   it('journals a finding with why, and asks again, on an answer it cannot carry out', async () => {
     const ran = await answered('land it by hand', {
       outputs: {
-        'read_answer:test-question/ask_partial:shepherd-1:1': {
+        'read_answer:test-question/ask_partial:conductor-1:1': {
           action: 'none',
           reason: 'Landing by hand is for a person, not the PM'
         }
@@ -1670,13 +1685,13 @@ describe("pm-mission and a person's answer to its own Question", () => {
         kind: 'finding',
         subject: { type: 'task', id: 'task-1' },
         reason:
-          'Not carried out: Landing by hand is for a person, not the PM, on a person\'s answer to Question test-question/ask_partial:shepherd-1:1: "land it by hand"'
+          'Not carried out: Landing by hand is for a person, not the PM, on a person\'s answer to Question test-question/ask_partial:conductor-1:1: "land it by hand"'
       },
       expect.objectContaining({ kind: 'asked', subject: { type: 'task', id: 'task-1' } })
     ])
     expect(ran.openedQuestions.map(question => question.step)).toEqual([
-      'ask_partial:shepherd-1:1',
-      'ask_partial:shepherd-1:1:again'
+      'ask_partial:conductor-1:1',
+      'ask_partial:conductor-1:1:again'
     ])
   })
 
@@ -1684,7 +1699,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
     const ran = await answered('park it', {
       ...readAs('park'),
       hostSteps: {
-        'park:test-question/ask_partial:shepherd-1:1': scriptedFailure('no Backlog state', 'no_backlog_state')
+        'park:test-question/ask_partial:conductor-1:1': scriptedFailure('no Backlog state', 'no_backlog_state')
       }
     })
 
@@ -1699,7 +1714,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
     const ran = await answered('park it', {
       ...readAs('park'),
       hostSteps: {
-        'park:test-question/ask_partial:shepherd-1:1': scriptedFailure(
+        'park:test-question/ask_partial:conductor-1:1': scriptedFailure(
           'Task task-1 is completed, so it is not parked',
           'task_closed'
         )
@@ -1707,18 +1722,18 @@ describe("pm-mission and a person's answer to its own Question", () => {
     })
 
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['finding'])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:shepherd-1:1'])
+    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
   it('asks nothing again, recommending no park, when its Task is Done by the time an answer cannot be carried out', async () => {
     const ran = await answered('start it again', {
       ...readAs('again'),
       hostSteps: {
-        'retry_answer:test-question/ask_partial:shepherd-1:1': scriptedFailure(
-          'Run shepherd-1 is not failed',
+        'retry_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
+          'Run conductor-1 is not failed',
           'not_failed'
         ),
-        'standing:test-question/ask_partial:shepherd-1:1': { needed: false, why: 'task_done' }
+        'standing:test-question/ask_partial:conductor-1:1': { needed: false, why: 'task_done' }
       }
     })
 
@@ -1728,18 +1743,18 @@ describe("pm-mission and a person's answer to its own Question", () => {
         reason: expect.stringContaining('nothing to ask again: its Task is Done')
       })
     ])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:shepherd-1:1'])
+    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
   it('still asks again on an answer it cannot carry out about a failure from before its Loop version', async () => {
     const ran = await answered('land it by hand', {
       ...readAs('none'),
-      hostSteps: { 'standing:test-question/ask_partial:shepherd-1:1': { needed: false, why: 'before_version' } }
+      hostSteps: { 'standing:test-question/ask_partial:conductor-1:1': { needed: false, why: 'before_version' } }
     })
 
     expect(ran.openedQuestions.map(question => question.step)).toEqual([
-      'ask_partial:shepherd-1:1',
-      'ask_partial:shepherd-1:1:again'
+      'ask_partial:conductor-1:1',
+      'ask_partial:conductor-1:1:again'
     ])
   })
 })

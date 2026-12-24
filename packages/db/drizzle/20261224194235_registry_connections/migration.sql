@@ -12,8 +12,7 @@ CREATE TABLE "registry_connections" (
 	"set_by_actor_type" text NOT NULL,
 	"set_by_actor_id" text NOT NULL,
 	"set_at" timestamp NOT NULL
-);
---> statement-breakpoint
+);--> statement-breakpoint
 CREATE UNIQUE INDEX "registry_connections_workspace_name_uidx" ON "registry_connections" ("workspace_id","name") WHERE "team_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "registry_connections_team_name_uidx" ON "registry_connections" ("team_id","name") WHERE "team_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "registry_connections_workspace_team_name_idx" ON "registry_connections" ("workspace_id","team_id","name");--> statement-breakpoint

@@ -5,9 +5,9 @@ import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { CapabilityDenied, defineLoop, pipelineStatus, reviewThreads, testLoop, waitFor } from './index'
 
-const shepherd = (capabilities: readonly ['read_change_request'] | readonly []) =>
+const conductor = (capabilities: readonly ['read_change_request'] | readonly []) =>
   defineLoop({
-    id: 'shepherd-sample',
+    id: 'conductor-sample',
     input: Schema.Struct({ changeRequestId: Schema.String, head: Schema.String }),
     output: Schema.Struct({ failed: Schema.Array(Schema.String), threads: Schema.Finite }),
     title: 'Sample',
@@ -35,7 +35,7 @@ const shepherd = (capabilities: readonly ['read_change_request'] | readonly []) 
 describe('ChangeRequest reads', () => {
   it.effect('reads what a pipeline Event points at once the wait resumes', () =>
     Effect.gen(function* () {
-      const read = yield* testLoop(shepherd(['read_change_request']), {
+      const read = yield* testLoop(conductor(['read_change_request']), {
         input: { changeRequestId: 'cr-1', head: 'abc1234' },
         events: { pipeline: { type: 'change_request.pipeline', payload: { head: 'abc1234', status: 'failed' } } },
         activities: {
@@ -62,7 +62,7 @@ describe('ChangeRequest reads', () => {
 
   it.effect('refuses the reads to a Loop that did not declare read_change_request', () =>
     Effect.gen(function* () {
-      const denied = yield* testLoop(shepherd([]), {
+      const denied = yield* testLoop(conductor([]), {
         input: { changeRequestId: 'cr-1', head: 'abc1234' },
         events: { pipeline: { type: 'change_request.pipeline', payload: { head: 'abc1234' } } }
       })

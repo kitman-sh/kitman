@@ -36,7 +36,7 @@ const claimActor = (actor: ActorContext) => ({
 
 const typedResource = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 
-/** A typed resource named as claims name it, so `merge:<RepoBinding id>:release/0.14.0` is the turn Shepherd takes. */
+/** A typed resource named as claims name it, so `merge:<RepoBinding id>:release/0.14.0` is the turn Conductor takes. */
 const namedResource = (typed: string) => {
   const resource = resourceNameOf(typed)
 
@@ -140,7 +140,7 @@ export const ClaimRoutes = new Elysia({ tags: ['Claims'] })
       response: { 200: standardResponse(Schema.Struct({ held: Schema.String })) },
       detail: {
         description:
-          "Holds a resource by hand, with why, which is audited: no Run gets it until it is let go, and a Run holding it now keeps it until it lets go. Holding `merge:<RepoBinding>:<branch>` stops Shepherd merging into that branch. Any Workspace member may; one another person holds is a conflict. A private Team's repository's turns read as not found to people outside the Team."
+          "Holds a resource by hand, with why, which is audited: no Run gets it until it is let go, and a Run holding it now keeps it until it lets go. Holding `merge:<RepoBinding>:<branch>` stops Conductor merging into that branch. Any Workspace member may; one another person holds is a conflict. A private Team's repository's turns read as not found to people outside the Team."
       }
     }
   )
@@ -181,7 +181,7 @@ export const ClaimRoutes = new Elysia({ tags: ['Claims'] })
       response: { 200: standardResponse(MergeThrough) },
       detail: {
         description:
-          "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
+          "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Conductor gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
       }
     }
   )

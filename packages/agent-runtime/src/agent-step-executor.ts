@@ -112,7 +112,7 @@ const gitTransfer = (args: readonly string[], env: TransferEnv) =>
 const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'] as const
 
 /** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
-const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
+export const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
 
 /** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
 const pushRetry = Schedule.exponential('2 seconds')
@@ -957,6 +957,23 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
     return (yield* git('rev-parse', 'HEAD')).trim()
   })
 
+/** Puts the worktree's head on `branch`, replacing what it held; only for a branch that is Kitman's alone. */
+export const replaceBranch = (worktree: string, branch: string, env: TransferEnv) =>
+  gitTransfer(
+    [
+      '-C',
+      worktree,
+      ...noHooks,
+      ...stallLimit,
+      'push',
+      '--no-verify',
+      '--force',
+      'origin',
+      `HEAD:refs/heads/${branch}`
+    ],
+    env
+  ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
+
 /** A Run that continues a branch started its first Step from the branch's head on the forge. */
 const sharedBranch = (work: AgentStepWorkUnit) =>
   work.branch !== undefined && work.runBaseRevision === `origin/${work.branch}`
@@ -1124,7 +1141,7 @@ export type StepSession = {
   readonly notes?: readonly string[]
 }
 
-const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
+export const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
 
 /** srt masks these names in the working directory, and leaves an empty file as the mount point where one was absent. */
 const srtMaskNames = [...DANGEROUS_FILES, ...DANGEROUS_DIRECTORIES.filter(name => name !== '.git')]
@@ -2138,7 +2155,7 @@ const stepAttempt =
             Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
           )
 
-          // Without it Shepherd cannot carry an approval across the merge, and waits for one of the new head.
+          // Without it Conductor cannot carry an approval across the merge, and waits for one of the new head.
           const catchUp =
             merge === undefined || merging === undefined || mergeCommit === undefined || mergeCommit === merge.from
               ? undefined

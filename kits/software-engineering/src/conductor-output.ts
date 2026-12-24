@@ -18,7 +18,7 @@ export const HandBack = Schema.Struct({
   scope: Schema.optional(ReviewedScope)
 })
 
-/** A Backport Shepherd offers after a merge: the Input its offer starts it with. */
+/** A Backport Conductor offers after a merge: the Input its offer starts it with. */
 export const BackportOffer = Schema.Struct({
   mergedChangeRequestId: Schema.String,
   branch: Schema.String,
@@ -29,15 +29,15 @@ export const BackportOffer = Schema.Struct({
 
 export type BackportOffer = typeof BackportOffer.Type
 
-/** A Backport Shepherd started itself, for a branch its Input names in `backportTo`. */
+/** A Backport Conductor started itself, for a branch its Input names in `backportTo`. */
 export const BackportStarted = Schema.Struct({
   branch: Schema.String,
   status: Schema.String,
   reason: Schema.String
 })
 
-/** Shepherd's Output, outside shepherd.ts so Build can import it without the review → build → shepherd cycle. */
-export const ShepherdOutput = Schema.Struct({
+/** Conductor's Output, outside conductor.ts so Build can import it without the review → build → conductor cycle. */
+export const ConductorOutput = Schema.Struct({
   status: Schema.Literals(['merged', 'ready', 'needs_you', 'handed_back']).annotate({
     description:
       'handed_back: its fix rounds ran out, and the ChangeRequest goes back to Build with what is still open.'
@@ -53,7 +53,7 @@ export const ShepherdOutput = Schema.Struct({
   }),
   reused: Schema.optional(Schema.Array(Schema.Struct({ review: Schema.String, head: Schema.String }))).annotate({
     description:
-      'Each passed Review another Run recorded that Shepherd used for a head instead of reviewing that head again.'
+      'Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again.'
   }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:

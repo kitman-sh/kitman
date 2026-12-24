@@ -135,6 +135,8 @@ export const profileChecks = (read: ReadRepository) =>
             ...(workingDirectory === undefined ? undefined : { workingDirectory }),
             ...(check.pipeline === true ? { pipeline: true } : undefined),
             ...(check.readsTarget === true ? { readsTarget: true } : undefined),
+            ...(check.tier === undefined ? undefined : { tier: check.tier }),
+            ...(check.affected === undefined ? undefined : { affected: check.affected }),
             ...(check.secrets === undefined || check.secrets.length === 0 ? undefined : { secrets: [...check.secrets] })
           })
         )
