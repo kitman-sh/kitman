@@ -173,6 +173,8 @@ A Pi agent can write its own session file, so the Runner limits what it takes fr
 
 An Agent that names no Harness or model, which includes the shipped ones, is routed by its role over the Harnesses and models your Workspace enables. By default Gemini Neon plans and reviews code, Claude Opus designs, builds and releases, and GPT-6.3 Astra reviews plans, each falling back to other models; design work waits for a flagship model instead of taking a cheaper one. `kitman routing` prints each role's whole order, and an admin changes it under **Settings → Model routing**.
 
+Kitman routes no Step to a provider that trains on what it is sent until a Workspace admin accepts its terms, whatever names it: an override, a custom model or an Agent. The Google AI Ultra plan in OpenCode is one, because Google logs prompts, code, tool calls and responses to improve its models, including through human review. `kitman routing` lists each such provider, its terms and whether your Workspace accepts it, and marks the choices left out as not accepted.
+
 The claiming Runner's default Harness runs a Step whose choice names no Harness, or one for which the Workspace leaves no model, except design work, which then fails. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
 
 ## Scope and scheduling boundaries

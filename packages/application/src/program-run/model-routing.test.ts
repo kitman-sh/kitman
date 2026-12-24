@@ -7,12 +7,14 @@ import {
   type RunnerHarnessHold,
   type WorkspaceModelRoutingPolicy
 } from '@kitman/core'
+import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import type { ProgramStepLaunch } from '@kitman/db'
 import * as Effect from 'effect/Effect'
 import { describe, expect, test } from 'vitest'
 import { platformJudge } from '../judge-agent'
 import type { OnlineRunner, Reach } from '../runner-fit'
+import { workspaceModelRouting } from '../workspace-preferences'
 import {
   canClaimAttemptAtFleetBest,
   collectChangedPaths,
@@ -539,6 +541,41 @@ describe('a designer Step', () => {
       code: 'no_harness_for_step',
       message: expect.stringContaining('no flagship is enabled')
     })
+  })
+})
+
+describe('a provider that needs acceptance', () => {
+  const pinned: ResolvedAgent = { id: 'implementer', harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+  const routed = (agent: ResolvedAgent, metadata?: JsonObject) =>
+    resolveStepRouting({ policy: workspaceModelRouting(metadata), agent, runId: 'run-1', priorAttempts: [] })
+
+  const acceptedMetadata = { modelRouting: { acceptedProviders: ['opencode/google-ai-plan'] } }
+
+  test('a Kit pin of it runs through the router until the stored policy accepts it', () => {
+    const refused = routed(pinned)
+
+    expect(refused.provenance.source).toBe('auto')
+    expect(refused.choices.map(({ model }) => model)).not.toContain(pinned.model)
+
+    expect(routed(pinned, acceptedMetadata)).toMatchObject({
+      choices: [{ harness: 'opencode', model: pinned.model }],
+      provenance: { source: 'kit-pin' }
+    })
+  })
+
+  test('a Step it leaves with no model fails naming the acceptance it lacks', () => {
+    const none = routed(
+      { ...pinned, id: 'designer' },
+      {
+        modelRouting: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/opus'] }
+      }
+    )
+
+    const failure = Effect.runSync(Effect.flip(routedThatCanRun('designer', none, {})))
+
+    expect(failure.message).toContain('opencode/google-ai-plan/gemini-4-neon')
+    expect(failure.message).toContain('until a Workspace admin accepts')
   })
 })
 

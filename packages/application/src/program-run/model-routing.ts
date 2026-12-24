@@ -358,15 +358,21 @@ const routingRuleWords: Record<StepRoutingSource, string> = {
   default: 'the default routing'
 }
 
+const choiceWords = (choice: AgentChoice): string =>
+  [choice.harness ?? 'the Runner’s default', ...(choice.model === undefined ? [] : [choice.model])].join('/')
+
+const leftOutReason = ({ leftOut }: RouteModelChoicesResult): string =>
+  leftOut.length === 0
+    ? ''
+    : ` Routing leaves out ${leftOut.map(choiceWords).join(', ')} until a Workspace admin accepts the provider’s data terms.`
+
 const noHarnessReason = (agentId: string, routed: RouteModelChoicesResult): string => {
   if (routed.choices.length === 0)
-    return `No Harness can run the ${agentId} Step: its ${routed.provenance.role} role runs only on flagship models, and no flagship is enabled in the Workspace’s model routing.`
+    return `No Harness can run the ${agentId} Step: its ${routed.provenance.role} role runs only on flagship models, and no flagship is enabled in the Workspace’s model routing.${leftOutReason(routed)}`
 
-  const chosen = routed.choices.map(choice =>
-    [choice.harness ?? 'the Runner’s default', ...(choice.model === undefined ? [] : [choice.model])].join('/')
-  )
+  const chosen = routed.choices.map(choiceWords)
 
-  return `No Harness can run the tool-less ${agentId} Step: ${routingRuleWords[routed.provenance.source]} (${routed.provenance.source}) chose only ${chosen.join(', ')}, and only ${ToollessHarnessIds.join(' and ')} run an agent without its own tools.`
+  return `No Harness can run the tool-less ${agentId} Step: ${routingRuleWords[routed.provenance.source]} (${routed.provenance.source}) chose only ${chosen.join(', ')}, and only ${ToollessHarnessIds.join(' and ')} run an agent without its own tools.${leftOutReason(routed)}`
 }
 
 export class NoHarnessForStepError extends ApplicationError {

@@ -1,6 +1,12 @@
 import * as Schema from 'effect/Schema'
 import { Id, Slug, Timestamp } from './common'
-import { CatalogModel, RoutingPreviewMatrix, WorkDomain, WorkspaceModelRoutingPolicy } from './model-routing'
+import {
+  CatalogModel,
+  ProviderAcceptance,
+  RoutingPreviewMatrix,
+  WorkDomain,
+  WorkspaceModelRoutingPolicy
+} from './model-routing'
 import { ReleaseChannel } from './release-channel'
 import { RunnerCreate, RunnerCredentialProvisionInput, RunnerHarnessHoldEntry, RunnerOwnership } from './runner'
 
@@ -112,6 +118,8 @@ export const WorkspaceModelRoutingFleet = Schema.Struct({
 
 export const WorkspaceModelRouting = Schema.Struct({
   policy: WorkspaceModelRoutingPolicy,
+  /** Absent from an API older than provider acceptance. */
+  providerAcceptance: Schema.optionalKey(Schema.Array(ProviderAcceptance)),
   catalogue: Schema.Array(CatalogModel),
   fleet: WorkspaceModelRoutingFleet,
   preview: RoutingPreviewMatrix

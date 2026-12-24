@@ -73,6 +73,31 @@ const NonEmptyShortId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxL
 
 const NonEmptyModelId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 
+interface ProviderNeedingAcceptance {
+  /** Its Harness and provider together, as a policy accepts it. */
+  readonly id: string
+  readonly harness: string
+  /** The provider's id in that Harness, which starts each of its models' names. */
+  readonly provider: string
+  readonly label: string
+  readonly terms: string
+}
+
+/** Providers no Step is routed to until a Workspace admin accepts their data terms. */
+export const ProvidersNeedingAcceptance = [
+  {
+    id: 'opencode/google-ai-plan',
+    harness: 'opencode',
+    provider: 'google-ai-plan',
+    label: 'Google AI Ultra plan in OpenCode',
+    terms: 'Google logs prompts, code, tool calls and responses to improve its models, including through human review.'
+  }
+] as const satisfies readonly ProviderNeedingAcceptance[]
+
+export const AcceptableProviderId = Schema.Literals(ProvidersNeedingAcceptance.map(provider => provider.id))
+
+export type AcceptableProviderId = (typeof AcceptableProviderId)['Type']
+
 const ModelFamilyName = Schema.String.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/))
 
 export const ModelRoutingChoice = Schema.Struct({
@@ -133,7 +158,9 @@ export const WorkspaceModelRoutingPolicy = Schema.Struct({
       Schema.Array(ModelRoutingChoice).check(Schema.isMinLength(1), Schema.isMaxLength(20))
     ).check(Schema.isMaxProperties(100))
   ),
-  crossVendorReview: Schema.optionalKey(Schema.Boolean)
+  crossVendorReview: Schema.optionalKey(Schema.Boolean),
+  /** The providers needing acceptance that an admin accepted; none when absent. */
+  acceptedProviders: Schema.optionalKey(Schema.Array(AcceptableProviderId).check(Schema.isMaxLength(50)))
 })
 
 export type WorkspaceModelRoutingPolicy = (typeof WorkspaceModelRoutingPolicy)['Type']
@@ -144,7 +171,39 @@ export const defaultWorkspaceModelRoutingPolicy: Required<WorkspaceModelRoutingP
   disabledModels: [],
   customModels: [],
   overrides: {},
-  crossVendorReview: true
+  crossVendorReview: true,
+  acceptedProviders: []
+}
+
+export const ProviderAcceptance = Schema.Struct({
+  id: AcceptableProviderId,
+  label: Schema.String,
+  terms: Schema.String,
+  accepted: Schema.Boolean
+})
+
+export type ProviderAcceptance = (typeof ProviderAcceptance)['Type']
+
+/** Every provider that needs acceptance, and whether the policy accepts it. */
+export const providerAcceptance = (policy: WorkspaceModelRoutingPolicy): readonly ProviderAcceptance[] =>
+  ProvidersNeedingAcceptance.map(({ id, label, terms }) => ({
+    id,
+    label,
+    terms,
+    accepted: policy.acceptedProviders?.includes(id) === true
+  }))
+
+/** A choice that names no Harness is judged by its model alone, since a Runner's default may be the listed Harness. */
+const needsAcceptance = (choice: AgentChoice, policy: WorkspaceModelRoutingPolicy): boolean => {
+  const harness = choice.harness?.trim().toLowerCase()
+  const provider = choice.model?.split('/', 1)[0]?.trim().toLowerCase()
+
+  return ProvidersNeedingAcceptance.some(
+    listed =>
+      listed.provider === provider &&
+      (harness === undefined || listed.harness === harness) &&
+      policy.acceptedProviders?.includes(listed.id) !== true
+  )
 }
 
 export const StepRoutingProvenance = Schema.Struct({
@@ -829,7 +888,6 @@ const rankByFamily = (
   const groups = new Map<string, CatalogModel[]>()
 
   for (const entry of entries) {
-    if (ranking.tiers === 'flagship-only' && entry.tier !== 'flagship') continue
     const key = `${entry.tier}:${entry.family}`
     const group = groups.get(key)
 
@@ -926,16 +984,18 @@ const withDefaultEffort = (choice: AgentChoice, effort: AgentEffort | undefined)
 /** The role whose Workspace override also covers this one. */
 const coveringRole: Readonly<Partial<Record<RoutingRole, RoutingRole>>> = { pm: 'planner', 'plan-reviewer': 'reviewer' }
 
-const workspaceOverrideOf = (
+/** The overrides that cover a role in a domain, the most specific first. */
+const workspaceOverridesOf = (
   overrides: WorkspaceModelRoutingPolicy['overrides'],
   role: RoutingRole,
   domain: WorkDomain
 ) => {
   const covering = coveringRole[role]
 
-  return (covering === undefined ? [role] : [role, covering])
-    .flatMap(covered => [overrides?.[`${covered}:${domain}`], overrides?.[covered]])
-    .find(choices => choices !== undefined && choices.length > 0)
+  return (covering === undefined ? [role] : [role, covering]).flatMap(covered => [
+    overrides?.[`${covered}:${domain}`] ?? [],
+    overrides?.[covered] ?? []
+  ])
 }
 
 const defaultEffortByRole: Readonly<Partial<Record<RoutingRole, AgentEffort>>> = { designer: 'high' }
@@ -957,15 +1017,25 @@ export interface RouteModelChoicesInput {
   readonly needs?: StepNeeds | undefined
 }
 
+export const LeftOutChoice = Schema.Struct({
+  ...ModelRoutingChoice.fields,
+  reason: Schema.Literal('not_accepted')
+})
+
+export type LeftOutChoice = (typeof LeftOutChoice)['Type']
+
 export interface RouteModelChoicesResult {
   /** Empty when the role takes only flagships and the policy leaves none. */
   readonly choices: readonly AgentChoice[]
   readonly provenance: StepRoutingProvenance
+  /** The choices routing would have taken had their provider been accepted. */
+  readonly leftOut: readonly LeftOutChoice[]
 }
 
 /**
  * Computes ordered launch choices and provenance using the strict precedence fold:
  * step-override -> workspace-override -> kit-pin -> auto (dynamic router) -> default.
+ * A layer left with no choice whose provider is accepted falls through to the next.
  */
 export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoicesResult => {
   const policy = input.policy ?? defaultWorkspaceModelRoutingPolicy
@@ -990,29 +1060,47 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
     posture
   }
 
+  const leftOut: LeftOutChoice[] = []
+
+  const acceptedOf = <Choice extends AgentChoice>(choices: readonly Choice[]): readonly Choice[] =>
+    choices.filter(choice => {
+      if (!needsAcceptance(choice, policy)) return true
+
+      if (!leftOut.some(({ harness, model }) => harness === choice.harness && model === choice.model))
+        leftOut.push({ ...withDefaultEffort(choice, undefined), reason: 'not_accepted' })
+
+      return false
+    })
+
   // 1. Explicit step override
   if (input.stepOverride !== undefined) {
     const rawOverrides = Array.isArray(input.stepOverride) ? input.stepOverride : [input.stepOverride]
 
-    const meaningful = rawOverrides.filter(
-      choice => choice.harness !== undefined || choice.model !== undefined || choice.effort !== undefined
+    const meaningful = acceptedOf(
+      rawOverrides.filter(
+        choice => choice.harness !== undefined || choice.model !== undefined || choice.effort !== undefined
+      )
     )
 
     if (meaningful.length > 0) {
       return {
         choices: meaningful.map(choice => withDefaultEffort(choice, effort)),
-        provenance: { ...baseProvenance, source: 'step-override' }
+        provenance: { ...baseProvenance, source: 'step-override' },
+        leftOut
       }
     }
   }
 
   // 2. Workspace explicit override (`<role>:<domain>` before `<role>`, then those of the role that covers it)
-  const workspaceOverride = workspaceOverrideOf(policy.overrides, role, resolvedDomain.domain)
+  for (const override of workspaceOverridesOf(policy.overrides, role, resolvedDomain.domain)) {
+    const choices = acceptedOf(override)
 
-  if (workspaceOverride !== undefined) {
-    return {
-      choices: workspaceOverride.map(choice => withDefaultEffort(choice, effort)),
-      provenance: { ...baseProvenance, source: 'workspace-override' }
+    if (choices.length > 0) {
+      return {
+        choices: choices.map(choice => withDefaultEffort(choice, effort)),
+        provenance: { ...baseProvenance, source: 'workspace-override' },
+        leftOut
+      }
     }
   }
 
@@ -1021,10 +1109,9 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
     const pinnedAgent =
       effort === undefined || input.kitAgent.effort !== undefined ? input.kitAgent : { ...input.kitAgent, effort }
 
-    return {
-      choices: agentChoices(pinnedAgent),
-      provenance: { ...baseProvenance, source: 'kit-pin' }
-    }
+    const choices = acceptedOf(agentChoices(pinnedAgent))
+
+    if (choices.length > 0) return { choices, provenance: { ...baseProvenance, source: 'kit-pin' }, leftOut }
   }
 
   // 4. Dynamic router
@@ -1032,14 +1119,17 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
   const disabledModels = new Set(policy.disabledModels ?? [])
   const catalogue = effectiveModelCatalogue(policy.customModels)
 
-  const enabled = catalogue.filter(
-    entry =>
-      !disabledHarnesses.has(entry.harness) &&
-      !isModelDisabled(entry, disabledModels) &&
-      harnessMeets(entry.harness, input.needs ?? {})
-  )
-
   const ranking = familyRankings[role]
+
+  const enabled = acceptedOf(
+    catalogue.filter(
+      entry =>
+        !disabledHarnesses.has(entry.harness) &&
+        !isModelDisabled(entry, disabledModels) &&
+        harnessMeets(entry.harness, input.needs ?? {}) &&
+        (ranking?.tiers !== 'flagship-only' || entry.tier === 'flagship')
+    )
+  )
 
   const ranked =
     ranking === undefined
@@ -1050,7 +1140,8 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
     // 5. Safety net fallback
     return {
       choices: [effort === undefined ? {} : { effort }],
-      provenance: { ...baseProvenance, source: 'default' }
+      provenance: { ...baseProvenance, source: 'default' },
+      leftOut
     }
   }
 
@@ -1079,7 +1170,8 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
       ...baseProvenance,
       source: 'auto',
       ...(crossVendorAvoided === undefined ? undefined : { crossVendorAvoided })
-    }
+    },
+    leftOut
   }
 }
 
@@ -1091,7 +1183,8 @@ export const RoutingPreviewCell = Schema.Struct({
   provenance: StepRoutingProvenance,
   availability: RoutingAvailabilityStatus,
   activeChoice: Schema.optionalKey(ModelRoutingChoice),
-  activeChoiceIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+  activeChoiceIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  leftOut: Schema.optionalKey(Schema.Array(LeftOutChoice))
 })
 
 export type RoutingPreviewCell = (typeof RoutingPreviewCell)['Type']
@@ -1191,7 +1284,8 @@ export const buildRoutingPreview = (input: BuildRoutingPreviewInput = {}): Routi
         provenance: routed.provenance,
         availability: status.availability,
         ...(status.activeChoice === undefined ? undefined : { activeChoice: status.activeChoice }),
-        ...(status.activeChoiceIndex === undefined ? undefined : { activeChoiceIndex: status.activeChoiceIndex })
+        ...(status.activeChoiceIndex === undefined ? undefined : { activeChoiceIndex: status.activeChoiceIndex }),
+        ...(routed.leftOut.length === 0 ? undefined : { leftOut: routed.leftOut })
       })
     }
   }

@@ -1,4 +1,5 @@
 import type {
+  AcceptableProviderId,
   CatalogModel,
   CustomModelEntry,
   ModelProvider,
@@ -131,6 +132,7 @@ export type NormalizedModelRoutingPolicy = {
   readonly customModels: readonly CustomModelEntry[]
   readonly overrides: Readonly<Record<string, readonly ModelRoutingChoice[]>>
   readonly crossVendorReview: boolean
+  readonly acceptedProviders: readonly AcceptableProviderId[]
 }
 
 export const normalizeModelRoutingPolicy = (policy?: WorkspaceModelRoutingPolicy): NormalizedModelRoutingPolicy => ({
@@ -139,7 +141,8 @@ export const normalizeModelRoutingPolicy = (policy?: WorkspaceModelRoutingPolicy
   disabledModels: [...(policy?.disabledModels ?? defaultWorkspaceModelRoutingPolicy.disabledModels)],
   customModels: [...(policy?.customModels ?? defaultWorkspaceModelRoutingPolicy.customModels)],
   overrides: { ...(policy?.overrides ?? defaultWorkspaceModelRoutingPolicy.overrides) },
-  crossVendorReview: policy?.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
+  crossVendorReview: policy?.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview,
+  acceptedProviders: [...(policy?.acceptedProviders ?? defaultWorkspaceModelRoutingPolicy.acceptedProviders)]
 })
 
 export const policiesEqual = (a: NormalizedModelRoutingPolicy, b: NormalizedModelRoutingPolicy): boolean =>

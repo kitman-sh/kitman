@@ -2,7 +2,7 @@ import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { Task, TeamReference } from '@kitman/core'
+import type { Task, TeamReference, WorkspaceUpdate } from '@kitman/core'
 import { betterAuth } from 'better-auth/minimal'
 import { memoryAdapter } from 'better-auth/adapters/memory'
 import { jwt } from 'better-auth/plugins'
@@ -1202,6 +1202,59 @@ describe('Kitman API app shell', () => {
       expect(response.status).toBe(200)
       expect(receivedWorkspaceId).toBe('ws_1')
       yield* Effect.promise(() => expect(response.json()).resolves.toMatchObject({ id: 'ws_1', slug: 'demo' }))
+    })
+  )
+
+  it.effect('refuses anyone a model routing policy that accepts a provider not on the list', () =>
+    Effect.gen(function* () {
+      const accepted: WorkspaceUpdate[] = []
+
+      const context = Context.make(
+        WorkspaceService,
+        WorkspaceService.of({
+          list: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          create: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          get: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          update: (_actor, _workspaceId, input) => {
+            accepted.push(input)
+
+            return Effect.succeed({
+              id: 'ws_1',
+              name: 'Demo',
+              slug: 'demo',
+              plan: 'free',
+              createdAt: toIso(0),
+              updatedAt: toIso(0)
+            })
+          },
+          setActive: () => Effect.undefined,
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
+        })
+      )
+
+      const app = yield* createTestApp({ context })
+
+      const accept = (provider: string) =>
+        Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/workspaces/ws_1', {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({ modelRouting: { acceptedProviders: [provider] } })
+            })
+          )
+        )
+
+      const refused = yield* accept('opencode/openrouter')
+
+      expect(refused.status).toBe(400)
+      yield* Effect.promise(() => expect(refused.json()).resolves.toMatchObject({ error: { code: 'validation' } }))
+      expect(accepted).toEqual([])
+
+      expect((yield* accept('opencode/google-ai-plan')).status).toBe(200)
+      expect(accepted).toEqual([{ modelRouting: { acceptedProviders: ['opencode/google-ai-plan'] } }])
     })
   )
 
