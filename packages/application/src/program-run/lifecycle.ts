@@ -452,7 +452,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now))
+                        .orderBy(...claimOrderBy(now, input))
                         .for('update', { skipLocked: true })
                         .limit(1)
                     : [undefined]

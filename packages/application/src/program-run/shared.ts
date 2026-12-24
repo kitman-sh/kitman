@@ -13,6 +13,7 @@ import {
   questions,
   resourceClaims,
   runnerReplicas,
+  runnerWorkspaceAttachments,
   stepAttempts,
   tasks,
   teamDeliverySettings,
@@ -21,8 +22,24 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
-import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
-import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
+import { runContextNotPrivate, runReadByEveryReaderOf, runTeamNotPrivate } from '@kitman/db/team-reader'
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  not,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -377,24 +394,21 @@ export const claimUrgency = (now: Date) =>
   ))::int`.mapWith(Number)
 
 /**
- * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now`
- * (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every reader
- * of the Work Unit may read.
+ * A Work Unit `queued` (its Run `queued_run`) counts in `QueueThroughput.queued` at `now`: live and queued for a slot,
+ * excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question.
  */
-export const claimQueued = (now: Date) =>
-  sql<number>`(
-  SELECT count(*) FROM ${workUnits} AS queued
-  JOIN ${runs} AS queued_run ON queued_run.id = queued.run_id
-  WHERE queued.workspace_id = ${workUnits.workspaceId}
-    AND queued.status = 'active'
-    AND queued_run.status = 'running'
-    AND ${unpausedRun(sql`queued.run_id`)}
-    AND (queued.lease_expires_at IS NULL OR queued.lease_expires_at <= ${now.toISOString()}::timestamp)
+const queuedUnit = (now: Date, unit = 'queued', run = 'queued_run') => {
+  const queued = sql.raw(unit)
+
+  return sql`${queued}.status = 'active'
+    AND ${sql.raw(run)}.status = 'running'
+    AND ${unpausedRun(sql`${queued}.run_id`)}
+    AND (${queued}.lease_expires_at IS NULL OR ${queued}.lease_expires_at <= ${now.toISOString()}::timestamp)
     AND (
-      queued.kind <> 'agent_step'
+      ${queued}.kind <> 'agent_step'
       OR EXISTS (
         SELECT 1 FROM ${stepAttempts} AS queued_attempt
-        WHERE queued_attempt.id = queued.id
+        WHERE queued_attempt.id = ${queued}.id
           AND queued_attempt.status = 'waiting'
           AND queued_attempt.deferred_name IS NOT NULL
           AND NOT EXISTS (
@@ -405,33 +419,135 @@ export const claimQueued = (now: Date) =>
               AND queued_question.step_attempt_id IS NOT NULL
           )
       )
-    )
+    )`
+}
+
+/** A Work Unit `served` counts in `QueueThroughput.served` at `now`: it completed or failed in the window before. */
+const servedUnit = (now: Date, unit = 'served') => {
+  const served = sql.raw(unit)
+
+  return sql`${served}.status IN ('completed', 'failed')
+    AND ${served}.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
+    AND ${served}.settled_at <= ${now.toISOString()}::timestamp`
+}
+
+/**
+ * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` that every
+ * reader of the Work Unit may read. It counts again for each row, so a claim's order reads `claimQueueTallies`.
+ */
+export const claimQueued = (now: Date) =>
+  sql<number>`(
+  SELECT count(*) FROM ${workUnits} AS queued
+  JOIN ${runs} AS queued_run ON queued_run.id = queued.run_id
+  WHERE queued.workspace_id = ${workUnits.workspaceId}
+    AND ${queuedUnit(now)}
     AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
 /**
  * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units settled in the window before `now` that
- * every reader of the Work Unit may read.
+ * every reader of the Work Unit may read. It counts again for each row, so a claim's order reads `claimQueueTallies`.
  */
 export const claimServed = (now: Date) =>
   sql<number>`(
   SELECT count(*) FROM ${workUnits} AS served
   JOIN ${runs} AS served_run ON served_run.id = served.run_id
-  WHERE served.workspace_id = ${workUnits.workspaceId} AND served.status IN ('completed', 'failed')
-    AND served.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
-    AND served.settled_at <= ${now.toISOString()}::timestamp
+  WHERE served.workspace_id = ${workUnits.workspaceId}
+    AND ${servedUnit(now)}
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
-/** `overdueSince` in SQL: when the Work Unit became overdue by `overdueAfterMillis`, or null while it is not. */
-export const claimOverdueSince = (now: Date) =>
+/** Whose queues a claim orders by: its Runner's Workspace's, and those of the Workspaces the Runner is attached to. */
+export interface ClaimScope {
+  readonly workspaceId: string
+  readonly runnerId: string
+}
+
+/** An array, not an OR with a sublink, so Postgres seeks the Workspace-leading indexes of `work_units`. */
+const inClaimScope = (workspaceId: SQL, scope: ClaimScope) =>
+  sql`${workspaceId} = ANY(ARRAY(
+    SELECT ${scope.workspaceId}::text
+    UNION
+    SELECT attachment.workspace_id FROM ${runnerWorkspaceAttachments} AS attachment
+    WHERE attachment.runner_id = ${scope.runnerId}
+  ))`
+
+/** A key of `claimQueueTallies`: a JSON array's text, so one id cannot run into the next. */
+const tallyKey = (...parts: SQL[]) => sql`jsonb_build_array(${sql.join(parts, sql`, `)})::text`
+
+type TallySide = 'queued' | 'served'
+
+const side = (counted: TallySide) => sql`${counted}::text`
+
+/**
+ * The queued and served Work Units of the scope's Workspaces at `now`, tallied once for a whole query: correlated with
+ * no row, Postgres computes it once (an InitPlan) rather than for each Work Unit it orders. For each Workspace and
+ * side it holds the Work Units of Runs every reader may read (`shared`); for each private Team, those of its Runs every
+ * reader of the Team may read (`team`); and for each Run some readers may not read, its Work Units (`run`) and, when
+ * every reader of its Team may read it, that Team (`runTeam`).
+ */
+const claimQueueTallies = (now: Date, scope: ClaimScope) => sql`(
+  WITH counted AS (
+    SELECT CASE WHEN unit.status = 'active' THEN ${side('queued')} ELSE ${side('served')} END AS side,
+      unit.workspace_id, unit.run_id, counted_run.team_id, count(*) AS units,
+      (${runTeamNotPrivate('counted_run')} AND ${runContextNotPrivate('counted_run')}) AS shared,
+      (NOT ${runTeamNotPrivate('counted_run')} AND ${runContextNotPrivate('counted_run')}) AS team_shared
+    FROM ${workUnits} AS unit
+    JOIN ${runs} AS counted_run ON counted_run.id = unit.run_id
+    WHERE ${inClaimScope(sql`unit.workspace_id`, scope)}
+      AND ((${queuedUnit(now, 'unit', 'counted_run')}) OR (${servedUnit(now, 'unit')}))
+    GROUP BY 1, unit.workspace_id, unit.run_id, counted_run.id
+  )
+  SELECT coalesce(jsonb_object_agg(tally.key, tally.value), '{}'::jsonb) FROM (
+    SELECT ${tallyKey(sql`counted.side`, sql`'shared'`, sql`counted.workspace_id`)} AS key, to_jsonb(sum(counted.units)) AS value
+    FROM counted WHERE counted.shared
+    GROUP BY counted.side, counted.workspace_id
+    UNION ALL
+    SELECT ${tallyKey(sql`counted.side`, sql`'team'`, sql`counted.workspace_id`, sql`counted.team_id`)}, to_jsonb(sum(counted.units))
+    FROM counted WHERE counted.team_shared
+    GROUP BY counted.side, counted.workspace_id, counted.team_id
+    UNION ALL
+    SELECT ${tallyKey(sql`counted.side`, sql`'run'`, sql`counted.workspace_id`, sql`counted.run_id`)}, to_jsonb(counted.units)
+    FROM counted WHERE NOT counted.shared
+    UNION ALL
+    SELECT ${tallyKey(sql`counted.side`, sql`'runTeam'`, sql`counted.workspace_id`, sql`counted.run_id`)}, to_jsonb(counted.team_id)
+    FROM counted WHERE counted.team_shared
+  ) AS tally
+)`
+
+/**
+ * `claimQueued` or `claimServed` of the Work Unit, read from `tallies`: what every reader may read, its Team's when
+ * private, and its own Run's Work Units unless its Team's tally holds them already.
+ */
+const talliedFor = (tallies: SQL, counted: TallySide) => {
+  const tally = (kind: string, ...ids: SQL[]) =>
+    sql`(${tallies} ->> ${tallyKey(side(counted), sql`${kind}::text`, ...ids)})`
+
+  const workspace = sql`${workUnits.workspaceId}`
+  const team = sql`${workUnits.teamId}`
+  const run = sql`${workUnits.runId}`
+
+  return sql`(coalesce(${tally('shared', workspace)}::bigint, 0)
+    + coalesce(${tally('team', workspace, team)}::bigint, 0)
+    + CASE WHEN ${tally('runTeam', workspace, run)} = ${team} THEN 0 ELSE coalesce(${tally('run', workspace, run)}::bigint, 0) END)`
+}
+
+/**
+ * `overdueSince` in SQL: when the Work Unit became overdue by `overdueAfterMillis`, or null while it is not. The
+ * queue it is overdue in is tallied once a query, for every Work Unit of `scope`.
+ */
+export const claimOverdueSince = (now: Date, scope: ClaimScope) =>
   sql<Date | null>`(
   SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN bound.at END
-  FROM (SELECT ${workUnits.createdAt} + make_interval(secs => least(
-    ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
-    ${sql.raw(String(OverdueDrainMultiple))} * ${claimQueued(now)} * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
-      / nullif(${claimServed(now)}, 0)
-  )) AS at) AS bound
+  FROM (
+    SELECT ${workUnits.createdAt} + make_interval(secs => least(
+      ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
+      ${sql.raw(String(OverdueDrainMultiple))} * ${talliedFor(sql`queue.tallies`, 'queued')}
+        * ${sql.raw(String(ThroughputWindowHours * 3600))}.0 / nullif(${talliedFor(sql`queue.tallies`, 'served')}, 0)
+    )) AS at
+    -- OFFSET 0 keeps Postgres from inlining the tallies into each of their uses, each its own InitPlan.
+    FROM (SELECT ${claimQueueTallies(now, scope)} AS tallies OFFSET 0) AS queue
+  ) AS bound
 )`.mapWith(workUnits.createdAt)
 
 /**
@@ -455,11 +571,11 @@ export const claimShips = sql<boolean>`EXISTS (
  * `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then overdue work by when it became
  * overdue, then the Task's priority, then the most aged urgency, then the oldest.
  */
-export const claimOrderBy = (now: Date) =>
+export const claimOrderBy = (now: Date, scope: ClaimScope, overdueSince: SQL = claimOverdueSince(now, scope)) =>
   [
     desc(claimShips),
     asc(workUnits.claimRank),
-    asc(claimOverdueSince(now)),
+    asc(overdueSince),
     asc(claimPriority),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),

@@ -20,6 +20,7 @@ import {
   heldByClaim,
   replicaHasRoom,
   runRequester,
+  type ClaimScope,
   type ProgramLease,
   type StoreContext,
   type TeamReach
@@ -137,14 +138,19 @@ export interface ClaimOrderStore {
 
 const yieldedReason = 'It gave its Runner slot to a Run still working'
 
-const units = (q: Pick<Transaction, 'select'>, now: Date) =>
+const overdueSinceColumn = 'overdue_since'
+
+/** Orders by the selected `overdueSince`, so the query tallies its queue once rather than again in its ORDER BY. */
+const unitsOrderBy = (now: Date, scope: ClaimScope) => claimOrderBy(now, scope, sql.raw(overdueSinceColumn))
+
+const units = (q: Pick<Transaction, 'select'>, now: Date, scope: ClaimScope) =>
   q
     .select({
       kind: workUnits.kind,
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
-      overdueSince: claimOverdueSince(now),
+      overdueSince: claimOverdueSince(now, scope).as(overdueSinceColumn),
       priority: claimPriority,
       rootRunCreatedAt: workUnits.rootRunCreatedAt,
       createdAt: workUnits.createdAt,
@@ -152,25 +158,27 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
     })
     .from(workUnits)
 
-const oldest = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
-  units(q, now)
+const oldest = (q: Pick<Transaction, 'select'>, now: Date, scope: ClaimScope, where: SQL | undefined) =>
+  units(q, now, scope)
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...unitsOrderBy(now, scope))
     .limit(1)
 
-const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
-  units(q, now)
+const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, scope: ClaimScope, where: SQL | undefined) =>
+  units(q, now, scope)
     .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...unitsOrderBy(now, scope))
     .limit(1)
 
 /** The first Work Unit of each kind that moves a Run forward and that this Runner can claim. */
 const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date, options: TakesVerifications = {}) =>
   Effect.all([
-    oldest(q, now, offeredOrchestration(q, input, now)),
-    oldestStep(q, now, offeredStep(q, input, now)),
-    options.takesVerifications === false ? Effect.succeed([]) : oldest(q, now, offeredVerification(q, input, now))
+    oldest(q, now, input, offeredOrchestration(q, input, now)),
+    oldestStep(q, now, input, offeredStep(q, input, now)),
+    options.takesVerifications === false
+      ? Effect.succeed([])
+      : oldest(q, now, input, offeredVerification(q, input, now))
   ])
 
 export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
@@ -186,7 +194,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
         liveHeads(db, input, now, input),
-        oldestStep(db, now, offeredFinishedJudgement(db, input, now))
+        oldestStep(db, now, input, offeredFinishedJudgement(db, input, now))
       ])
 
       const heads = [...orchestration, ...step, ...verification]
@@ -241,7 +249,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   or(...lacked.map(capability => needsCapability[capability]))
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, claimant))
               .limit(20)
 
       const steps =
@@ -265,7 +273,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, claimant))
               .limit(20)
 
       const waiting = [

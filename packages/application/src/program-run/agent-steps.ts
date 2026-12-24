@@ -699,7 +699,7 @@ export const agentStepsStore = ({
           ) {
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, input))
               .limit(20)
 
             for (const candidateRow of candidates) {

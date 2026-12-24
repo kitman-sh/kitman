@@ -735,6 +735,85 @@ const secondRunner = (
     })
   })
 
+/** Gives each of `count` running Runs a queued agent Step whose lease ran out on the Workspace's replica a minute ago. */
+const expiredLeases = (space: Workspace, count: number) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const expiredAt = toDate(wallClockMillis() - 60_000)
+
+    for (let index = 0; index < count; index++) {
+      const attemptId = yield* agentStep(space, yield* openRun(space, hoursAgo(1)))
+
+      yield* db
+        .update(workUnits)
+        .set({
+          leaseOwnerId: `${space.id}-runner`,
+          leaseRunnerReplicaId: `${space.id}-replica`,
+          leaseId: createId(),
+          capacitySlot: 'slot-1',
+          leaseExpiresAt: expiredAt,
+          lastHeartbeatAt: hoursAgo(1)
+        })
+        .where(eq(workUnits.id, attemptId))
+    }
+  })
+
+/**
+ * What `effect` gives and the rows of `work_units` it reads, in a transaction rolled back after it. Postgres plans it
+ * with statistics of what the test inserted, as it would a production claim, rather than with none.
+ */
+const measuredRolledBack = <A, E, R>(space: Workspace, effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const rolledBack = Symbol('rolled back')
+    let measured: { readonly value: A; readonly workUnitRowsRead: number } | undefined
+
+    yield* db.execute(sql`ANALYZE ${workUnits}, ${stepAttempts}, ${runs}`)
+
+    const read = Effect.map(
+      db
+        .select({
+          rows: sql<number>`(
+            SELECT coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)
+            FROM pg_stat_xact_user_tables WHERE relname = 'work_units'
+          )`.mapWith(Number)
+        })
+        .from(organizations)
+        .where(eq(organizations.id, space.id)),
+      ([row]) => row?.rows ?? 0
+    )
+
+    yield* db
+      .transaction(() =>
+        Effect.gen(function* () {
+          // Other files' sweeps of expired leases share the database. Holding the Workspace's Work Units waits out a
+          // sweep that has them and keeps the next from locking them mid-claim, which would leave the claim nothing.
+          yield* db
+            .select({ id: workUnits.id })
+            .from(workUnits)
+            .where(eq(workUnits.workspaceId, space.id))
+            .for('update')
+
+          const before = yield* read
+          const value = yield* effect
+
+          measured = { value, workUnitRowsRead: (yield* read) - before }
+
+          return yield* Effect.fail(rolledBack)
+        })
+      )
+      .pipe(
+        Effect.catchIf(
+          error => error === rolledBack,
+          () => Effect.void
+        )
+      )
+
+    if (measured === undefined) return yield* Effect.die('the measured claim did not run')
+
+    return measured
+  })
+
 contract('Claiming the oldest Run first', () => {
   afterAll(() => runtime.dispose())
 
@@ -1891,8 +1970,11 @@ contract('Claiming the oldest Run first', () => {
       const urgent = yield* run(openRun(space, hoursAgo(2), { taskId: yield* run(task(1)) }))
       const shepherd = yield* run(openRun(space, hoursAgo(1), { input: { changeRequestId: 'change-request-1' } }))
       const going = yield* run(openRun(space, hoursAgo(0.5)))
+      const queuedFrom = wallClockMillis()
 
-      for (const runId of [normal, urgent, shepherd]) yield* run(orchestrate(space, runId))
+      // A millisecond apart: queued in the same one, `normal` would never be overdue before `urgent`.
+      for (const [index, runId] of [normal, urgent, shepherd].entries())
+        yield* run(orchestrate(space, runId, space.teamId, toDate(queuedFrom + index)))
       const step = yield* run(agentStep(space, going))
 
       const queued = (runId: string) =>
@@ -2874,5 +2956,27 @@ contract('Claiming the oldest Run first', () => {
 
       expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
     })
+  )
+  it.live(
+    "reads the Workspace's settled Work Units a few times a claim, not once for each of its many expired leases",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const candidates = 100
+        const settled = 400
+        const { claim } = runner(space)
+
+        yield* run(expiredLeases(space, candidates))
+        const withoutSettled = yield* run(measuredRolledBack(space, claim()))
+        yield* run(served(space, settled, 1))
+        const withSettled = yield* run(measuredRolledBack(space, claim()))
+
+        expect(withoutSettled.value?.kind).toBe('agent_step')
+        expect(withSettled.value?.kind).toBe('agent_step')
+        // Counting the queue once per claim reads each settled Work Unit once for each query of the claim; counting it
+        // for every candidate reads it once for each of the 100 candidates.
+        expect((withSettled.workUnitRowsRead - withoutSettled.workUnitRowsRead) / settled).toBeLessThan(candidates / 4)
+      }),
+    { timeout: 120_000 }
   )
 })

@@ -737,7 +737,7 @@ export const verificationsStore = ({
                 held === undefined && input.heldOnly !== true && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
                   ? yield* leased()
                       .where(offeredWhere(tx))
-                      .orderBy(...claimOrderBy(now))
+                      .orderBy(...claimOrderBy(now, input))
                       .for('update', { skipLocked: true })
                       .limit(1)
                   : [undefined]

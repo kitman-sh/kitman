@@ -65,13 +65,18 @@ const notPrivateIn = (table: PgTable) => (id: AnyPgColumn | SQL) =>
 export const runReadByEveryReaderOf = (
   alias: string,
   viewer: { readonly runId: AnyPgColumn | SQL; readonly teamId: AnyPgColumn | SQL }
-) => {
-  const teamId = sql.raw(`${alias}.team_id`)
-  const taskId = sql.raw(`${alias}.task_id`)
+) =>
+  sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${sql.raw(`${alias}.team_id`)} = ${viewer.teamId} OR ${runTeamNotPrivate(alias)}) AND ${runContextNotPrivate(alias)}))`
+
+/** Holds when the `runs` row `alias` names is in no private Team. */
+export const runTeamNotPrivate = (alias: string) => notPrivateIn(teams)(sql.raw(`${alias}.team_id`))
+
+/** Holds when the `runs` row `alias` names has a Task, or a Mission and Vision that are not private. */
+export const runContextNotPrivate = (alias: string) => {
   const missionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'mission' ->> 'id')`
   const visionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'vision' ->> 'id')`
 
-  return sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${teamId} = ${viewer.teamId} OR ${notPrivateIn(teams)(teamId)}) AND (${taskId} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))))`
+  return sql`(${sql.raw(`${alias}.task_id`)} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))`
 }
 
 /**
