@@ -46,6 +46,10 @@ export const LandInput = Schema.Struct({
     description:
       'The head of `source` approved to merge, as a Release gated it: Land ends as `moved` at any other, and Conductor merges only it or a catch-up of it.'
   }),
+  waitForBranch: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Waits, for about eight days, for another Run that works the source branch to leave it, instead of ending as busy.'
+  }),
   releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
     description:
       "Conductor's own release trigger; `manual` starts no Release after the merge, as when a Release lands it."
@@ -113,7 +117,7 @@ const deliveryEvents: readonly string[] = ['delivery.missing', 'delivery.conflic
 const startedByDelivery = (startedBy: RunStarter) =>
   startedBy.kind === 'event' && deliveryEvents.includes(startedBy.type)
 
-/** How long a conflict's Land waits, each time, for the Run that works the branch to leave it, about eight days in all. */
+/** How long a Land that waits for its branch, as a conflict's does, waits each time, about eight days in all. */
 const busyWaits = ['10 minutes', '30 minutes', '1 hour', '2 hours', '4 hours', '8 hours', ...Array(8).fill('1 day')]
 
 /** Opens the ChangeRequest from `source` into `target`, or continues on the open one. */
@@ -207,6 +211,7 @@ const land = defineLoop({
       const target = input.target ?? input.deliversInto ?? repository.defaultBranch
       const hold = input.hold === true || startedByDelivery(startedBy)
       const given = input.changeRequestId
+      const waits = given !== undefined || input.waitForBranch === true
 
       const opened =
         given === undefined
@@ -250,7 +255,7 @@ const land = defineLoop({
 
       // A conflict waits for the Run on the branch to leave it, so it is settled, or its lead hears it was not.
       for (const [attempt, timeout] of busyWaits.entries()) {
-        if (!('busy' in conducted) || given === undefined) break
+        if (!('busy' in conducted) || !waits) break
 
         const closed = yield* waitFor(`branch-free:${attempt + 1}`, {
           event: 'change_request.closed',
@@ -273,11 +278,11 @@ const land = defineLoop({
         } satisfies Output
 
       if ('busy' in conducted)
-        return given === undefined
+        return !waits
           ? ({ status: 'busy', reason: conducted.busy, ...changeRequestOutput } satisfies Output)
           : ({
               status: 'needs_you',
-              reason: `${source} conflicts with ${target}, and another Run still worked the branch after eight days: ${conducted.busy}`,
+              reason: `${source} ${given === undefined ? 'is not in' : 'conflicts with'} ${target}, and another Run still worked the branch after eight days: ${conducted.busy}`,
               conflicts: [],
               unsettled: [`Another Run still worked the branch after eight days: ${conducted.busy}`],
               ...changeRequestOutput

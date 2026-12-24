@@ -1,7 +1,8 @@
 import type { Run } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { missions, runs, visions } from '@kitman/db'
-import { readableMission, readableRun, readableVision } from '@kitman/db/team-reader'
+import { changeRequests, missions, repoBindings, runs, visions } from '@kitman/db'
+import { readableMission, readableRun, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -103,6 +104,49 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
     }
   })
 
+/**
+ * The Team a Run works in when neither its Task nor the Run starting it has one: that of the ChangeRequest or repository
+ * its Input names. A Run with no Team may work no ChangeRequest of a Team's repository.
+ */
+const teamOfInput = (tx: Transaction, workspaceId: string, person: string, input: JsonValue) =>
+  Effect.gen(function* () {
+    if (!RuntimeType.isJsonObject(input)) return undefined
+
+    const { changeRequestId, repoBindingId } = input
+
+    if (RuntimeType.isString(changeRequestId)) {
+      const [changeRequest] = yield* tx
+        .select({ teamId: changeRequests.teamId })
+        .from(changeRequests)
+        .where(
+          and(
+            eq(changeRequests.id, changeRequestId),
+            eq(changeRequests.workspaceId, workspaceId),
+            readableTeam(changeRequests.teamId, { person })
+          )
+        )
+        .limit(1)
+
+      return changeRequest?.teamId ?? undefined
+    }
+
+    if (!RuntimeType.isString(repoBindingId)) return undefined
+
+    const [repository] = yield* tx
+      .select({ teamId: repoBindings.teamId })
+      .from(repoBindings)
+      .where(
+        and(
+          eq(repoBindings.id, repoBindingId),
+          eq(repoBindings.workspaceId, workspaceId),
+          readableTeam(repoBindings.teamId, { person })
+        )
+      )
+      .limit(1)
+
+    return repository?.teamId ?? undefined
+  })
+
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
@@ -138,9 +182,11 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
           yield* requireScopeSeen(tx, caller.workspaceId, owner, request)
 
+          const teamId = caller.teamId ?? (yield* teamOfInput(tx, caller.workspaceId, owner, request.input))
+
           const run = yield* admitIn(tx, {
             workspaceId: caller.workspaceId,
-            ...(caller.teamId === null ? undefined : { teamId: caller.teamId }),
+            ...(teamId === undefined ? undefined : { teamId }),
             loop: request.loop,
             input: request.input,
             actor: { actorType: 'human', actorId: owner },

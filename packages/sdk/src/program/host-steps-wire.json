@@ -3515,6 +3515,50 @@
           "proposalId": {
             "type": "string"
           },
+          "targetBranch": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "completed": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["completed", "total"],
+            "additionalProperties": true
+          },
+          "releaseTrigger": {
+            "type": "string",
+            "enum": ["merge", "milestone", "mission", "manual"]
+          },
+          "branchRepositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repoBindingId": {
+                  "type": "string"
+                },
+                "releaseTrigger": {
+                  "type": "string",
+                  "enum": ["merge", "milestone", "mission", "manual"]
+                },
+                "openDelivery": {
+                  "type": "string"
+                }
+              },
+              "required": ["repoBindingId"],
+              "additionalProperties": true
+            }
+          },
           "may": {
             "type": "object",
             "properties": {

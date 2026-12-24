@@ -274,6 +274,23 @@ describe('land', () => {
     expect(output(closed.result)).toMatchObject({ status: 'nothing' })
   })
 
+  it('waits for the Run on the branch when its Input says so, as a PM landing a finished Mission does', async () => {
+    const landed = await Effect.runPromise(
+      testLoop(land, {
+        context,
+        input: { source: 'release/next-beta', target: 'release/next', waitForBranch: true },
+        refusedChildren: {
+          conductor: { code: 'task_branch_busy', reason: 'Run run-7 is still working on the branch release/next-beta' }
+        },
+        children: { 'conductor:1': conducted('ready', 'Level, green and approved') },
+        ...forge(() => open)
+      })
+    )
+
+    expect(output(landed.result)).toMatchObject({ status: 'ready' })
+    expect(landed.waits.map(wait => wait.step)).toEqual(['branch-free:1'])
+  })
+
   it('waits for the Run on the branch to leave it before settling a conflict, and tells the lead once it never did', async () => {
     const busy = { code: 'task_branch_busy', reason: 'Run run-7 is still working on the branch release/next-beta' }
     const startedBy = deliveryStart('delivery.conflicted')
