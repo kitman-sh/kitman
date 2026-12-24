@@ -650,6 +650,29 @@ describe('forgeProviderAccess', () => {
     })
   )
 
+  it.effect('tells a GitHub that is down or busy from one that refuses the token', () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+
+      const failureOn = (status: number) =>
+        forgeProviderAccess(connection('integration-failing', 'iv-1'), credentials).pipe(
+          withFakeFetch(() => new Response('no', { status })).provide,
+          Effect.flip
+        )
+
+      for (const [answered, status] of [
+        [503, 503],
+        [429, 503],
+        [404, 400],
+        [422, 400]
+      ] as const)
+        expect(yield* failureOn(answered)).toMatchObject({
+          status,
+          message: `GitHub installation token request failed with status ${answered}`
+        })
+    })
+  )
+
   it.effect('mints a token on every call when GitHub gives no expiry', () =>
     Effect.gen(function* () {
       const credentials = { privateKey: yield* privateKey }
@@ -807,7 +830,10 @@ describe('GitLab OAuth token refresh', () => {
         connections.access(oauthConnection('1970-01-01T00:04:00.000Z')).pipe(gitlab.provide)
       ).pipe(Effect.flip)
 
-      expect(Cause.squash(failure)).toMatchObject({ message: 'GitLab token refresh failed with status 503' })
+      expect(Cause.squash(failure)).toMatchObject({
+        status: 503,
+        message: 'GitLab token refresh failed with status 503'
+      })
       expect(updates).toHaveLength(0)
     })
   )

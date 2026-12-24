@@ -322,6 +322,15 @@ const installationTokens = new Map<string, { readonly access: ProviderAccess; re
 
 const InstallationTokenMargin = 5 * 60 * 1_000
 
+/** A forge that is down or busy fails as unavailable, not as a refusal, so a Runner may still use its own git auth. */
+const tokenRequestFailure = (request: string, status: number) => {
+  const message = `${request} failed with status ${status}`
+
+  return status === 429 || status >= 500
+    ? new HttpError(503, 'forge_unavailable', message)
+    : new BadRequestError(message)
+}
+
 export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject, repository?: RepositoryAccess) {
   return Effect.gen(function* () {
     const value = forgeConnectionSettings(row)
@@ -355,7 +364,7 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       if (expiresAt <= nowMillis) installationTokens.delete(entry)
     const privateKey = yield* parseProviderResponse(() => requiredString(credentialsValue, 'privateKey'))
 
-    const payload = yield* forgeJson(
+    const payload = yield* forgeJson<HttpError>(
       HttpClientRequest.post(
         `${forgeApiBase('github', value.host)}/app/installations/${encodeURIComponent(value.installationId)}/access_tokens`,
         {
@@ -373,7 +382,7 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
               permissions: { contents: repository.contents }
             })
       ),
-      status => `GitHub installation token request failed with status ${status}`
+      status => tokenRequestFailure('GitHub installation token request', status)
     ).pipe(withForgeTls(value.tls))
 
     const access: ProviderAccess = yield* parseProviderResponse(() => {
@@ -556,7 +565,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
         if (config.gitlabClientId === undefined || config.gitlabClientSecret === undefined)
           return yield* new GitlabGrantRefused()
 
-        const body = yield* forgeJson<GitlabGrantRefused>(
+        const body = yield* forgeJson<GitlabGrantRefused | HttpError>(
           HttpClientRequest.post(`https://${host}/oauth/token`, { headers: { accept: 'application/json' } }).pipe(
             HttpClientRequest.bodyUrlParams({
               client_id: config.gitlabClientId,
@@ -568,7 +577,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
           status =>
             status === 400 || status === 401
               ? new GitlabGrantRefused()
-              : `GitLab token refresh failed with status ${status}`
+              : tokenRequestFailure('GitLab token refresh', status)
         )
 
         return yield* gitlabOAuthTokens(body, yield* Clock.currentTimeMillis)

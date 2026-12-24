@@ -67,6 +67,7 @@ import {
   matchRunnerReplicaForWork,
   matchRunnerToAgentEnvironment,
   redactCredentials,
+  redactDurableSurface,
   type ForgeAccessPurpose,
   type HeldConstraints,
   type ProfileChecks,
@@ -2895,10 +2896,11 @@ export const RunnerServiceLive = Layer.effect(
           entityId: runner.id,
           metadata: {
             runnerId: runner.id,
-            // The Runner's own text: a credential in it would keep the refusal out of the audit log.
-            workUnitId: redactCredentials(refused.workUnitId).slice(0, 240),
+            // The Runner's own text: what the audit log does not take would keep the refusal out of it.
+            workUnitId: redactDurableSurface(redactCredentials(refused.workUnitId).slice(0, 240)).value,
             purpose: refused.purpose,
-            reason: 'code' in refused.refusal ? String(refused.refusal.code) : 'refused'
+            reason:
+              'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
           }
         })
       })

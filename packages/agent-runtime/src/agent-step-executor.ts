@@ -22,6 +22,7 @@ import {
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
 import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/domain'
@@ -190,14 +191,19 @@ export const workUnitCredentials = (
 
 /** Kitman refused the transfer itself, so the Runner's own git auth must not carry it out either. */
 export class ForgeAccessRefused extends Data.TaggedError('ForgeAccessRefused')<{
-  readonly code: 'stale_lease' | 'capability_denied'
+  readonly code: string | undefined
+  readonly status: number | undefined
   readonly message: string
 }> {}
 
 const forgeRefusal = (error: Error) =>
-  'code' in error && (error.code === 'stale_lease' || error.code === 'capability_denied')
-    ? new ForgeAccessRefused({ code: error.code, message: error.message })
-    : undefined
+  controlFailureKind(error) === 'transient'
+    ? undefined
+    : new ForgeAccessRefused({
+        code: 'code' in error && RuntimeType.isString(error.code) ? error.code : undefined,
+        status: 'status' in error && RuntimeType.isNumber(error.status) ? error.status : undefined,
+        message: error.message
+      })
 
 /** Env a git transfer runs with; empty for git commands that reach no remote. */
 type TransferEnv = Readonly<Record<string, string>>
@@ -1685,10 +1691,10 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
  * starts. It is applied as a cherry-pick of a commit holding the whole span, so a rebase's commits come in together, in
  * order. A conflict stays open for the agent to settle in its files; what came of it is the note the agent is given.
  */
-const applyChange = <R>(
+const applyChange = <E, R>(
   worktree: string,
   change: ResolvedChange,
-  fetchCommit: (commit: string) => Effect.Effect<void, never, R>
+  fetchCommit: (commit: string) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
     const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
@@ -2147,8 +2153,8 @@ const stepAttempt =
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
-          gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
-        ).pipe(Effect.ignore)
+          Effect.ignore(gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env))
+        )
 
       const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)
 

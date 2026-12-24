@@ -2822,6 +2822,39 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'audits a refusal whose Work Unit id is text the audit log does not take',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-crafted', 'write')
+
+          const audited = [
+            ['https://example.com/a?signature=b', '[REDACTED:url]'],
+            ['https://someone:else@example.com/a', '[REDACTED:url]'],
+            [`Bearer ${'a1'.repeat(20)}`, '[REDACTED:credential]'],
+            ['someone@example.com', 'someone@example.com'],
+            ['x'.repeat(5_000), 'x'.repeat(240)]
+          ] as const
+
+          for (const [workUnitId] of audited)
+            expect(
+              yield* refusalOf(
+                mine.as(mine.rpc.ForgeAccess({ lease: { ...mine.lease, workUnitId }, purpose: 'fetch' }))
+              )
+            ).toMatchObject({ code: 'stale_lease', status: 409 })
+
+          expect((yield* auditedRefusals(mine.runner.runnerId)).map(({ metadata }) => metadata)).toEqual(
+            audited.map(([, workUnitId]) => ({
+              runnerId: mine.runner.runnerId,
+              workUnitId,
+              purpose: 'fetch',
+              reason: 'stale_lease'
+            }))
+          )
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'refuses a lapsed lease, and a Work Unit that has no checkout',
       () =>
         Effect.gen(function* () {

@@ -202,6 +202,13 @@ const submitted: WorkUnitHeartbeatResult = { settled: false, outputSubmitted: tr
 
 class LeaseFault extends Data.TaggedError('LeaseFault')<{ readonly message: string; readonly code: string }> {}
 
+/** Kitman's answer to a Runner call it did not carry out. */
+class KitmanAnswer extends Data.TaggedError('KitmanAnswer')<{
+  readonly message: string
+  readonly code: string
+  readonly status: number
+}> {}
+
 const askCall = encodeJsonStringSync({
   type: 'assistant',
   message: {
@@ -317,14 +324,25 @@ describe('agentStepExecutor', () => {
 
       const refused = { succeeded: false, pushed: false }
 
-      expect(yield* pushedAfter(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))).toEqual(refused)
-      expect(yield* pushedAfter(new LeaseFault({ message: 'Read checkout', code: 'capability_denied' }))).toEqual(
-        refused
-      )
-      expect(yield* pushedAfter(new TestFailure({ message: 'The API is restarting' }))).toEqual({
-        succeeded: true,
-        pushed: true
-      })
+      for (const [code, status] of [
+        ['stale_lease', 409],
+        ['capability_denied', 403],
+        ['conflict', 409],
+        ['not_found', 404],
+        ['forbidden', 403],
+        ['runner_identity_revoked', 401],
+        ['bad_request', 400]
+      ] as const)
+        expect({ code, ...(yield* pushedAfter(new KitmanAnswer({ message: 'Refused', code, status }))) }).toEqual({
+          code,
+          ...refused
+        })
+
+      for (const unreached of [
+        new TestFailure({ message: 'The API is restarting' }),
+        new KitmanAnswer({ message: 'GitHub is down', code: 'forge_unavailable', status: 503 })
+      ])
+        expect(yield* pushedAfter(unreached)).toEqual({ succeeded: true, pushed: true })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -2037,6 +2055,32 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head }))
 
         expect(applied).toMatchObject({ status: 'completed', appliedChange: { status: 'applied', clean: true } })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("fails when Kitman refuses the fetch of the change's head, rather than call the head unreadable", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash')
+
+        yield* runCommand('git', ['-C', origin, 'update-ref', 'refs/pull/1/head', head])
+        yield* runCommand('git', ['-C', origin, 'branch', '--quiet', '-D', 'feature'])
+
+        let asked = 0
+
+        const failure = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          // The checkout's own fetch is allowed; the head's is the next one.
+          forgeAccess: () =>
+            Effect.suspend(() =>
+              ++asked === 1
+                ? Effect.undefined
+                : Effect.fail(new KitmanAnswer({ message: 'Not held', code: 'stale_lease', status: 409 }))
+            ),
+          runAgent: noAgent
+        })(applyStep(origin, { revision, head })).pipe(Effect.flip)
+
+        expect(failure).toMatchObject({ name: 'ForgeAccessRefused', code: 'stale_lease', message: 'Not held' })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
