@@ -1381,6 +1381,40 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release sets a Team to release once its line drains, with the longest a merge waits', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const updates: unknown[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          if (input.toString().endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          updates.push(withBody(init)?.body)
+
+          return Response.json({
+            trigger: 'drain',
+            resolved: { trigger: 'drain', layer: 'team' },
+            maxWaitMinutes: 45
+          })
+        })
+
+        const release = (...args: readonly string[]) =>
+          run(['release', 'team', 'plt', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* release('drain', '--max-wait', '45')
+
+        const refused = yield* Effect.flip(release('merge', '--max-wait', '45'))
+
+        expect(updates).toEqual([{ trigger: 'drain', maxWaitMinutes: 45 }])
+        expect(yield* logged).toContain('PLT releases once its line of merges drains; a merge waits 45 minutes at most')
+        expect(refused).toMatchObject({ message: '--max-wait is for the drain trigger' })
+      })
+    )
+  )
+
   it.live('release sets a Team to release only when a person, a Schedule or a Loop starts it', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2816,7 +2850,7 @@ describe('CLI commands', () => {
         }
 
         const settings = {
-          concurrency: 1,
+          ioConcurrency: 1,
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -2837,14 +2871,14 @@ describe('CLI commands', () => {
               ...runner(),
               projectedStatus,
               settings,
-              appliedSettings: { ...settings, concurrency: 2, fullAccessAllowed: false }
+              appliedSettings: { ...settings, ioConcurrency: 2, fullAccessAllowed: false }
             })
 
           if (pathname === '/v1/runners/runner-1/settings' && method === 'PATCH')
             return Response.json({
               ...runner(),
               projectedStatus,
-              settings: { ...settings, concurrency: 3, checkHosts: ['registry.npmjs.org'] }
+              settings: { ...settings, ioConcurrency: 3, checkHosts: ['registry.npmjs.org'] }
             })
 
           if (pathname === '/v1/runners/runner-1/settings/history')
@@ -2852,7 +2886,7 @@ describe('CLI commands', () => {
               items: [
                 {
                   id: 'change-1',
-                  setting: 'concurrency',
+                  setting: 'ioConcurrency',
                   from: 1,
                   to: 3,
                   actorType: 'human',
@@ -2877,7 +2911,7 @@ describe('CLI commands', () => {
             'runner',
             'settings',
             'runner-1',
-            '--concurrency',
+            '--io-concurrency',
             '3',
             '--priority',
             'background',
@@ -2890,7 +2924,7 @@ describe('CLI commands', () => {
         yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
 
         expect(requests.find(request => request.route === 'PATCH /v1/runners/runner-1/settings')?.body).toEqual({
-          concurrency: 3,
+          ioConcurrency: 3,
           priority: 'background',
           checkHosts: ['registry.npmjs.org']
         })
@@ -2898,25 +2932,25 @@ describe('CLI commands', () => {
         const [shown, changed, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
 
         expect(shown).toMatchObject({
-          items: expect.arrayContaining([{ setting: 'concurrency', value: '1', applied: '2' }]),
+          items: expect.arrayContaining([{ setting: 'ioConcurrency', value: '1', applied: '2' }]),
           projectedStatus
         })
         expect(changed).toMatchObject({
           items: expect.arrayContaining([
-            { setting: 'concurrency', value: '3' },
+            { setting: 'ioConcurrency', value: '3' },
             { setting: 'checkHosts', value: 'registry.npmjs.org' }
           ]),
           projectedStatus
         })
         expect(history).toEqual({
           items: [
-            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'concurrency', from: '1', to: '3', by: 'human:user-1' }
+            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'ioConcurrency', from: '1', to: '3', by: 'human:user-1' }
           ]
         })
 
         expect(
-          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '0', ...api], fetch))
-        ).toContain('--concurrency takes a whole number from 1 up')
+          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--io-concurrency', '0', ...api], fetch))
+        ).toContain('--io-concurrency takes auto or a whole number from 1 up')
       })
     )
   )
@@ -4084,7 +4118,7 @@ function runner(overrides: CliFixtureOverrides = {}) {
       configWriters: ['codex'],
       sandboxBackends: [],
       deliveryTools: [],
-      resourceLimits: { maxConcurrentRuns: 1 },
+      resourceLimits: { ioConcurrency: 1, computeConcurrency: 1 },
       bun: { available: true },
       secretProviderTypes: ['env'],
       runs: {

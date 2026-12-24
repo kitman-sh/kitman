@@ -7,6 +7,7 @@ import {
   type CaptureRequest
 } from '@kitman/core'
 import type { ClaimTurn } from '@kitman/core/run-queue'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import { repoBindings, runFiles, stepAttempts, workUnits } from '@kitman/db'
@@ -21,6 +22,7 @@ import {
   claimOrderBy,
   heldByClaim,
   heldOrOffered,
+  inPool,
   leaseWorkUnit,
   reachedWorkUnit,
   requireGranted,
@@ -40,6 +42,8 @@ export type CaptureClaim = {
 type CaptureClaimant = TeamReach & {
   readonly runnerId: string
   readonly personalOwnerUserId?: string | undefined
+  /** The pool of the slot that claims, of which a capture takes one of `io`; either when left out. */
+  readonly pool?: ResourcePool | undefined
   /** As `runnerTakesCaptures` says; otherwise it is offered none. */
   readonly takesCaptures?: boolean | undefined
 }
@@ -53,6 +57,7 @@ export interface CapturesStore {
   /** Claims the first capture in the claim order. An attempt whose Runner was lost is retried as a new attempt. */
   readonly claimCapture: (
     input: CaptureClaimant & {
+      readonly pool: ResourcePool
       readonly runnerReplicaId: string
       readonly capacitySlot: string
       readonly idempotencyKey: string
@@ -77,6 +82,7 @@ export const offeredCapture = (q: Pick<Transaction, 'select'>, input: CaptureCla
         eq(stepAttempts.status, 'waiting'),
         isNotNull(stepAttempts.deferredName),
         isNotNull(stepAttempts.captureJson),
+        inPool(input.pool),
         reachedWorkUnit(q, input, true),
         or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
         claimableRun(q, workUnits.runId, input),
@@ -166,6 +172,7 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
           workspaceId: run.workspaceId,
           teamId: run.teamId,
           runId: run.id,
+          launchJson: null,
           createdAt: now
         })
 

@@ -2601,10 +2601,10 @@ describe('build', () => {
       })
     ))
 
-  it('offers Shepherd, another review, Tidy and a steered retry once it has settled', () => {
-    expect(build.offers?.map(offer => offer.loop)).toEqual(['shepherd', 'review', 'tidy', 'build'])
+  it('offers Conductor, another review, Tidy and a steered retry once it has settled', () => {
+    expect(build.offers?.map(offer => offer.loop)).toEqual(['conductor', 'review', 'tidy', 'build'])
     expect(build.offers?.filter(offer => offer.from === 'next').map(offer => offer.loop)).toEqual([
-      'shepherd',
+      'conductor',
       'review'
     ])
   })
@@ -3301,7 +3301,7 @@ describe('build', () => {
       const maxRebuilds = answer === 'Mark blocked' ? 0 : 1
       const { activities, noted } = host()
       const both = criteriaNow(kept.criterion, moved.criterion)
-      const landedShepherd = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+      const landedConductor = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
 
       const rejudged = {
         changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
@@ -3333,7 +3333,7 @@ describe('build', () => {
             'rallied/reviewed/review': { ...review([blocker]), scope: { met: false, unmet: [moved.criterion] } },
             'standing/rejudge': rejudged,
             'standing/rebuild': scriptedFailure('stop here'),
-            'landed/land': landedShepherd
+            'landed/land': landedConductor
           },
           activities
         }),
@@ -4007,7 +4007,7 @@ describe('build', () => {
       })
     ))
 
-  it('lands the ChangeRequest with Shepherd when not told otherwise', () =>
+  it('lands the ChangeRequest with Conductor when not told otherwise', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { activities } = host()
@@ -4024,7 +4024,7 @@ describe('build', () => {
         })
 
         expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
-        expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({ loop: 'shepherd' })
+        expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({ loop: 'conductor' })
       })
     ))
 
@@ -4220,7 +4220,7 @@ describe('build', () => {
             ['rallied/reviewed/review', 'review'],
             ['standing/rebuild', 'build'],
             ['standing#2/rebuild', 'build'],
-            ['landed/land', 'shepherd']
+            ['landed/land', 'conductor']
           ])
 
           const resumed = yield* testLoop(build, { ...script, journal: run.journal })
@@ -4818,7 +4818,7 @@ describe('build', () => {
       ))
   })
 
-  it('lands the ChangeRequest with Shepherd when told to, on the Task and base branch', () =>
+  it('lands the ChangeRequest with Conductor when told to, on the Task and base branch', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { activities } = host()
@@ -4835,7 +4835,7 @@ describe('build', () => {
 
         expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
         expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({
-          loop: 'shepherd',
+          loop: 'conductor',
           input: { branch: 'main' }
         })
       })

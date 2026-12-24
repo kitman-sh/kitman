@@ -8,16 +8,20 @@ import {
   deliversInto,
   canonicalSha256,
   closesScope,
+  defaultDrainMaxWaitMinutes,
   type Event,
   type ReleaseTrigger,
   type ReleaseScope,
+  type ReleaseTriggerLayer,
   type ReleaseTriggerSetting,
+  type ReleaseTriggerUpdate,
   type TargetBranchSetting,
   releaseDueEvent,
   releaseVersion,
   resolveReleaseTrigger,
   type ResolvedReleaseTrigger,
-  releaseSetLoop
+  releaseSetLoop,
+  withMissionFallback
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -120,6 +124,56 @@ export const resolveReleaseTriggerIn = (
       team: yield* teamTrigger(tx, scope.workspaceId, scope.teamId),
       workspace: yield* workspaceTrigger(tx, scope.workspaceId)
     })
+  })
+
+/** The release trigger of a Task's work: its Mission's, else its Team's, else the Workspace's, or `merge` in no Mission. */
+export const releaseTriggerOfTaskIn = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  }
+) =>
+  Effect.map(resolveReleaseTriggerIn(tx, scope), resolved =>
+    withMissionFallback(resolved, scope.projectId !== undefined)
+  )
+
+/** How long a merge waits at most under the `drain` that `layer` sets; a Run's own takes the default. */
+export const drainMaxWaitMinutesIn = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  },
+  layer: ReleaseTriggerLayer
+) =>
+  Effect.gen(function* () {
+    const rows =
+      layer === 'workspace'
+        ? yield* tx
+            .select({ minutes: workspaceReleaseSettings.drainMaxWaitMinutes })
+            .from(workspaceReleaseSettings)
+            .where(eq(workspaceReleaseSettings.workspaceId, scope.workspaceId))
+        : layer === 'team'
+          ? yield* tx
+              .select({ minutes: teamDeliverySettings.drainMaxWaitMinutes })
+              .from(teamDeliverySettings)
+              .where(
+                and(
+                  eq(teamDeliverySettings.teamId, scope.teamId ?? ''),
+                  eq(teamDeliverySettings.workspaceId, scope.workspaceId)
+                )
+              )
+          : layer === missionLayer
+            ? yield* tx
+                .select({ minutes: missions.drainMaxWaitMinutes })
+                .from(missions)
+                .where(and(eq(missions.id, scope.projectId ?? ''), eq(missions.workspaceId, scope.workspaceId)))
+            : []
+
+    return rows[0]?.minutes ?? defaultDrainMaxWaitMinutes
   })
 
 const doneCategories = ['completed', 'canceled', 'duplicate']
@@ -636,7 +690,8 @@ const releasesOfMission = (tx: Transaction, projectId: string, closings: readonl
         workspace
       })
 
-      if (trigger.trigger === 'merge' || trigger.trigger === 'manual') continue
+      // The others start a Release off its merges, or none.
+      if (trigger.trigger !== 'milestone' && trigger.trigger !== ReleaseScopeProjectKind.literal) continue
 
       releasing.push({ closing, trigger })
       triggerOf.set(closing, trigger)
@@ -1654,10 +1709,25 @@ export const releaseDueIn = (tx: Transaction, closed: readonly Closing[]) =>
     return due
   })
 
-const settingOf = (trigger: ReleaseTrigger | null, resolved?: ResolvedReleaseTrigger): ReleaseTriggerSetting => ({
-  trigger,
-  ...(resolved === undefined ? undefined : { resolved })
-})
+const settingOf = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  },
+  trigger: ReleaseTrigger | null,
+  resolved?: ResolvedReleaseTrigger
+): Effect.Effect<ReleaseTriggerSetting, Error> =>
+  Effect.gen(function* () {
+    return {
+      trigger,
+      ...(resolved === undefined ? undefined : { resolved }),
+      ...(resolved?.trigger === 'drain'
+        ? { maxWaitMinutes: yield* drainMaxWaitMinutesIn(tx, scope, resolved.layer) }
+        : undefined)
+    }
+  })
 
 /** Each layer's release trigger, read and set; a Project's own resolves with the Team's when a Team is named. */
 export class ReleaseTriggers extends Context.Service<
@@ -1666,13 +1736,13 @@ export class ReleaseTriggers extends Context.Service<
     readonly workspace: (workspaceId: string) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly setWorkspace: (
       workspaceId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly team: (workspaceId: string, teamId: string) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly setTeam: (
       workspaceId: string,
       teamId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly mission: (
       workspaceId: string,
@@ -1682,7 +1752,7 @@ export class ReleaseTriggers extends Context.Service<
     readonly setMission: (
       workspaceId: string,
       projectId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     /** The branch a Project's work merges into; null when it merges into each repository's default branch. */
     readonly targetBranch: (workspaceId: string, projectId: string) => Effect.Effect<TargetBranchSetting, Error>
@@ -1722,15 +1792,20 @@ export const ReleaseTriggersLive = Layer.effect(
     const db = yield* KitmanDb
 
     const workspace = (workspaceId: string) =>
-      Effect.map(workspaceTrigger(db, workspaceId), trigger =>
-        settingOf(trigger ?? 'merge', resolveReleaseTrigger({ workspace: trigger }))
+      Effect.flatMap(workspaceTrigger(db, workspaceId), trigger =>
+        settingOf(db, { workspaceId }, trigger ?? 'merge', resolveReleaseTrigger({ workspace: trigger }))
       )
 
     const team = (workspaceId: string, teamId: string) =>
       Effect.gen(function* () {
         const own = yield* teamTrigger(db, workspaceId, teamId)
 
-        return settingOf(own, yield* resolveReleaseTriggerIn(db, { workspaceId, teamId }))
+        return yield* settingOf(
+          db,
+          { workspaceId, teamId },
+          own,
+          yield* resolveReleaseTriggerIn(db, { workspaceId, teamId })
+        )
       })
 
     const mission = (workspaceId: string, projectId: string, teamId?: string) =>
@@ -1743,7 +1818,9 @@ export const ReleaseTriggersLive = Layer.effect(
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
-        return settingOf(
+        return yield* settingOf(
+          db,
+          { workspaceId, projectId, teamId },
           row.trigger,
           teamId === undefined && row.trigger === null
             ? undefined
@@ -1753,7 +1830,7 @@ export const ReleaseTriggersLive = Layer.effect(
 
     return ReleaseTriggers.of({
       workspace,
-      setWorkspace: (workspaceId, trigger) =>
+      setWorkspace: (workspaceId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
@@ -1762,26 +1839,27 @@ export const ReleaseTriggersLive = Layer.effect(
           else
             yield* db
               .insert(workspaceReleaseSettings)
-              .values({ workspaceId, releaseTrigger: trigger })
+              .values({ workspaceId, releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null })
               .onConflictDoUpdate({
                 target: workspaceReleaseSettings.workspaceId,
-                set: { releaseTrigger: trigger, updatedAt: now }
+                set: { releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null, updatedAt: now }
               })
 
           return yield* workspace(workspaceId)
         }),
       team,
-      setTeam: (workspaceId, teamId, trigger) =>
+      setTeam: (workspaceId, teamId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           yield* db
             .insert(teamDeliverySettings)
-            .values({ teamId, workspaceId, releaseTrigger: trigger })
+            .values({ teamId, workspaceId, releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null })
             .onConflictDoUpdate({
               target: teamDeliverySettings.teamId,
               set: {
                 releaseTrigger: trigger,
+                drainMaxWaitMinutes: maxWaitMinutes ?? null,
                 updatedAt: now
               }
             })
@@ -1789,13 +1867,13 @@ export const ReleaseTriggersLive = Layer.effect(
           return yield* team(workspaceId, teamId)
         }),
       mission,
-      setMission: (workspaceId, projectId, trigger) =>
+      setMission: (workspaceId, projectId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           const updated = yield* db
             .update(missions)
-            .set({ releaseTrigger: trigger, updatedAt: now })
+            .set({ releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null, updatedAt: now })
             .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
             .returning({ id: missions.id })
 

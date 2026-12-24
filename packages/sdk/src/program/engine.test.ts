@@ -1638,6 +1638,117 @@ describe('waitFor', () => {
   )
 })
 
+const sideBySide = defineLoop({
+  id: 'side-by-side-test',
+  title: 'Side by side test',
+  input: Schema.Struct({}),
+  output: Schema.String,
+  agents: { drafter: 'implementer' },
+  checkout: 'write',
+  capabilities: ['agent_work', 'call'],
+  run: () =>
+    Effect.gen(function* () {
+      const [checked, reviewed] = yield* Effect.all(
+        [
+          Effect.result(
+            agent('drafter')('check', { prompt: 'Check it', output: Schema.Struct({ ok: Schema.Boolean }) })
+          ),
+          Effect.gen(function* () {
+            yield* note('told', { text: 'Reviewing' })
+
+            return yield* call('review', hello, { name: 'Ada' })
+          })
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      return `${checked._tag}, ${reviewed.greeting}`
+    })
+})
+
+describe('Steps side by side', () => {
+  it.effect('take every Step they can before the program suspends, though one waits from the start', () =>
+    Effect.gen(function* () {
+      const plane = controlPlane()
+      const granted = ['agent_work', 'call']
+      const launched = () => plane.writes.flatMap(({ kind }) => (kind === 'activity' ? [] : [kind]))
+
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('suspended')
+      expect(launched()).toEqual(['agent_step', 'note', 'child', 'suspend'])
+
+      plane.fail('agent_work/check', JournalStepFailed.make({ step: 'check', reason: 'It broke' }))
+      plane.writes.length = 0
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('suspended')
+      expect(launched()).toEqual(['suspend'])
+
+      plane.resolve('call/review', { greeting: 'Hello, Ada', proceed: 'yes' })
+      plane.writes.length = 0
+      expect(yield* runProgram(sideBySide, work(plane.journal, {}, granted), plane.port)).toBe('completed')
+      expect(plane.writes).toEqual([{ kind: 'finish', detail: { status: 'completed', output: 'Failure, Hello, Ada' } }])
+    })
+  )
+})
+
+const ticketMerged = step('ticketMerged', {
+  payload: { ticket: Schema.String },
+  success: Schema.String,
+  key: ({ ticket }) => ticket,
+  run: ({ ticket }) => Effect.as(note('merged', { text: `Merged ${ticket}` }), ticket)
+})
+
+const ticketBuilt = step('ticketBuilt', {
+  payload: { ticket: Schema.String },
+  success: Schema.String,
+  key: ({ ticket }) => ticket,
+  run: ({ ticket }) =>
+    Effect.gen(function* () {
+      yield* call('build', hello, { name: ticket })
+
+      return yield* ticketMerged({ ticket })
+    })
+})
+
+const wave = defineLoop({
+  id: 'wave-test',
+  title: 'Wave test',
+  input: Schema.Struct({}),
+  output: Schema.Array(Schema.String),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['call'],
+  run: () => Effect.forEach(['a', 'b', 'c'], ticket => ticketBuilt({ ticket }), { concurrency: 'unbounded' })
+})
+
+describe('Child Runs side by side', () => {
+  it.effect.each(['a', 'b', 'c'])(
+    'let the parent go on with what follows %s as soon as it ends, while the others run',
+    ended =>
+      Effect.gen(function* () {
+        const plane = controlPlane()
+        const execute = () => runProgram(wave, work(plane.journal, {}), plane.port)
+        const notes = () => plane.writes.filter(write => write.kind === 'note').map(write => write.name)
+
+        expect(yield* execute()).toBe('suspended')
+        const calls = plane.writes.flatMap(write => (write.kind === 'child' ? [write.name ?? ''] : []))
+        expect(calls).toHaveLength(3)
+        expect(notes()).toEqual([])
+
+        const callOf = (ticket: string) => calls.find(name => name.includes(`[${ticket}]`)) ?? ''
+
+        plane.resolve(`call/${callOf(ended)}`, { greeting: `Hello, ${ended}`, proceed: 'yes' })
+        plane.writes.length = 0
+        expect(yield* execute()).toBe('suspended')
+        expect(notes()).toEqual([expect.stringContaining(`[${ended}]`)])
+
+        for (const ticket of ['a', 'b', 'c'])
+          plane.resolve(`call/${callOf(ticket)}`, { greeting: `Hello, ${ticket}`, proceed: 'yes' })
+        plane.writes.length = 0
+        expect(yield* execute()).toBe('completed')
+        expect(notes()).toHaveLength(2)
+      })
+  )
+})
+
 const gateOf = (order: readonly ('built' | 'approved')[]) => {
   const entries = {
     built: call('built', hello, { name: 'Ada' }),

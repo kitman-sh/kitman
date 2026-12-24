@@ -6,7 +6,7 @@ import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = '20261223152306_resolve_pressure_notifications'
+const migration = '20261224180303_capture_step'
 
 contract('the resolve_pressure_notifications migration', () => {
   layer(databaseBefore(migration), { timeout: 120_000 })(it => {

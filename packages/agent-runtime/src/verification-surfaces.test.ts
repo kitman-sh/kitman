@@ -73,6 +73,8 @@ const forge = Effect.gen(function* () {
   const read = (surfaces: SurfacesSpec, overrides: Partial<VerificationWorkUnit> = {}) =>
     verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
       kind: 'verification',
+      workspaceId: 'workspace-1',
+      resourceClass: 'io',
       id: 'verification-1',
       runId: 'run-1',
       stepKey: 'surfaces',

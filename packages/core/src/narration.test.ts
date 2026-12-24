@@ -140,14 +140,14 @@ describe('narrating PM facts', () => {
             runId: 'run-1',
             taskId: 't1',
             startedRunId: 'run-2',
-            loop: 'shepherd',
+            loop: 'conductor',
             ended: { kind: 'partial', summary: 'CI is red' },
             cause: { kind: 'event', eventType: 'run.partial' }
           },
-          refs: [build, fixLogin, { id: 'run-2', kind: 'run', name: 'Shepherd', taskKey: 'KIT-1' }]
+          refs: [build, fixLogin, { id: 'run-2', kind: 'run', name: 'Conductor', taskKey: 'KIT-1' }]
         }
       ])
-    ).toBe('PM started the Shepherd Run on KIT-1: the Build Run on KIT-1 left work unfinished')
+    ).toBe('PM started the Conductor Run on KIT-1: the Build Run on KIT-1 left work unfinished')
   })
 
   it('says what kind of Event it read, not its type', () => {

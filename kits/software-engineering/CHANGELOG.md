@@ -4,7 +4,25 @@ What changes for a Kit that forks or imports these Loops.
 
 ## Unreleased
 
+### Breaking
+
+- **Shepherd is Conductor.** The Kit exports `conductor`, with the Loop id `conductor`, in place of `shepherd`, and nothing under the old name. Land's Output gives Conductor's result as `conductor` where it gave `shepherd`. Kitman moves the Input Defaults, When Clauses, Schedules, Task Types and Task Templates that named the Loop. A Run still going finishes as Shepherd on the Kit it started on; a failed or stopped one cannot be resumed and is started again. A fork that spreads `loops.shepherd` or calls it spreads or calls `loops.conductor`.
+
+- **Conductor lands from a line**, as Conductor 3.0.0. It catches up a conflicting or failing ChangeRequest without the target's merge turn, so `caughtUp` no longer has a `turn` Step, and a branch that is only behind waits until it lands. `mergedOnTurn` puts the head in the forge's merge queue where the branch has one, and otherwise checks it with up to seven others ready behind it as one train. Its Steps `queueLanded`, `landedInLine`, `carLanded` and `trainTested`, and those below them, are in `steps`. A `testLoop` script that caught up on `looked/caughtUp/turn` finds the turn at `looked/mergedOnTurn/turn`. For trains, let the forge's CI run on `kitman/train/**`.
+
+### Added
+
+- **The `drain` release trigger**, with Conductor 3.1.0 and Release 5.8.0. Merges into the default branch wait, and one Release takes them all once no Run lands work there any more, or after `maxWaitMinutes`, two hours when left out. Release has a `drain` When Clause on `release.due` with `drain: true`, which binds `repoBindingId`. A fork of Release that lists its own `when` adds that clause before a Team sets `drain`, or nothing releases. A Kit built before this version cannot read the trigger, so build and deploy yours again first. A Loop that switches on `releasesOn(releaseTrigger)` gets one more value.
+
 ### Changed
+
+- **Release's gate reuses the proof the work landed on**, as Release 5.7.0. Its `verify` passes `reuseProof: true`: where the forge's pipeline, or the repository's `pipeline` checks on a Runner, passed on the same tree in the last 24 hours, only the checks that read the target run, and those only when its head has moved since. `verify`'s result then has `proof`, and its `checks` leaves out the ones `proof` covers. A fork that wants every check at each Release drops `reuseProof` from its gate. A check that reads the target now reuses its pass while the target's head stands, and no gate reuses a pass older than 24 hours.
+
+- **Plan verifies its integration branch once for each batch of merges**, as Plan 5.7.0. When two or more tickets of a wave merge without being checked together, the new Step `branchVerified` runs the repository's `inner` checks at the branch's head and has a Build repair what they broke, before anything else builds on it. `Merged` takes `caughtUp: true` for a ticket checked on top of what merged before it. A `testLoop` script answers the checks as `branchVerified[<repository>]/branchChecked/verify`.
+
+- **Build and `rallied` run only a repository's `inner` checks**, as Build 4.7.0 and Hillclimb 2.1.0. A check with `pipeline` or `readsTarget` is a `gate` check, so it no longer runs in a Build's rounds: Conductor runs the pipeline on the head it would merge. A repository whose only check is its pipeline gets the implementer's suggested checks in a Build. `verify` takes `tier: 'inner' | 'gate' | 'all'`, `all` when left out, and `setUp`'s `run` takes it too. A check's `affected` command runs in place of `command` in an `inner` verify.
+
+- **A round of `rallied` verifies and reviews its head side by side**, as Review 4.5.0, and gives one fix the failing checks and the findings together. Review takes `verifying`, which tells its reviewers the checks still run, and then gets no `failing` or `notRun`. A `syncBase` result carries `head`, the commit the Runner left the branch at; without it, from an older Runner, a round verifies first. A Loop's `Effect.all` with concurrency now takes each arm through all the Steps it can before the program suspends.
 
 - **The shipped `pm` and `plan-reviewer` Agents have routing roles of their own**, `pm` and `plan-reviewer`, where they had `planner` and `reviewer`. With no overrides, Gemini Neon now plans and reviews code; Claude Opus is the PM, builds and releases; and GPT-6.3 Astra reviews plans, never a plan its own family wrote while another flagship can run. A Workspace override for `planner` still covers `pm`, and one for `reviewer` still covers `plan-reviewer`, unless the role has its own. A Kit of yours whose PM declares `role: 'planner'` moves that PM to Neon until it declares `role: 'pm'`.
 

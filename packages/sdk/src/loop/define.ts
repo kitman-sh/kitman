@@ -8,6 +8,7 @@ import {
   type LoopScheduleScope
 } from '@kitman/core/kit-declarations'
 import { LoopDescription, LoopVersion } from '@kitman/core/loop'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ScheduleRule } from '@kitman/core/schedule'
 import * as Effect from 'effect/Effect'
 import type * as Layer from 'effect/Layer'
@@ -116,6 +117,11 @@ export type LoopDefinition<In, Out, E> = {
   /** Agent ids by the Loop's own name for each, which `agent` takes. */
   readonly agents: { readonly [role: string]: string }
   readonly checkout: LoopCheckout
+  /**
+   * The pool each agent, verify, command, measure or deploy Step that declares none takes a Runner's slot of: `io`,
+   * `compute`, or `exclusive`. Left out, agents are `io` and the rest `compute`. The program itself is always `io`.
+   */
+  readonly resourceClass?: ResourceClass
   readonly when?: readonly WhenClause[]
   readonly offers?: readonly LoopOffer[]
   readonly capabilities: readonly LoopCapability[]

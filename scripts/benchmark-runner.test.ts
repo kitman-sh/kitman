@@ -77,9 +77,9 @@ describe('runnerFlags', () => {
       steps: 8,
       checks: ['typecheck', 'lint', 'test'],
       commit: '78ea2ffc2c26017b59fd23861660d22c1d9c33cb',
-      verificationConcurrency: 'auto'
+      computeConcurrency: 'auto'
     })
-    expect(runnerFlags([])).not.toHaveProperty('concurrency')
+    expect(runnerFlags([])).not.toHaveProperty('ioConcurrency')
   })
 
   it('reads each flag', () => {
@@ -101,9 +101,9 @@ describe('runnerFlags', () => {
         '4',
         '--session-mib',
         '1',
-        '--concurrency',
+        '--io-concurrency',
         '4',
-        '--verification-concurrency',
+        '--compute-concurrency',
         '3'
       ])
     ).toMatchObject({
@@ -115,8 +115,8 @@ describe('runnerFlags', () => {
       sampleEverySeconds: 2,
       beforeSeconds: 4,
       sessionMib: 1,
-      concurrency: 4,
-      verificationConcurrency: 3
+      ioConcurrency: 4,
+      computeConcurrency: 3
     })
   })
 
@@ -124,47 +124,40 @@ describe('runnerFlags', () => {
     expect(runnerFlags(['--fast'])).toEqual({ error: 'Unknown flag --fast' })
     expect(runnerFlags(['--steps', '-1'])).toEqual({ error: '--steps takes a whole number from 0' })
     expect(runnerFlags(['--verifications', '0'])).toEqual({ error: '--verifications takes a whole number from 1' })
-    expect(runnerFlags(['--concurrency', '0'])).toEqual({ error: '--concurrency takes a whole number from 1' })
-    expect(runnerFlags(['--concurrency', '40', '--steps', '0'])).toMatchObject({ concurrency: 40 })
-    expect(runnerFlags(['--concurrency', '9007199254740992'])).toEqual({
-      error: '--concurrency takes a whole number from 1'
+    expect(runnerFlags(['--io-concurrency', '0'])).toEqual({ error: '--io-concurrency takes a whole number from 1' })
+    expect(runnerFlags(['--io-concurrency', '40', '--steps', '0'])).toMatchObject({ ioConcurrency: 40 })
+    expect(runnerFlags(['--io-concurrency', '9007199254740992'])).toEqual({
+      error: '--io-concurrency takes a whole number from 1'
     })
-    expect(runnerFlags(['--verification-concurrency', '9007199254740992'])).toEqual({
-      error: '--verification-concurrency takes auto or a whole number from 1'
+    expect(runnerFlags(['--compute-concurrency', '9007199254740992'])).toEqual({
+      error: '--compute-concurrency takes auto or a whole number from 1'
     })
-    expect(runnerFlags(['--verification-concurrency', '0'])).toEqual({
-      error: '--verification-concurrency takes auto or a whole number from 1'
+    expect(runnerFlags(['--compute-concurrency', '0'])).toEqual({
+      error: '--compute-concurrency takes auto or a whole number from 1'
     })
-    expect(runnerFlags(['--concurrency', '1.0000000000000001'])).toEqual({
-      error: '--concurrency takes a whole number from 1'
+    expect(runnerFlags(['--io-concurrency', '1.0000000000000001'])).toEqual({
+      error: '--io-concurrency takes a whole number from 1'
     })
-    expect(runnerFlags(['--verification-concurrency', '40.000000000000001'])).toEqual({
-      error: '--verification-concurrency takes auto or a whole number from 1'
+    expect(runnerFlags(['--compute-concurrency', '40.000000000000001'])).toEqual({
+      error: '--compute-concurrency takes auto or a whole number from 1'
     })
-    expect(runnerFlags(['--verification-concurrency', '40'])).toMatchObject({ verificationConcurrency: 40 })
-    expect(runnerFlags(['--verification-concurrency', 'auto'])).toMatchObject({ verificationConcurrency: 'auto' })
+    expect(runnerFlags(['--compute-concurrency', '40'])).toMatchObject({ computeConcurrency: 40 })
+    expect(runnerFlags(['--compute-concurrency', 'auto'])).toMatchObject({ computeConcurrency: 'auto' })
     expect(runnerFlags(['--checks', ','])).toEqual({ error: '--checks takes at least one check' })
     expect(runnerFlags(['--checks', '--help'])).toEqual({ error: '--checks takes the names of package.json scripts' })
   })
 
-  it("refuses a Runner concurrency the batch's StepAttempts would fill", () => {
-    expect(runnerFlags(['--concurrency', '8'])).toEqual({
-      error: '--concurrency must exceed --steps, or the StepAttempts take every slot and no Verification runs'
-    })
-    expect(runnerFlags(['--concurrency', '9'])).toMatchObject({ concurrency: 9, steps: 8 })
-  })
-
-  it('takes the next Work Unit, skipping Verifications for a claim that takes none', () => {
+  it('takes the next Work Unit of the pool that claims', () => {
     const queue = [
-      { kind: 'verification', id: 'v1' },
-      { kind: 'agent_step', id: 's1' },
-      { kind: 'verification', id: 'v2' }
+      { kind: 'verification', resourceClass: 'compute' as const, id: 'v1' },
+      { kind: 'agent_step', resourceClass: 'io' as const, id: 's1' },
+      { kind: 'verification', resourceClass: 'exclusive' as const, id: 'v2' }
     ]
 
-    expect(takeNext(queue, false)).toEqual({ kind: 'agent_step', id: 's1' })
-    expect(takeNext(queue, false)).toBeUndefined()
-    expect(takeNext(queue, true)).toEqual({ kind: 'verification', id: 'v1' })
-    expect(queue).toEqual([{ kind: 'verification', id: 'v2' }])
+    expect(takeNext(queue, 'io')).toMatchObject({ id: 's1' })
+    expect(takeNext(queue, 'io')).toBeUndefined()
+    expect(takeNext(queue, 'compute')).toMatchObject({ id: 'v1' })
+    expect(takeNext(queue, 'compute')).toMatchObject({ id: 'v2' })
   })
 
   it('names the checks a package.json has no script for', () => {

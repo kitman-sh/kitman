@@ -3148,7 +3148,7 @@ export class KitmanEffectClient {
     })
   }
 
-  /** Records a review; an independent approval is what readiness and Shepherd's approval wait need. */
+  /** Records a review; an independent approval is what readiness and Conductor's approval wait need. */
   recordChangeRequestReview(
     changeRequestId: string,
     input: ChangeRequestReviewInput

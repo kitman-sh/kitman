@@ -37,6 +37,9 @@ export interface EventWaitsStore {
   ) => Effect.Effect<void, Error>
 }
 
+/** A pipeline ended on a branch with no ChangeRequest; a wait with `since` finds one received while it was not waiting. */
+const branchPipelineEvent = 'branch.pipeline'
+
 /** Events that report a ChangeRequest's current state, so the latest one still holds when a wait starts. */
 const stateEvents = new Set(['change_request.pipeline', 'change_request.approval', 'change_request.mergeable'])
 
@@ -209,7 +212,7 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
 
           let found: { readonly id?: string; readonly type: string; readonly data: JsonValue } | undefined
 
-          if (wait.event.startsWith('change_request.')) {
+          if (wait.event.startsWith('change_request.') || wait.event === branchPipelineEvent) {
             const watches: readonly Watch[] = [
               wait,
               ...(wait.or ?? []).flatMap(other =>

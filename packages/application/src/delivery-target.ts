@@ -136,7 +136,7 @@ export const declares = (manifest: JsonValue, property: string) => {
   return RuntimeType.isJsonObject(properties) && properties[property] !== undefined
 }
 
-/** A Loop whose Input declares `deliversTo` delivers by the setting: Build, Review, Shepherd, Release and Land epic. */
+/** A Loop whose Input declares `deliversTo` delivers by the setting: Build, Review, Conductor, Release and Land epic. */
 export const declaresDelivery = (manifest: JsonValue) => declares(manifest, 'deliversTo')
 
 /** A Loop whose Input declares `landsEpic` works on its Task's epic branch and opens the epic's ChangeRequest. */

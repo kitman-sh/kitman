@@ -126,7 +126,7 @@ describe('Claim routes', () => {
     })
   )
 
-  it.effect("names a typed branch's merge turn as Shepherd does, to hold and to let go", () =>
+  it.effect("names a typed branch's merge turn as Conductor does, to hold and to let go", () =>
     Effect.gen(function* () {
       const calls: { readonly resource: string }[] = []
       const record = (input: { readonly resource: string }) => Effect.sync(() => void calls.push(input))

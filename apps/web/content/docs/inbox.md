@@ -15,7 +15,7 @@ You hear when:
 
 - a Question waits on your answer, as a Run's Delivery Owner or the assignee of its Task;
 - a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;
-- a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Shepherd that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
+- a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Conductor that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
 - a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));
 - a Proposal waits on your decision;
 - a Task is assigned to you, or someone mentions you;
@@ -55,7 +55,7 @@ An item leaves the queue as soon as it is resolved, here or anywhere else: on th
 Wherever Kitman shows a ChangeRequest's diff, select one or more lines to comment on them. The comment box names the file, the side (old or new), the lines and the head commit you read. Each comment waits in your pending review, in this browser, until you submit the review:
 
 - **Comment** records the comments on the ChangeRequest.
-- **Request changes** records the review as changes requested and sends every comment, with its file, lines and head commit, as one note to the Run working on the ChangeRequest. An agent writing that branch reads it at once in its live Session; otherwise the next Step that writes the branch reads it, in that Run or a Run it called on the branch, such as Shepherd. Review and Release Steps never get it. When no Run is working on it, the Loop that wrote it starts a new Run on that ChangeRequest's branch from your review, which reads the note first. Kitman shows whether the note is queued, delivered or not delivered, and why; **Send again** sends a note that reached no agent to where the work is now.
+- **Request changes** records the review as changes requested and sends every comment, with its file, lines and head commit, as one note to the Run working on the ChangeRequest. An agent writing that branch reads it at once in its live Session; otherwise the next Step that writes the branch reads it, in that Run or a Run it called on the branch, such as Conductor. Review and Release Steps never get it. When no Run is working on it, the Loop that wrote it starts a new Run on that ChangeRequest's branch from your review, which reads the note first. Kitman shows whether the note is queued, delivered or not delivered, and why; **Send again** sends a note that reached no agent to where the work is now.
 - **Approve** approves the head you read, with your comments.
 
 Each comment then shows where it stands: **Sent** once the agent got the note, **Addressed in** the commit the agent's Run pushed after reading it once that commit changed the comment's lines, or **Resolved** once a person resolves it. A comment is marked **Outdated** when a later head changed its lines or dropped them from the diff; a comment on a file the diff no longer shows is listed under the diff, with its status. Your pending review is kept for you alone: another person signed in to the same browser does not see it.

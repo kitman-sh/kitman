@@ -219,9 +219,9 @@ describe('the property panel', () => {
   })
 
   test('shows the agent working on an unassigned Task as its assignee, and the person when there is one', () => {
-    const agent = { loop: { title: 'Shepherd' } }
+    const agent = { loop: { title: 'Conductor' } }
 
-    expect(assigneeShown(undefined, agent)).toEqual({ label: 'Shepherd agent', kind: 'agent' })
+    expect(assigneeShown(undefined, agent)).toEqual({ label: 'Conductor agent', kind: 'agent' })
     expect(assigneeShown('Ada', agent)).toEqual({ label: 'Ada', kind: 'person' })
     expect(assigneeShown(undefined, undefined)).toEqual({ label: 'Unassigned', kind: 'nobody' })
   })

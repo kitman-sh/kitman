@@ -64,6 +64,8 @@ export * from './personal-development-profile'
 
 export * from './repo-binding'
 
+export * from './resource-class'
+
 export * from './runner'
 
 export * from './projected-status'

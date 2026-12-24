@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261208033044_task_releases'
 
 contract('Task releases at migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('backfills one row for each Task released then, from the full Release that made it so', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

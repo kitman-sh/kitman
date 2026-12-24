@@ -38,7 +38,7 @@ import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, 
 import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
 import { announceDelivery } from '../task-delivery'
-import { verificationChecks } from './verifications'
+import { requireVerificationLease, verificationChecks } from './verifications'
 import { revertLandedIn } from './reverts'
 import {
   inheritApproval,
@@ -304,6 +304,8 @@ export interface ForgeEffectsStore {
     readonly changeRequestId: string
     readonly head: string
   }) => Effect.Effect<ReportedPipeline | undefined, Error>
+  /** Checks a verification's lease and gives the repository it verifies as a forge target; none on a plain git remote. */
+  readonly verifiedRepository: (lease: ProgramLease) => Effect.Effect<ChangeRequestRepository | undefined, Error>
   /** The names of the checks approved as a repository's pipeline, which a Runner runs where its forge runs none. */
   readonly runnerPipeline: (repoBindingId: string) => Effect.Effect<readonly string[], Error>
   /** The names of a repository's approved checks that read its target branch. */
@@ -759,6 +761,15 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
     Effect.map(latestReportedPipeline(db, input), reported =>
       reported === undefined ? undefined : { status: reported.status, jobs: reported.jobs }
     ),
+  verifiedRepository: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { repoBindingId } = yield* requireVerificationLease(tx, lease)
+        const [row] = yield* tx.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)).limit(1)
+
+        return row === undefined ? undefined : forgeTarget(row)
+      })
+    ),
   runnerPipeline: repoBindingId =>
     db
       .select({ name: approvedVerifications.name })
@@ -795,6 +806,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.versionsJson !== null ||
           verification.compareJson !== null ||
           verification.surfacesJson !== null ||
+          verification.trainJson !== null ||
           verification.commandJson !== null ||
           verification.treeFingerprint === null ||
           result === undefined ||
@@ -1852,6 +1864,24 @@ const reusableReview = (
     return yield* reusable(tx, changeRequest, review, head)
   })
 
+/** A repository as its forge names it; none for a plain git remote. */
+const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
+  const { provider } = row
+
+  return provider === 'generic_git'
+    ? undefined
+    : {
+        workspaceId: row.workspaceId,
+        repoBindingId: row.id,
+        provider,
+        host: row.host,
+        owner: row.owner,
+        name: row.name,
+        // The path names the repository on both hosts; a ChangeRequest is recorded under the id opening it reads.
+        providerRepositoryId: `${row.owner}/${row.name}`
+      }
+}
+
 /** The Run's repository, as a forge target. */
 export const runRepository = (
   tx: Transaction,
@@ -1869,24 +1899,12 @@ export const runRepository = (
             .limit(1)
 
     if (row === undefined) return yield* new ApplicationError('step_refused', 'The Run has no repository')
-    const { provider } = row
+    const target = forgeTarget(row)
 
-    if (provider === 'generic_git')
+    if (target === undefined)
       return yield* new ApplicationError('step_refused', 'A plain git remote has no ChangeRequests')
 
-    return {
-      row,
-      target: {
-        workspaceId: row.workspaceId,
-        repoBindingId: row.id,
-        provider,
-        host: row.host,
-        owner: row.owner,
-        name: row.name,
-        // The path names the repository on both hosts; a ChangeRequest is recorded under the id opening it reads.
-        providerRepositoryId: `${row.owner}/${row.name}`
-      } satisfies ChangeRequestRepository
-    }
+    return { row, target }
   })
 
 /** The epic Task a sub-task's Run delivers through, as admission gave it. */

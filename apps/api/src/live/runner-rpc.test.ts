@@ -288,7 +288,7 @@ describe('Runner RPC group', () => {
 
       const refused = yield* Effect.exit(
         RpcClient.withHeaders(
-          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }),
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' }),
           {
             'x-kitman-runner-id': 'runner-1'
           }
@@ -310,7 +310,7 @@ describe('Runner RPC group', () => {
         expect(
           yield* Effect.flip(
             RpcClient.withHeaders(
-              client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }),
+              client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' }),
               sent
             )
           )
@@ -342,7 +342,9 @@ describe('Runner RPC group', () => {
 
         expect(
           yield* Effect.flip(
-            onOlder(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+            onOlder(
+              client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+            )
           )
         ).toMatchObject({ code: 'client_protocol_outdated', status: 426 })
         expect(yield* onOlder(client.Heartbeat({ workUnitId: 'work-1', lease }))).toEqual({ settled: false })
@@ -383,7 +385,7 @@ describe('Runner RPC group', () => {
       const client = yield* harness.client
 
       const claimed = yield* authorized(
-        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' })
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
       )
 
       expect(claimed.workUnit?.id).toBe('work-1')
@@ -426,7 +428,7 @@ describe('Runner RPC group', () => {
       const client = yield* harness.client
 
       const claim = authorized(
-        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' })
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
       )
 
       yield* claim
@@ -763,6 +765,24 @@ describe('Runner RPC group', () => {
             answer: { closed: true },
             result: { closed: true }
           },
+          branchPipeline: {
+            request: { branch: 'main' },
+            reaches: ['branchPipeline', { branch: 'main' }],
+            answer: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] },
+            result: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] }
+          },
+          mergeQueue: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
+            answer: { available: true, queued: false },
+            result: { available: true, queued: false }
+          },
+          enqueueChangeRequest: {
+            request: { changeRequestId: 'cr-1', head: 'abc' },
+            reaches: ['enqueue', { changeRequestId: 'cr-1', head: 'abc' }],
+            answer: { status: 'queued' },
+            result: { status: 'queued' }
+          },
           rerunPipeline: {
             request: { ref: 'main', all: true },
             reaches: ['rerunPipeline', { step: 's', ref: 'main', all: true }],
@@ -907,6 +927,12 @@ describe('Runner RPC group', () => {
             answer: { branches: [{ branch: 'release/1.x', source: 'release', name: '1.2.0' }] },
             result: { branches: [{ branch: 'release/1.x', source: 'release', name: '1.2.0' }] }
           },
+          claimOffers: {
+            request: { resource: 'merge:repo:main' },
+            reaches: ['claimOffers', 'merge:repo:main'],
+            answer: [{ runId: 'run-2', changeRequestId: 'cr-2', offer: { head: 'abc' } }],
+            result: { waiting: [{ runId: 'run-2', changeRequestId: 'cr-2', offer: { head: 'abc' } }] }
+          },
           recordRevert: {
             request: { changeRequestId: 'cr-1', revertedBy: 'cr-2', reason: 'it broke sign-in' },
             reaches: [
@@ -972,6 +998,12 @@ describe('Runner RPC group', () => {
             reaches: ['claimMissionPm', { missionId: 'mission-1', childRunId: 'run-2' }],
             answer: MissionPmHeldBy.make({ runId: 'run-3' }),
             result: MissionPmHeldBy.make({ runId: 'run-3' })
+          },
+          recoverRun: {
+            request: { missionId: 'mission-1', runId: 'run-4', reason: 'Stuck' },
+            reaches: ['recoverRun', { missionId: 'mission-1', runId: 'run-4', reason: 'Stuck' }],
+            answer: { outcome: 'already_recovered' },
+            result: { outcome: 'already_recovered' }
           },
           releaseMissionPm: {
             request: { missionId: 'mission-1', childRunId: 'run-2' },
@@ -1046,10 +1078,10 @@ describe('Runner RPC group', () => {
             result: { failedRuns: [caughtUpFailure], openQuestions: [] }
           },
           failureStanding: {
-            request: { runId: 'shepherd-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' },
+            request: { runId: 'conductor-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' },
             reaches: [
               'failureStanding',
-              { runId: 'shepherd-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' }
+              { runId: 'conductor-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' }
             ],
             answer: { needed: false, why: 'task_done' },
             result: { needed: false, why: 'task_done' }
@@ -1640,7 +1672,12 @@ describe('Runner RPC group', () => {
 
       const current = connect(headers)
 
-      yield* current.call('3', 'Claim', { runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' })
+      yield* current.call('3', 'Claim', {
+        runnerReplicaId: 'replica-1',
+        capacitySlot: 'slot-1',
+        pool: 'io',
+        idempotencyKey: 'k'
+      })
 
       expect((yield* current.exits(1)).map(response => [response.requestId, outcome(response)])).toEqual([
         ['3', 'served']
@@ -1689,7 +1726,9 @@ describe('Runner RPC group', () => {
       const client = yield* harness.client
 
       const failed = yield* Effect.flip(
-        authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
       )
 
       expect(failed).toMatchObject({
@@ -1734,7 +1773,9 @@ describe('Runner RPC group', () => {
         const client = yield* harness.client
 
         const failed = yield* Effect.flip(
-          authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+          authorized(
+            client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+          )
         )
 
         expect(failed).toMatchObject(internalReply)
@@ -1847,6 +1888,7 @@ describe('Runner RPC group', () => {
         const claim = client.Claim({
           runnerReplicaId: 'replica-1',
           capacitySlot: 'slot-1',
+          pool: 'io',
           idempotencyKey: 'k'
         })
 
@@ -1900,6 +1942,7 @@ describe('Runner RPC group', () => {
       const claim = client.Claim({
         runnerReplicaId: 'replica-1',
         capacitySlot: 'slot-1',
+        pool: 'io',
         idempotencyKey: 'k'
       })
 
@@ -1926,7 +1969,9 @@ describe('Runner RPC group', () => {
       const client = yield* harness.client
 
       const failed = yield* Effect.flip(
-        authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
       )
 
       expect(failed).toMatchObject(internalReply)
@@ -1949,7 +1994,9 @@ describe('Runner RPC group', () => {
         const client = yield* harness.client
 
         const failed = yield* Effect.flip(
-          authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+          authorized(
+            client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+          )
         )
 
         expect(failed).toMatchObject({ code, message, status: 500 })
@@ -2061,7 +2108,9 @@ describe('Runner RPC group', () => {
       const client = yield* harness.client
 
       const failed = yield* Effect.flip(
-        authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
       )
 
       expect(failed).toMatchObject({ code: 'stale_lease', message: 'The lease moved on', status: 409 })
@@ -2101,7 +2150,7 @@ describe('Runner RPC group', () => {
       const client = yield* RpcTest.makeClient(RunnerRpcs).pipe(Effect.provide(layer))
 
       const claim = authorized(
-        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' })
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
       )
 
       expect(yield* Effect.flip(claim)).toMatchObject(internalReply)
@@ -2119,7 +2168,9 @@ describe('Runner RPC group', () => {
         const harness = runnerHarness(state)
         const client = yield* harness.client
 
-        yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        yield* authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
 
         const signals = yield* authorized(
           Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
@@ -2145,7 +2196,9 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness({ leaseState: 'held', canceled: false })
       const client = yield* harness.client
 
-      yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
 
       const signals = yield* authorized(
         Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
@@ -2168,7 +2221,9 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness(state)
       const client = yield* harness.client
 
-      yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
 
       const signals = yield* authorized(
         Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 5))
@@ -2196,7 +2251,9 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness({ leaseState: 'held', canceled: false }, agentWork)
       const client = yield* harness.client
 
-      yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
 
       const signals = yield* authorized(
         Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
@@ -2221,7 +2278,9 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness(state)
       const client = yield* harness.client
 
-      yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
       yield* authorized(
         client.Complete({
           workUnitId: 'work-1',
@@ -2252,7 +2311,9 @@ describe('Runner RPC group', () => {
         })
 
         const client = yield* harness.client
-        yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        yield* authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
 
         const signals = yield* authorized(
           Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 2))
@@ -2299,7 +2360,9 @@ describe('Runner RPC group', () => {
         })
 
         const client = yield* harness.client
-        yield* authorized(client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', idempotencyKey: 'k' }))
+        yield* authorized(
+          client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+        )
 
         const signals = yield* authorized(
           Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))

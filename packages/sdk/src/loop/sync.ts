@@ -20,13 +20,17 @@ const merged = {
 /** What the agent answers. */
 const SyncAnswer = Schema.Union([UpToDate, Schema.Struct(merged), Conflict])
 
-/** The target's commit the Runner merged in, or tried to: the base a review of the branch diffs against. */
-const reported = { base: Schema.optionalKey(Schema.String) }
+const reported = {
+  /** The target's commit the Runner merged in, or tried to: the base a review of the branch diffs against. */
+  base: Schema.optionalKey(Schema.String),
+  /** The commit the Runner left the branch at. */
+  head: Schema.optionalKey(Schema.String)
+}
 
 /**
  * What a base sync did: nothing to take, a merge that went in, or the files it could not settle. A merge carries the
  * Runner's `catchUp` report of what it did to the branch's own change, when the Runner made one; each carries `base`,
- * the commit the Runner read the target branch at, when the Runner reports one.
+ * the commit the Runner read the target branch at, and `head`, the branch's own after it, when the Runner reports them.
  */
 export const BaseSync = Schema.Union([
   Schema.Struct({ ...UpToDate.fields, ...reported }),

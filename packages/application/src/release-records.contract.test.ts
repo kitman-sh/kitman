@@ -241,8 +241,9 @@ let seeded: Promise<Effect.Success<typeof seed>> | undefined
 const setUp = Effect.promise(() => (seeded ??= runtime.runPromise(seed)))
 
 contract('Release records', () => {
-  // Creating the scratch database waits its turn behind every other suite's, longer than one test may take.
-  beforeAll(() => (seeded ??= runtime.runPromise(seed)), 120_000)
+  // Outside the first test, whose timeout is too short for a first database under full-suite load, and whose failure
+  // would fail the tests that read what it recorded.
+  beforeAll(() => Effect.runPromise(Effect.asVoid(setUp)), 120_000)
   afterAll(() => runtime.dispose())
 
   const record = (facts: Omit<Parameters<typeof recordReleaseIn>[1], 'workspaceId' | 'repoBindingId'>) =>

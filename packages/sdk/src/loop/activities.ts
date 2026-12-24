@@ -2,6 +2,7 @@ import { WorkDomain } from '@kitman/core'
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { ReleaseTrigger } from '@kitman/core/release-trigger'
+import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
@@ -346,6 +347,33 @@ export const MergeResult = Schema.Union([
 
 export type MergeResult = typeof MergeResult.Type
 
+/** Whether the ChangeRequest's target lands through the forge's own merge queue, and whether it is in it now. */
+export const MergeQueue = Schema.Struct({
+  available: Schema.Boolean,
+  queued: Schema.Boolean,
+  /** When Kitman read it, for a later `waitFor`'s `since`. */
+  readAt: Schema.optionalKey(Schema.String)
+})
+
+export type MergeQueue = typeof MergeQueue.Type
+
+export const EnqueueChangeRequestRequest = Schema.Struct({
+  changeRequestId: Schema.String,
+  /** The head that was checked, which the queue is held to. */
+  head: Schema.String
+})
+
+export const Enqueued = Schema.Union([
+  /** `queued`, now or already; `merged` when it was before it could be queued. */
+  Schema.Struct({ status: Schema.Literals(['queued', 'merged']) }),
+  /** The ChangeRequest's head is no longer the one asked for; `head` is the one it has now. */
+  Schema.Struct({ status: Schema.Literal('moved'), head: Schema.String }),
+  /** The forge would not take it, such as for a check its queue requires first. */
+  Schema.Struct({ status: Schema.Literal('refused'), reason: Schema.String })
+])
+
+export type Enqueued = typeof Enqueued.Type
+
 export const ApproveChangeRequestRequest = Schema.Struct({
   changeRequestId: Schema.String,
   /** The full head revision that was reviewed; the approval approves only this commit. */
@@ -569,6 +597,21 @@ export const PipelineStatus = Schema.Struct({
 })
 
 export type PipelineStatus = typeof PipelineStatus.Type
+
+export const BranchPipelineRequest = Schema.Struct({ branch: Schema.String })
+
+/** The forge's checks at a branch's head; `none` while it has none there, or the repository has no such branch. */
+export const BranchPipeline = Schema.Struct({
+  /** Left out when there is no such branch. */
+  head: Schema.optionalKey(Schema.String),
+  status: Schema.Literals(['none', 'running', 'success', 'failed']),
+  /** The checks, without their logs. */
+  jobs: Schema.Array(PipelineJob),
+  /** When Kitman read it, for a later `waitFor`'s `since`. */
+  readAt: Schema.optionalKey(Schema.String)
+})
+
+export type BranchPipeline = typeof BranchPipeline.Type
 
 /** A review conversation not yet resolved, with its comments oldest first. */
 export const ReviewThread = Schema.Struct({
@@ -843,6 +886,14 @@ export const RecordRevertRequest = Schema.Struct({
   /** Why, for the note on each Task moved back. */
   reason: Schema.optional(Schema.String)
 })
+
+/** A resource the Run holds. */
+export const ClaimOffersRequest = Schema.Struct({ resource: ResourceName })
+
+/** The Runs waiting for it, in the order it would be granted to them. */
+export const ClaimOffers = Schema.Struct({ waiting: Schema.Array(ClaimOffer) })
+
+export type ClaimOffers = typeof ClaimOffers.Type
 
 export const LiveBranchesRequest = Schema.Struct({
   /** A merged ChangeRequest of the Run's repository; its target and source branches are left out. */
@@ -1138,6 +1189,33 @@ export const MergeChangeRequestStep = defineStep({
   double: request => Effect.succeed({ status: 'merged', revision: `merged-${request.changeRequestId}` })
 })
 
+export const BranchPipelineStep = defineStep({
+  id: 'branchPipeline',
+  kind: 'branch_pipeline',
+  capability: 'read_change_request',
+  request: BranchPipelineRequest,
+  result: BranchPipeline,
+  double: () => Effect.succeed({ head: 'branch-head', status: 'none' as const, jobs: [] })
+})
+
+export const MergeQueueStep = defineStep({
+  id: 'mergeQueue',
+  kind: 'merge_queue',
+  capability: 'read_change_request',
+  request: ChangeRequestReadRequest,
+  result: MergeQueue,
+  double: () => Effect.succeed({ available: false, queued: false })
+})
+
+export const EnqueueChangeRequestStep = defineStep({
+  id: 'enqueueChangeRequest',
+  kind: 'enqueue_change_request',
+  capability: 'merge_change_request',
+  request: EnqueueChangeRequestRequest,
+  result: Enqueued,
+  double: () => Effect.succeed({ status: 'queued' as const })
+})
+
 export const ApproveChangeRequestStep = defineStep({
   id: 'approveChangeRequest',
   kind: 'approve_change_request',
@@ -1388,6 +1466,15 @@ export const RecordRevertStep = defineStep({
     Effect.succeed({ revertedAt: '2026-01-01T00:00:00.000Z', revision: `merged-${request.revertedBy}`, tasks: [] })
 })
 
+export const ClaimOffersStep = defineStep({
+  id: 'claimOffers',
+  kind: 'claim_offers',
+  capability: 'claim',
+  request: ClaimOffersRequest,
+  result: ClaimOffers,
+  double: () => Effect.succeed({ waiting: [] })
+})
+
 export const LiveBranchesStep = defineStep({
   id: 'liveBranches',
   kind: 'live_branches',
@@ -1552,6 +1639,29 @@ export const GetMissionStep = defineStep({
       gateReady: false,
       may: { updateTargetDate: false, moveGateToPickup: false }
     })
+})
+
+export const RecoverRunRequest = Schema.Struct({
+  missionId: Schema.String,
+  runId: Schema.String,
+  reason: Schema.String.check(Schema.isMinLength(1))
+})
+
+/**
+ * `recovered`: driven again from its last checkpoint; `not_idle`: something occupied it since its report;
+ * `already_recovered`: its own record holds a recovery a Run made with this reason, so nothing was done.
+ */
+export const RunRecoveryOutcome = Schema.Literals(['recovered', 'not_idle', 'already_recovered'])
+
+export const RecoverRunResult = Schema.Struct({ outcome: RunRecoveryOutcome })
+
+export const RecoverRunStep = defineStep({
+  id: 'recoverRun',
+  kind: 'recover_run',
+  capability: undefined,
+  request: RecoverRunRequest,
+  result: RecoverRunResult,
+  double: () => Effect.succeed({ outcome: 'recovered' as const })
 })
 
 export const MissionPmRequest = Schema.Struct({ missionId: Schema.String, childRunId: Schema.String })
@@ -1941,6 +2051,9 @@ export const hostSteps = [
   IntegrationBranchStep,
   DeliveryBaseStep,
   MergeChangeRequestStep,
+  BranchPipelineStep,
+  MergeQueueStep,
+  EnqueueChangeRequestStep,
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
   RerunPipelineStep,
@@ -1961,6 +2074,7 @@ export const hostSteps = [
   DeployTargetStep,
   MergedChangeRequestStep,
   LiveBranchesStep,
+  ClaimOffersStep,
   RecordRevertStep,
   TaskCriteriaStep,
   RunFileRoomStep,
@@ -1969,6 +2083,7 @@ export const hostSteps = [
   ReadEventsStep,
   ListMissionsStep,
   GetMissionStep,
+  RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
   RetryRunStep,
@@ -2098,7 +2213,7 @@ export const deliveryBase = (name: string) => DeliveryBaseStep.step(name, {})
 export const mergeChangeRequest = MergeChangeRequestStep.step
 
 /**
- * Records Kitman's approval of a ChangeRequest's head, as Shepherd and readiness wait for. A Run cannot approve work it
+ * Records Kitman's approval of a ChangeRequest's head, as Conductor and readiness wait for. A Run cannot approve work it
  * wrote: that is refused, not failed.
  */
 export const approveChangeRequest = (name: string, request: typeof ApproveChangeRequestRequest.Type) =>
@@ -2226,6 +2341,33 @@ export const recordRevert = RecordRevertStep.step
  */
 export const liveBranches = LiveBranchesStep.step
 
+/**
+ * The head of a branch of the Run's repository and the forge's checks on it, read when the Step runs, for a branch with
+ * no ChangeRequest. The Event `branch.pipeline`, with `repository`, `branch`, `head`, `status` and `passed`, says that a
+ * pipeline on such a branch ended.
+ */
+export const branchPipeline = BranchPipelineStep.step
+
+/**
+ * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
+ * merge trains, and whether the ChangeRequest is in it, read when the Step runs.
+ */
+export const mergeQueue = MergeQueueStep.step
+
+/**
+ * Puts the ChangeRequest in its forge's merge queue at `head`, which then tests and lands it. It lands or leaves the
+ * queue later: `change_request.closed` says it merged, and `change_request.dequeued` that GitHub took it out and why.
+ * GitLab sends no such Event, so read `mergeQueue` again on its next pipeline or mergeability.
+ */
+export const enqueueChangeRequest = EnqueueChangeRequestStep.step
+
+/**
+ * The Runs waiting for a resource this Run holds, oldest first, each with the ChangeRequest it claims for and the `offer`
+ * its claim made, read when the Step runs. A Run a person's hold keeps waiting, and one of a private Team this Run is not
+ * in, is left out. Refused for a resource the Run does not hold.
+ */
+export const claimOffers = ClaimOffersStep.step
+
 /** The Run's Task's acceptance criteria, read when the Step runs, so they show edits a person made since the Run started. */
 export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
 
@@ -2251,6 +2393,13 @@ export const getMission = (name: string, missionId: string) => GetMissionStep.st
  */
 export const claimMissionPm = (name: string, missionId: string, childRunId: string) =>
   ClaimMissionPmStep.step(name, { missionId, childRunId })
+
+/**
+ * Recovers a Run of the Mission Kitman reported idle, as `runs.recover` does, with `reason` on its record. Only the
+ * Mission's driving Child Run may: any other Run's Step fails with code `not_the_pm`. A Run whose record already holds
+ * a Run's recovery with this `reason` is left as it is and answers `already_recovered`.
+ */
+export const recoverRun = (name: string, request: typeof RecoverRunRequest.Type) => RecoverRunStep.step(name, request)
 
 /**
  * Retries a failed or stopped Run its Delivery Owner may see, resuming it from its checkpoints as runs.resume does. Its

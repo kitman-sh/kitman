@@ -40,7 +40,7 @@ const restoreProcedure = (rollbackSql: string) => {
 }
 
 contract('Initiative to Vision migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'moves Initiatives, their members and links into Visions, keeping each Project the earliest-linked one, and rolls back',
       () =>

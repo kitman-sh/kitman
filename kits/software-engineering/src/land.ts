@@ -15,8 +15,8 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import shepherd from './shepherd'
-import { ShepherdOutput } from './shepherd-output'
+import conductor from './conductor'
+import { ConductorOutput } from './conductor-output'
 
 export const LandInput = Schema.Struct({
   source: Schema.String.annotate({ description: 'The branch to deliver, such as release/next.' }),
@@ -44,18 +44,18 @@ export const LandInput = Schema.Struct({
   }),
   head: Schema.optional(Schema.String).annotate({
     description:
-      'The head of `source` approved to merge, as a Release gated it: Land ends as `moved` at any other, and Shepherd merges only it or a catch-up of it.'
+      'The head of `source` approved to merge, as a Release gated it: Land ends as `moved` at any other, and Conductor merges only it or a catch-up of it.'
   }),
   releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
     description:
-      "Shepherd's own release trigger; `manual` starts no Release after the merge, as when a Release lands it."
+      "Conductor's own release trigger; `manual` starts no Release after the merge, as when a Release lands it."
   })
 })
 
 export const LandOutput = Schema.Struct({
   status: Schema.Literals(['landed', 'ready', 'nothing', 'elsewhere', 'busy', 'needs_you', 'moved']).annotate({
     description:
-      'landed: merged; ready: held level, green and approved; nothing: the branches do not differ, or the ChangeRequest it was given no longer delivers them; elsewhere: another Team holds the ChangeRequest; busy: another Run, such as the Shepherd of an earlier Land, works the source branch; needs_you: Shepherd stopped for a person; moved: the ChangeRequest is at another head than `head`, so nothing merged.'
+      'landed: merged; ready: held level, green and approved; nothing: the branches do not differ, or the ChangeRequest it was given no longer delivers them; elsewhere: another Team holds the ChangeRequest; busy: another Run, such as the Conductor of an earlier Land, works the source branch; needs_you: Conductor stopped for a person; moved: the ChangeRequest is at another head than `head`, so nothing merged.'
   }),
   reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
   revision: Schema.optional(Schema.String).annotate({ description: 'The merge revision, once it landed.' }),
@@ -65,9 +65,9 @@ export const LandOutput = Schema.Struct({
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The ChangeRequest that delivers it.' }),
   conflicts: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
-      "With hold, the files of a conflict with `target` Shepherd could not settle; Kitman tells the Mission's lead when a delivery Event started the Run."
+      "With hold, the files of a conflict with `target` Conductor could not settle; Kitman tells the Mission's lead when a delivery Event started the Run."
   }),
-  shepherd: Schema.optional(ShepherdOutput).annotate({ description: 'What Shepherd did with the ChangeRequest.' }),
+  conductor: Schema.optional(ConductorOutput).annotate({ description: 'What Conductor did with the ChangeRequest.' }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'What still stands when it needs you because another Run held the branch, so the Run reads partial.'
   })
@@ -75,15 +75,15 @@ export const LandOutput = Schema.Struct({
 
 type Output = typeof LandOutput.Type
 
-/** What Shepherd did, or that Kitman refused it because another Run works the branch or the ChangeRequest closed. */
-type Shepherded = typeof ShepherdOutput.Type | { readonly busy: string } | { readonly gone: string }
+/** What Conductor did, or that Kitman refused it because another Run works the branch or the ChangeRequest closed. */
+type Conducted = typeof ConductorOutput.Type | { readonly busy: string } | { readonly gone: string }
 
-const shepherdStatus = {
+const conductorStatus = {
   merged: 'landed',
   ready: 'ready',
   needs_you: 'needs_you',
   handed_back: 'needs_you'
-} as const satisfies { readonly [status in (typeof ShepherdOutput.Type)['status']]: Output['status'] }
+} as const satisfies { readonly [status in (typeof ConductorOutput.Type)['status']]: Output['status'] }
 
 /** How the forge names a ChangeRequest in a description, so the list names no title and no Task. */
 const reference = (provider: string, change: { readonly number: string; readonly url: string }) =>
@@ -167,7 +167,7 @@ const delivering = (changeRequestId: string, source: string, target: string) =>
 
 /**
  * Delivers `source` into `target`: opens the ChangeRequest between them, or continues on the open one, its body listing
- * the merged ChangeRequests it carries by their forge references, and calls Shepherd to merge it, or with `hold` to
+ * the merged ChangeRequests it carries by their forge references, and calls Conductor to merge it, or with `hold` to
  * get it level, green and approved and stop. It starts held on `delivery.missing`, so a target branch has its
  * ChangeRequest open from its first merge, and on `delivery.conflicted`, so a conflict is settled when it appears.
  */
@@ -181,7 +181,7 @@ const land = defineLoop({
     ]
   },
   title: 'Land',
-  description: 'Delivers one branch into another through a ChangeRequest that Shepherd merges.',
+  description: 'Delivers one branch into another through a ChangeRequest that Conductor merges.',
   input: LandInput,
   output: LandOutput,
   agents: {},
@@ -196,7 +196,7 @@ const land = defineLoop({
     }
   ],
   capabilities: ['change_request', 'read_change_request', 'verify', 'call'],
-  calls: (): readonly CalledLoop[] => [shepherd],
+  calls: (): readonly CalledLoop[] => [conductor],
   run: input =>
     Effect.gen(function* () {
       const { repository, startedBy } = yield* runContext
@@ -230,8 +230,8 @@ const land = defineLoop({
           } satisfies Output
       }
 
-      const shepherdIn = (step: string) =>
-        call(step, shepherd, {
+      const conductorIn = (step: string) =>
+        call(step, conductor, {
           changeRequestId,
           ...(hold ? { hold: true } : input.merge === true ? { merge: true, level: true } : undefined),
           ...(approvedHead === undefined ? undefined : { head: approvedHead }),
@@ -239,18 +239,18 @@ const land = defineLoop({
         }).pipe(
           Effect.catchTag('StepFailed', refused =>
             refused.code === 'task_branch_busy' || refused.code === 'epic_landing'
-              ? Effect.succeed<Shepherded>({ busy: refused.reason })
+              ? Effect.succeed<Conducted>({ busy: refused.reason })
               : refused.code === 'change_request_not_open'
-                ? Effect.succeed<Shepherded>({ gone: refused.reason })
+                ? Effect.succeed<Conducted>({ gone: refused.reason })
                 : Effect.fail(refused)
           )
         )
 
-      let shepherded: Shepherded = yield* shepherdIn('shepherd')
+      let conducted: Conducted = yield* conductorIn('conductor')
 
       // A conflict waits for the Run on the branch to leave it, so it is settled, or its lead hears it was not.
       for (const [attempt, timeout] of busyWaits.entries()) {
-        if (!('busy' in shepherded) || given === undefined) break
+        if (!('busy' in conducted) || given === undefined) break
 
         const closed = yield* waitFor(`branch-free:${attempt + 1}`, {
           event: 'change_request.closed',
@@ -261,41 +261,41 @@ const land = defineLoop({
           Effect.catchTag('WaitTimedOut', () => Effect.succeed(false))
         )
 
-        shepherded = closed
+        conducted = closed
           ? { gone: `ChangeRequest ${changeRequestId} closed` }
-          : yield* shepherdIn(`shepherd:${attempt + 1}`)
+          : yield* conductorIn(`conductor:${attempt + 1}`)
       }
 
-      if ('gone' in shepherded)
+      if ('gone' in conducted)
         return {
           status: 'nothing',
-          reason: `The ChangeRequest no longer delivers ${source} into ${target}: ${shepherded.gone}`
+          reason: `The ChangeRequest no longer delivers ${source} into ${target}: ${conducted.gone}`
         } satisfies Output
 
-      if ('busy' in shepherded)
+      if ('busy' in conducted)
         return given === undefined
-          ? ({ status: 'busy', reason: shepherded.busy, ...changeRequestOutput } satisfies Output)
+          ? ({ status: 'busy', reason: conducted.busy, ...changeRequestOutput } satisfies Output)
           : ({
               status: 'needs_you',
-              reason: `${source} conflicts with ${target}, and another Run still worked the branch after eight days: ${shepherded.busy}`,
+              reason: `${source} conflicts with ${target}, and another Run still worked the branch after eight days: ${conducted.busy}`,
               conflicts: [],
-              unsettled: [`Another Run still worked the branch after eight days: ${shepherded.busy}`],
+              unsettled: [`Another Run still worked the branch after eight days: ${conducted.busy}`],
               ...changeRequestOutput
             } satisfies Output)
 
-      // Shepherd knows the revision only of a merge it made; one a person or another Run made, Kitman recorded.
+      // Conductor knows the revision only of a merge it made; one a person or another Run made, Kitman recorded.
       const revision =
-        shepherded.status === 'merged'
-          ? (shepherded.revision ?? (yield* mergedChangeRequest('merged', { changeRequestId })).mergeRevision)
+        conducted.status === 'merged'
+          ? (conducted.revision ?? (yield* mergedChangeRequest('merged', { changeRequestId })).mergeRevision)
           : undefined
 
       return {
-        status: shepherdStatus[shepherded.status],
-        reason: shepherded.reason,
+        status: conductorStatus[conducted.status],
+        reason: conducted.reason,
         ...(revision === undefined ? undefined : { revision }),
-        ...(shepherded.conflicts === undefined ? undefined : { conflicts: shepherded.conflicts }),
+        ...(conducted.conflicts === undefined ? undefined : { conflicts: conducted.conflicts }),
         ...changeRequestOutput,
-        shepherd: shepherded
+        conductor: conducted
       } satisfies Output
     })
 })

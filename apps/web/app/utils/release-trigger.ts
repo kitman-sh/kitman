@@ -5,6 +5,7 @@ import type {
   ReleaseTrigger,
   ReleaseTriggerLayer,
   ReleaseTriggerSetting,
+  ReleaseTriggerUpdate,
   ResolvedReleaseTrigger
 } from '@kitman/core'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -13,6 +14,7 @@ export const releaseTriggerLabels = {
   merge: 'On each merge',
   milestone: 'When a Milestone is done',
   mission: `When the ${missionCopy.noun} is done`,
+  drain: 'Once the line of merges drains',
   manual: 'When a person, a Schedule or a Loop starts it'
 } as const satisfies { readonly [trigger in ReleaseTrigger]: string }
 
@@ -25,7 +27,7 @@ const layerLabels = {
 
 export const releaseTriggerItems = (inherits: string | undefined) => [
   ...(inherits === undefined ? [] : [{ label: inherits, value: 'inherit' }]),
-  ...(['merge', 'milestone', 'mission', 'manual'] as const).map(value => ({
+  ...(['merge', 'milestone', 'mission', 'drain', 'manual'] as const).map(value => ({
     label: releaseTriggerLabels[value],
     value
   }))
@@ -50,6 +52,21 @@ export const releaseWhenWords = (resolved: ResolvedReleaseTrigger) =>
       : `; ${releaseTriggerLabels[resolved.fallback.trigger].toLowerCase()} instead, as ${fallbackWords[resolved.fallback.reason]}`
   }`
 
+/** The longest a merge can wait under `drain`, as offered; a time set elsewhere, as in the CLI, joins them. */
+export const maxWaitItems = (current: number) =>
+  [...new Set([30, 60, 120, 240, 480, 1440, current])]
+    .toSorted((left, right) => left - right)
+    .map(minutes => ({ label: waitWords(minutes), value: minutes }))
+
+const counted = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`
+
+export const waitWords = (minutes: number) =>
+  minutes % 1440 === 0
+    ? counted(minutes / 1440, 'day')
+    : minutes % 60 === 0
+      ? counted(minutes / 60, 'hour')
+      : counted(minutes, 'minute')
+
 export const workspaceReleaseTriggerAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.getWorkspaceReleaseTrigger(workspaceId)))
 )
@@ -64,23 +81,18 @@ export const projectReleaseTriggerAtom = Atom.family((key: string) => {
   return kitmanRuntime.atom(withApi(api => api.getMissionReleaseTrigger(workspaceId, missionId)))
 })
 
+type ReleaseTriggerLayerRef =
+  | { readonly layer: 'workspace'; readonly workspaceId: string }
+  | { readonly layer: 'team'; readonly teamId: string }
+  | { readonly layer: 'mission'; readonly workspaceId: string; readonly missionId: string }
+
 export const setReleaseTriggerAtom = kitmanRuntime.fn(
-  (
-    input:
-      | { readonly layer: 'workspace'; readonly workspaceId: string; readonly trigger: ReleaseTrigger | null }
-      | { readonly layer: 'team'; readonly teamId: string; readonly trigger: ReleaseTrigger | null }
-      | {
-          readonly layer: 'mission'
-          readonly workspaceId: string
-          readonly missionId: string
-          readonly trigger: ReleaseTrigger | null
-        }
-  ) =>
+  (input: ReleaseTriggerLayerRef & { readonly update: ReleaseTriggerUpdate }) =>
     withApi(api =>
       input.layer === 'workspace'
-        ? api.setWorkspaceReleaseTrigger(input.workspaceId, { trigger: input.trigger })
+        ? api.setWorkspaceReleaseTrigger(input.workspaceId, input.update)
         : input.layer === 'team'
-          ? api.setTeamReleaseTrigger(input.teamId, { trigger: input.trigger })
-          : api.setMissionReleaseTrigger(input.workspaceId, input.missionId, { trigger: input.trigger })
+          ? api.setTeamReleaseTrigger(input.teamId, input.update)
+          : api.setMissionReleaseTrigger(input.workspaceId, input.missionId, input.update)
     )
 )

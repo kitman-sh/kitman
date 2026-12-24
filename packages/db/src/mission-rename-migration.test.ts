@@ -35,7 +35,7 @@ const stored = (sql: PgClient.PgClient) =>
   })
 
 contract('the Mission rename migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('converts the pre-cutover seed to Mission names, and its rollback restores every value', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

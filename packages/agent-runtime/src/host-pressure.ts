@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
 
 import {
+  computeSlotsUnderCpuContention,
   type HostPressureMeasurement,
   LowAvailableMemoryPercent,
-  type RunnerProblemReport,
-  verificationSlotsUnderCpuContention
+  type RunnerProblemReport
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { runnerSliceCgroup, runnerSystemSliceCgroup } from './runner-slice'
@@ -394,35 +394,31 @@ export const evaluateHostPressure = (
 }
 
 /**
- * What the Runner holds back under host pressure. Memory pressure holds every new claim and every check. Contention
- * from other processes for the CPU runs checks one at a time; it never holds agent Steps, which mostly wait on their
- * model's API.
+ * What the Runner holds back under host pressure. Memory pressure holds every new claim and all queued compute work.
+ * Contention from other processes for the CPU runs compute work one at a time; it never holds `io` work, which mostly
+ * waits on something else.
  */
 export type HostThrottle = {
-  readonly holdsAgentSteps: boolean
-  readonly holdsVerifications: boolean
-  /** The Verifications it starts at once now; at most its verification concurrency. */
-  readonly verificationConcurrency: number
+  readonly holdsWork: boolean
+  /** How much compute work it starts at once now; at most its compute concurrency. */
+  readonly computeConcurrency: number
 }
 
-export const hostThrottle = (state: HostPressureState, verificationConcurrency: number): HostThrottle => ({
-  holdsAgentSteps: state.memorySaturated,
-  holdsVerifications: state.memorySaturated,
-  verificationConcurrency: state.memorySaturated
+export const hostThrottle = (state: HostPressureState, computeConcurrency: number): HostThrottle => ({
+  holdsWork: state.memorySaturated,
+  computeConcurrency: state.memorySaturated
     ? 0
     : state.cpuSaturated
-      ? verificationSlotsUnderCpuContention(verificationConcurrency)
-      : verificationConcurrency
+      ? computeSlotsUnderCpuContention(computeConcurrency)
+      : computeConcurrency
 })
 
 /** The throttle lets more work start than it did: held work and idle slots should look again now. */
 export const throttleEased = (previous: HostThrottle, current: HostThrottle) =>
-  (previous.holdsAgentSteps && !current.holdsAgentSteps) ||
-  (previous.holdsVerifications && !current.holdsVerifications) ||
-  current.verificationConcurrency > previous.verificationConcurrency
+  (previous.holdsWork && !current.holdsWork) || current.computeConcurrency > previous.computeConcurrency
 
-const checksAtOnce = (now: number, configured: number) =>
-  now === configured ? `checks ${now} at a time` : `checks ${now} at a time instead of ${configured}`
+const computeAtOnce = (now: number, configured: number) =>
+  now === configured ? `compute work ${now} at a time` : `compute work ${now} at a time instead of ${configured}`
 
 const openingMeasurement = ({ openedBy }: HostPressureSnapshot, reason: HostPressureReason) => {
   const measurement = openedBy[reason]
@@ -433,7 +429,7 @@ const openingMeasurement = ({ openedBy }: HostPressureSnapshot, reason: HostPres
 /** Runner Problems surfaced in heartbeats while host memory or CPU pressure holds work back, each with its reading and what opened it. */
 export const hostPressureProblems = (
   snapshot: HostPressureSnapshot,
-  verificationConcurrency = 1
+  computeConcurrency = 1
 ): readonly RunnerProblemReport[] => {
   const problems: RunnerProblemReport[] = []
 
@@ -443,7 +439,7 @@ export const hostPressureProblems = (
     problems.push({
       code: 'memory_pressure',
       message: `The host is under memory pressure (${reading}); the Runner paused claiming new Steps and starting queued verifications until memory recovers.`,
-      fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or free memory on the host.',
+      fix: 'Wait for in-flight work to finish, lower the io or compute concurrency of this Runner, or free memory on the host.',
       reading,
       ...openingMeasurement(snapshot, 'memory_pressure')
     })
@@ -454,7 +450,7 @@ export const hostPressureProblems = (
 
     problems.push({
       code: 'host_overloaded',
-      message: `Processes outside the Runner contend for the host CPU (${reading}); ${snapshot.memorySaturated ? 'the Runner still starts agent Steps once memory recovers' : `the Runner runs ${checksAtOnce(hostThrottle(snapshot, verificationConcurrency).verificationConcurrency, verificationConcurrency)} until they ease, and still starts agent Steps`}.`,
+      message: `Processes outside the Runner contend for the host CPU (${reading}); ${snapshot.memorySaturated ? 'the Runner still starts io work, such as agent Steps, once memory recovers' : `the Runner runs ${computeAtOnce(hostThrottle(snapshot, computeConcurrency).computeConcurrency, computeConcurrency)} until they ease, and still starts io work, such as agent Steps`}.`,
       fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
       reading,
       ...openingMeasurement(snapshot, 'host_overloaded')

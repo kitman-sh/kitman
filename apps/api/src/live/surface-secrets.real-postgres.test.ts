@@ -124,7 +124,7 @@ const capabilities: RunnerCapabilities = {
   deliveryTools: [],
   bun: { available: true },
   secretProviderTypes: [],
-  resourceLimits: { maxConcurrentRuns: 2, maxRunSeconds: 3_600 },
+  resourceLimits: { ioConcurrency: 2, computeConcurrency: 2, maxRunSeconds: 3_600 },
   profile: true,
   isolate: true,
   surfaces: true,
@@ -435,7 +435,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         status: 'active',
         healthStatus: 'healthy',
         drainState: 'accepting',
-        capacityJson: { maxConcurrentRuns: 2 },
+        capacityJson: { ioConcurrency: 2, computeConcurrency: 2 },
         lastHeartbeatAt: now,
         ...stamps
       })
@@ -527,6 +527,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         const { workUnit } = yield* as(
           rpc.Claim({
             runnerReplicaId: runner.replicaId,
+            pool: 'io',
             capacitySlot: 'slot-1',
             idempotencyKey: createId(),
             leaseDurationSeconds: 120

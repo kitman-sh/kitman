@@ -254,12 +254,12 @@ contract('QA seed', () => {
             ({ payload }) => /^[A-Z]+-\d{4}$/.test(payload.taskKey ?? '') && (payload.taskTitle ?? '').length > 120
           )
         ).toBe(true)
-        const shepherd = rows.find(row => row.loop.id === 'shepherd')
-        expect(shepherd?.run.attempt).toBe(2)
-        expect(shepherd?.display.state).toBe('succeeded')
+        const conductor = rows.find(row => row.loop.id === 'conductor')
+        expect(conductor?.run.attempt).toBe(2)
+        expect(conductor?.display.state).toBe('succeeded')
         expect(
           inbox
-            .find(item => item.subject.id === shepherd?.run.id)
+            .find(item => item.subject.id === conductor?.run.id)
             ?.notifications.map(notification => notification.kind)
             .sort()
         ).toEqual(['run_failed', 'run_finished'])

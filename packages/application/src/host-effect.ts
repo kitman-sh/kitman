@@ -194,6 +194,10 @@ export type RunChangeRequests = {
   }) => Effect.Effect<MergeOutcome, Error>
   /** The revision the ChangeRequest merged as, as `merge` gives it; null while it is not merged. */
   readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
+  /** Whether its target lands through the forge's merge queue or merge trains, and whether it is in it now. */
+  readonly mergeQueue: (input: { readonly number: string }) => Effect.Effect<MergeQueueState, Error>
+  /** Puts it in the forge's merge queue at `head`, once; one already in it stays. */
+  readonly enqueue: (input: { readonly number: string; readonly head: string }) => Effect.Effect<EnqueueOutcome, Error>
   /**
    * The ChangeRequest's head and the forge's jobs on it, none where the forge ran no pipeline, and whether it conflicts
    * with or must take in its target, where the forge has worked that out, and with `behind`, whether the branch lacks
@@ -209,14 +213,21 @@ export type RunChangeRequests = {
     },
     Error
   >
-  /** The head of `branch` and the forge's checks on it, without log tails; null when there is no such branch. */
-  readonly pipelineAt: (input: {
-    readonly branch: string
-  }) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
+  /** The head of `branch`, or `revision`, and the forge's checks on it, without log tails; null without such a branch. */
+  readonly pipelineAt: (
+    input: { readonly branch: string } | { readonly revision: string }
+  ) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
   readonly reviewThreads: (input: { readonly number: string }) => Effect.Effect<readonly OpenReviewThread[], Error>
   /** The open ChangeRequests `author` opened. */
   readonly openBy: (input: { readonly author: string }) => Effect.Effect<readonly OpenChangeRequest[], Error>
 }
+
+export type MergeQueueState = { readonly available: boolean; readonly queued: boolean }
+
+export type EnqueueOutcome =
+  | { readonly status: 'queued' | 'merged' }
+  | { readonly status: 'moved'; readonly head: string }
+  | { readonly status: 'refused'; readonly reason: string }
 
 export type OpenChangeRequest = {
   readonly number: string
@@ -455,6 +466,29 @@ export class HostEffects extends Context.Service<
         readonly rebase?: boolean
       }
     ) => Effect.Effect<MergeOutcome, Error>
+    /** Reads the head of a branch of the Run's repository and the forge's checks on it. */
+    readonly branchPipeline: (
+      lease: ProgramLease,
+      request: { readonly branch: string }
+    ) => Effect.Effect<
+      {
+        readonly head?: string
+        readonly status: 'none' | 'running' | 'success' | 'failed'
+        readonly jobs: readonly PipelineJob[]
+        readonly readAt: string
+      },
+      Error
+    >
+    /** Reads whether a ChangeRequest in the Run's Team lands through its forge's merge queue, and whether it is in it. */
+    readonly mergeQueue: (
+      lease: ProgramLease,
+      request: { readonly changeRequestId: string }
+    ) => Effect.Effect<MergeQueueState & { readonly readAt: string }, Error>
+    /** Puts a ChangeRequest in the Run's Team in its forge's merge queue at `head`; repeated, it changes nothing. */
+    readonly enqueue: (
+      lease: ProgramLease,
+      request: { readonly changeRequestId: string; readonly head: string }
+    ) => Effect.Effect<EnqueueOutcome, Error>
     /** Tags and publishes a release on the Run's repository once per Run and Step, through the ledger. */
     readonly release: (
       lease: ProgramLease,
@@ -518,7 +552,7 @@ export class HostEffects extends Context.Service<
     ) => Effect.Effect<{ readonly changeRequests: readonly (OwnChangeRequest & { readonly body: string })[] }, Error>
     /**
      * Records the approval of a ChangeRequest's head by the Run, or by the Review Child Run its `review` Step called, as
-     * the `change_request.approval` Event Shepherd waits on. Refused when that Run wrote the ChangeRequest. With
+     * the `change_request.approval` Event Conductor waits on. Refused when that Run wrote the ChangeRequest. With
      * `carries`, it carries the approval of the head that base sync Step merged from to the head it pushed. With
      * `reuses`, it approves with that Review Run, whichever Run called it, when it passed the whole change at the head.
      * A Review of only a fix approves when an approval, or the Reviews it follows up, cover the rest of the change.
@@ -560,11 +594,16 @@ export class HostEffects extends Context.Service<
         readonly all?: boolean
       }
     ) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
+    /** The first of `revisions` whose pipeline is green on a verification's forge now; none when it cannot be read. */
+    readonly greenRevision: (
+      lease: ProgramLease,
+      revisions: readonly string[]
+    ) => Effect.Effect<string | undefined, Error>
   }
 >()('HostEffects') {}
 
 /** One failed job fails the pipeline; one still going keeps it running. */
-const pipelineOf = (jobs: readonly PipelineJob[]): PipelineState['status'] =>
+const pipelineOf = (jobs: readonly PipelineJob[]) =>
   jobs.some(job => job.status === 'failed')
     ? 'failed'
     : jobs.some(job => job.status === 'running')
@@ -1562,6 +1601,62 @@ export const HostEffectsLive = Layer.effect(
         }),
       branchChangeRequest,
       merge: (lease, { step, changeRequestId, head, rebase }) => merge(lease, step, changeRequestId, head, rebase),
+      branchPipeline: (lease, { branch }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.repositoryTarget(lease, 'read_change_request')
+          const readAt = (yield* currentDate).toISOString()
+          const read = yield* (yield* forges.changeRequests(target.repository)).pipelineAt({ branch })
+
+          if (read === null) return { status: 'none', jobs: [], readAt }
+
+          return { ...read, status: read.jobs.length === 0 ? 'none' : pipelineOf(read.jobs), readAt }
+        }),
+      greenRevision: (lease, revisions) =>
+        Effect.gen(function* () {
+          const repository = yield* programs.verifiedRepository(lease)
+
+          if (repository === undefined || revisions.length === 0) return undefined
+          const reader = yield* forges.changeRequests(repository)
+
+          // GitHub ends one suite at a time, so the pass Kitman heard of may not have been the whole pipeline's.
+          const green = (revision: string) =>
+            Effect.map(
+              reader.pipelineAt({ revision }),
+              read =>
+                read !== null && read.jobs.some(job => job.status === 'success') && pipelineOf(read.jobs) === 'success'
+            )
+
+          for (const revision of revisions) if (yield* green(revision)) return revision
+
+          return undefined
+        }).pipe(
+          // Without the forge's word its checks run, as they would have.
+          Effect.catch(error => Effect.as(Effect.logWarning('gate_proof_unread', error.message), undefined))
+        ),
+      mergeQueue: (lease, { changeRequestId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
+          const readAt = (yield* currentDate).toISOString()
+
+          const queue = yield* (yield* forges.changeRequests(target.repository)).mergeQueue({
+            number: target.changeRequestNumber
+          })
+
+          return { ...queue, readAt }
+        }),
+      // The forge pins the head and holds one entry a ChangeRequest, so a repeat needs no ledger entry.
+      enqueue: (lease, { changeRequestId, head }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, {
+            capability: 'merge_change_request',
+            changeRequestId
+          })
+
+          return yield* (yield* forges.changeRequests(target.repository)).enqueue({
+            number: target.changeRequestNumber,
+            head
+          })
+        }),
       pipelineStatus: (lease, { changeRequestId, behind: readsBehind }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })

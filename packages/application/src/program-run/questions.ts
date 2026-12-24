@@ -189,7 +189,7 @@ export type PmQuestionGrounds = {
   }
 }
 
-/** The ChangeRequest a Run's Input names, as a Shepherd's does. */
+/** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
 
 /** The most of a Step's failure the PM's grounds carry. */

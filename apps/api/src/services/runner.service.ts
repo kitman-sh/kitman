@@ -43,7 +43,7 @@ import {
   defaultRunnerSettings,
   runnerSettingChanges,
   sameRunnerSetting,
-  legacyRunnerSettings,
+  replicaSlots,
   runnerCapacitySlots,
   copyRunnerSetting,
   RunnerSettingNames,
@@ -752,12 +752,20 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease
   ) => Effect.Effect<HostEffects['Service'], Error>
-  /** Checks the Runner holds a verification's lease and hands back the store it reports through. */
-  readonly authorizeVerificationLease?: (
+  /**
+   * What Kitman already holds of a verification's trees, for its Runner to run only the rest. Of the commits in
+   * `sameTree`, only one whose pipeline Kitman heard pass, and the forge still shows green, proves the head.
+   */
+  readonly knownVerificationEvidence?: (
     actor: ActorContext,
     runnerId: string,
-    lease: ProgramLease
-  ) => Effect.Effect<ProgramRunStoreValue, Error>
+    lease: ProgramLease,
+    at: {
+      readonly trees: readonly string[]
+      readonly targetHead?: string | undefined
+      readonly sameTree?: readonly string[] | undefined
+    }
+  ) => Effect.Effect<Effect.Success<ReturnType<ProgramRunStoreValue['knownEvidence']>>, Error>
   /**
    * The checks a verification's Runner runs, selected from the Repository Profile it read at the Run's base branch
    * head or from the approved checks, and by the files its change touched, with the values and hosts of the Secrets
@@ -2506,10 +2514,12 @@ export const RunnerServiceLive = Layer.effect(
         return {
           kind: 'agent_step',
           id: attempt.id,
+          workspaceId: attempt.workspaceId,
           ...(attempt.teamId === null ? undefined : { teamId: attempt.teamId }),
           runId: attempt.runId,
           stepKey: attempt.stepKey,
           attempt: attempt.attempt,
+          resourceClass: unit.resourceClass,
           ...(resumeNotes.length === 0 ? undefined : { resumeNotes }),
           ...(claimed.transcriptSequence === undefined
             ? undefined
@@ -2612,6 +2622,7 @@ export const RunnerServiceLive = Layer.effect(
       const workUnit = {
         kind: 'verification',
         id: verification.id,
+        workspaceId: verification.workspaceId,
         ...(verification.teamId === null ? undefined : { teamId: verification.teamId }),
         runId: verification.runId,
         stepKey: verification.step,
@@ -2638,11 +2649,12 @@ export const RunnerServiceLive = Layer.effect(
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
+        ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
         ...(verification.surfacesJson === null ? undefined : { surfaces: verification.surfacesJson }),
-        ...(verification.requestJson?.isolated === true ? { isolated: true } : undefined),
         ...(verification.requestJson?.changedSince === undefined
           ? undefined
-          : { changedSince: verification.requestJson.changedSince })
+          : { changedSince: verification.requestJson.changedSince }),
+        resourceClass: unit.resourceClass
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
@@ -3271,7 +3283,7 @@ export const RunnerServiceLive = Layer.effect(
               const capacitySlots = runnerCapacitySlots(
                 replicaRows
                   .filter(replica => replica.runnerId === runnerId && heartbeatLive(replica.lastHeartbeatAt, now))
-                  .map(replica => replica.capacity?.maxConcurrentRuns ?? 0)
+                  .map(replica => replicaSlots(replica.capacity))
               )
 
               return {
@@ -4593,14 +4605,18 @@ export const RunnerServiceLive = Layer.effect(
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
 
-              const result = {
-                ...view,
-                ...(view.settings === undefined
-                  ? undefined
+              // A Runner on an older protocol cannot read these settings, and keeps those it runs with until it updates.
+              const { settings, explicitSettings, appliedSettings: applied, ...rest } = view
+
+              const result =
+                options?.protocolOutdated === true
+                  ? rest
                   : {
-                      settings: input.readsAutoSettings === true ? view.settings : legacyRunnerSettings(view.settings)
-                    })
-              }
+                      ...rest,
+                      ...(settings === undefined ? undefined : { settings }),
+                      ...(explicitSettings === undefined ? undefined : { explicitSettings }),
+                      ...(applied === undefined ? undefined : { appliedSettings: applied })
+                    }
 
               if (
                 heartbeatShows(
@@ -4890,8 +4906,10 @@ export const RunnerServiceLive = Layer.effect(
           const runnerRow = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runnerRow)
           const replicaRow = yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
-          // A degraded replica is under host pressure: it takes light work, never a Verification.
-          const asked = replicaRow.healthStatus === 'degraded' ? { ...input, takesVerifications: false } : input
+
+          // A degraded replica is under host pressure: it takes io work, never compute.
+          const heldOnly =
+            input.heldOnly === true || (replicaRow.healthStatus === 'degraded' && input.pool === 'compute')
 
           const {
             runner,
@@ -4915,9 +4933,10 @@ export const RunnerServiceLive = Layer.effect(
               ...reach,
               runnerId: runnerRow.id,
               runnerReplicaId: input.runnerReplicaId,
+              pool: input.pool,
               capacitySlot: input.capacitySlot,
               idempotencyKey: input.idempotencyKey,
-              ...(input.heldOnly === true ? { heldOnly: true } : undefined),
+              ...(heldOnly ? { heldOnly: true } : undefined),
               ...(resolveOnly ? { resolveOnly } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
@@ -5000,11 +5019,7 @@ export const RunnerServiceLive = Layer.effect(
               readsVersions,
               compares,
               runsCommands,
-              readsProfiles,
-              ...(asked.takesVerifications === undefined
-                ? undefined
-                : { takesVerifications: asked.takesVerifications }),
-              ...(asked.takesAgentSteps === undefined ? undefined : { takesAgentSteps: asked.takesAgentSteps })
+              readsProfiles
             }
 
             const claimKind = (
@@ -5019,7 +5034,7 @@ export const RunnerServiceLive = Layer.effect(
 
             if (work !== undefined) return { workUnit: work }
 
-            if (kinds.length > 0 && input.heldOnly !== true) {
+            if (kinds.length > 0 && !heldOnly) {
               // An overlapping request of this claim may have leased work of a kind this one had already passed.
               const { work: heldMeanwhile } = yield* claimInOrder(
                 programs.claimOrder({ ...asking, heldOnly: true }),
@@ -5028,7 +5043,7 @@ export const RunnerServiceLive = Layer.effect(
 
               if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
 
-              if (!resolveOnly && (yield* programs.replicaFull(input.runnerReplicaId)))
+              if (!resolveOnly && (yield* programs.replicaFull(input.runnerReplicaId, input.pool)))
                 return { replicaFull: true as const }
             }
           }
@@ -5081,7 +5096,7 @@ export const RunnerServiceLive = Layer.effect(
                 })
               )
 
-              if (yield* programs.yieldFinishedJudgement(lease, claimant, input))
+              if (yield* programs.yieldFinishedJudgement(lease, claimant))
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* programs.heartbeatAgentStep(
@@ -5600,8 +5615,20 @@ export const RunnerServiceLive = Layer.effect(
 
           return hostEffects
         }),
-      authorizeVerificationLease: (actor, runnerId, lease) =>
-        Effect.map(authorizedVerificationLease(actor, runnerId, lease), authorized => authorized.programs),
+      knownVerificationEvidence: (actor, runnerId, lease, { trees, targetHead, sameTree = [] }) =>
+        Effect.gen(function* () {
+          const { programs } = yield* authorizedVerificationLease(actor, runnerId, lease)
+          const heard = sameTree.length === 0 ? [] : yield* programs.greenCommits(lease)
+
+          const green = yield* (
+            hostEffects?.greenRevision(
+              lease,
+              heard.filter(commit => sameTree.includes(commit))
+            ) ?? Effect.undefined
+          )
+
+          return yield* programs.knownEvidence(lease, trees, { targetHead, green })
+        }),
       resolveVerificationChecks: (actor, runnerId, lease, profile, changedFiles) =>
         Effect.gen(function* () {
           const authorized = yield* authorizedVerificationLease(actor, runnerId, lease)
@@ -5614,8 +5641,11 @@ export const RunnerServiceLive = Layer.effect(
             selected.checks.length
           )
 
+          const greenCommits = yield* authorized.programs.greenCommits(lease)
+
           const resolved = {
             checks: selected.checks,
+            ...(greenCommits.length === 0 ? undefined : { greenCommits }),
             ...(checkFiles === undefined ? undefined : { checkFiles }),
             ...(selected.skipped === undefined ? undefined : { skipped: selected.skipped })
           }

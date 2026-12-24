@@ -48,7 +48,7 @@ export const loopPageReads = {
   typical: { workspaceId, loop, states: ['succeeded'], limit: 10 }
 } as const
 
-const otherLoops = ['review', 'plan', 'shepherd', 'tidy', 'research', 'pm-mission'] as const
+const otherLoops = ['review', 'plan', 'conductor', 'tidy', 'research', 'pm-mission'] as const
 
 const taskCount = 100
 

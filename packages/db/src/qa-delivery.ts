@@ -21,7 +21,7 @@ const forge = { provider: 'github', host: 'github.com', owner: 'kitman-qa' } as 
 const scope = { workspaceId, teamId: platform }
 
 /** As many as the running Builds, so the queued one waits behind them. */
-const capacity = { maxConcurrentRuns: runningBuilds.length }
+const capacity = { ioConcurrency: runningBuilds.length, computeConcurrency: runningBuilds.length }
 
 const repositories = ['search', 'docs', 'imports', 'empty']
 

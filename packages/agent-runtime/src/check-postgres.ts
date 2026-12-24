@@ -7,6 +7,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { processIdentity, processState } from './process-identity'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 
 /** CI's service: pgvector on PostgreSQL 16, pinned by digest. */
@@ -199,6 +200,7 @@ export const dockerCheckPostgres =
             '--detach',
             '--rm',
             ...cgroupParentArgs(cgroupParent),
+            ...cpuSharesArgs('compute'),
             '--name',
             container,
             '--label',
