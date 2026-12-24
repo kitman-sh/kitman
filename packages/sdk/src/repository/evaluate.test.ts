@@ -216,7 +216,7 @@ describe('evaluateRepositoryConfig', () => {
     ['awaits forever', 'await new Promise(() => {})\nexport default defineRepository({})', /never settles/],
     [
       'exhausts its memory',
-      "const held = []\nfor (;;) held.push(new Array(100_000).fill(held.length))\nexport default defineRepository({})",
+      'const held = []\nfor (;;) held.push(new Array(100_000).fill(held.length))\nexport default defineRepository({})',
       /out of memory|did not finish/
     ],
     ['has no default export', 'export const config = defineRepository({})', /no default export/],
