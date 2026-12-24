@@ -1,5 +1,6 @@
-import type { RunContext } from '@kitman/core'
-import type { ContextPackStandingOrders } from '@kitman/context'
+import { isPmRunIn } from '@kitman/application'
+import type { MemoryKind, RunContext } from '@kitman/core'
+import type { ContextPackStandingOrders, ContextPackTasteMemories } from '@kitman/context'
 import { memories, missions, runs, tasks, visions } from '@kitman/db'
 import { missionReadByEveryReaderOfRun, visionReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { and, desc, eq, sql } from 'drizzle-orm'
@@ -8,10 +9,22 @@ import type { DbValue } from '../infra/db'
 
 type StandingOrdersDb = Pick<DbValue, 'select' | 'execute'>
 
+/** How many Memories a query matches, with those past its limit. */
+const matched = sql<number>`count(*) over ()`.mapWith(Number)
+
 type Subject = { readonly scope: 'mission' | 'vision'; readonly id: string }
 
 /** How many accepted Memories of one subject are read; the brief shows the newest that fit its budget. */
 const MemoryLimit = 100
+
+const tastesOf = (
+  about: string,
+  rows: readonly { readonly id: string; readonly content: string; readonly total: number }[]
+): ContextPackTasteMemories => ({
+  about,
+  memories: rows.map(({ id, content }) => ({ id, content })),
+  total: rows[0]?.total ?? 0
+})
 
 /**
  * The accepted Memory of the Mission and Vision a Run works for, Mission first: its Task's Mission, else the Mission
@@ -81,7 +94,7 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
       return yield* ofContext(run.workspaceId, yield* inheritedContext(run.id))
     })
 
-  const acceptedMemory = (runId: string, workspaceId: string, subject: Subject) => {
+  const acceptedMemory = (runId: string, workspaceId: string, subject: Subject, kind: MemoryKind) => {
     const table = subject.scope === 'mission' ? missions : visions
 
     const seenByEveryReader =
@@ -96,7 +109,8 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
         status: memories.status,
         content: memories.content,
         createdAt: memories.createdAt,
-        name: table.name
+        name: table.name,
+        total: matched
       })
       .from(memories)
       .innerJoin(table, and(eq(table.id, memories.scopeId), eq(table.workspaceId, memories.workspaceId)))
@@ -104,6 +118,7 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
         and(
           eq(memories.workspaceId, workspaceId),
           eq(memories.status, 'accepted'),
+          eq(memories.kind, kind),
           eq(memories.scopeType, subject.scope),
           eq(memories.scopeId, subject.id),
           seenByEveryReader
@@ -113,20 +128,30 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
       .limit(MemoryLimit)
   }
 
+  const runOf = (runId: string) =>
+    db
+      .select({
+        id: runs.id,
+        workspaceId: runs.workspaceId,
+        taskId: runs.taskId,
+        parentRunId: runs.parentRunId,
+        context: runs.contextJson
+      })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .limit(1)
+      .pipe(Effect.map(([run]) => run))
+
   const ofRun = (runId: string): Effect.Effect<readonly ContextPackStandingOrders[], Error> =>
     Effect.gen(function* () {
-      const [run] = yield* db
-        .select({ id: runs.id, workspaceId: runs.workspaceId, taskId: runs.taskId, context: runs.contextJson })
-        .from(runs)
-        .where(eq(runs.id, runId))
-        .limit(1)
+      const run = yield* runOf(runId)
 
       if (run === undefined) return []
 
       const subjects = yield* subjectsOf(run)
 
       const read = yield* Effect.forEach(subjects, subject =>
-        Effect.map(acceptedMemory(run.id, run.workspaceId, subject), rows => ({ subject, rows }))
+        Effect.map(acceptedMemory(run.id, run.workspaceId, subject, 'rule'), rows => ({ subject, rows }))
       )
 
       return read.flatMap(({ subject, rows }) => {
@@ -150,5 +175,41 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
       })
     })
 
-  return { ofRun } as const
+  /**
+   * The accepted Taste Memories a PM Run, or its Child Run, answers from: the Workspace's, then its Mission's and its
+   * Vision's, each newest first. None for any other Run.
+   */
+  const tasteOfRun = (runId: string): Effect.Effect<readonly ContextPackTasteMemories[], Error> =>
+    Effect.gen(function* () {
+      const run = yield* runOf(runId)
+
+      if (run === undefined || !(yield* isPmRunIn(db, run))) return []
+
+      const workspace = yield* db
+        .select({ id: memories.id, content: memories.content, total: matched })
+        .from(memories)
+        .where(
+          and(
+            eq(memories.workspaceId, run.workspaceId),
+            eq(memories.status, 'accepted'),
+            eq(memories.kind, 'taste'),
+            eq(memories.scopeType, 'workspace'),
+            eq(memories.scopeId, run.workspaceId)
+          )
+        )
+        .orderBy(desc(memories.createdAt), desc(memories.id))
+        .limit(MemoryLimit)
+
+      const subjects = yield* Effect.forEach(yield* subjectsOf(run), subject =>
+        Effect.map(acceptedMemory(run.id, run.workspaceId, subject, 'taste'), rows =>
+          rows.length === 0
+            ? []
+            : [tastesOf(`${subject.scope === 'mission' ? 'Mission' : 'Vision'} ${rows[0]?.name}`, rows)]
+        )
+      )
+
+      return [tastesOf('Workspace', workspace), ...subjects.flat()]
+    })
+
+  return { ofRun, tasteOfRun } as const
 }

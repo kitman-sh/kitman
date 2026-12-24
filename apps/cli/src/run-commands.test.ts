@@ -63,6 +63,8 @@ const question = {
   waitId: 'question-1',
   prompt: 'How are you?',
   options: ['good', 'tired'],
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-10-09T00:00:00.000Z',

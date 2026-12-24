@@ -87,7 +87,7 @@ export const dispatchHeldEvents = HeldEvents.use(held => held.dispatch(heldEvent
 export const programClockPollIntervalMs = 1_000
 
 /**
- * Resolves due clocks and Question defaults and offers their Runs again, and re-offers work whose Runner stopped renewing its lease. A failed
+ * Resolves due clocks, unanswered rules and Question defaults and offers their Runs again, and re-offers work whose Runner stopped renewing its lease. A failed
  * tick is retried on the next one.
  */
 export const fireProgramClocks = Effect.gen(function* () {

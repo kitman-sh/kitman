@@ -1,5 +1,6 @@
 import { missionCopy } from '~~/shared/types/mission-copy'
 import type { InboxItem, MyTeamsCard, Notification, Question, Runner } from '@kitman/core'
+import { questionChoices } from '@kitman/core/question-choices'
 import type { InboxChange } from './inbox-atoms'
 import { runStatus, type RunStatusRole } from './run-status'
 
@@ -249,7 +250,13 @@ export type InboxRowAction = {
   /** The accessible name: the action and what it acts on. */
   readonly name: string
   /** Absent for an action that opens the item. */
-  readonly answer?: { readonly questionId: string; readonly stepKey: string; readonly value: string }
+  readonly answer?: {
+    readonly questionId: string
+    readonly stepKey: string
+    readonly value: string
+    /** The answer as the person reads it. */
+    readonly label: string
+  }
   readonly recommended?: true
 }
 
@@ -390,15 +397,24 @@ const itemRow = (
   const question = questions?.[0]
   const subject = question?.prompt ?? (aboutTask(item) || inboxHeadline(item))
 
-  const answers =
-    question?.options?.map(value => ({
-      label: `Answer “${value}”`,
-      name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
-      answer: { questionId: question.id, stepKey: question.stepKey, value },
-      ...(value === question.recommended ? { recommended: true as const } : undefined)
-    })) ?? []
+  const choices = question === undefined ? undefined : questionChoices(question)
 
-  const opens = label !== undefined && (answers.length === 0 || question?.freeText === true)
+  const answers =
+    question === undefined || choices === undefined
+      ? []
+      : choices.options.map(option => ({
+          label: `Answer “${option.label}”`,
+          name: `Answer “${option.label}”${option === choices.recommended ? ' (recommended)' : ''}: ${subject}`,
+          answer: {
+            questionId: question.id,
+            stepKey: question.stepKey,
+            value: option.answer,
+            label: option.label
+          },
+          ...(option === choices.recommended ? { recommended: true as const } : undefined)
+        }))
+
+  const opens = label !== undefined && (choices === undefined || choices.takesOther)
 
   return {
     key: groupKey(item),

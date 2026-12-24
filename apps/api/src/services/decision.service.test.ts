@@ -39,6 +39,7 @@ function proposalRow(): typeof proposals.$inferSelect {
     summary: content.decision,
     status: 'approved',
     riskLevel: 'low',
+    askerWriting: false,
     approvalPolicyJson: policy,
     proposedByActorType: 'human',
     proposedByActorId: 'user-1',

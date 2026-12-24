@@ -86,13 +86,60 @@ pub fn run_state_label(state: &str) -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
+    /// What picking it sends.
     pub value: String,
+    pub label: String,
+    /// What choosing it does.
+    pub consequence: Option<String>,
     pub recommended: bool,
+}
+
+/// What a Question offers, in either shape it was asked in.
+struct Offered {
+    choices: Vec<Choice>,
+    takes_text: bool,
+    recommended: Option<String>,
+}
+
+fn offered(question: &Question) -> Offered {
+    if let Some(decision) = &question.decision {
+        let recommendation = &decision.recommendation;
+        let choices = decision.options.iter().map(|option| Choice {
+            value: option.id.clone(),
+            label: option.label.clone(),
+            consequence: Some(option.consequence.clone()),
+            recommended: recommendation.option.as_ref() == Some(&option.id),
+        });
+        return Offered {
+            choices: choices.collect(),
+            takes_text: question.answer_schema.is_some(),
+            recommended: recommendation
+                .option
+                .clone()
+                .or_else(|| recommendation.value.as_ref().map(|value| value.to_string())),
+        };
+    }
+    let options = question.options.clone().unwrap_or_default();
+    Offered {
+        takes_text: options.is_empty() || question.free_text == Some(true),
+        choices: options
+            .into_iter()
+            .map(|option| Choice {
+                recommended: question.recommended.as_ref() == Some(&option),
+                label: option.clone(),
+                value: option,
+                consequence: None,
+            })
+            .collect(),
+        recommended: question.recommended.clone(),
+    }
 }
 
 /// An open Question and the answer being given to it.
 pub struct QuestionForm {
     pub question: Question,
+    /// The recommended answer: an option's value, or one typed for the person.
+    recommended: Option<String>,
     /// The options, the recommended one first.
     pub choices: Vec<Choice>,
     pub chosen: Option<String>,
@@ -106,34 +153,26 @@ pub struct QuestionForm {
 
 impl QuestionForm {
     pub fn new(question: Question) -> Self {
-        let options = question.options.clone().unwrap_or_default();
-        let recommended = question.recommended.clone().filter(|r| options.contains(r));
-        let mut choices: Vec<Choice> = recommended
+        let Offered {
+            mut choices,
+            takes_text,
+            recommended,
+        } = offered(&question);
+        choices.sort_by_key(|choice| !choice.recommended);
+        let chosen = choices
             .iter()
-            .map(|value| Choice {
-                value: value.clone(),
-                recommended: true,
-            })
-            .collect();
-        choices.extend(
-            options
-                .iter()
-                .filter(|option| Some(*option) != recommended.as_ref())
-                .map(|option| Choice {
-                    value: option.clone(),
-                    recommended: false,
-                }),
-        );
-        let takes_text = options.is_empty() || question.free_text == Some(true);
+            .find(|choice| choice.recommended)
+            .map(|choice| choice.value.clone());
         let free = takes_text.then(|| {
-            let suggested = match &recommended {
+            let suggested = match &chosen {
                 Some(_) => String::new(),
-                None => question.recommended.clone().unwrap_or_default(),
+                None => recommended.clone().unwrap_or_default(),
             };
             TextEdit::new(suggested)
         });
         QuestionForm {
-            chosen: recommended,
+            chosen,
+            recommended,
             question,
             choices,
             free,
@@ -151,8 +190,17 @@ impl QuestionForm {
 
     /// Why the recommendation is what it is, when the Question recommends one.
     pub fn recommendation(&self) -> Option<(&str, Option<&str>)> {
-        let recommended = self.question.recommended.as_deref()?;
-        Some((recommended, self.question.recommendation_reason.as_deref()))
+        let recommended = self.recommended.as_deref()?;
+        let label = self
+            .choices
+            .iter()
+            .find(|choice| choice.value == recommended)
+            .map_or(recommended, |choice| choice.label.as_str());
+        let reason = match &self.question.decision {
+            Some(decision) => Some(decision.recommendation.why.as_str()),
+            None => self.question.recommendation_reason.as_deref(),
+        };
+        Some((label, reason))
     }
 }
 
@@ -593,6 +641,15 @@ mod tests {
     }
 
     /// A window showing `run_1`'s item, with its Run and `questions` loaded.
+    fn old_choice(option: &str, recommended: bool) -> Choice {
+        Choice {
+            value: option.into(),
+            label: option.into(),
+            consequence: None,
+            recommended,
+        }
+    }
+
     fn showing(questions: Vec<Question>) -> (Ui, Recorder) {
         let (mut ui, recorder) = ui();
         ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
@@ -688,24 +745,56 @@ mod tests {
         assert_eq!(
             form.choices,
             vec![
-                Choice {
-                    value: "Okta".into(),
-                    recommended: true
-                },
-                Choice {
-                    value: "Entra ID".into(),
-                    recommended: false
-                },
-                Choice {
-                    value: "Google".into(),
-                    recommended: false
-                },
+                old_choice("Okta", true),
+                old_choice("Entra ID", false),
+                old_choice("Google", false),
             ]
         );
         assert_eq!(form.chosen.as_deref(), Some("Okta"));
         assert_eq!(form.value().as_deref(), Some("Okta"));
         assert_eq!(form.recommendation(), Some(("Okta", Some("It is already used."))));
         assert!(form.free.is_none());
+    }
+
+    #[test]
+    fn a_decision_offers_labels_with_consequences_and_sends_the_option_id() {
+        let mut form = QuestionForm::new(crate::demo::layout_question());
+        let offered: Vec<_> = form
+            .choices
+            .iter()
+            .map(|choice| {
+                (
+                    choice.value.as_str(),
+                    choice.label.as_str(),
+                    choice.consequence.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("new", "New layout", Some("Every page changes.")),
+                ("old", "Old layout", Some("Nothing changes.")),
+            ]
+        );
+        assert_eq!(form.recommendation(), Some(("New layout", Some("It fits a phone."))));
+        assert_eq!(form.value().as_deref(), Some("new"));
+        assert!(form.free.is_none());
+        form.chosen = Some("old".into());
+        assert_eq!(form.value().as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_decision_with_an_answer_schema_starts_with_its_recommended_json_typed() {
+        let q: Question = serde_json::from_str(
+            r#"{"id":"q1","runId":"run_1","prompt":"Which Secret?","status":"open","answerSchema":{"type":"string"},
+                "decision":{"recommendation":{"value":"staging","why":"It has a backup."}}}"#,
+        )
+        .unwrap();
+        let form = QuestionForm::new(q);
+        assert!(form.choices.is_empty());
+        assert_eq!(form.value().as_deref(), Some("\"staging\""));
+        assert_eq!(form.recommendation(), Some(("\"staging\"", Some("It has a backup."))));
     }
 
     #[test]

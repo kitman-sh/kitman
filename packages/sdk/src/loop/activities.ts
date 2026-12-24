@@ -1,4 +1,5 @@
 import { WorkDomain } from '@kitman/core'
+import { DraftedAnswer } from '@kitman/core/decision-question'
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { ReleaseTrigger } from '@kitman/core/release-trigger'
@@ -1637,12 +1638,30 @@ export const PmQuestionGrounds = Schema.Struct({
   question: Schema.Struct({
     id: Schema.String,
     prompt: Schema.String,
-    /** Closed options; an answer outside them is refused. */
+    /** The answers that pick an option: its id for a Question in the decision schema. */
     options: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** What each option id of a Question in the decision schema stands for. */
+    optionDetails: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, consequence: Schema.String }))
+    ),
     /** The JSON Schema a structured answer is checked against. */
     answerSchema: Schema.optionalKey(Schema.Json),
+    /** The recommended answer, one of `options` when it picks one. */
     recommended: Schema.optionalKey(Schema.String),
-    recommendationReason: Schema.optionalKey(Schema.String)
+    recommendationReason: Schema.optionalKey(Schema.String),
+    /** The typed blocks shown beside it. */
+    blocks: Schema.optionalKey(Schema.Array(Schema.Json)),
+    /** What people and the asker wrote on it so far, oldest first; left out before anyone has. */
+    conversation: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          by: Schema.Literals(['person', 'asker']),
+          words: Schema.String,
+          /** The option the message drafted; its id answers the Question. */
+          drafted: Schema.optionalKey(DraftedAnswer)
+        })
+      )
+    )
   }),
   run: Schema.Struct({
     id: Schema.String,

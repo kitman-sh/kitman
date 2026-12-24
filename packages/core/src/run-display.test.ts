@@ -24,6 +24,8 @@ const question = (prompt: string, status: Question['status'] = 'open'): Question
   stepKey: 'scope',
   waitId: 'wait-1',
   prompt,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status,
   createdAt: '2026-10-09T11:30:00.000Z',

@@ -3,6 +3,7 @@ import { guard } from './schema'
 import type { JsonValue } from './runtime-type'
 import { RunnerOwnership } from './runner'
 import { ActorType, Id, Timestamp } from './common'
+import { AskerWritingState, DecisionRef } from './decision-ref'
 import { scanDurableSurface, type DurableSurfaceScanOptions } from './redaction'
 
 const LiveScopeKind = Schema.Union([
@@ -13,7 +14,8 @@ const LiveScopeKind = Schema.Union([
   Schema.Literal('step_attempt'),
   Schema.Literal('memory'),
   Schema.Literal('context_pack'),
-  Schema.Literal('user')
+  Schema.Literal('user'),
+  Schema.Literal('decision')
 ])
 
 const WorkspaceLiveScope = Schema.Struct({
@@ -72,6 +74,13 @@ const UserLiveScope = Schema.Struct({
   userId: Id
 })
 
+/** One decision's conversation; whoever may see the decision may subscribe. */
+const DecisionLiveScope = Schema.Struct({
+  kind: Schema.Literal('decision'),
+  workspaceId: Id,
+  decision: DecisionRef
+})
+
 export const LiveScope = Schema.Union([
   WorkspaceLiveScope,
   TeamLiveScope,
@@ -80,7 +89,8 @@ export const LiveScope = Schema.Union([
   StepAttemptLiveScope,
   MemoryLiveScope,
   ContextPackLiveScope,
-  UserLiveScope
+  UserLiveScope,
+  DecisionLiveScope
 ])
 
 /** A cursor is an opaque server-owned value. Clients may store and echo it, but must not decode it. */
@@ -174,7 +184,9 @@ export const LivePayloadKinds = [
   'notification',
   'task_types',
   'task_delivery',
-  'task_settings'
+  'task_settings',
+  'decision_asker_writing',
+  'decision_message'
 ] as const
 
 const LivePayloadKind = Schema.Literals(LivePayloadKinds)
@@ -437,6 +449,21 @@ const TaskSettingsLiveEventPayload = Schema.Struct({
   resource: Schema.Literals(TaskSettingsResources)
 })
 
+const DecisionAskerWritingLiveEventPayload = Schema.Struct({
+  kind: Schema.Literal('decision_asker_writing'),
+  ...LivePayloadBase,
+  decision: DecisionRef,
+  state: AskerWritingState
+})
+
+/** A message joined a decision's conversation; its words stay in its read. */
+const DecisionMessageLiveEventPayload = Schema.Struct({
+  kind: Schema.Literal('decision_message'),
+  ...LivePayloadBase,
+  decision: DecisionRef,
+  messageId: Id
+})
+
 export const LiveEventPayload = Schema.Union([
   TaskLiveEventPayload,
   TaskDependencyLiveEventPayload,
@@ -459,7 +486,9 @@ export const LiveEventPayload = Schema.Union([
   NotificationLiveEventPayload,
   TaskTypesLiveEventPayload,
   TaskDeliveryLiveEventPayload,
-  TaskSettingsLiveEventPayload
+  TaskSettingsLiveEventPayload,
+  DecisionAskerWritingLiveEventPayload,
+  DecisionMessageLiveEventPayload
 ])
 
 /**
@@ -564,7 +593,9 @@ export const LiveEventTypes = {
   NotificationUpdated: 'dev.kitman.notification.updated.v1',
   TaskTypesChanged: 'dev.kitman.task_types.changed.v1',
   TaskDeliveryChanged: 'dev.kitman.task_delivery.changed.v1',
-  TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1'
+  TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1',
+  DecisionAskerWriting: 'dev.kitman.decision.asker_writing.v1',
+  DecisionMessageCreated: 'dev.kitman.decision.message.created.v1'
 } as const
 
 const LiveWebEventCommon = {
@@ -690,7 +721,9 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.NotificationUpdated, NotificationLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskTypesChanged, TaskTypesLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskDeliveryChanged, TaskDeliveryLiveEventPayload),
-  liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload)
+  liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload),
+  liveWebEvent(LiveEventTypes.DecisionAskerWriting, DecisionAskerWritingLiveEventPayload),
+  liveWebEvent(LiveEventTypes.DecisionMessageCreated, DecisionMessageLiveEventPayload)
 ])
 
 export const LiveMutationOutcome = Schema.Union([

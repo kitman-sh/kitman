@@ -1,3 +1,4 @@
+import { DecisionRules } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
 import {
@@ -79,6 +80,7 @@ const ApplicationConflictCodes = new Set([
   'deferred_already_resolved',
   'activity_already_recorded',
   'question_not_open',
+  'drafts_not_accepted',
   'question_name_required',
   'run_not_resumable',
   'run_not_recoverable',
@@ -102,7 +104,8 @@ const ApplicationConflictCodes = new Set([
   'release_repository_moved'
 ])
 
-const ApplicationBadRequestCodes = new Set([
+const ApplicationBadRequestCodes = new Set<string>([
+  ...DecisionRules,
   'output_invalid',
   'private_team_link',
   'release_plan_unconfirmed',
@@ -119,6 +122,7 @@ const ApplicationBadRequestCodes = new Set([
   'pm_turn_not_open',
   'pm_reason_required',
   'pm_recommendation_required',
+  'question_contracts_mixed',
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',

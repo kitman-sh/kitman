@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { Id, Slug, Timestamp } from './common'
 import { CatalogModel, RoutingPreviewMatrix, WorkDomain, WorkspaceModelRoutingPolicy } from './model-routing'
 import { ReleaseChannel } from './release-channel'
+import { DecisionLimits, DecisionLimitsUpdate } from './decision-question'
 import { RunnerCreate, RunnerCredentialProvisionInput, RunnerHarnessHoldEntry, RunnerOwnership } from './runner'
 
 const WorkspacePlan = Schema.Union([Schema.Literal('free'), Schema.Literal('solo_pro'), Schema.Literal('team_starter')])
@@ -31,6 +32,8 @@ export const Workspace = Schema.Struct({
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   /** Workspace-level dynamic model routing policy; defaults apply when unset. */
   modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy),
+  /** How much one decision may hold; the API always sends it, with the defaults where none is set. */
+  decisionLimits: Schema.optionalKey(DecisionLimits),
   /** Where its control plane runs; the API always sends it, and one that leaves it out is self-hosted. */
   hosting: Schema.optionalKey(KitmanHosting),
   /** An owner's or admin's choice whether its agents send Kitman Feedback bugs; left out while unset. */
@@ -52,7 +55,9 @@ export const WorkspaceUpdate = Schema.Struct({
   logo: Schema.optionalKey(Schema.NullOr(ImageUrl)),
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   releaseChannel: Schema.optionalKey(ReleaseChannel),
-  modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy)
+  modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy),
+  /** The limits it names change; the others stay. */
+  decisionLimits: Schema.optionalKey(DecisionLimitsUpdate)
 })
 
 /** Whether a Workspace's agents send Kitman Feedback bugs: `stored` is what an owner or admin chose, null while unset. */

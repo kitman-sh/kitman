@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Markdown } from '@comark/vue'
-import type { Question, RunArtifact } from '@kitman/core'
+import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import {
   planQuotePlace,
   planReviewAnswer,
@@ -20,7 +20,7 @@ const props = defineProps<{
   readonly runId: string
   readonly status: string
   readonly artifacts: readonly RunArtifact[]
-  readonly questions: readonly Question[]
+  readonly questions: readonly ReadQuestion[]
 }>()
 
 const emit = defineEmits<{ answered: [] }>()

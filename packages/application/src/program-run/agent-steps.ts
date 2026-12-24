@@ -1,5 +1,6 @@
 import {
   afterMergeCommandName,
+  answerWords,
   harnessesThatCanRun,
   JudgementNeeds,
   choiceLaunch,
@@ -867,7 +868,7 @@ export const agentStepsStore = ({
               : {
                   lastQuestion: {
                     prompt: asked.prompt,
-                    ...(asked.answerJson === null ? undefined : { answer: asked.answerJson.value })
+                    ...(asked.answerJson === null ? undefined : { answer: answerWords(asked.answerJson) })
                   }
                 }),
             ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),

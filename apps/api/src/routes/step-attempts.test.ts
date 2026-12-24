@@ -32,6 +32,8 @@ const asked: Question = {
   waitId: 'wait-1',
   prompt: 'Split?',
   options: ['Split', 'Build it whole'],
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-12-01T00:00:00.000Z',
@@ -59,6 +61,7 @@ const ask = (
             return answer
           },
           stepQuestion: notUsed,
+          askerReply: notUsed,
           stepRunFiles: notUsed,
           stepFailedChecks: notUsed,
           stepCheckOutput: notUsed
@@ -156,6 +159,38 @@ describe('StepAttempt questions route', () => {
 
       expect(status).toBe(400)
       expect(body).toContain('not one of the Task')
+    })
+  )
+
+  const decision = {
+    question: 'Which layout ships?',
+    options: [
+      { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+      { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+    ],
+    recommendation: { option: 'new', why: 'It takes fewer taps.' },
+    body: [{ kind: 'image', runFileId: 'file-1', caption: 'The new layout' }]
+  }
+
+  it.effect('passes an ask in the decision schema to the service whole', () =>
+    Effect.gen(function* () {
+      const { status, received } = yield* ask(decision)
+
+      expect(status).toBe(200)
+      expect(received).toEqual([decision])
+    })
+  )
+
+  it.effect("answers a decision's broken rule as the agent's mistake, naming the rule", () =>
+    Effect.gen(function* () {
+      const { status, body } = yield* ask(
+        decision,
+        Effect.fail(new ApplicationError('decision_run_file_outside_run', 'Run File file-1 is not one of the Run'))
+      )
+
+      expect(status).toBe(400)
+      expect(body).toContain('decision_run_file_outside_run')
+      expect(body).toContain('Run File file-1 is not one of the Run')
     })
   )
 

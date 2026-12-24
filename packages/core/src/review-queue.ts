@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
-import { Question } from './loop'
+import { ReadQuestion } from './loop'
 import { Memory } from './memory'
 
 export const ReviewQueueKinds = ['change_request', 'plan', 'question', 'memory'] as const
@@ -39,7 +39,7 @@ export const ReviewQueueItem = Schema.Struct({
   askedAt: Timestamp,
   changeRequest: Schema.optionalKey(ReviewQueueChangeRequest),
   /** A plan's or a Run's open Question. */
-  question: Schema.optionalKey(Question),
+  question: Schema.optionalKey(ReadQuestion),
   memory: Schema.optionalKey(Memory)
 })
 
@@ -57,7 +57,7 @@ export type ReviewQueueSnapshot = {
   readonly runs: readonly QueueRun[]
   readonly people: readonly { readonly id: string; readonly name: string }[]
   /** Open Questions. */
-  readonly questions: readonly Question[]
+  readonly questions: readonly ReadQuestion[]
   /** Runs that stored a plan, whose Questions review it. */
   readonly planRunIds: readonly string[]
   /** Open ChangeRequests, each with the Run that asks a person to approve it, or opened it. */

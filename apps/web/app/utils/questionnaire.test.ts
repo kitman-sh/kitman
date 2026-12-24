@@ -1,4 +1,4 @@
-import type { Question, Run, RunShow } from '@kitman/core'
+import type { ReadQuestion, Run, RunShow } from '@kitman/core'
 import { Answer } from '@kitman/core/question-answer'
 import { describe, expect, test } from 'vitest'
 import {
@@ -10,7 +10,7 @@ import {
   runQuestionView
 } from './questionnaire'
 
-const question = (extra: Partial<Question> = {}): Question => ({
+const question = (extra: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: 'q-1',
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -21,8 +21,12 @@ const question = (extra: Partial<Question> = {}): Question => ({
   optionDescriptions: { 'Keep working': 'Another round of review.' },
   recommended: 'Open a ChangeRequest',
   recommendationReason: 'Every check passed and no finding is open.',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
   ...extra
@@ -113,9 +117,15 @@ describe('questionView', () => {
       stepKey: 'next:1',
       prompt: 'The checks pass.\n\nOpen a ChangeRequest?',
       options: [
-        { label: 'Open a ChangeRequest', recommended: true, key: 1 },
-        { label: 'Keep working', description: 'Another round of review.', recommended: false, key: 2 },
-        { label: 'Stop', recommended: false, key: 3 }
+        { answer: 'Open a ChangeRequest', label: 'Open a ChangeRequest', recommended: true, key: 1 },
+        {
+          answer: 'Keep working',
+          label: 'Keep working',
+          description: 'Another round of review.',
+          recommended: false,
+          key: 2
+        },
+        { answer: 'Stop', label: 'Stop', recommended: false, key: 3 }
       ],
       freeText: false,
       reason: 'Every check passed and no finding is open.',
@@ -127,7 +137,54 @@ describe('questionView', () => {
   test('gives no digit past the ninth option', () => {
     const options = Array.from({ length: 10 }, (_, index) => `Option ${index + 1}`)
 
-    expect(questionView(question({ options })).options.at(-1)).toEqual({ label: 'Option 10', recommended: false })
+    expect(questionView(question({ options })).options.at(-1)).toEqual({
+      answer: 'Option 10',
+      label: 'Option 10',
+      recommended: false
+    })
+  })
+
+  const decision = (extra: Partial<ReadQuestion> = {}) =>
+    question({
+      options: undefined,
+      optionDescriptions: undefined,
+      recommended: undefined,
+      recommendationReason: undefined,
+      decision: {
+        options: [
+          { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+          { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+        ],
+        recommendation: { option: 'new', why: 'It fits a phone.' }
+      },
+      ...extra
+    })
+
+  test("shows a decision's options by label with their consequences, and answers with the id", () => {
+    const view = questionView(decision())
+
+    expect(view).toMatchObject({
+      options: [
+        { answer: 'new', label: 'New layout', description: 'Every page changes.', recommended: true, key: 1 },
+        { answer: 'old', label: 'Old layout', description: 'Nothing changes.', recommended: false, key: 2 }
+      ],
+      freeText: false,
+      reason: 'It fits a phone.',
+      preselected: 'new'
+    })
+    expect(keyAnswer(view, '2', view.preselected)).toBe('old')
+    expect(moveSelection(view, 'new', 1)).toBe('old')
+  })
+
+  test("suggests a decision's recommended value as JSON", () => {
+    const view = questionView(
+      decision({
+        answerSchema: { type: 'string' },
+        decision: { recommendation: { value: 'staging', why: 'It has a backup.' } }
+      })
+    )
+
+    expect(view).toMatchObject({ options: [], freeText: true, suggestion: '"staging"', reason: 'It has a backup.' })
   })
 
   test('suggests a recommended answer in words for a Question without options, and selects nothing', () => {

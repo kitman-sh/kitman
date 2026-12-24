@@ -251,6 +251,8 @@ pub(crate) mod fake {
             recommended: Some("Okta".into()),
             recommendation_reason: Some("It is already used.".into()),
             split: None,
+            answer_schema: None,
+            decision: None,
         }
     }
 }

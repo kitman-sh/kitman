@@ -29,6 +29,7 @@ import {
   type BoundaryChange,
   type RunnerAppliedChange,
   type CatchUp,
+  type DecisionDeclaration,
   type Event,
   type PushEvent,
   type PushMessage,
@@ -16467,13 +16468,20 @@ contract('ProgramRunStore journal against Postgres', () => {
           subject: { readonly visionId: string } | { readonly missionId: string }
         ) => withStore(store => store.pmConversationGrounds(lease, subject))
 
-        const remember = (scopeType: 'vision' | 'mission', scopeId: string, content: string, status: string) =>
+        const remember = (
+          scopeType: 'vision' | 'mission',
+          scopeId: string,
+          content: string,
+          status: string,
+          kind: 'rule' | 'taste' = 'rule'
+        ) =>
           withDb(db =>
             db.insert(memories).values({
               id: `${id}-memory-${createId()}`,
               workspaceId,
               scopeType,
               scopeId,
+              kind,
               content,
               status,
               createdByActorType: 'human',
@@ -16482,7 +16490,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
 
         it.live(
-          "reads a Vision's measures, accepted Memory, PM and open Proposals, and a Mission's Promise, Tasks, Memory and Vision, hiding a Vision its starter cannot see",
+          "reads a Vision's measures, accepted rule Memory, PM and open Proposals, and a Mission's Promise, Tasks, rule Memory and Vision, hiding a Vision its starter cannot see",
           () =>
             Effect.gen(function* () {
               const visionId = yield* run(visionOf('Conversation'))
@@ -16532,6 +16540,8 @@ contract('ProgramRunStore journal against Postgres', () => {
               yield* run(remember('vision', visionId, 'Ship the PM first.', 'accepted'))
               yield* run(remember('vision', visionId, 'Not yet reviewed.', 'proposed'))
               yield* run(remember('mission', missionId, 'Keep the schema.', 'accepted'))
+              yield* run(remember('vision', visionId, 'Tables over charts.', 'accepted', 'taste'))
+              yield* run(remember('mission', missionId, 'Plain words over icons.', 'accepted', 'taste'))
 
               const vision = yield* run(grounds(lease, { visionId }))
 
@@ -18196,7 +18206,11 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           const workQuestion = (
             missionOf: string,
-            more: { readonly humanOnly?: boolean; readonly teamId?: string } = {}
+            more: {
+              readonly humanOnly?: boolean
+              readonly teamId?: string
+              readonly decision?: DecisionDeclaration
+            } = {}
           ) =>
             Effect.gen(function* () {
               const work = yield* admitWith({ missionId: missionOf })
@@ -18210,9 +18224,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                 store.putQuestion(lease, {
                   step: 'scope',
                   prompt: 'Which scope?',
-                  options: ['Narrow', 'Keep'],
-                  recommended: 'Narrow',
-                  recommendationReason: 'Saved carts add two weeks.',
+                  ...(more.decision === undefined
+                    ? {
+                        options: ['Narrow', 'Keep'],
+                        recommended: 'Narrow',
+                        recommendationReason: 'Saved carts add two weeks.'
+                      }
+                    : { decision: more.decision }),
                   deferredName: 'ask/scope',
                   ...(more.humanOnly === true ? { humanOnly: true } : undefined)
                 })
@@ -18274,6 +18292,38 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
+          it.live("gives the PM a Question's conversation so far, oldest first", () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const driven = yield* run(drivenMission())
+              const { question } = yield* run(workQuestion(driven.missionId))
+
+              const conversation = run(
+                withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
+              ).pipe(Effect.map(grounds => grounds.question.conversation))
+
+              expect(yield* conversation).toBeUndefined()
+
+              for (const words of ['Why narrow it?', 'What about guests?'])
+                yield* run(
+                  withStore(store =>
+                    store.replyToQuestion({
+                      questionId: question.id,
+                      userId: 'user-1',
+                      words,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+
+              expect(yield* conversation).toEqual([
+                { by: 'person', words: 'Why narrow it?' },
+                { by: 'person', words: 'What about guests?' }
+              ])
+            })
+          )
+
           it.live(
             "lets the Mission's pm-mission Child Run answer with a reason, and refuses another Mission's PM, a work Run and a human-only Question",
             () =>
@@ -18327,6 +18377,64 @@ contract('ProgramRunStore journal against Postgres', () => {
                   answer: { value: 'Narrow', answeredByAgent: 'pm' }
                 })
                 expect(yield* waiting(work.id)).toEqual([])
+              })
+          )
+
+          it.live(
+            "gives the Mission's PM a decision's option ids, labels, consequences, recommendation and blocks, and takes its option id; a later Step reads both labels",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+
+                const options = [
+                  { id: 'narrow', label: 'Narrow it', consequence: 'Saved carts wait for the next Mission.' },
+                  { id: 'keep', label: 'Keep it', consequence: 'The Mission ends two weeks later.' }
+                ]
+
+                const blocks = [{ kind: 'table' as const, columns: ['Scope', 'Weeks'], rows: [['Narrow', '4']] }]
+
+                const { work, question } = yield* run(
+                  workQuestion(driven.missionId, {
+                    decision: {
+                      options,
+                      recommendation: { option: 'narrow', why: 'Saved carts add two weeks.' },
+                      blocks
+                    }
+                  })
+                )
+
+                expect(question.pmTurn).toBe('open')
+
+                const read = yield* run(
+                  withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
+                )
+
+                expect(read.question).toEqual({
+                  id: question.id,
+                  prompt: 'Which scope?',
+                  options: ['narrow', 'keep'],
+                  optionDetails: options,
+                  recommended: 'narrow',
+                  recommendationReason: 'Saved carts add two weeks.',
+                  blocks
+                })
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: question.id,
+                      value: 'narrow',
+                      reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', answer: { value: 'narrow' } })
+                expect(yield* run(withStore(store => store.lineageAnswers(work.id)))).toEqual([
+                  { prompt: 'Which scope?', options: ['Narrow it', 'Keep it'], answer: 'Narrow it' }
+                ])
               })
           )
 

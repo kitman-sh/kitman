@@ -106,9 +106,11 @@ export function createMemoryScopeModule(db: MemoryScopeDb) {
       return {}
     })
 
-  /** The ContextPacks an accepted or deprecated Memory invalidates. */
+  /** The ContextPacks an accepted or deprecated Memory invalidates: none for a taste, which no Task's pack carries. */
   const reach = (tx: MemoryScopeDb, memory: MemoryRow, change: ContextInvalidationChange, time: Date) =>
     Effect.gen(function* () {
+      if (memory.kind === 'taste') return []
+
       const teamInvalidation = (teamId: string): DomainChangeInvalidation => ({
         kind: 'team',
         workspaceId: memory.workspaceId,
@@ -160,7 +162,7 @@ export function createMemoryScopeModule(db: MemoryScopeDb) {
     { scopeType: 'task', scopeId: input.taskId }
   ]
 
-  /** Accepted Memory of each scope, newest first, in the order of `scopes`. */
+  /** Accepted rule Memory of each scope, newest first, in the order of `scopes`. */
   const acceptedMemory = (workspaceId: string, scopes: readonly MemoryScopeRef[]) =>
     Effect.forEach(scopes, ({ scopeType, scopeId }) =>
       db
@@ -170,6 +172,7 @@ export function createMemoryScopeModule(db: MemoryScopeDb) {
           and(
             eq(memories.workspaceId, workspaceId),
             eq(memories.status, 'accepted'),
+            eq(memories.kind, 'rule'),
             eq(memories.scopeType, scopeType),
             eq(memories.scopeId, scopeId)
           )

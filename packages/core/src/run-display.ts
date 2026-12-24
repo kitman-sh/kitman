@@ -3,7 +3,8 @@ import type { Question, Run, RunDisplay, RunDisplayState, RunShow, RunWaiting } 
 import { queueWords } from './run-queue'
 import { isReleaseRun, releaseShortfall } from './release-outcome'
 
-export type RunDisplayInput = Pick<RunShow, 'run' | 'steps' | 'questions' | 'children' | 'waiting'> & {
+export type RunDisplayInput = Pick<RunShow, 'run' | 'steps' | 'children' | 'waiting'> & {
+  readonly questions: readonly Question[]
   /** A Runner has leased one of the Run's orchestration Work Units. */
   readonly claimed: boolean
   /** An eligible Runner is online for the Run's Team, or for no Team. */

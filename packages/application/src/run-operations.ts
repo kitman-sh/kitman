@@ -145,6 +145,7 @@ import {
   unstartedJudgesOf
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
+import { heldTasks, readQuestion, readQuestions } from './held-tasks'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
 import { retakePmIn } from './pm'
@@ -2029,7 +2030,7 @@ export const RunOperationsLive = Layer.effect(
               ? [[], [], [], []]
               : yield* Effect.all(
                   [
-                    readableQuestions(db, runIds),
+                    Effect.flatMap(readableQuestions(db, runIds), open => readQuestions(db, open, reader)),
                     db
                       .select({
                         id: runArtifacts.id,
@@ -2426,10 +2427,18 @@ export const RunOperationsLive = Layer.effect(
                 )
           )
 
+          const askedBelow = below.get(runId) ?? []
+
+          const held = yield* heldTasks(
+            db,
+            [...asked.map(question => question.id), ...askedBelow.map(({ question }) => question.id)],
+            reader
+          )
+
           const shown = {
             run: runFromRow(run),
             steps: stepsOf(attempts, stepFallback),
-            questions: asked.map(questionFromRow),
+            questions: asked.map(question => readQuestion(questionFromRow(question), held)),
             children: children.map(child => ({
               runId: child.id,
               name: (child.deferredName ?? '').replace(/^call\//, ''),
@@ -2443,7 +2452,7 @@ export const RunOperationsLive = Layer.effect(
           const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
-          const asksBelow = below.get(runId) ?? []
+          const asksBelow = askedBelow.map(({ name, question }) => ({ name, question: readQuestion(question, held) }))
 
           return {
             ...shown,
@@ -2563,7 +2572,8 @@ export const RunOperationsLive = Layer.effect(
               }
             })()
 
-            if (reason !== undefined) return { reason, run: runFromRow(run), questions: open }
+            if (reason !== undefined)
+              return { reason, run: runFromRow(run), questions: yield* readQuestions(db, open, yield* TeamReader) }
             const remaining = Math.max(0, deadline - (yield* currentDate).getTime())
 
             // Only program Runs (those with a bundle) publish live events on change; others are re-read on the gap alone.

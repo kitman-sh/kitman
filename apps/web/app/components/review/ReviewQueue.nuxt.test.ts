@@ -22,6 +22,8 @@ const question = (id: string, runId: string, fields: Partial<Question>) => ({
   stepKey: 'next:1',
   waitId: `wait-${id}`,
   prompt: `Prompt ${id}`,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: hoursAgo(3),

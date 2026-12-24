@@ -11,6 +11,7 @@ const proposal: Memory = {
   workspaceId: 'ws-1',
   scopeType: 'mission',
   scopeId: 'mission-1',
+  kind: 'rule',
   content: 'Ask support before changing billing.',
   status: 'proposed',
   confidence: 'medium',

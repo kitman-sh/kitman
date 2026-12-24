@@ -1,6 +1,6 @@
 import { rawQuery } from '../raw-query'
 import * as Schema from 'effect/Schema'
-import { Numeric, standard, standardResponse } from '@kitman/core/schema'
+import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
@@ -55,6 +55,9 @@ import {
   Question,
   QuestionAnswerCreate,
   QuestionList,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
   StepAttemptList,
   StepAttemptSessionUpdateList,
   ControlCommand
@@ -95,7 +98,7 @@ import {
   WorkspaceAccessService,
   teamContent
 } from '../services/workspace-access.service'
-import { BadRequestError, ConflictError, ForbiddenError, HttpError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, HttpError, NotFoundError } from '../http-error'
 import { ChangeRequestService } from '../services/change-request.service'
 import { actorRef } from './lifecycle-support'
 import { TaskCreateForLoop, TaskQueries, TaskView } from '@kitman/tasks/application'
@@ -1229,6 +1232,67 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
       body: standard(QuestionAnswerCreate),
       response: { 200: standardResponse(Question) }
+    }
+  )
+  .get(
+    '/runs/:runId/questions/:questionId/messages',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        authorizedRun(actor, params.runId, (service, currentRun) =>
+          Effect.gen(function* () {
+            const question = yield* service.getQuestion(params.questionId)
+
+            if (question.runId !== currentRun.id) return yield* new NotFoundError('Question not found')
+
+            return yield* (yield* ProgramRunStore).questionMessages(question.id, query)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
+      query: standard(
+        Schema.Struct({
+          limit: Schema.optionalKey(
+            Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+          ),
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512)))
+        })
+      ),
+      response: { 200: standardResponse(QuestionMessagePage) }
+    }
+  )
+  .post(
+    '/runs/:runId/questions/:questionId/replies',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          if (actor.actorType !== 'human')
+            return yield* new ForbiddenError("Only a person may reply in a Question's conversation")
+
+          const userId = actor.userId
+
+          return yield* authorizedRun(actor, params.runId, (service, currentRun) =>
+            Effect.gen(function* () {
+              const question = yield* service.getQuestion(params.questionId)
+              yield* requireResponder(actor, currentRun, question, { userId, value: body.words })
+
+              return yield* (yield* ProgramRunStore).replyToQuestion({ questionId: question.id, userId, ...body })
+            })
+          )
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
+      body: standard(QuestionReplyCreate),
+      response: { 200: standardResponse(QuestionMessage) }
     }
   )
   .post(

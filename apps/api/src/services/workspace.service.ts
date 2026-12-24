@@ -33,7 +33,8 @@ import {
   onlineRunnersOf,
   workspaceModelRouting,
   workspaceNotificationPreferences,
-  workspaceReleaseChannel
+  workspaceReleaseChannel,
+  workspaceDecisionLimits
 } from '@kitman/application'
 import { organizations, runnerHarnessHolds, workspaceFeedbackSettings } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
@@ -192,6 +193,7 @@ function organizationToWorkspace(organization: OrganizationRecord): Workspace {
     notificationPreferences: workspaceNotificationPreferences(organization.metadata),
     releaseChannel: workspaceReleaseChannel(organization.metadata),
     modelRouting: workspaceModelRouting(organization.metadata),
+    decisionLimits: workspaceDecisionLimits(organization.metadata),
     createdAt: toIsoTimestamp(organization.createdAt, wallClockDate()),
     updatedAt: toIsoTimestamp(organization.updatedAt, organization.createdAt)
   }
@@ -319,12 +321,13 @@ export function updateWorkspaceForActor(
         ? undefined
         : { notificationPreferences: input.notificationPreferences }),
       ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel }),
-      ...(input.modelRouting === undefined ? undefined : { modelRouting: input.modelRouting })
+      ...(input.modelRouting === undefined ? undefined : { modelRouting: input.modelRouting }),
+      ...(input.decisionLimits === undefined ? undefined : { decisionLimits: input.decisionLimits })
     }
 
     if (!name && !slug && input.logo === undefined && Object.keys(settings).length === 0)
       return yield* new BadRequestError(
-        'Workspace update requires details, a logo, notification preferences, a release channel or a model routing policy'
+        'Workspace update requires details, a logo, notification preferences, a release channel, a model routing policy or decision limits'
       )
 
     if (slug !== undefined && slug.length === 0) return yield* new BadRequestError('Workspace slug cannot be empty')
@@ -474,6 +477,17 @@ export function deleteWorkspaceForActor(
   })
 }
 
+/** Stored settings with `settings` over them; decision limits merge limit by limit, so a change to one keeps the others. */
+const mergedSettings = (stored: ParsedMetadata, settings: ParsedMetadata) => {
+  const limits = parsedJsonObject(settings.decisionLimits)
+
+  return {
+    ...stored,
+    ...settings,
+    ...(limits === undefined ? undefined : { decisionLimits: { ...workspaceDecisionLimits(stored), ...limits } })
+  }
+}
+
 /** Updates an organization, merging `settings` into its metadata under a row lock so concurrent updates keep each other's. */
 export const updateOrganizationIn = (
   db: DbValue,
@@ -498,7 +512,11 @@ export const updateOrganizationIn = (
             ...(updateInput.slug ? { slug: updateInput.slug } : undefined),
             ...(updateInput.logo === undefined ? undefined : { logo: updateInput.logo }),
             ...(updateInput.settings
-              ? { metadata: encodeJsonStringSync({ ...parseMetadata(stored[0]?.metadata), ...updateInput.settings }) }
+              ? {
+                  metadata: encodeJsonStringSync(
+                    mergedSettings(parseMetadata(stored[0]?.metadata), updateInput.settings)
+                  )
+                }
               : undefined)
           })
           .where(eq(organizations.id, updateInput.organizationId))

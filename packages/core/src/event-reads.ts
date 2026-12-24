@@ -38,6 +38,9 @@ export const runSettledEvent = 'run.settled'
 /** A Question `openQuestion` opened was answered, defaulted or canceled, correlated by its Run; only Kitman records it. */
 export const questionSettledEvent = 'question.settled'
 
+/** A person replied in the conversation of a Question, correlated by the Run that asked it; only Kitman records it. */
+export const questionRepliedEvent = 'question.replied'
+
 const runInMission: readonly EventSubject[] = [
   { kind: 'run', key: 'runId' },
   { kind: 'mission', key: 'missionId', optional: true },
@@ -90,7 +93,8 @@ const readableEventTypes = {
   [runQuestionAskedEvent]: { subjects: runInMission },
   [runIdleEvent]: { subjects: runInMission },
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
-  [questionSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
+  [questionSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
+  [questionRepliedEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
 } satisfies Record<string, ReadableEventType>
 
 const registry = new Map<string, ReadableEventType>(Object.entries(readableEventTypes))

@@ -2447,6 +2447,22 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'listQuestionMessages',
+    parameters: ['runId', 'questionId', ['options', false]],
+    namespacePath: ['questions', 'messages'],
+    tags: ['runs'],
+    summary:
+      'The conversation of a Question of the Run, oldest first: people’s replies and its asker’s, each naming the option it drafted. `nextCursor` reads the next page.'
+  },
+  {
+    name: 'replyToQuestion',
+    parameters: ['runId', 'questionId', 'input'],
+    namespacePath: ['questions', 'reply'],
+    tags: ['runs'],
+    summary:
+      'Reply to the Run that asked an open Question, without answering it. Only a person who may answer the Question may reply; an agent is refused, and so is a reply on a closed Question.'
+  },
+  {
     name: 'listRunActions',
     parameters: ['runId'],
     namespacePath: ['runs', 'actions'],

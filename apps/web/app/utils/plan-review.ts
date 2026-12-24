@@ -1,4 +1,5 @@
-import type { Question, RunArtifact, RunShow } from '@kitman/core'
+import type { Question, QuestionAnswer, RunArtifact, RunShow } from '@kitman/core'
+import { answerWords } from '@kitman/core/decision-question'
 import {
   PlanAddressed,
   PlanApproval,
@@ -11,6 +12,7 @@ import {
   readPlanDecision,
   type PlanReviewComment
 } from '@kitman/core/plan-review'
+import { answerLabel } from '@kitman/core/question-choices'
 import * as Schema from 'effect/Schema'
 
 /** One revision of a Plan Run's plan, as the Plan Loop stores it whole. */
@@ -135,6 +137,10 @@ export const reviewFits = (review: PlanReview) => planReviewAnswer(review).lengt
 /** Whether the Run page opens on its Plan tab: while a revision waits for its review or is being revised from it. */
 export const opensOnPlan = (state: PlanReviewState) => state.kind === 'reviewing' || state.kind === 'revising'
 
-/** An answer to `question` as a Run shows it: a Plan's review decision in words, not its encoding. */
-export const shownAnswer = (question: Pick<Question, 'stepKey'>, answer: string) =>
-  (reviewedRevision(question.stepKey) === undefined ? undefined : planReviewSummary(answer)) ?? answer
+/** An answer to `question` as a Run shows it: a Plan's review decision in words, an option by its label or draft. */
+export const shownAnswer = (
+  question: Pick<Question, 'stepKey' | 'decision'>,
+  answer: Pick<QuestionAnswer, 'value' | 'drafted'>
+) =>
+  (reviewedRevision(question.stepKey) === undefined ? undefined : planReviewSummary(answer.value)) ??
+  (answer.drafted === undefined ? answerLabel(question, answer.value) : answerWords(answer))

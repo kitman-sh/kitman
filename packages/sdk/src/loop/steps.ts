@@ -434,8 +434,8 @@ export const syncDeferred = (step: string) => agentDeferredNamed(`sync/${step}`)
 export const answerDeferred = (step: string) =>
   DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: StepFailed })
 
-/** Who gave a structured answer: a person, the Question's default, full auto, or the Mission's PM. */
-export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'pm'])
+/** Who gave an answer: a person, the Question's default, full auto, a decision's unanswered rule, or the Mission's PM. */
+export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'unanswered', 'pm'])
 
 export const structuredAnswerDeferred = (step: string) =>
   DurableDeferred.make(`ask/${step}`, {

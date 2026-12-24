@@ -81,6 +81,8 @@ export {
   OpenQuestionRequest,
   OpenQuestionStep,
   type QuestionOption,
+  QuestionReplied,
+  questionRepliedEvent,
   QuestionSettled,
   questionSettledEvent
 } from './open-question'
