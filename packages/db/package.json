@@ -15,6 +15,7 @@
     "./memory-reviewer": "./src/memory-reviewer.ts",
     "./mission-cutover": "./src/mission-cutover.ts",
     "./mission-cutover-fixture": "./src/mission-cutover-fixture.ts",
+    "./repository-config-cutover": "./src/repository-config-cutover.ts",
     "./test-postgres": "./src/test-postgres.ts",
     "./test-tasks": "./src/test-tasks.ts"
   },
