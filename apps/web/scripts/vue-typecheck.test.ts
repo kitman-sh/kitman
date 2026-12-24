@@ -51,3 +51,22 @@ it('reports script and template type errors in a .vue file via vize content mapp
   expect(output).toMatch(/Broken\.vue.*TS2339|TS2339[\s\S]*Broken\.vue/s)
   expect(status).not.toBe(0)
 })
+
+it('reports template and prop mutation lint errors in a .vue file via vize lint', { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'kitman-vue-lint-'))
+  fixtures.push(root)
+  const file = join(root, 'BrokenLint.vue')
+  writeFileSync(
+    file,
+    '<script setup lang="ts">\nconst props = defineProps<{ title: string }>()\nprops.title = "x"\n</script>\n<template>\n  <div v-html="props.title" />\n</template>\n'
+  )
+
+  const { status, output } = await run(
+    ['x', 'vize', 'lint', '-c', 'vize-lint.config.ts', '-q', file],
+    fileURLToPath(new URL('..', import.meta.url))
+  )
+
+  expect(output).toContain('vue/no-mutating-props')
+  expect(output).toContain('vue/no-v-html')
+  expect(status).not.toBe(0)
+})
