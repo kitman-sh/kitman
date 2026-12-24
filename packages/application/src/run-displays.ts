@@ -1,4 +1,5 @@
 import {
+  projectRunStatus,
   reportedUnsettled,
   runDisplay,
   runDisplaySince,
@@ -8,6 +9,7 @@ import {
   type QuestionBelow,
   type Run,
   type RunDisplay,
+  type RunProjectedStatus,
   type AgentEffort,
   type SkippedChoice,
   type StepFallback,
@@ -34,7 +36,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
-import { questionFromRow } from './run.service'
+import { questionFromRow, runFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
 import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
@@ -520,22 +522,28 @@ const childName = (deferredName: string | null) => (deferredName ?? '').replace(
 
 type ShownRun = {
   readonly display: RunDisplay
-  /** When the Run entered `display.state`; null when Kitman does not know. */
-  readonly since: string | null
-  readonly waitsOnlyForSlot: boolean
+  readonly projectedStatus: RunProjectedStatus
 }
 
 /**
- * Reads what the displays (ADR-0072) of these Runs need, for them all at once, and gives each Run's, since when, and
- * whether it waits for nothing but a Runner slot. Each read covers only the Runs in a status whose display uses it, as
- * `runDisplay` decides.
+ * A paused Run, or a failed program Run with no recorded reason against resuming. `resume` may still refuse one whose
+ * branch a later Run took, or whose Task has another Build.
+ */
+const isResumable = (run: Run, refused: ReadonlySet<string>) =>
+  run.loopDigest !== undefined &&
+  run.closure === undefined &&
+  (run.status === 'failed' ? !refused.has(run.id) : run.pausedAt !== undefined && working.includes(run.status))
+
+/**
+ * How each of these Runs shows (ADR-0072, ADR-0117), read for them all at once. Each read covers only the Runs in a
+ * status whose display uses it, as `runDisplay` decides.
  */
 export const runDisplaysWithSlots = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   shown: readonly Run[],
   now: Date
-): Effect.Effect<(run: Run) => ShownRun, Error> =>
+): Effect.Effect<(run: Run) => ShownRun & { readonly waitsOnlyForSlot: boolean }, Error> =>
   Effect.gen(function* () {
     const runIds = shown.map(run => run.id)
     const workingRuns = shown.filter(run => working.includes(run.status))
@@ -557,7 +565,8 @@ export const runDisplaysWithSlots = (
       online,
       presences,
       times,
-      slotWaitOf
+      slotWaitOf,
+      refusingResume
     } = yield* Effect.all(
       {
         attempts: db
@@ -611,12 +620,19 @@ export const runDisplaysWithSlots = (
         online: onlineRunnersIn(db, servedWork, now),
         presences: runnerPresencesIn(db, servedWork),
         times: timesBelow(db, workingIds),
-        slotWaitOf: slotWaitsOf(db, store, workingIds, now)
+        slotWaitOf: slotWaitsOf(db, store, workingIds, now),
+        refusingResume: rowsFor(idsOf(shown, ['failed']), ids =>
+          db
+            .select({ id: runs.id })
+            .from(runs)
+            .where(and(inArray(runs.id, [...ids]), isNotNull(runs.notResumableReason)))
+        )
       },
       { concurrency: 'unbounded' }
     )
 
     const ownOf = new Map(own.map(run => [run.runId, run]))
+    const refused = new Set(refusingResume.map(run => run.id))
 
     return (run: Run) => {
       const served = online.get(run.workspaceId)
@@ -628,7 +644,7 @@ export const runDisplaysWithSlots = (
 
       const wait = { waiting: [...(run.waiting ?? waiting.get(run.id) ?? [])], ...slotWaitOf(run.id) }
 
-      const display = runDisplay({
+      const input = {
         ...wait,
         run,
         steps: stepsOf(ofRun),
@@ -651,7 +667,9 @@ export const runDisplaysWithSlots = (
         failedChecks: failedChecks.flatMap(check => (check.runId === run.id ? [check.step] : [])),
         questionsBelow: below.get(run.id) ?? [],
         runnerOnline: served !== undefined && servesRun(served, { teamId: run.teamId, requestedByUserId })
-      })
+      }
+
+      const display = runDisplay(input)
 
       const since = runDisplaySince({
         run,
@@ -669,15 +687,43 @@ export const runDisplaysWithSlots = (
         now: now.toISOString()
       })
 
-      return { display, since, waitsOnlyForSlot: waitsOnlyForSlot(wait) }
+      return {
+        display,
+        projectedStatus: projectRunStatus({ ...input, resumable: isResumable(run, refused) }, display, since),
+        waitsOnlyForSlot: waitsOnlyForSlot(wait)
+      }
     }
   })
 
-/** Each of these Runs' display, as `runDisplaysWithSlots` reads it. */
 export const runDisplays = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   shown: readonly Run[],
   now: Date
-): Effect.Effect<(run: Run) => RunDisplay, Error> =>
-  Effect.map(runDisplaysWithSlots(db, store, shown, now), shownOf => run => shownOf(run).display)
+): Effect.Effect<(run: Run) => ShownRun, Error> =>
+  Effect.map(runDisplaysWithSlots(db, store, shown, now), shownOf => run => {
+    const { display, projectedStatus } = shownOf(run)
+
+    return { display, projectedStatus }
+  })
+
+/** The projected status of each of these Runs the reader may read, by its id. */
+export const runProjectedStatuses = (
+  db: KitmanDb['Service'],
+  store: ProgramRunStore['Service'],
+  runIds: readonly string[],
+  now: Date
+): Effect.Effect<ReadonlyMap<string, RunProjectedStatus>, Error> =>
+  Effect.gen(function* () {
+    if (runIds.length === 0) return new Map()
+
+    const rows = yield* db
+      .select()
+      .from(runs)
+      .where(and(inArray(runs.id, [...new Set(runIds)]), readableRun(yield* TeamReader)))
+
+    const shown = rows.map(runFromRow)
+    const shownOf = yield* runDisplays(db, store, shown, now)
+
+    return new Map(shown.map(run => [run.id, shownOf(run).projectedStatus]))
+  })

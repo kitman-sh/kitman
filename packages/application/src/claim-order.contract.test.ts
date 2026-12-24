@@ -2222,7 +2222,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(
@@ -2260,7 +2261,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(
@@ -2825,9 +2827,9 @@ contract('Claiming the oldest Run first', () => {
             .where(inArray(runs.id, [build, review]))
 
           const shown = rows.map(runFromRow)
-          const displayOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+          const shownOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
 
-          return new Map(shown.map(shownRun => [shownRun.id, displayOf(shownRun)]))
+          return new Map(shown.map(shownRun => [shownRun.id, shownOf(shownRun).display]))
         })
       )
 
@@ -2959,7 +2961,8 @@ contract('Claiming the oldest Run first', () => {
         expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(yield* run(queuedOf(placed))).toMatchObject([
@@ -3014,7 +3017,8 @@ contract('Claiming the oldest Run first', () => {
         expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(yield* run(queuedOf(placed))).toMatchObject([
@@ -3067,7 +3071,8 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
         {
           position: 1,
-          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+          unseenWork: true
         }
       ])
     })
@@ -3105,7 +3110,8 @@ contract('Claiming the oldest Run first', () => {
 
         const caveat = {
           position: 1,
-          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+          unseenWork: true
         }
 
         expect(yield* run(asReader)).toMatchObject([caveat])
@@ -3194,7 +3200,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         // Its owner, a member of both, sees the one queue.

@@ -1,4 +1,5 @@
 import type { ProgramLoopListing, Run, RunDisplay, RunStartPreview, TaskRuns } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   currentRun,
@@ -37,6 +38,7 @@ const entry = (
     updatedAt: '2026-10-14T00:00:00.000Z'
   },
   display,
+  projectedStatus: shownRunStatus(display.state),
   miniGraph: [],
   loop: { id: 'build', title },
   questions: [],

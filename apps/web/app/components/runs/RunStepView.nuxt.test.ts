@@ -1,5 +1,6 @@
 import type { RunShow } from '@kitman/core'
 import { planReviewAnswer } from '@kitman/core/plan-review'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
@@ -30,6 +31,7 @@ const shown: RunShow = {
   },
   header: { loopTitle: 'Plan', startedBy: { kind: 'person', name: 'Ada' } },
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus(),
   graph: {
     columns: [
       [

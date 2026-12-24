@@ -119,6 +119,9 @@ END`
 /** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
 const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
 
+/** The title the Run's Kit version declares for its Loop, else the Loop's id. */
+const loopTitle = sql<string>`coalesce(jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${runs.loopId}::text)) ->> 'title', ${runs.loopId})`
+
 const stepLaunch = (row: {
   readonly choices: readonly AgentChoice[]
   readonly failedToStart: NonNullable<ProgramStepLaunch['failedToStart']> | null
@@ -243,6 +246,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           overdueSince: workUnits.overdueSince,
           rootRunCreatedAt: workUnits.rootRunCreatedAt,
           createdAt: workUnits.createdAt,
+          loopId: runs.loopId,
+          loopTitle,
           step: stepAttempts.stepKey,
           check: runVerifications.step,
           choices: launchable,
@@ -286,8 +291,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         )
 
     const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
-      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, ...row }) => ({
+      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, loopId, loopTitle: title, ...row }) => ({
         ...row,
+        loop: { id: loopId, title },
         throughput: { queued: queuedInWorkspace, served: servedInWorkspace, latestOverdue },
         rank: claimRankOf(row.claimRank, row.ships),
         heldFor: row.devStatus === 'dev' ? row.devFor : null,
@@ -652,8 +658,14 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       if (place === undefined) continue
 
       const { movesUpAt, slotByAgingAt, ...placed }: QueuePlace = needsNoSlot(row)
-        ? { position: place.position, reason: reasonBesideSlots(place.position) }
+        ? {
+            position: place.position,
+            reason: reasonBesideSlots(place.position),
+            ...(place.ahead === undefined ? undefined : { ahead: place.ahead })
+          }
         : place
+
+      const unseenRunners = unseenBy(row)
 
       const entry: QueueEntry = {
         kind: 'queue',
@@ -661,7 +673,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         workUnitId: row.id,
         rank: row.rank,
         ...placed,
-        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenBy(row)),
+        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenRunners),
+        ...(unseenRunners.length === 0 ? undefined : { unseenWork: true }),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),

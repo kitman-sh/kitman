@@ -106,6 +106,7 @@ import type {
   RunnerFlightDeckInput,
   RunnerHeartbeatInput,
   RunnerList,
+  ProjectedRun,
   ProjectedRunner,
   RunnerActivityList,
   RunnerSummary,
@@ -3318,7 +3319,7 @@ export class KitmanEffectClient {
     return this.request('getDecision', `/decisions/${segment(decisionId)}`, { headers: this.headers() })
   }
 
-  getRun(runId: string): Effect.Effect<Run, KitmanClientError> {
+  getRun(runId: string): Effect.Effect<ProjectedRun, KitmanClientError> {
     return this.request('getRun', `/runs/${segment(runId)}`, { headers: this.headers() })
   }
 
