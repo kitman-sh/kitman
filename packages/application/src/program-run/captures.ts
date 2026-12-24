@@ -3,6 +3,7 @@ import {
   journalEntryBytes,
   journalEntryMaxBytes,
   journalSuccess,
+  requestedCapture,
   surfaceDefinitionDigest,
   type CaptureReport,
   type CaptureRequest,
@@ -256,9 +257,7 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
 
           if (repoBinding === undefined) return yield* new ApplicationNotFoundError('RepoBinding not found')
 
-          const { baseDefinition: _read, ...request } = capture
-
-          return { ...claimed, repoBinding, capture: request }
+          return { ...claimed, repoBinding, capture: requestedCapture(capture) }
         })
       )
     }).pipe(noticed),

@@ -794,6 +794,8 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     ref: SurfaceRef
   ) => Effect.Effect<SurfaceDefinition, Error>
+  /** Refuses the commit a `captureBaseline` Step captures unless it stands, as `HostEffects` judges it. */
+  readonly checkBaseline?: (actor: ActorContext, runnerId: string, lease: ProgramLease) => Effect.Effect<void, Error>
   /** Approves the baseline a `captureBaseline` Step captures, as `HostEffects` judges it, with its Secrets' versions. */
   readonly approveBaseline?: (
     actor: ActorContext,
@@ -5708,6 +5710,8 @@ export const RunnerServiceLive = Layer.effect(
           return { added: added.map(constraint => constraint.text) }
         }),
       approvedSurface: approvedStepSurface,
+      checkBaseline: (actor, runnerId, lease) =>
+        Effect.flatMap(surfaceJudge(actor, runnerId, lease), judge => judge.hostEffects.checkBaseline(lease)),
       approveBaseline: (actor, runnerId, lease, definition) =>
         Effect.gen(function* () {
           const judge = yield* surfaceJudge(actor, runnerId, lease)

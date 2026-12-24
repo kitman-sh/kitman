@@ -87,6 +87,8 @@ type CaptureExecutorInput = {
   /** Where the Runner runs its agents now. */
   readonly sandbox: () => RunnerExecutionBackend
   readonly gitCredentials?: GitCredentials
+  /** Fails unless Kitman lets the commit of a `captureBaseline` Step be checked out and its config read. */
+  readonly checkBaseline: (work: SurfaceStepWork) => Effect.Effect<void, Error>
   /** Approves a `captureBaseline` Step's baseline by what its commit declares; null when that is no such Surface. */
   readonly approveBaseline: (
     work: SurfaceStepWork,
@@ -226,6 +228,9 @@ const takenAtBase = (shooting: Shooting, remove: readonly string[]) =>
     const path = yield* Path.Path
     const { surface: asked, targets } = work.capture
     const { commit } = asked
+
+    yield* input.checkBaseline(work)
+
     const checkout = yield* surfaceCheckout(work, checkoutsOf(input), commit)
     const read = yield* readSurfaces(checkout, work.repoBinding.pathPrefix)
     const definition = read.surfaces.find(surface => surface.definition.name === asked.name)?.definition

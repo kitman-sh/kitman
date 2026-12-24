@@ -129,6 +129,7 @@ const runner = (
     readonly refuse?: (slot: Slot) => RunFileRefused | RunnerRpcError | undefined
     readonly approvedSurface?: StepSurfacesInput['approvedSurface']
     readonly prepareSecrets?: StepSurfacesInput['prepareSecrets']
+    readonly checkBaseline?: Parameters<typeof captureExecutor>[0]['checkBaseline']
     readonly approveBaseline?: Parameters<typeof captureExecutor>[0]['approveBaseline']
     readonly cacheBytes?: number
     readonly sandbox?: RunnerExecutionBackend
@@ -189,6 +190,7 @@ const runner = (
         approvedSurface: options.approvedSurface ?? (() => Effect.succeed(definition)),
         prepareSecrets: options.prepareSecrets ?? (() => Effect.die('a Surface that names no Secrets asks for none'))
       },
+      checkBaseline: options.checkBaseline ?? (() => Effect.void),
       approveBaseline: options.approveBaseline ?? (() => Effect.die('a capture asks for no baseline')),
       cache: captureCache({ directory: `${rootDir}/captures`, maxBytes: options.cacheBytes ?? 0 }),
       sandbox: () => options.sandbox ?? 'host',
@@ -205,6 +207,9 @@ const runner = (
       return (yield* Effect.forEach(held, runId => fs.readDirectory(`${rootDir}/runs/${runId}`))).flat()
     })
 
+    /** Whether this Runner ever had a worktree of any Run. */
+    const checkedOut = fs.exists(`${rootDir}/runs`)
+
     /** What the Runner's cache of baselines holds, by file. */
     const cached = Effect.gen(function* () {
       const directory = `${rootDir}/captures`
@@ -218,7 +223,7 @@ const runner = (
       return yield* Effect.forEach(files, file => fs.readFileString(`${directory}/${file}`))
     })
 
-    return { run, slots, stored, leftovers, worktrees, cached }
+    return { run, slots, stored, leftovers, worktrees, checkedOut, cached }
   })
 
 const two = [
@@ -984,22 +989,32 @@ describe('a captureBaseline Step on a Runner', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.live('fails, bringing nothing up, when Kitman refuses the commit', () =>
+  it.live('fails, checking nothing out and reading no config, when Kitman refuses the commit', () =>
     Effect.gen(function* () {
       const repo = yield* pages()
+      const commit = yield* repo.advance({ 'kitman.config.ts': 'export default "no profile"' })
+      const asked = baselineWork(repo, { commit })
 
-      const { run, worktrees } = yield* runner(repo.definition, {
-        approveBaseline: () =>
+      const refused = yield* runner(repo.definition, {
+        checkBaseline: () =>
           Effect.fail(new RunnerRpcError({ code: 'SurfaceCommitRefused', message: 'Not on main', status: 409 }))
       })
 
-      expect(yield* run(baselineWork(repo))).toEqual({
+      expect(yield* refused.run(asked)).toEqual({
         status: 'failed',
         failureClass: 'SurfaceCommitRefused',
         failureSummary: 'Not on main'
       })
+      expect(yield* refused.checkedOut).toBe(false)
+
+      const allowed = yield* runner(repo.definition)
+
+      expect(yield* allowed.run(asked)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringContaining('kitman.config.ts')
+      })
+      expect(yield* allowed.checkedOut).toBe(true)
       expect(yield* repo.ups).toEqual([])
-      expect(yield* worktrees).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

@@ -7,6 +7,7 @@ import {
   programProcessExecutor,
   rpcApproveBaseline,
   rpcApprovedSurface,
+  rpcCheckBaseline,
   rpcSurfacePrepareSecrets,
   runCommand,
   stepSurfaces,
@@ -656,6 +657,8 @@ contract("a Surface's prepare Secrets against Postgres", () => {
           return work
         })
 
+      const checkBaseline = (lease: ProgramLease) => as(rpc.CheckBaseline({ lease }))
+
       const approveBaseline = (lease: ProgramLease, definition: SurfaceDefinition | null) =>
         as(rpc.ApproveBaseline({ lease, definition }))
 
@@ -703,6 +706,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
 
           const outcome = yield* captureExecutor({
             sandbox: () => 'host',
+            checkBaseline: rpcCheckBaseline({ checkBaseline: input => as(rpc.CheckBaseline(input)) }),
             approveBaseline: rpcApproveBaseline({ approveBaseline: input => as(rpc.ApproveBaseline(input)) }),
             cache: captureCache({ directory: `${rootDir}/captures`, maxBytes: 1024 ** 2 }),
             surfaces: {
@@ -775,6 +779,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         claimLook,
         claimCapture,
         claimBaseline,
+        checkBaseline,
         approveBaseline,
         startLooking,
         ask,
@@ -1072,13 +1077,14 @@ contract("a Surface's prepare Secrets against Postgres", () => {
     'captures a baseline with the Secrets its own commit names, and caches it without a value',
     () =>
       Effect.gen(function* () {
-        const { approveBaseline, ask, claimBaseline, definition, executeCapture, ref, refusal, runner } =
+        const { approveBaseline, ask, checkBaseline, claimBaseline, definition, executeCapture, ref, refusal, runner } =
           yield* looking('baseline', { secrets: ['QA_PASSWORD'] })
 
         const work = yield* claimBaseline(ref.baseCommit)
         const { lease } = leaseOf(work)
 
         expect(work).toMatchObject({ workspaceId: runner.workspaceId, capture: { baseline: { remove: [] } } })
+        yield* checkBaseline(lease)
         // Nothing is approved for the Step until its Runner says what the base commit declares.
         expect(yield* refusal(lease, ['QA_PASSWORD'])).toBe('SurfaceNotDescribed')
 
@@ -1124,12 +1130,14 @@ contract("a Surface's prepare Secrets against Postgres", () => {
     'fails a baseline of a commit that is not on the target branch, giving no Secret',
     () =>
       Effect.gen(function* () {
-        const { approveBaseline, claimBaseline, definition, executeCapture, ref } = yield* looking('baseline-off', {
-          secrets: ['QA_PASSWORD']
-        })
+        const { approveBaseline, checkBaseline, claimBaseline, definition, executeCapture, ref } = yield* looking(
+          'baseline-off',
+          { secrets: ['QA_PASSWORD'] }
+        )
 
         const work = yield* claimBaseline(ref.commit)
 
+        expect(yield* Effect.flip(checkBaseline(leaseOf(work).lease))).toMatchObject({ code: 'SurfaceCommitRefused' })
         expect(yield* Effect.flip(approveBaseline(leaseOf(work).lease, definition))).toMatchObject({
           code: 'SurfaceCommitRefused'
         })

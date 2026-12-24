@@ -77,6 +77,10 @@ export const rpcSurfacePrepareSecrets =
   (work: SurfaceStepWork, ref: SurfaceRef, names: readonly string[]) =>
     rpc.surfacePrepareSecrets({ lease: programLease(work), ref, names })
 
+/** Asks Kitman, under the Step's lease, whether the commit of a baseline may be checked out. */
+export const rpcCheckBaseline = (rpc: Pick<RunnerRpcClient, 'checkBaseline'>) => (work: SurfaceStepWork) =>
+  rpc.checkBaseline({ lease: programLease(work) })
+
 /** Asks Kitman, under the Step's lease, to approve a baseline by the definition read at its commit. */
 export const rpcApproveBaseline =
   (rpc: Pick<RunnerRpcClient, 'approveBaseline'>) => (work: SurfaceStepWork, definition: SurfaceDefinition | null) =>

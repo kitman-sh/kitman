@@ -12,7 +12,7 @@ import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { baselineBranchIn } from './agent-steps'
+import { baselineBranchIn, requireStepLease } from './agent-steps'
 import { runRepository, type ChangeRequestRepository } from './forge-effects'
 import { readDefinitionIn } from './surface-readings'
 import { requireCapability, requireLease, type ProgramLease, type StoreContext } from './shared'
@@ -156,6 +156,7 @@ export const surfacesStore = ({ db }: StoreContext): SurfacesStore => ({
   recordBaseDefinition: (lease, definition) =>
     db.transaction(tx =>
       Effect.gen(function* () {
+        yield* requireStepLease(tx, lease)
         yield* requireSurfaces(tx, lease)
         const capture = yield* requireBaseline(tx, lease)
 

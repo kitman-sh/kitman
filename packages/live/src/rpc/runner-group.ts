@@ -362,6 +362,14 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
+   * Has Kitman judge the commit a `captureBaseline` Step captures, before its Runner checks that commit out or reads its
+   * config; refused with a `SurfaceRefusal` as the error's code.
+   */
+  Rpc.make('CheckBaseline', {
+    payload: { lease: ProgramLease },
+    error: RunnerRpcError
+  }),
+  /**
    * Has Kitman approve the baseline a `captureBaseline` Step captures, by the Surface's definition its Runner read at the
    * base commit, null when it declares none; refused with a `SurfaceRefusal` as the error's code. From then the Step's
    * Secrets are judged by that definition.

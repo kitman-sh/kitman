@@ -581,7 +581,12 @@ export class HostEffects extends Context.Service<
     readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
     /**
      * Judges the commit a `captureBaseline` Step captures as `approvedSurface` judges a `baseCommit`, under that
-     * Step's lease, and keeps `definition`, what its Runner read there, as the one approved for the Step.
+     * Step's lease: its Runner checks nothing of that commit out before this stands.
+     */
+    readonly checkBaseline: (lease: ProgramLease) => Effect.Effect<void, Error>
+    /**
+     * Judges the commit as `checkBaseline` does, and keeps `definition`, what the Step's Runner read there, as the one
+     * approved for the Step.
      */
     readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
@@ -1042,6 +1047,16 @@ export const HostEffectsLive = Layer.effect(
             'SurfaceCommitRefused',
             `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
           )
+      })
+
+    /** The Surface the `captureBaseline` Step under `lease` captures, refused as `requireOnTarget` refuses it. */
+    const standingBaseline = (lease: ProgramLease) =>
+      Effect.gen(function* () {
+        const { surface, ...standing } = yield* programs.baselineStanding(lease)
+
+        yield* requireOnTarget(surface, standing)
+
+        return surface
       })
 
     const postComment = (
@@ -1902,11 +1917,10 @@ export const HostEffectsLive = Layer.effect(
 
           return definition
         }),
+      checkBaseline: lease => Effect.asVoid(standingBaseline(lease)),
       approveBaseline: (lease, definition) =>
         Effect.gen(function* () {
-          const { surface, ...standing } = yield* programs.baselineStanding(lease)
-
-          yield* requireOnTarget(surface, standing)
+          const surface = yield* standingBaseline(lease)
 
           if (definition !== null && definition.name !== surface.name)
             return yield* surfaceRefused(

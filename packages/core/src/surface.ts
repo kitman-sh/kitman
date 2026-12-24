@@ -229,6 +229,9 @@ export type CaptureRequest = (typeof CaptureRequest)['Type']
 /** A capture as Kitman keeps it, with the definition its Runner read at a baseline's commit; null when it declares none. */
 export type RecordedCapture = CaptureRequest & { readonly baseDefinition?: SurfaceDefinition | null }
 
+/** What was asked of a capture, without what its Runner read. */
+export const requestedCapture = ({ baseDefinition: _read, ...request }: RecordedCapture): CaptureRequest => request
+
 /** What a Runner may capture a baseline with: which value of each Secret its prepare hook names is set, never the value. */
 export const ApprovedBaseline = Schema.Struct({ secretVersions: Schema.Record(Schema.String, Schema.String) })
 

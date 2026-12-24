@@ -671,6 +671,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(approved(runner.actor, runner.runnerId, lease, ref))
       }),
+    CheckBaseline: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const check = yield* required(runners.checkBaseline)
+
+        return yield* call(check(runner.actor, runner.runnerId, lease))
+      }),
     ApproveBaseline: ({ lease, definition }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
