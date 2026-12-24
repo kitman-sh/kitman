@@ -368,6 +368,34 @@ const recordEvent = (sequence: number, eventType: string, teamId: string | null,
     )
   })
 
+/** A Question in `runId`: a PM interruption the PM Run `by` asked or handed on, rated or not, else a work Question. */
+const questionIn = (
+  runId: string,
+  by?: { readonly asked?: string; readonly handedOn?: string; readonly mine?: boolean }
+) =>
+  db(kitman =>
+    kitman.insert(questions).values({
+      id: createId(),
+      workspaceId,
+      runId,
+      stepKey: 'scope',
+      waitId: createId(),
+      prompt: 'Narrow the Mission?',
+      responderPolicyJson: { eligibleMemberIds: [owner], allowWorkspaceAdmins: true },
+      status: 'answered',
+      ...(by === undefined
+        ? undefined
+        : {
+            pmKind: 'mission_scope' as const,
+            pmRecommendation: 'Narrow',
+            pmReason: 'Two weeks saved.',
+            askedByRunId: by.asked ?? null,
+            handedOnByRunId: by.handedOn ?? null,
+            pmRatedMine: by.mine ?? null
+          })
+    })
+  )
+
 const actionAt = (minutes: number, kind: string, type: string, subjectId: string, reason = `Because ${kind}`) => ({
   v: 1,
   at: at(minutes).toISOString(),
@@ -488,6 +516,74 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         heldBack: 'it needs `agent_work`, which the PM Run was not granted; it moves once that Run does'
       })
     })
+  )
+
+  it.live(
+    "counts the PM interruptions a Vision's PM Runs and their Child Runs asked or handed on across its Missions, and how many were rated the addressee's",
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Interrupting')
+        const subject = { kind: 'vision', id: visionId } as const
+        const checkout = yield* missionOf('Checkout', { visionId })
+        const search = yield* missionOf('Search', { visionId })
+        const pmRun = yield* pmRunOf(subject, 10)
+        const checkoutChild = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId: checkout })
+        const searchChild = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId: search })
+        const checkoutWork = yield* runLike(pmRun, 'build')
+        const searchWork = yield* runLike(pmRun, 'build')
+
+        yield* questionIn(pmRun, { asked: pmRun, mine: true })
+        yield* questionIn(checkoutWork, { handedOn: checkoutChild, mine: false })
+        yield* questionIn(searchWork, { handedOn: searchChild })
+        yield* questionIn(searchWork)
+
+        const otherVision = yield* visionOf('Elsewhere')
+        const otherPm = yield* pmRunOf({ kind: 'vision', id: otherVision }, 10)
+
+        yield* questionIn(otherPm, { asked: otherPm, mine: true })
+
+        expect((yield* show(subject, owner)).interruptions).toEqual({ asked: 3, rated: 2, mine: 1 })
+        expect((yield* show({ kind: 'mission', id: search }, owner)).interruptions).toEqual({
+          asked: 1,
+          rated: 0,
+          mine: 0
+        })
+      })
+  )
+
+  it.live(
+    'keeps a handed-on Question with the Vision whose PM handed it on after that PM restarted and the Mission moved, leaving out one in a Run the reader cannot read',
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Handing on')
+        const subject = { kind: 'vision', id: visionId } as const
+        const missionId = yield* missionOf('Moving', { visionId })
+        const first = yield* pmRunOf(subject, 10, 20)
+        const child = yield* runLike(first, 'pm-mission', { parentRunId: first, missionId })
+        const work = yield* runLike(first, 'build')
+        const hiddenWork = yield* runLike(first, 'build')
+        const hidden = yield* privateTeam('KITQ')
+
+        yield* moveRun(hiddenWork, hidden.teamId)
+        yield* questionIn(work, { handedOn: child, mine: true })
+        yield* questionIn(hiddenWork, { handedOn: child, mine: true })
+
+        yield* pmRunOf(subject, 30)
+
+        const movedTo = yield* visionOf('Moved to')
+
+        yield* db(kitman => kitman.update(missions).set({ visionId: movedTo }).where(eq(missions.id, missionId)))
+
+        expect((yield* show(subject, outsider)).interruptions).toEqual({ asked: 1, rated: 1, mine: 1 })
+        expect((yield* show(subject, insider)).interruptions).toEqual({ asked: 2, rated: 2, mine: 2 })
+        expect((yield* show({ kind: 'vision', id: movedTo }, owner)).interruptions).toEqual({
+          asked: 0,
+          rated: 0,
+          mine: 0
+        })
+      })
   )
 
   it.live(

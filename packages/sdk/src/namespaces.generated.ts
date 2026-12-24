@@ -289,6 +289,7 @@ export interface KitmanSdkNamespaces {
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
+  readonly questions: { readonly rate: ClientMethod<'rateQuestion'> }
   readonly inbox: {
     readonly list: ClientMethod<'listInbox'>
     readonly counts: ClientMethod<'inboxCounts'>

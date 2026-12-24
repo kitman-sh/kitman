@@ -5,6 +5,7 @@ import { inboxHeadline, inboxSubjectOf, inboxTask, snoozeMenu, whatChanged } fro
 import InboxMcpApproval from './InboxMcpApproval.vue'
 import InboxMemory from './InboxMemory.vue'
 import InboxMissionDraft from './InboxMissionDraft.vue'
+import InboxPmRatings from './InboxPmRatings.vue'
 import InboxProposal from './InboxProposal.vue'
 import InboxRunAction from './InboxRunAction.vue'
 import InboxStartAction from './InboxStartAction.vue'
@@ -193,6 +194,13 @@ const snoozeItems = computed(() =>
     <CommonMainActionRank :position="runActions.length">
       <InboxStartAction v-if="taskToStart !== undefined" :workspace-id="workspaceId" :task-ref="taskToStart" />
     </CommonMainActionRank>
+
+    <InboxPmRatings
+      v-if="subject.kind === 'task' && subject.runId !== undefined"
+      :key="`ratings-${subject.runId}`"
+      :run-id="subject.runId"
+      :user-id="userId"
+    />
 
     <CommonMainActionRank :position="runActions.length + 1">
       <TaskPage v-if="subject.kind === 'task'" :key="subject.ref" :workspace-id="workspaceId" :route-key="subject.ref" in-pane />

@@ -32,7 +32,8 @@ const pmShown = {
     unreportedAttempts: 0,
     releasedTasks: 2,
     perTask: { input: '500', output: '50', cached: '5', incomplete: false }
-  }
+  },
+  interruptions: { asked: 3, rated: 2, mine: 1 }
 }
 
 const growth: Vision = {
@@ -273,6 +274,7 @@ describe('a Vision page', () => {
     expect(panel.text()).toContain('running')
     expect(panel.text()).toContain('Run run-pm-1')
     expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('PM interruptions3 asked, 2 rated, 1 of 2 yours')
     expect(panel.text()).toContain('500 input, 50 output, 5 cached')
     expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
       'Retried once after AgentBackendRefusal in implement'

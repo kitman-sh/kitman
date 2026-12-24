@@ -2586,6 +2586,8 @@ export const questions = pgTable(
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */
     handedOnByRunId: text('handed_on_by_run_id'),
+    /** Its addressee's rating of a PM's Question: whether it was theirs to decide. */
+    pmRatedMine: boolean('pm_rated_mine'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */

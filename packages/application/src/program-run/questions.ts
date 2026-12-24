@@ -132,6 +132,15 @@ export interface QuestionsStore {
     pass: { readonly questionId: string; readonly reason: string }
   ) => Effect.Effect<Question, Error>
   /**
+   * The addressee of an answered PM interruption, a Question a PM asked or handed on, rates whether it was theirs to
+   * decide; they can change it.
+   */
+  readonly rateQuestion: (rating: {
+    readonly questionId: string
+    readonly userId: string
+    readonly mine: boolean
+  }) => Effect.Effect<Question, Error>
+  /**
    * What the Mission's PM decides a work Run's Question from, on its turn: the Question, its Run's Steps and Task, and
    * the Mission's Promise. The same authority and refusals as `pmAnswer`.
    */
@@ -842,6 +851,8 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId)
           const addressee = yield* pmQuestionRecipientIn(tx, asking, missionId === undefined ? {} : { missionId })
+          // Its rater comes first: the recipient, else the Delivery Owner the notice goes to.
+          const rater = addressee ?? deliveryOwnerOf(asking)
           const now = yield* currentDate
 
           const [handedOn] = yield* tx
@@ -856,7 +867,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
                 ...question.responderPolicyJson,
                 eligibleMemberIds: [
                   ...new Set([
-                    ...(addressee === undefined ? [] : [addressee]),
+                    ...(rater === undefined ? [] : [rater]),
                     ...question.responderPolicyJson.eligibleMemberIds
                   ])
                 ],
@@ -899,6 +910,41 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
           yield* noticeAfterPmTurnIn(tx, passed, reason)
 
           return questionFromRow(passed)
+        })
+      )
+      .pipe(noticed),
+  rateQuestion: ({ questionId, userId, mine }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const [question] = yield* tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+
+          if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          if (question.pmKind === null || (question.askedByRunId === null && question.handedOnByRunId === null))
+            return yield* new ApplicationError(
+              'question_not_pm_interruption',
+              'Only a Question a PM asked or handed on is rated'
+            )
+
+          if (question.status !== 'answered')
+            return yield* new ApplicationError('question_not_answered', 'A PM interruption is rated once answered')
+
+          if (question.responderPolicyJson.eligibleMemberIds[0] !== userId)
+            return yield* new ApplicationError(
+              'question_rating_not_addressee',
+              'Only the person a PM interruption was addressed to rates it'
+            )
+
+          const [rated] = yield* tx
+            .update(questions)
+            .set({ pmRatedMine: mine })
+            .where(eq(questions.id, questionId))
+            .returning()
+
+          if (rated === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          return questionFromRow(rated)
         })
       )
       .pipe(noticed),

@@ -643,6 +643,18 @@ contract('ProgramRunStore journal against Postgres', () => {
     )
   )
 
+  // Leases expire while the file runs under load, so a Step left active would come up in every later test's claims.
+  afterEach(() =>
+    runtime.runPromise(
+      withDb(db =>
+        db
+          .update(workUnits)
+          .set({ status: 'canceled', settledAt: toDate(wallClockMillis()) })
+          .where(and(eq(workUnits.kind, 'agent_step'), eq(workUnits.status, 'active')))
+      )
+    )
+  )
+
   afterAll(() => runtime.dispose())
 
   const disposalOf = (objectKey: string) =>
@@ -1601,7 +1613,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     )
 
   /**
-   * Claims agent Steps until this one comes up; earlier tests leave Steps on offer. Another suite's worker may hold a
+   * Claims agent Steps until this one comes up, passing over the test's other Steps. Another suite's worker may hold a
    * re-offer of it uncommitted, which the test's own re-offer skips, so nothing on offer is asked again shortly.
    */
   const claimStepOf = (stepAttemptRun: string, input: Parameters<typeof claimStep>[0] = {}) =>
@@ -1618,6 +1630,26 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       return yield* Effect.die(`no agent Step for ${stepAttemptRun}`)
     })
+
+  describe('once a test ends', () => {
+    it.live('leaves a claimed Step behind', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* run(launchStep(lease, 'left-behind'))
+        yield* run(claimStepOf(admitted.id))
+      })
+    )
+
+    it.live('offers later tests none of its Steps, though their leases expire', () =>
+      Effect.gen(function* () {
+        const leasesExpired = toDate(wallClockMillis() + 60 * 60_000)
+
+        expect(yield* run(claimStep({ now: leasesExpired }))).toBeUndefined()
+      })
+    )
+  })
 
   const stepLease = (claimed: ClaimedAgentStep): ProgramLease => ({
     workUnitId: claimed.attempt.id,
@@ -19438,6 +19470,91 @@ contract('ProgramRunStore journal against Postgres', () => {
                   pmKind: 'mission_scope'
                 })
                 expect(yield* waiting(handed.work.id)).toEqual([[lead, 'question_waiting', false]])
+              })
+          )
+
+          it.live(
+            'lets the addressee of an answered pmAsk or handed-on Question rate and re-rate it theirs to decide, and refuses anyone else and a work Question',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                expect(pmRunLease).toBeDefined()
+
+                if (pmRunLease === undefined) return
+
+                const asked = yield* run(openPm(pmRunLease, driven.missionId))
+                const handed = yield* run(workQuestion(driven.missionId))
+
+                yield* run(
+                  withStore(store =>
+                    store.handOn(driven.childLease, {
+                      questionId: handed.question.id,
+                      kind: 'mission_scope',
+                      recommendation: 'Narrow',
+                      reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                const rate = (questionId: string, userId: string, mine: boolean) =>
+                  withStore(store => store.rateQuestion({ questionId, userId, mine }))
+
+                expect(yield* failure(rate(asked.questionId, lead, true))).toBe('question_not_answered')
+
+                for (const questionId of [asked.questionId, handed.question.id])
+                  yield* run(
+                    withStore(store =>
+                      store.answerQuestion({
+                        questionId,
+                        value: 'Narrow',
+                        answeredByUserId: lead,
+                        idempotencyKey: createId()
+                      })
+                    )
+                  )
+
+                for (const questionId of [asked.questionId, handed.question.id]) {
+                  expect((yield* run(rate(questionId, lead, true))).pm).toMatchObject({ mine: true })
+                  expect((yield* run(rate(questionId, lead, false))).pm).toMatchObject({ mine: false })
+                  expect((yield* run(questionRow(questionId)))?.pmRatedMine).toBe(false)
+                  expect(yield* failure(rate(questionId, visionOwner, true))).toBe('question_rating_not_addressee')
+                  expect(yield* failure(rate(questionId, 'user-1', true))).toBe('question_rating_not_addressee')
+                }
+
+                const work = yield* run(admitWith({ missionId }))
+                const workLease = leaseOf(yield* run(claimRun(work.id)))
+
+                const plain = yield* run(
+                  withStore(store =>
+                    store.putQuestion(workLease, {
+                      step: 'deploy',
+                      prompt: 'Deploy now?',
+                      options: ['Yes', 'No'],
+                      recommended: 'Yes',
+                      recommendationReason: 'Checks passed.',
+                      deferredName: 'ask/deploy',
+                      to: lead
+                    })
+                  )
+                )
+
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: plain.id,
+                      value: 'Yes',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+
+                expect(yield* failure(rate(plain.id, lead, true))).toBe('question_not_pm_interruption')
+                expect((yield* run(questionRow(plain.id)))?.pmRatedMine).toBeNull()
               })
           )
 

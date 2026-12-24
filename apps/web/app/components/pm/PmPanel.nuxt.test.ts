@@ -31,7 +31,8 @@ const mountWith = async (spend: PmShow['spend'], newest: readonly object[] = [ac
         state: 'paused',
         runId: 'run-pm',
         actions: cursor === null ? { items: newest, nextCursor: 'page-2' } : { items: [action(1, 'child_started')] },
-        spend
+        spend,
+        interruptions: { asked: 2, rated: 1, mine: 1 }
       })
     )
   }
@@ -62,6 +63,7 @@ describe('PmPanel', () => {
     expect(wrapper.text()).toContain('paused')
     expect(wrapper.text()).toContain('1,200 input, 30 output, 0 cached; incomplete: 2 Step attempts reported no tokens')
     expect(wrapper.text()).toContain('400 input, 10 output, 0 cached (incomplete)')
+    expect(wrapper.text()).toContain('PM interruptions2 asked, 1 rated, 1 of 1 yours')
 
     const button = wrapper.findAll('button').find(item => item.text() === 'Show older actions')
 
@@ -126,7 +128,8 @@ describe('PmPanel', () => {
             unreportedAttempts: 0,
             releasedTasks: 0,
             perTask: 'none yet'
-          }
+          },
+          interruptions: { asked: 0, rated: 0, mine: 0 }
         })
       )
     }

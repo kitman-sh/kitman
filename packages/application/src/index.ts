@@ -42,7 +42,7 @@ export * from './program-run.store'
 
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
-export type { PmAction, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
+export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
 
 export * from './host-effect'
 
