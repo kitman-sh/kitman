@@ -57,7 +57,7 @@
     "@effect/vitest": "4.1.2",
     "@oxlint/plugins": "1.91.0",
     "@types/pg": "^8.23.1",
-    "bun-types": "1.4.4",
+    "bun-types": "1.5.0",
     "drizzle-kit": "1.0.0-rc.5",
     "oxc-parser": "^0.157.0",
     "oxfmt": "^0.76.0",
