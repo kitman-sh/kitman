@@ -706,7 +706,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         deferredName: captureDeferred(launch.step).name,
         surface: launch.surface,
         targets: launch.targets,
-        ...(launch.variants === undefined ? undefined : { variants: launch.variants })
+        ...(launch.variants === undefined ? undefined : { variants: launch.variants }),
+        ...(launch.baseline === undefined ? undefined : { baseline: launch.baseline })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>

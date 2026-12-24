@@ -77,6 +77,11 @@ export const rpcSurfacePrepareSecrets =
   (work: SurfaceStepWork, ref: SurfaceRef, names: readonly string[]) =>
     rpc.surfacePrepareSecrets({ lease: programLease(work), ref, names })
 
+/** Asks Kitman, under the Step's lease, to approve a baseline by the definition read at its commit. */
+export const rpcApproveBaseline =
+  (rpc: Pick<RunnerRpcClient, 'approveBaseline'>) => (work: SurfaceStepWork, definition: SurfaceDefinition | null) =>
+    rpc.approveBaseline({ lease: programLease(work), definition })
+
 const refusedSecrets = (failureClass: WorkUnitFailureClass, message: string) =>
   new SurfaceNotUp({ stage: 'prepare', cause: new StepSurfaceFailed({ failureClass, message }) })
 
@@ -164,39 +169,43 @@ const stageOf = (error: Effect.Error<ReturnType<typeof bringUpSurface>>) =>
 
 const notUpAt = (stage: SurfaceStage) => Effect.mapError((cause: Error) => new SurfaceNotUp({ stage, cause }))
 
+type RepositoryStepWork = SurfaceStepWork & Pick<CaptureWorkUnit, 'repoBinding'>
+
+/** A worktree of the attempt's own at `commit`, removed with the scope; `index` tells an attempt's Surfaces apart. */
+export const surfaceCheckout = (work: RepositoryStepWork, checkouts: RunCheckouts, commit: string, index = 0) =>
+  checkouts
+    .hold(work.repoBinding, commit)
+    .pipe(
+      Effect.andThen(
+        checkouts.checkout(
+          { runId: work.runId, id: `${work.id}-surface-${index}`, baseRevision: commit },
+          work.repoBinding,
+          undefined,
+          { removeOnClose: true }
+        )
+      ),
+      notUpAt('checkout')
+    )
+
 /**
- * Brings a Surface up on this Runner's host from a checkout of its own at the ref's commit, for the scope. Its processes
- * are marked as the attempt's, so whatever its scope leaves is found when the attempt ends or the Runner starts again.
+ * Brings a Surface up on this Runner's host for the scope, from the worktree `checkedOut` gives once the Secrets
+ * it is prepared with are there. Its processes are marked as the attempt's, so whatever its scope leaves is found when the
+ * attempt ends or the Runner starts again.
  */
-export const bringUpApproved = (
+export const bringUpIn = <E, R>(
   input: StepSurfacesInput,
-  work: SurfaceStepWork & Pick<CaptureWorkUnit, 'repoBinding'>,
-  checkouts: RunCheckouts,
-  surface: { readonly ref: SurfaceRef; readonly definition: SurfaceDefinition; readonly index: number }
+  work: SurfaceStepWork,
+  { ref, definition }: { readonly ref: SurfaceRef; readonly definition: SurfaceDefinition },
+  checkedOut: Effect.Effect<string, E, R>
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const { ref, definition, index } = surface
-    const { repoBinding } = work
     const stateRoot = surfaceStateRoot(input.rootDir)
 
     yield* Effect.orDie(fs.makeDirectory(stateRoot, { recursive: true }))
 
     const secrets = yield* prepareSecrets(ref, definition.secrets, input.prepareSecrets(work, ref, definition.secrets))
-
-    const checkout = yield* checkouts
-      .hold(repoBinding, ref.commit)
-      .pipe(
-        Effect.andThen(
-          checkouts.checkout(
-            { runId: work.runId, id: `${work.id}-surface-${index}`, baseRevision: ref.commit },
-            repoBinding,
-            undefined,
-            { removeOnClose: true }
-          )
-        ),
-        notUpAt('checkout')
-      )
+    const checkout = yield* checkedOut
 
     yield* setUpLocalCheckout({ checkout, setup: definition.setup }).pipe(notUpAt('setup'))
 
@@ -209,6 +218,14 @@ export const bringUpApproved = (
       environment: surfaceProcessEnvironment(work.lease.leaseOwnerId, work.id)
     }).pipe(Effect.mapError(cause => new SurfaceNotUp({ stage: stageOf(cause), cause })))
   })
+
+/** Brings a Surface up from a checkout of its own at the ref's commit, for the scope. */
+export const bringUpApproved = (
+  input: StepSurfacesInput,
+  work: RepositoryStepWork,
+  checkouts: RunCheckouts,
+  surface: { readonly ref: SurfaceRef; readonly definition: SurfaceDefinition; readonly index: number }
+) => bringUpIn(input, work, surface, surfaceCheckout(work, checkouts, surface.ref.commit, surface.index))
 
 /** Brings each Surface up with the definition Kitman approved, never the one its checkout declares. */
 export const stepSurfaces =

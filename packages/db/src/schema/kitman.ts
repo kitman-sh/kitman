@@ -29,7 +29,7 @@ import type {
   InputSource,
   PushEvent,
   BaseBranchLayer,
-  CaptureRequest,
+  RecordedCapture,
   AgentChoice,
   AgentCapability,
   AgentEffort,
@@ -2457,7 +2457,7 @@ export const stepAttempts = pgTable(
     /** A program's launch of the Step: agent, harness, prompt and the Output's JSON Schema. */
     launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
     /** What a program's `capture` Step captures; such an attempt launches no agent, so it has no `launch_json`. */
-    captureJson: jsonb('capture_json').$type<CaptureRequest>(),
+    captureJson: jsonb('capture_json').$type<RecordedCapture>(),
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),

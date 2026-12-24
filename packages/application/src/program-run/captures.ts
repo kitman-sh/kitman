@@ -3,8 +3,10 @@ import {
   journalEntryBytes,
   journalEntryMaxBytes,
   journalSuccess,
+  surfaceDefinitionDigest,
   type CaptureReport,
-  type CaptureRequest
+  type CaptureRequest,
+  type RecordedCapture
 } from '@kitman/core'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { ResourcePool } from '@kitman/core/resource-class'
@@ -108,8 +110,14 @@ const reportProblem = (request: CaptureRequest, report: CaptureReport, kept: Rea
     : undefined
 }
 
-const resultOf = (request: CaptureRequest, report: CaptureReport): JsonValue => ({
-  request: { surface: request.surface, targets: request.targets, variants: report.variants },
+/** The Surface that was captured: a baseline's has the definition its own commit declares. */
+const capturedSurface = ({ surface, baseDefinition }: RecordedCapture) =>
+  baseDefinition === undefined || baseDefinition === null
+    ? surface
+    : { ...surface, definitionDigest: surfaceDefinitionDigest(baseDefinition) }
+
+const resultOf = (request: RecordedCapture, report: CaptureReport): JsonValue => ({
+  request: { surface: capturedSurface(request), targets: request.targets, variants: report.variants },
   surface: report.surface,
   captures: report.captures.map(capture =>
     capture.status === 'missing'
@@ -248,7 +256,9 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
 
           if (repoBinding === undefined) return yield* new ApplicationNotFoundError('RepoBinding not found')
 
-          return { ...claimed, repoBinding, capture }
+          const { baseDefinition: _read, ...request } = capture
+
+          return { ...claimed, repoBinding, capture: request }
         })
       )
     }).pipe(noticed),

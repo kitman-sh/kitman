@@ -1,6 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { createId, journalSuccess, type CaptureReport, type CaptureRequest } from '@kitman/core'
+import {
+  createId,
+  journalSuccess,
+  surfaceDefinitionDigest,
+  type CaptureReport,
+  type CaptureRequest,
+  type SurfaceDefinition
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -476,6 +483,64 @@ contract('Captures of a Surface against Postgres', () => {
       )
       expect((yield* run(store.heartbeatAgentStep(lease))).settled).toBe(true)
       yield* run(store.completeCapture(lease, report(fileId)))
+    })
+  )
+
+  it.live("gives a baseline's result the definition its Runner read at the base commit, on a retry anew", () =>
+    Effect.gen(function* () {
+      const store = yield* run(ProgramRunStore.use(Effect.succeed))
+      const { runId, lease: programLease } = yield* run(orchestrate())
+      const commit = 'e'.repeat(40)
+      const surface = { ...request.surface, baseCommit: commit, commit }
+      const asked = { ...request, surface, baseline: { remove: ['pages/list.vue'] } }
+
+      yield* run(start(programLease, asked))
+      yield* run(store.suspend(programLease))
+
+      const definition: SurfaceDefinition = {
+        name: 'web',
+        address: 'http://localhost',
+        up: { command: 'serve' },
+        ports: [],
+        secrets: [],
+        variants: {},
+        postgres: false,
+        paths: ['pages/**'],
+        skills: []
+      }
+
+      const first = yield* run(claimCapture)
+      expect(first.capture).toEqual(asked)
+      yield* run(store.recordBaseDefinition(leaseOf(first), { ...definition, address: 'http://elsewhere' }))
+      yield* run(store.releaseAgentStep(leaseOf(first)))
+
+      const again = yield* run(claimCapture)
+      const lease = leaseOf(again)
+      expect(again.capture).toEqual(asked)
+      expect(yield* refusal(store.recordBaseDefinition(leaseOf(first), definition))).toBe('stale_lease')
+      yield* run(store.recordBaseDefinition(lease, definition))
+
+      yield* run(
+        store.completeCapture(lease, {
+          variants: ['phone'],
+          surface: { status: 'up' },
+          captures: [{ ...missingList, target: 'header' }, missingList],
+          problems: []
+        })
+      )
+
+      expect(yield* run(settledAs(runId))).toEqual(
+        journalSuccess({
+          request: {
+            surface: { ...surface, definitionDigest: surfaceDefinitionDigest(definition) },
+            targets: request.targets,
+            variants: ['phone']
+          },
+          surface: { status: 'up' },
+          captures: [{ ...missingList, target: 'header' }, missingList],
+          problems: []
+        })
+      )
     })
   )
 

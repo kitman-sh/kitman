@@ -4529,6 +4529,23 @@
             },
             "minItems": 1,
             "uniqueItems": true
+          },
+          "baseline": {
+            "type": "object",
+            "properties": {
+              "remove": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "maxItems": 500,
+                "uniqueItems": true
+              }
+            },
+            "required": ["remove"],
+            "additionalProperties": true
           }
         },
         "required": ["lease", "step", "deferredName", "surface", "targets"],

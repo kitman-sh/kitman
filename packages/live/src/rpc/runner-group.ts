@@ -21,6 +21,7 @@ import {
   VersionsSpec,
   VerifyTier,
   CompareSpec,
+  ApprovedBaseline,
   CaptureRequest,
   SurfaceDefinition,
   SurfacePrepareSecrets,
@@ -358,6 +359,16 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ApprovedSurface', {
     payload: { lease: ProgramLease, ref: SurfaceRef },
     success: SurfaceDefinition,
+    error: RunnerRpcError
+  }),
+  /**
+   * Has Kitman approve the baseline a `captureBaseline` Step captures, by the Surface's definition its Runner read at the
+   * base commit, null when it declares none; refused with a `SurfaceRefusal` as the error's code. From then the Step's
+   * Secrets are judged by that definition.
+   */
+  Rpc.make('ApproveBaseline', {
+    payload: { lease: ProgramLease, definition: Schema.NullOr(SurfaceDefinition) },
+    success: ApprovedBaseline,
     error: RunnerRpcError
   }),
   /**

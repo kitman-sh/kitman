@@ -44,7 +44,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
-import { surfaceRefused } from './program-run/surfaces'
+import { surfaceRefused, type SurfaceStanding } from './program-run/surfaces'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -579,6 +579,11 @@ export class HostEffects extends Context.Service<
      * `capability_denied`.
      */
     readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
+    /**
+     * Judges the commit a `captureBaseline` Step captures as `approvedSurface` judges a `baseCommit`, under that
+     * Step's lease, and keeps `definition`, what its Runner read there, as the one approved for the Step.
+     */
+    readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -1016,6 +1021,28 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+
+    /** Refuses a Surface whose `baseCommit` is not on the first of its `branches` that exists. */
+    const requireOnTarget = (ref: SurfaceRef, { repository, branches }: Omit<SurfaceStanding, 'definition'>) =>
+      Effect.gen(function* () {
+        const forge = yield* forges.changeRequests(repository)
+
+        let target: { readonly branch: string; readonly head: string } | undefined
+
+        for (const branch of branches) {
+          const head = yield* forge.branchHead({ branch })
+
+          if (head === null) continue
+          target = { branch, head }
+          break
+        }
+
+        if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+          return yield* surfaceRefused(
+            'SurfaceCommitRefused',
+            `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+          )
+      })
 
     const postComment = (
       lease: ProgramLease,
@@ -1855,24 +1882,9 @@ export const HostEffectsLive = Layer.effect(
         }),
       approvedSurface: (lease, ref) =>
         Effect.gen(function* () {
-          const { repository, branches, definition } = yield* programs.surfaceStanding(lease, ref)
-          const forge = yield* forges.changeRequests(repository)
+          const { definition, ...standing } = yield* programs.surfaceStanding(lease, ref)
 
-          let target: { readonly branch: string; readonly head: string } | undefined
-
-          for (const branch of branches) {
-            const head = yield* forge.branchHead({ branch })
-
-            if (head === null) continue
-            target = { branch, head }
-            break
-          }
-
-          if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
-            return yield* surfaceRefused(
-              'SurfaceCommitRefused',
-              `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
-            )
+          yield* requireOnTarget(ref, standing)
 
           if (definition === undefined)
             return yield* surfaceRefused(
@@ -1889,6 +1901,20 @@ export const HostEffectsLive = Layer.effect(
             )
 
           return definition
+        }),
+      approveBaseline: (lease, definition) =>
+        Effect.gen(function* () {
+          const { surface, ...standing } = yield* programs.baselineStanding(lease)
+
+          yield* requireOnTarget(surface, standing)
+
+          if (definition !== null && definition.name !== surface.name)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `The Runner read the Surface ${definition.name} for a baseline of ${surface.name}`
+            )
+
+          yield* programs.recordBaseDefinition(lease, definition)
         }),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {

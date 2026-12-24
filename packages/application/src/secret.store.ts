@@ -119,6 +119,11 @@ export interface SecretStoreValue {
     },
     Error
   >
+  /** The version of each of `names` the Run would be given, by name; one with no value is left out. */
+  readonly versions: (input: {
+    readonly runId: string
+    readonly names: readonly string[]
+  }) => Effect.Effect<Readonly<Record<string, string>>, Error>
   /** Those of the `held` Secrets whose version is no longer set in the Run's Team or Workspace: deleted or replaced. */
   readonly revoked: (input: {
     readonly runId: string
@@ -417,6 +422,10 @@ export const SecretStoreLive = Layer.effect(
             withoutHosts: names.filter(name => found.get(name)?.hosts.length === 0)
           }
         }),
+      versions: ({ runId, names }) =>
+        Effect.map(rowsForRun(runId, names), ({ found }) =>
+          Object.fromEntries([...found].map(([name, row]) => [name, secretVersion(row)]))
+        ),
       revoked: input =>
         Effect.gen(function* () {
           if (input.held.length === 0) return []

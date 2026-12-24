@@ -88,6 +88,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
         authorized(client.HoldConstraints(input)),
       approvedSurface: (input: Parameters<typeof client.ApprovedSurface>[0]) =>
         authorized(client.ApprovedSurface(input)),
+      approveBaseline: (input: Parameters<typeof client.ApproveBaseline>[0]) =>
+        authorized(client.ApproveBaseline(input)),
       surfacePrepareSecrets: (input: Parameters<typeof client.SurfacePrepareSecrets>[0]) =>
         authorized(client.SurfacePrepareSecrets(input)),
       createRunFile: (input: Parameters<typeof client.CreateRunFile>[0]) => authorized(client.CreateRunFile(input)),

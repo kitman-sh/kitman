@@ -214,6 +214,7 @@ export const AgentStepWorkUnit = Schema.Struct({
 export const CaptureWorkUnit = Schema.Struct({
   kind: Schema.Literal('capture'),
   id: Id,
+  workspaceId: Id,
   teamId: Schema.optionalKey(Id),
   runId: Id,
   stepKey: AgentStepWorkUnit.fields.stepKey,

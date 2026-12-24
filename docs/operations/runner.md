@@ -315,6 +315,16 @@ back.
 `KITMAN_RUNNER_CACHE_MAX_GIB` caps all the caches together, at 15 GiB by default. The Runner removes the oldest packages
 once they exceed it and no work is running.
 
+### Baseline captures
+
+A Runner keeps what a [`captureBaseline` Step](../loops/authoring.md#surfaces) captured under `captures/` in its data
+directory, so the same review base is brought up once. Each entry is for one Workspace, RepoBinding, commit, Surface
+definition, version of each Secret its `prepare` hook names, and set of targets, variants and removed files. It holds no
+Secret value: a capture whose file holds one is not kept. Runners share no entries.
+
+`KITMAN_RUNNER_CAPTURE_CACHE_BYTES` caps the entries together, in bytes, at 1 GiB (1073741824) by default. The Runner
+removes the least recently used once they exceed it, and `0` keeps none.
+
 ### Host pressure
 
 Every 5 seconds the Runner reads its host's memory and CPU pressure, each with an enter and a lower exit level so it
