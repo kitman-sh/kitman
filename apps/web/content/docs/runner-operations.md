@@ -89,6 +89,25 @@ A repository whose tests need a Postgres says so in `.kitman/checks.json`:
 
 The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each check its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
 
+A repository can state the image it runs in and the system it needs, under `sandbox` in its `kitman.config.ts`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  sandbox: {
+    image: 'ghcr.io/acme/dev@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d',
+    platform: 'linux'
+  }
+})
+```
+
+- `image` is an OCI image pinned by digest, `name@sha256:…`. A tag alone is refused, since it can move.
+- `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
+- `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
+
+Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox, and a Runner takes the work whatever its `platform` says. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 
 When it starts, a Runner whose agents run in `srt` runs each detected Harness's `--version` there, trying each binary of that name on its `PATH` in order, and launches the first that starts. A launcher that writes to your home directory or downloads first, such as a `mise use -g` or `mise x tool@latest` wrapper, cannot start in `srt`, so put the installed binary's directory on the Runner's `PATH` as well. A Harness none of whose binaries start is not offered, and the Runners tab and `kitman runner doctor` say which binaries were tried. Each binary that does not start adds up to 10 seconds to the Runner's start.
