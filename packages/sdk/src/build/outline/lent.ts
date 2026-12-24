@@ -40,6 +40,7 @@ export const lentSteps = new Map<string, LentStep>(
     surfaces: named,
     changedSurfaces: named,
     capture: named,
+    captureBaseline: named,
     buildTrain: named
   })
 )

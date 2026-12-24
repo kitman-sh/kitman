@@ -5,6 +5,7 @@ import {
   artifact,
   ask,
   capture,
+  captureBaseline,
   changedSurfaces,
   command,
   compare,
@@ -198,6 +199,20 @@ export const look = (reviewBase: string, head: string) =>
     // #endregion
 
     return seen
+  })
+
+export const compared = (described: DescribedSurfaces, head: string, reviewBase: string) =>
+  Effect.gen(function* () {
+    const targets = [{ id: 'inbox', locator: { path: '/inbox' } }]
+
+    // #region baseline
+    const shots = yield* capture('shots', surface(described, 'web', { at: head }), { targets })
+    const before = yield* captureBaseline('before', shots, { at: 'base', commit: reviewBase })
+
+    const added = before.captures.filter(shot => shot.status === 'missing' && shot.cause === 'not_found')
+    // #endregion
+
+    return added
   })
 
 export const shots = (described: DescribedSurfaces, head: string) =>

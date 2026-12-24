@@ -1,4 +1,11 @@
-import { CaptureProblem, CaptureRequest, MissingCapture, SurfaceBringUp, SurfaceRef } from '@kitman/core/surface'
+import {
+  CaptureProblem,
+  CaptureRequest,
+  MissingCapture,
+  SurfaceBringUp,
+  SurfaceRef,
+  type CaptureReport
+} from '@kitman/core/surface'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred } from 'effect/workflow'
@@ -39,6 +46,20 @@ export const captureDeferred = (step: string) =>
 
 const decodeRequest = Schema.decodeUnknownEffect(CaptureRequest)
 
+/** Has a Runner capture `asked` for the Step `name`, and waits for what it came to. */
+const taken = (name: string, asked: CaptureRequest) =>
+  Effect.gen(function* () {
+    const deferred = captureDeferred(name)
+
+    const request = yield* decodeRequest(asked).pipe(
+      Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+    )
+
+    yield* launch(deferred, (host, token) => host.startCapture({ step: name, ...request, token }))
+
+    return yield* DurableDeferred.await(deferred)
+  })
+
 /**
  * Captures `targets` of the Surface `ref` names, on a Runner and with no agent: it brings the Surface up from a checkout
  * at the ref's commit with its approved definition, runs its capture hook once for each of `variants`, keeps each file as
@@ -58,20 +79,53 @@ export const capture = (
   }
 ) =>
   takeStep(name, 'capture', 'surfaces', name =>
-    Effect.gen(function* () {
-      const deferred = captureDeferred(name)
-
-      const request = yield* decodeRequest({
-        surface: ref,
-        targets: options.targets,
-        ...(options.variants === undefined ? undefined : { variants: options.variants })
-      }).pipe(Effect.mapError(error => new StepFailed({ step: name, reason: error.message })))
-
-      yield* launch(deferred, (host, token) => host.startCapture({ step: name, ...request, token }))
-
-      return yield* DurableDeferred.await(deferred)
+    taken(name, {
+      surface: ref,
+      targets: options.targets,
+      ...(options.variants === undefined ? undefined : { variants: options.variants })
     })
   )
+
+/**
+ * Captures what `shots` asked for, as it was at `commit`: the review base the caller pinned, a full SHA on the Run's
+ * target branch. A later push to that branch changes nothing. The Runner checks `commit` out into a worktree of its own
+ * and brings the Surface up as that commit declares it, beside whatever else is up. `remove` names files, from the
+ * repository's root, deleted there before `setup`; one that does not exist at `commit` fails the Step.
+ *
+ * It gives what `capture` does. A target the base lacks is missing, a base that does not come up is in `surface`, and
+ * a Surface the base does not declare leaves every target missing with one problem; none of them fails the Step. A
+ * Runner that captured the same baseline of the same repository before keeps those files, and brings nothing up. It
+ * needs the `surfaces` capability.
+ */
+export const captureBaseline = (
+  name: string,
+  shots: Pick<CaptureResult, 'request'>,
+  options: { readonly at: 'base'; readonly commit: string; readonly remove?: readonly string[] }
+) =>
+  takeStep(name, 'capture', 'surfaces', name =>
+    taken(name, {
+      ...shots.request,
+      surface: { ...shots.request.surface, baseCommit: options.commit, commit: options.commit },
+      baseline: { remove: [...new Set(options.remove)] }
+    })
+  )
+
+/** What a baseline comes to when its commit does not declare the Surface: each target missing, and one problem. */
+export const undeclaredBaseline = (
+  surface: Pick<SurfaceRef, 'name' | 'commit'>,
+  targets: CaptureRequest['targets'],
+  variants: readonly string[]
+) => {
+  const message = `The repository declares no Surface ${surface.name} at ${surface.commit}`
+
+  return {
+    surface: { status: 'not_up', stage: 'checkout', problem: message },
+    captures: variants.flatMap(variant =>
+      targets.map(({ id }) => ({ target: id, variant, status: 'missing' as const, cause: 'not_found' as const }))
+    ),
+    problems: [{ kind: 'not_found', message }]
+  } satisfies Omit<CaptureReport, 'variants'>
+}
 
 /**
  * The variants a capture of `surface` runs its hook in: those `asked` for, else every one it declares, or `default` when

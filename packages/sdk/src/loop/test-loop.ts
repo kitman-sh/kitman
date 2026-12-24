@@ -15,10 +15,11 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
 import { DeliveryBaseStep, hostSteps, keptFiles, type RecordedEvent } from './activities'
-import { captureDeferred, type CaptureResult, captureVariants } from './capture'
+import { captureDeferred, type CaptureResult, captureVariants, undeclaredBaseline } from './capture'
 import {
   type ChildRun,
   childRunsOfJournal,
@@ -282,7 +283,12 @@ const overriddenSteps = (
 export type ScriptedNotUp = { readonly stage: SurfaceStage; readonly problem: string }
 
 /** Plays a Surface's capture hook for one variant, which it is given by name. Throwing is the hook crashing. */
-export type ScriptedCaptureHook = (call: { readonly variant: string; readonly targets: CaptureLaunch['targets'] }) => {
+export type ScriptedCaptureHook = (call: {
+  readonly variant: string
+  readonly targets: CaptureLaunch['targets']
+  /** For a `captureBaseline` alone: the commit it is captured at, and the files deleted there. */
+  readonly baseline?: { readonly commit: string; readonly remove: readonly string[] }
+}) => {
   readonly captures: readonly (
     | { readonly target: string; readonly status: 'captured' }
     | {
@@ -294,6 +300,9 @@ export type ScriptedCaptureHook = (call: { readonly variant: string; readonly ta
   )[]
   readonly problems: readonly Omit<CaptureProblem, 'variant'>[]
 }
+
+/** What a `captureBaseline` meets at its commit: the capture hook there, or a Surface that is not up, declared or allowed. */
+export type ScriptedBaseline = ScriptedCaptureHook | ScriptedNotUp | ScriptedFailure | 'not_declared'
 
 export type TestLoopScript = {
   /** The Loop Input as JSON, as a Run receives it. */
@@ -362,6 +371,8 @@ export type TestLoopScript = {
   readonly broughtUp?: { readonly [surface: string]: { readonly address: string } | ScriptedNotUp | ScriptedFailure }
   /** The capture hook of each Surface, by its name; one left out captures every target. */
   readonly captured?: { readonly [surface: string]: ScriptedCaptureHook }
+  /** What each `captureBaseline` meets, by the Surface's name; one left out captures every target. */
+  readonly baselines?: { readonly [surface: string]: ScriptedBaseline }
   /** What each `command` Step came to; one left out is `missing`, as on a repository that approves no such command. */
   readonly commands?: { readonly [step: string]: CommandResult | ScriptedFailure }
   /** What each `claim` Step came to; a claim left out is granted. */
@@ -663,12 +674,14 @@ const scriptedCapture = (
   script: TestLoopScript,
   { token: _token, step, variants: asked, ...launch }: CaptureLaunch
 ): { readonly result: CaptureResult; readonly files: readonly CapturedFile[] } | ScriptedFailure => {
-  const { surface: ref, targets } = launch
-  const came = script.broughtUp?.[ref.name]
+  const { surface: ref, targets, baseline } = launch
+  const atBase = baseline === undefined ? undefined : script.baselines?.[ref.name]
+
+  const came = baseline === undefined ? script.broughtUp?.[ref.name] : Predicate.isFunction(atBase) ? undefined : atBase
 
   if (came instanceof ScriptedFailure) return came
 
-  const described = Object.values(script.surfaces ?? {})
+  const described = (baseline === undefined ? Object.values(script.surfaces ?? {}) : [])
     .flatMap(read => (read instanceof ScriptedFailure ? [] : read.surfaces))
     .find(({ name, definitionDigest }) => name === ref.name && definitionDigest === ref.definitionDigest)
 
@@ -682,6 +695,8 @@ const scriptedCapture = (
 
   const missing = (variant: string, target: string, cause: CaptureMissingCause) =>
     ({ target, variant, status: 'missing', cause }) as const
+
+  if (came === 'not_declared') return { result: { request, ...undeclaredBaseline(ref, targets, variants) }, files: [] }
 
   if (came !== undefined && 'stage' in came)
     return {
@@ -705,12 +720,18 @@ const scriptedCapture = (
       return { target, variant, status: 'captured', runFile: { id: file.id } } as const
     }
 
-    const hook = script.captured?.[ref.name]
+    const hook =
+      baseline === undefined ? script.captured?.[ref.name] : Predicate.isFunction(atBase) ? atBase : undefined
 
     if (hook === undefined) return { captures: targets.map(({ id }) => captured(id)), problems: [] }
 
     try {
-      const answer = hook({ variant, targets })
+      const answer = hook({
+        variant,
+        targets,
+        ...(baseline === undefined ? undefined : { baseline: { commit: ref.commit, remove: baseline.remove } })
+      })
+
       const shots = targets.map(({ id }) => answer.captures.find(({ target }) => target === id))
 
       if (shots.includes(undefined)) throw new Error('The scripted capture hook left a target out')

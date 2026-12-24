@@ -4,6 +4,7 @@ import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import {
   capture,
+  captureBaseline,
   CaptureResult,
   defineLoop,
   type DescribedSurfaces,
@@ -333,6 +334,121 @@ describe('capture', () => {
 
       expect(run.captureLaunches).toEqual([])
       expect(String(run.result)).toContain('needs the "surfaces" capability')
+    })
+  )
+})
+
+describe('captureBaseline', () => {
+  const pinned = 'e'.repeat(40)
+
+  const comparing = (options: { readonly remove?: readonly string[]; readonly commit?: string } = {}) =>
+    defineLoop({
+      ...shooting(['phone']),
+      output: Schema.Struct({ shots: CaptureResult, before: CaptureResult }),
+      run: () =>
+        Effect.gen(function* () {
+          const described = yield* surfaces('surfaces')
+
+          const shots = yield* capture('shots', surface(described, 'web', { at: head }), {
+            targets,
+            variants: ['phone']
+          })
+
+          const before = yield* captureBaseline('before', shots, { at: 'base', commit: pinned, ...options })
+
+          return { shots, before }
+        })
+    })
+
+  const missingRunners: ScriptedCaptureHook = () => ({
+    captures: [
+      { target: 'header', status: 'captured' },
+      { target: 'runners', status: 'missing', cause: 'not_found' }
+    ],
+    problems: []
+  })
+
+  const beforeOf = (run: { readonly result: Exit.Exit<{ readonly before: CaptureResult }, unknown> }) =>
+    Exit.match(run.result, { onSuccess: ({ before }) => Effect.succeed(before), onFailure: Effect.die })
+
+  it.effect('receives every locator of a capture replayed from the journal, of a target missing at head too', () =>
+    Effect.gen(function* () {
+      const given = script({ captured: { web: missingRunners } })
+      const first = yield* testLoop(shooting(['phone']), given)
+      const received: unknown[] = []
+
+      const replayed = yield* testLoop(comparing(), {
+        ...given,
+        captured: {
+          web: () => {
+            throw new Error('captured again')
+          }
+        },
+        baselines: {
+          web: call => {
+            received.push(call)
+
+            return seesAll(call)
+          }
+        },
+        journal: first.journal
+      })
+
+      expect(replayed.captureLaunches).toEqual([
+        {
+          step: 'before',
+          surface: { ...ref, baseCommit: pinned, commit: pinned },
+          targets,
+          variants: ['phone'],
+          baseline: { remove: [] }
+        }
+      ])
+      expect(received).toEqual([{ variant: 'phone', targets, baseline: { commit: pinned, remove: [] } }])
+      expect((yield* beforeOf(replayed)).captures).toMatchObject([
+        { target: 'header', status: 'captured' },
+        { target: 'runners', status: 'captured' }
+      ])
+    })
+  )
+
+  it.effect('asks for the files to remove, each once', () =>
+    Effect.gen(function* () {
+      const run = yield* testLoop(comparing({ remove: ['pages/a.vue', 'pages/b.vue', 'pages/a.vue'] }), script())
+
+      expect(run.captureLaunches[1]?.baseline).toEqual({ remove: ['pages/a.vue', 'pages/b.vue'] })
+    })
+  )
+
+  it.effect('succeeds for a base that is not up or does not declare the Surface', () =>
+    Effect.gen(function* () {
+      const notUp = yield* beforeOf(
+        yield* testLoop(comparing(), script({ baselines: { web: { stage: 'ready', problem: 'it never answered' } } }))
+      )
+
+      const undeclared = yield* beforeOf(yield* testLoop(comparing(), script({ baselines: { web: 'not_declared' } })))
+
+      expect(notUp.surface).toEqual({ status: 'not_up', stage: 'ready', problem: 'it never answered' })
+      expect(notUp.captures.map(shot => shot.status === 'missing' && shot.cause)).toEqual(['not_up', 'not_up'])
+      expect(undeclared.captures.map(shot => shot.status === 'missing' && shot.cause)).toEqual([
+        'not_found',
+        'not_found'
+      ])
+      expect(undeclared.problems).toHaveLength(1)
+    })
+  )
+
+  it.effect('fails for a base Kitman refuses, and for a commit that is not a full SHA', () =>
+    Effect.gen(function* () {
+      const refused = yield* testLoop(
+        comparing(),
+        script({ baselines: { web: scriptedFailure('Not on main', 'SurfaceCommitRefused') } })
+      )
+
+      const unpinned = yield* testLoop(comparing({ commit: 'main' }), script())
+
+      expect(refused.steps.at(-1)).toMatchObject({ name: 'before', error: { code: 'SurfaceCommitRefused' } })
+      expect(unpinned.captureLaunches).toHaveLength(1)
+      expect(unpinned.steps.at(-1)).toMatchObject({ name: 'before', status: 'failed' })
     })
   )
 })

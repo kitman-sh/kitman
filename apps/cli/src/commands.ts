@@ -3186,6 +3186,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       AgentBackend,
       afterMergeRunner,
       agentStepExecutor,
+      captureCache,
+      captureCacheBytesFromEnv,
       captureExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
@@ -3248,7 +3250,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
+      rpcApproveBaseline,
       rpcApprovedSurface,
+      rpcCheckBaseline,
       rpcSurfacePrepareSecrets,
       rpcHoldConstraints,
       rpcKnownEvidence,
@@ -3497,6 +3501,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
+    const captureCacheBytes = yield* captureCacheBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
     yield* fs.makeDirectory(bundleCache, { recursive: true })
@@ -4135,6 +4140,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             surfaces,
             sandbox: () => live.sandbox,
             gitCredentials: rpc.gitCredential,
+            checkBaseline: rpcCheckBaseline(rpc),
+            approveBaseline: rpcApproveBaseline(rpc),
+            cache: captureCache({ directory: layout.captures, maxBytes: captureCacheBytes }),
             runFiles: rpc,
             storage
           })

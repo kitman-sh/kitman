@@ -6,12 +6,13 @@ import {
   type SurfaceRef,
   type SurfaceRefusal
 } from '@kitman/core'
+import { currentDate } from '@kitman/core/time'
 import { runs, stepAttempts } from '@kitman/db'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { baselineBranchIn } from './agent-steps'
+import { baselineBranchIn, requireStepLease } from './agent-steps'
 import { runRepository, type ChangeRequestRepository } from './forge-effects'
 import { readDefinitionIn } from './surface-readings'
 import { requireCapability, requireLease, type ProgramLease, type StoreContext } from './shared'
@@ -38,7 +39,7 @@ export type SurfaceStanding = {
   readonly repository: ChangeRequestRepository
   /** The branches its `baseCommit` may be on: the Run's target, then the default branch, should the target be gone. */
   readonly branches: readonly string[]
-  /** The Surface as a Runner read it at `baseCommit` for the Run or one above it. */
+  /** The Surface as a Runner read it at `baseCommit`, for the Run or one above it, or for the Step's own baseline. */
   readonly definition?: SurfaceDefinition
 }
 
@@ -56,11 +57,51 @@ export const requireRunBinding = (run: { readonly repoBindingId: string | null }
 export interface SurfacesStore {
   /** Reads, under an agent or `capture` Step's lease, how a Surface reference stands; refused when it is of another repository. */
   readonly surfaceStanding: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceStanding, Error>
+  /** The Surface the `captureBaseline` Step under this lease captures, at its base commit, and how that commit is judged. */
+  readonly baselineStanding: (
+    lease: ProgramLease
+  ) => Effect.Effect<{ readonly surface: SurfaceRef } & Omit<SurfaceStanding, 'definition'>, Error>
+  /** Keeps what the Step's Runner read of its Surface at the base commit; null when that commit declares none. */
+  readonly recordBaseDefinition: (
+    lease: ProgramLease,
+    definition: SurfaceDefinition | null
+  ) => Effect.Effect<void, Error>
   /** The Run and Step a Surface's Secrets are delivered to, while the lease is current. */
   readonly surfaceSecretRecipient: (
     lease: ProgramLease
   ) => Effect.Effect<{ readonly runId: string; readonly step: string }, Error>
 }
+
+/** What an agent or `capture` Step captures; none for an agent's. */
+const captureOf = (tx: Transaction, lease: ProgramLease) =>
+  Effect.map(
+    tx
+      .select({ capture: stepAttempts.captureJson })
+      .from(stepAttempts)
+      .where(eq(stepAttempts.id, lease.workUnitId))
+      .limit(1),
+    ([attempt]) => attempt?.capture ?? undefined
+  )
+
+/** What a `captureBaseline` Step captures; any other Step is refused. */
+const requireBaseline = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const capture = yield* captureOf(tx, lease)
+
+    return capture?.baseline === undefined ? yield* new ApplicationNotFoundError('Baseline capture not found') : capture
+  })
+
+/** Whose repository a Run's Surfaces are of, and the branches their commits may be on. */
+const surfaceBranches = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string) =>
+  Effect.gen(function* () {
+    const { row, target } = yield* runRepository(tx, run)
+    const baseline = yield* baselineBranchIn(tx, { runId: run.id, repoBindingId })
+
+    return {
+      repository: target,
+      branches: [...new Set([...(baseline === null ? [] : [baseline]), row.defaultTargetBranch])]
+    }
+  })
 
 /** Locks an agent or `capture` Step's lease, and checks its Run was granted `surfaces`. */
 const requireSurfaces = (tx: Transaction, lease: ProgramLease) =>
@@ -83,16 +124,46 @@ export const surfacesStore = ({ db }: StoreContext): SurfacesStore => ({
 
         yield* requireRunBinding(run, ref)
 
-        const { row, target } = yield* runRepository(tx, run)
-        const baseline = yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: ref.repoBindingId })
+        const capture = yield* captureOf(tx, lease)
 
-        const definition = yield* readDefinitionIn(tx, run.id, ref)
+        const definition =
+          capture?.baseline === undefined
+            ? yield* readDefinitionIn(tx, run.id, ref)
+            : capture.surface.name === ref.name && capture.surface.commit === ref.baseCommit
+              ? (capture.baseDefinition ?? undefined)
+              : undefined
 
         return {
-          repository: target,
-          branches: [...new Set([...(baseline === null ? [] : [baseline]), row.defaultTargetBranch])],
+          ...(yield* surfaceBranches(tx, run, ref.repoBindingId)),
           ...(definition === undefined ? undefined : { definition })
         }
+      })
+    ),
+  baselineStanding: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireSurfaces(tx, lease)
+        const { surface } = yield* requireBaseline(tx, lease)
+
+        yield* requireRunBinding(run, surface)
+
+        return {
+          surface: { ...surface, baseCommit: surface.commit },
+          ...(yield* surfaceBranches(tx, run, surface.repoBindingId))
+        }
+      })
+    ),
+  recordBaseDefinition: (lease, definition) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        yield* requireStepLease(tx, lease)
+        yield* requireSurfaces(tx, lease)
+        const capture = yield* requireBaseline(tx, lease)
+
+        yield* tx
+          .update(stepAttempts)
+          .set({ captureJson: { ...capture, baseDefinition: definition }, updatedAt: yield* currentDate })
+          .where(eq(stepAttempts.id, lease.workUnitId))
       })
     ),
   surfaceSecretRecipient: lease =>

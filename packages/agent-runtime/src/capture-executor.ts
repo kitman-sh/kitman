@@ -3,32 +3,42 @@ import {
   captureLimits,
   redactCredentials,
   RunFileRefused,
+  surfaceDefinitionDigest,
+  type ApprovedBaseline,
   type CaptureMissingCause,
   type CaptureProblem,
-  type CaptureReport,
   type CaptureWorkUnit,
+  type MissingCapture,
   type RunnerExecutionBackend,
+  type SurfaceBringUp,
+  type SurfaceDefinition,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
-import type { SurfaceCaptures } from '@kitman-sh/sdk/surface'
+import { captureVariants, undeclaredBaseline } from '@kitman-sh/sdk/loop/internal'
+import { defaultVariantName, type SurfaceCaptures } from '@kitman-sh/sdk/surface'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
-import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { runCheckouts, surfaceStateRoot, type GitCredentials } from './agent-step-executor'
+import type { CaptureCache } from './capture-cache'
+import { runCommand } from './command'
+import { readSurfaces } from './repository-profile'
 import {
   bringUpApproved,
+  bringUpIn,
   failedBringUp,
   requireHostForSurfaces,
   StepSurfaceFailed,
+  surfaceCheckout,
   SurfaceNotUp,
-  type StepSurfacesInput
+  type StepSurfacesInput,
+  type SurfaceStepWork
 } from './step-surfaces'
-import { captureCalls, captureSurface } from './surface'
+import { captureCalls, captureSurface, type RunningSurface } from './surface'
 import { SurfaceCaptureRefused } from './surface-errors'
 import { tempDirectoryScoped } from './temp-directory'
 import type { CheckRunFiles } from './verification-executor'
@@ -46,7 +56,7 @@ const reportedProblems = (problems: readonly CaptureProblem[]) =>
     .map(problem => ({ ...problem, message: clipped(problem.message, captureLimits.problemChars) }))
 
 const missingInEach = <Cause extends CaptureMissingCause>(
-  work: CaptureWorkUnit,
+  work: Pick<CaptureWorkUnit, 'capture'>,
   variants: readonly string[],
   cause: Cause
 ) =>
@@ -77,12 +87,28 @@ type CaptureExecutorInput = {
   /** Where the Runner runs its agents now. */
   readonly sandbox: () => RunnerExecutionBackend
   readonly gitCredentials?: GitCredentials
+  /** Fails unless Kitman lets the commit of a `captureBaseline` Step be checked out and its config read. */
+  readonly checkBaseline: (work: SurfaceStepWork) => Effect.Effect<void, Error>
+  /** Approves a `captureBaseline` Step's baseline by what its commit declares; null when that is no such Surface. */
+  readonly approveBaseline: (
+    work: SurfaceStepWork,
+    definition: SurfaceDefinition | null
+  ) => Effect.Effect<ApprovedBaseline, Error>
+  /** The baselines this Runner captured before. */
+  readonly cache: CaptureCache
   readonly runFiles: CheckRunFiles
   readonly storage: HttpClient.HttpClient
 }
 
+/** What a capture came to before its files are kept: each target's file, by its path here, or why it has none. */
+type Taken = {
+  readonly surface: SurfaceBringUp
+  readonly captures: readonly (SurfaceCaptures['captures'][number] | (typeof MissingCapture)['Type'])[]
+  readonly problems: readonly CaptureProblem[]
+}
+
 /** Keeps each captured file as a Run File under the attempt's own lease; one Kitman refuses leaves its target missing. */
-const kept = (input: CaptureExecutorInput, work: CaptureWorkUnit, captured: SurfaceCaptures) =>
+const kept = (input: CaptureExecutorInput, work: CaptureWorkUnit, captured: Pick<Taken, 'captures' | 'problems'>) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const files = rpcRunFiles(input.runFiles, programLease(work))
@@ -136,14 +162,158 @@ const kept = (input: CaptureExecutorInput, work: CaptureWorkUnit, captured: Surf
     )
   )
 
+type Shooting = {
+  readonly input: CaptureExecutorInput
+  readonly work: CaptureWorkUnit
+  readonly variants: readonly string[]
+  readonly outDir: string
+}
+
+/** Captures the targets in each variant from a Surface that is up; a module that is no hook fails all of them. */
+const shot = ({ work, variants, outDir }: Shooting, running: RunningSurface) =>
+  captureSurface(running, { targets: work.capture.targets, variants, outDir }).pipe(
+    Effect.catchTag('SurfaceHookMismatch', error =>
+      Effect.succeed<SurfaceCaptures>({
+        captures: missingInEach(work, variants, 'tool_failed'),
+        problems: variants.map(variant => ({ variant, kind: 'tool_failed', message: error.message }))
+      })
+    )
+  )
+
+const checkoutsOf = (input: CaptureExecutorInput) => runCheckouts(input.surfaces.rootDir, input.gitCredentials)
+
+const takenAtRef = (shooting: Shooting, definition: SurfaceDefinition) => {
+  const { input, work } = shooting
+
+  return bringUpApproved(input.surfaces, work, checkoutsOf(input), {
+    ref: work.capture.surface,
+    definition,
+    index: 0
+  }).pipe(
+    Effect.flatMap(running => shot(shooting, running)),
+    Effect.map((captured): Taken => ({ surface: { status: 'up' }, ...captured }))
+  )
+}
+
+/** Fails naming each of `files` that is not a file of `commit`. */
+const requireFilesAt = (checkout: string, surface: string, commit: string, files: readonly string[]) =>
+  Effect.gen(function* () {
+    const absent = yield* Effect.filter(files, file =>
+      runCommand('git', ['-C', checkout, 'cat-file', '-t', `${commit}:${file}`]).pipe(
+        Effect.map(type => type.trim() !== 'blob'),
+        Effect.orElseSucceed(() => true)
+      )
+    )
+
+    if (absent.length > 0)
+      return yield* new SurfaceCaptureRefused({
+        surface,
+        reason: `remove names ${absent.join(', ')}, which is no file of the repository at ${commit}.`
+      })
+  })
+
+/** Whether every target was captured or is truly not there, so that capturing it again would give the same. */
+const isSettled = ({ captures, problems }: SurfaceCaptures) =>
+  captures.every(capture => capture.status === 'captured' || capture.cause !== 'tool_failed') &&
+  problems.every(({ kind }) => kind !== 'tool_failed')
+
 /**
- * Runs a `capture` Step: it brings its Surface up on this Runner, captures the targets in each variant, tears the
- * Surface down, and keeps the files. A Surface that does not come up is reported, not failed; a lost lease reports
- * nothing. A Runner whose agents run in a sandbox refuses it, as the commit's code would run on its host.
+ * Captures the Surface as its base commit declares it, or finds what this Runner captured of the same baseline before.
+ * A variant or capture hook that commit does not declare leaves its targets missing, as the change may have added it.
+ */
+const takenAtBase = (shooting: Shooting, remove: readonly string[]) =>
+  Effect.gen(function* () {
+    const { input, work, variants, outDir } = shooting
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const { surface: asked, targets } = work.capture
+    const { commit } = asked
+
+    yield* input.checkBaseline(work)
+
+    const checkout = yield* surfaceCheckout(work, checkoutsOf(input), commit)
+    const read = yield* readSurfaces(checkout, work.repoBinding.pathPrefix)
+    const definition = read.surfaces.find(surface => surface.definition.name === asked.name)?.definition
+    const { secretVersions } = yield* input.approveBaseline(work, definition ?? null)
+
+    yield* requireFilesAt(checkout, asked.name, commit, remove)
+
+    if (definition === undefined) return undeclaredBaseline(asked, targets, variants) satisfies Taken
+
+    const known = captureVariants(
+      { name: asked.name, hasCapture: definition.capture !== undefined, variants: Object.keys(definition.variants) },
+      undefined
+    )
+
+    const declared = 'refused' in known ? [] : variants.filter(variant => known.variants.includes(variant))
+    const undeclared = variants.filter(variant => !declared.includes(variant))
+
+    const lacking = (variant: string) =>
+      'refused' in known
+        ? `Surface ${asked.name} at ${commit}: ${known.refused}`
+        : `Surface ${asked.name} declares no variant ${variant} at ${commit}`
+
+    const undeclaredProblems = undeclared.map(variant => ({
+      variant,
+      kind: 'unsupported' as const,
+      message: lacking(variant)
+    }))
+
+    const [nothingDeclared] = declared.length === 0 ? undeclaredProblems : []
+
+    if (nothingDeclared !== undefined)
+      return {
+        surface: { status: 'not_up', stage: 'checkout', problem: nothingDeclared.message },
+        captures: missingInEach(work, undeclared, 'unsupported'),
+        problems: undeclaredProblems
+      } satisfies Taken
+
+    const withUndeclared = (captured: SurfaceCaptures): Taken => ({
+      surface: { status: 'up' },
+      captures: [...captured.captures, ...missingInEach(work, undeclared, 'unsupported')],
+      problems: [...captured.problems, ...undeclaredProblems]
+    })
+
+    const key = {
+      workspaceId: work.workspaceId,
+      repoBindingId: work.repoBinding.id,
+      commit,
+      definition,
+      secretVersions,
+      targets,
+      variants: declared,
+      remove
+    }
+
+    const isKeyed = definition.secrets.every(name => secretVersions[name] !== undefined)
+    const found = isKeyed ? yield* input.cache.find(key, path.join(outDir, 'cached')) : undefined
+
+    if (found !== undefined) return withUndeclared(found)
+
+    for (const file of remove) yield* fs.remove(path.join(checkout, file))
+
+    const running = yield* bringUpIn(
+      input.surfaces,
+      work,
+      { ref: { ...asked, baseCommit: commit, definitionDigest: surfaceDefinitionDigest(definition) }, definition },
+      Effect.succeed(checkout)
+    )
+
+    const captured = yield* shot({ ...shooting, variants: declared }, running)
+
+    if (isKeyed && isSettled(captured)) yield* input.cache.keep(key, captured, running.exposed)
+
+    return withUndeclared(captured)
+  })
+
+/**
+ * Runs a `capture` or `captureBaseline` Step: it brings its Surface up on this Runner, captures the targets in each
+ * variant, tears the Surface down, and keeps the files. A Surface that does not come up is reported, not failed; a lost
+ * lease reports nothing. A Runner whose agents run in a sandbox refuses it, as the commit's code would run on its host.
  */
 export const captureExecutor = (input: CaptureExecutorInput) => (work: CaptureWorkUnit) =>
   Effect.gen(function* () {
-    const { surface: ref, targets } = work.capture
+    const { surface: ref, targets, baseline } = work.capture
 
     const failed = (error: Error) => {
       const { message, failureClass } = error instanceof StepSurfaceFailed ? error : failedBringUp(ref, error)
@@ -165,9 +335,12 @@ export const captureExecutor = (input: CaptureExecutorInput) => (work: CaptureWo
       )
 
       const fs = yield* FileSystem.FileSystem
-      const definition = yield* input.surfaces.approvedSurface(work, ref)
-      const { variants } = yield* captureCalls(definition, work.capture.variants)
-      const names = variants.map(({ name }) => name)
+      const definition = baseline === undefined ? yield* input.surfaces.approvedSurface(work, ref) : undefined
+
+      const names =
+        definition === undefined
+          ? (work.capture.variants ?? [defaultVariantName])
+          : (yield* captureCalls(definition, work.capture.variants)).variants.map(({ name }) => name)
 
       if (targets.length * names.length > captureLimits.captures)
         return yield* new SurfaceCaptureRefused({
@@ -175,52 +348,36 @@ export const captureExecutor = (input: CaptureExecutorInput) => (work: CaptureWo
           reason: `${targets.length} targets in ${names.length} variants are over the ${captureLimits.captures} captures of one Step. Capture fewer in each Step.`
         })
 
-      const reported = (report: Omit<CaptureReport, 'variants'>) =>
-        ({
-          status: 'completed',
-          capture: { ...report, variants: names, problems: reportedProblems(report.problems) }
-        }) satisfies WorkUnitOutcome
-
       const stateRoot = surfaceStateRoot(input.surfaces.rootDir)
       yield* fs.makeDirectory(stateRoot, { recursive: true })
       const outDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-captures-', directory: stateRoot })
+      const shooting = { input, work, variants: names, outDir }
 
-      const captured = yield* bringUpApproved(
-        input.surfaces,
-        work,
-        runCheckouts(input.surfaces.rootDir, input.gitCredentials),
-        { ref, definition, index: 0 }
+      const taken = yield* (
+        definition === undefined ? takenAtBase(shooting, baseline?.remove ?? []) : takenAtRef(shooting, definition)
       ).pipe(
-        Effect.flatMap(running =>
-          captureSurface(running, { targets, variants: names, outDir }).pipe(
-            Effect.catchTag('SurfaceHookMismatch', error =>
-              Effect.succeed<SurfaceCaptures>({
-                captures: missingInEach(work, names, 'tool_failed'),
-                problems: names.map(variant => ({ variant, kind: 'tool_failed', message: error.message }))
-              })
-            )
-          )
-        ),
         Effect.scoped,
-        Effect.result
+        Effect.catchIf(
+          error => error instanceof SurfaceNotUp,
+          (error): Effect.Effect<Taken> =>
+            Effect.succeed({
+              surface: {
+                status: 'not_up',
+                stage: error.stage,
+                problem: clipped(error.message, captureLimits.bringUpProblemChars)
+              },
+              captures: missingInEach(work, names, 'not_up'),
+              problems: []
+            })
+        )
       )
 
-      if (Result.isSuccess(captured))
-        return reported({ surface: { status: 'up' }, ...(yield* kept(input, work, captured.success)) })
+      const { captures, problems } = yield* kept(input, work, taken)
 
-      const error = captured.failure
-
-      if (!(error instanceof SurfaceNotUp)) return yield* Effect.fail(error)
-
-      return reported({
-        surface: {
-          status: 'not_up',
-          stage: error.stage,
-          problem: clipped(error.message, captureLimits.bringUpProblemChars)
-        },
-        captures: missingInEach(work, names, 'not_up'),
-        problems: []
-      })
+      return {
+        status: 'completed',
+        capture: { surface: taken.surface, captures, variants: names, problems: reportedProblems(problems) }
+      } satisfies WorkUnitOutcome
     }).pipe(
       Effect.scoped,
       Effect.catch(error => Effect.succeed(isLeaseLost(error) ? { status: 'settled' as const } : failed(error)))

@@ -671,6 +671,20 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(approved(runner.actor, runner.runnerId, lease, ref))
       }),
+    CheckBaseline: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const check = yield* required(runners.checkBaseline)
+
+        return yield* call(check(runner.actor, runner.runnerId, lease))
+      }),
+    ApproveBaseline: ({ lease, definition }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const approve = yield* required(runners.approveBaseline)
+
+        return yield* call(approve(runner.actor, runner.runnerId, lease, definition))
+      }),
     SurfacePrepareSecrets: ({ lease, ref, names }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)

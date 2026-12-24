@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { runCommand } from './command'
 import { readSurfaces } from './repository-profile'
 
-const config = (profile: string) =>
+/** The `kitman.config.ts` that declares `profile`. */
+export const repositoryConfig = (profile: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${profile})\n`
 
 /** Writes a repository into `directory` whose modules import this repository's SDK, as its `setup` would install it. */
@@ -15,7 +16,7 @@ export const surfaceRepository = (directory: string, profile: string, files: Rea
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
-    for (const [file, text] of Object.entries({ 'kitman.config.ts': config(profile), ...files })) {
+    for (const [file, text] of Object.entries({ 'kitman.config.ts': repositoryConfig(profile), ...files })) {
       yield* fs.makeDirectory(path.dirname(path.join(directory, file)), { recursive: true })
       yield* fs.writeFileString(path.join(directory, file), text)
     }
@@ -73,7 +74,7 @@ export const surfaceForge = (
 
     yield* git(seed, 'checkout', '--quiet', '-b', 'change')
 
-    for (const [file, text] of Object.entries(files.change(config(profile))))
+    for (const [file, text] of Object.entries(files.change(repositoryConfig(profile))))
       yield* fs.writeFileString(`${seed}/${file}`, text)
 
     yield* git(seed, 'commit', '--quiet', '--all', '-m', 'change')
@@ -91,7 +92,18 @@ export const surfaceForge = (
       commit: head
     }
 
-    return { origin, definition, ref }
+    /** Merges `changed` into `main` as a commit of its own, and gives that commit. */
+    const advance = (changed: Readonly<Record<string, string>>) =>
+      Effect.gen(function* () {
+        for (const [file, text] of Object.entries(changed)) yield* fs.writeFileString(`${seed}/${file}`, text)
+
+        yield* git(seed, 'commit', '--quiet', '--all', '-m', 'advance')
+        yield* git(seed, 'push', '--quiet', origin, 'main')
+
+        return yield* git(seed, 'rev-parse', 'HEAD')
+      })
+
+    return { origin, definition, ref, advance }
   })
 
 /**

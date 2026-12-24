@@ -1,6 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { createId, journalSuccess, type CaptureReport, type CaptureRequest } from '@kitman/core'
+import {
+  createId,
+  journalSuccess,
+  surfaceDefinitionDigest,
+  type CaptureReport,
+  type CaptureRequest,
+  type SurfaceDefinition
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -22,13 +29,16 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
+import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { ApplicationError } from './errors'
@@ -476,6 +486,167 @@ contract('Captures of a Surface against Postgres', () => {
       )
       expect((yield* run(store.heartbeatAgentStep(lease))).settled).toBe(true)
       yield* run(store.completeCapture(lease, report(fileId)))
+    })
+  )
+
+  const baseCommit = 'e'.repeat(40)
+
+  const baselineRequest: CaptureRequest = {
+    ...request,
+    surface: { ...request.surface, baseCommit, commit: baseCommit },
+    baseline: { remove: ['pages/list.vue'] }
+  }
+
+  const definition: SurfaceDefinition = {
+    name: 'web',
+    address: 'http://localhost',
+    up: { command: 'serve' },
+    ports: [],
+    secrets: [],
+    variants: {},
+    postgres: false,
+    paths: ['pages/**'],
+    skills: []
+  }
+
+  /** A baseline capture a Runner holds the lease of. */
+  const capturingBaseline = Effect.gen(function* () {
+    const { runId, lease } = yield* orchestrate()
+
+    yield* start(lease, baselineRequest)
+    yield* ProgramRunStore.use(store => store.suspend(lease))
+
+    return { runId, first: yield* claimCapture }
+  })
+
+  it.live("gives a baseline's result the definition its Runner read at the base commit, on a retry anew", () =>
+    Effect.gen(function* () {
+      const store = yield* run(ProgramRunStore.use(Effect.succeed))
+      const { runId, first } = yield* run(capturingBaseline)
+      const asked = baselineRequest
+      const { surface } = asked
+
+      expect(first.capture).toEqual(asked)
+      yield* run(store.recordBaseDefinition(leaseOf(first), { ...definition, address: 'http://elsewhere' }))
+      yield* run(store.releaseAgentStep(leaseOf(first)))
+
+      const again = yield* run(claimCapture)
+      const lease = leaseOf(again)
+      expect(again.capture).toEqual(asked)
+      expect(yield* refusal(store.recordBaseDefinition(leaseOf(first), definition))).toBe('stale_lease')
+      yield* run(store.recordBaseDefinition(lease, definition))
+
+      yield* run(
+        store.completeCapture(lease, {
+          variants: ['phone'],
+          surface: { status: 'up' },
+          captures: [{ ...missingList, target: 'header' }, missingList],
+          problems: []
+        })
+      )
+
+      expect(yield* run(settledAs(runId))).toEqual(
+        journalSuccess({
+          request: {
+            surface: { ...surface, definitionDigest: surfaceDefinitionDigest(definition) },
+            targets: request.targets,
+            variants: ['phone']
+          },
+          surface: { status: 'up' },
+          captures: [{ ...missingList, target: 'header' }, missingList],
+          problems: []
+        })
+      )
+    })
+  )
+
+  it.live('starts a retried baseline with no definition approved, and reports none of the attempt it follows', () =>
+    Effect.gen(function* () {
+      const store = yield* run(ProgramRunStore.use(Effect.succeed))
+      const { runId, first } = yield* run(capturingBaseline)
+      const { surface } = baselineRequest
+
+      yield* run(store.recordBaseDefinition(leaseOf(first), definition))
+      expect((yield* run(store.surfaceStanding(leaseOf(first), surface))).definition).toEqual(definition)
+      yield* run(store.releaseAgentStep(leaseOf(first)))
+
+      const lease = leaseOf(yield* run(claimCapture))
+
+      const captures = baselineRequest.targets.map(({ id: target }) => ({
+        target,
+        variant: 'phone',
+        status: 'missing' as const,
+        cause: 'not_up' as const
+      }))
+
+      const notUp = { status: 'not_up' as const, stage: 'checkout' as const, problem: 'no checkout' }
+
+      expect((yield* run(store.surfaceStanding(lease, surface))).definition).toBeUndefined()
+      yield* run(store.completeCapture(lease, { variants: ['phone'], surface: notUp, captures, problems: [] }))
+      expect(yield* run(settledAs(runId))).toEqual(
+        journalSuccess({
+          request: { surface, targets: baselineRequest.targets, variants: ['phone'] },
+          surface: notUp,
+          captures,
+          problems: []
+        })
+      )
+    })
+  )
+
+  it.live("keeps a baseline's definition while its Step settles, each taking the attempt and then the Work Unit", () =>
+    Effect.gen(function* () {
+      const { first } = yield* run(capturingBaseline)
+      const lease = leaseOf(first)
+      const settlerPid = yield* Deferred.make<number>()
+      const recordWaits = yield* Deferred.make<void>()
+
+      const settling = yield* Effect.forkChild(
+        run(
+          KitmanDb.use(db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const [attempt] = yield* tx
+                  .select({ pid: sql<number>`pg_backend_pid()` })
+                  .from(stepAttempts)
+                  .where(eq(stepAttempts.id, lease.workUnitId))
+                  .for('update')
+
+                yield* Deferred.succeed(settlerPid, attempt?.pid ?? 0)
+                yield* Deferred.await(recordWaits)
+                yield* tx.execute(sql`set local lock_timeout = '500ms'`)
+                yield* tx
+                  .select({ id: workUnits.id })
+                  .from(workUnits)
+                  .where(eq(workUnits.id, lease.workUnitId))
+                  .for('update')
+              })
+            )
+          )
+        )
+      )
+
+      const pid = yield* Deferred.await(settlerPid)
+
+      const recording = yield* Effect.forkChild(
+        run(ProgramRunStore.use(store => store.recordBaseDefinition(lease, definition)))
+      )
+
+      // It has reached the settling Step's lock, holding whatever it took first.
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .select({
+              blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
+            })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, lease.workUnitId))
+        )
+      ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
+      yield* Deferred.succeed(recordWaits, undefined)
+
+      yield* Fiber.join(settling)
+      yield* Fiber.join(recording)
     })
   )
 

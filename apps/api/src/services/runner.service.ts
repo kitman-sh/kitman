@@ -77,6 +77,7 @@ import {
   type ProfileChecks,
   type ProfileConstraints,
   type ResolvedChecks,
+  type ApprovedBaseline,
   type SurfaceDefinition,
   secretHostsMissing,
   type SurfacePrepareSecrets,
@@ -795,6 +796,15 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     ref: SurfaceRef
   ) => Effect.Effect<SurfaceDefinition, Error>
+  /** Refuses the commit a `captureBaseline` Step captures unless it stands, as `HostEffects` judges it. */
+  readonly checkBaseline?: (actor: ActorContext, runnerId: string, lease: ProgramLease) => Effect.Effect<void, Error>
+  /** Approves the baseline a `captureBaseline` Step captures, as `HostEffects` judges it, with its Secrets' versions. */
+  readonly approveBaseline?: (
+    actor: ActorContext,
+    runnerId: string,
+    lease: ProgramLease,
+    definition: SurfaceDefinition | null
+  ) => Effect.Effect<ApprovedBaseline, Error>
   /**
    * The values of the named Secrets for the prepare hook of a Surface the agent Step was given. A name is refused unless
    * the approved definition names it, the Run has a value for it, and it names a host.
@@ -2584,6 +2594,7 @@ export const RunnerServiceLive = Layer.effect(
         return {
           kind: 'capture',
           id: attempt.id,
+          workspaceId: attempt.workspaceId,
           ...(attempt.teamId === null ? undefined : { teamId: attempt.teamId }),
           runId: attempt.runId,
           stepKey: attempt.stepKey,
@@ -3044,8 +3055,8 @@ export const RunnerServiceLive = Layer.effect(
         return { programs, runner, runId: unit.runId, workspaceId: unit.runWorkspaceId }
       })
 
-    /** The approved definition of a Surface, for the Runner that holds the agent or `capture` Step's lease. */
-    const approvedStepSurface = (actor: ActorContext, runnerId: string, lease: ProgramLease, ref: SurfaceRef) =>
+    /** What judges a Surface, for the Runner that holds the agent or `capture` Step's lease. */
+    const surfaceJudge = (actor: ActorContext, runnerId: string, lease: ProgramLease) =>
       Effect.gen(function* () {
         if (hostEffects === undefined) return yield* new BadRequestError('Host effects are not available')
         const runner = yield* findRunner(runnerId)
@@ -3061,8 +3072,12 @@ export const RunnerServiceLive = Layer.effect(
           return yield* new ApplicationError('stale_lease', 'The lease does not match')
         yield* requireRunnerRunOf(runner, unit)
 
-        return yield* hostEffects.approvedSurface(lease, ref)
+        return { hostEffects, runId: unit.runId }
       })
+
+    /** The approved definition of a Surface, for the Runner that holds the agent or `capture` Step's lease. */
+    const approvedStepSurface = (actor: ActorContext, runnerId: string, lease: ProgramLease, ref: SurfaceRef) =>
+      Effect.flatMap(surfaceJudge(actor, runnerId, lease), judge => judge.hostEffects.approvedSurface(lease, ref))
 
     const authorizeProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.map(authorizedProgramLease(caller, runnerId, lease), authorized => authorized.programs)
@@ -5721,6 +5736,22 @@ export const RunnerServiceLive = Layer.effect(
           return { added: added.map(constraint => constraint.text) }
         }),
       approvedSurface: approvedStepSurface,
+      checkBaseline: (actor, runnerId, lease) =>
+        Effect.flatMap(surfaceJudge(actor, runnerId, lease), judge => judge.hostEffects.checkBaseline(lease)),
+      approveBaseline: (actor, runnerId, lease, definition) =>
+        Effect.gen(function* () {
+          const judge = yield* surfaceJudge(actor, runnerId, lease)
+
+          yield* judge.hostEffects.approveBaseline(lease, definition)
+
+          const names = definition?.secrets ?? []
+
+          if (names.length === 0) return { secretVersions: {} }
+
+          if (secretStore === undefined) return yield* new BadRequestError('Secrets are not available')
+
+          return { secretVersions: yield* secretStore.versions({ runId: judge.runId, names }) }
+        }),
       surfacePrepareSecrets: (actor, runnerId, lease, ref, names) =>
         Effect.gen(function* () {
           if (programs === undefined || secretStore === undefined)
