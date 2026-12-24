@@ -50,6 +50,24 @@ const failure = (files: Readonly<Record<string, string>>, links: Readonly<Record
   )
 
 describe('defineRepository', () => {
+  it.live('gives a check a tier and an affected command, and refuses a pipeline check in the inner tier', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ checks: { test: { command: 'make test', tier: 'inner', affected: 'make affected' } } })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).checks).toEqual({
+        test: { command: 'make test', tier: 'inner', affected: 'make affected' }
+      })
+
+      const refused = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ checks: { ci: { command: 'make ci', pipeline: true, tier: 'inner' } } })`
+      })
+
+      expect(refused.message).toContain('A pipeline check is always a `gate` check')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it('types an inline start command with its URL beside other commands', () => {
     const config = repository.defineRepository({
       commands: {

@@ -165,6 +165,8 @@ const flakyHttpForge = (origin: string, down?: (advertisements: number) => boole
 
 const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): AgentStepWorkUnit => ({
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',

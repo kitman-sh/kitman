@@ -15,7 +15,7 @@ What a repository does declare is spread over five places: checks and named comm
 
 1. **Kits carry process, repositories carry their facts, the model carries stack knowledge.** A Loop calls a repository's checks and Repository Commands by name and never a stack's own tools. A Kit may ship stack skills, matched to a repository by `appliesTo`.
 2. **A repository describes itself in `kitman.config.ts`.** Its default export is `defineRepository` from `@kitman-sh/sdk/repository`, which tells it apart from a Kit's `defineKit`. It holds:
-   - `checks`, each a command or `{ command, directory, pipeline, readsTarget, secrets }`;
+   - `checks`, each a command or `{ command, directory, pipeline, readsTarget, secrets }` ([ADR-0128](0128-verify-in-an-inner-and-a-gate-tier.md) adds `tier` and `affected`);
    - `commands`, with `setup`, `start` (with a `url` that answers once it is ready), `after-merge` and `deploy` reserved, and any other name a command for a Loop's `command` Step;
    - `constraints`, the repository's standing constraints;
    - `network`, the hosts its Steps and checks may reach beyond the default;

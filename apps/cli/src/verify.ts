@@ -66,6 +66,8 @@ const checkLine = (check: LocalCheck) => {
     ...(check.workingDirectory === undefined ? [] : [`in ${check.workingDirectory}`]),
     ...(check.pipeline === true ? ['the pipeline'] : []),
     ...(check.readsTarget === true ? ['reads its target'] : []),
+    ...(check.tier === undefined ? [] : [`${check.tier} tier`]),
+    ...(check.affected === undefined ? [] : [`affected: ${check.affected}`]),
     ...(check.secrets === undefined || check.secrets.length === 0 ? [] : [`secrets ${check.secrets.join(', ')}`])
   ]
 
@@ -349,7 +351,7 @@ const waitForQueuedJob = (
 /**
  * `kitman verify run [names…] [--changed] [--sandbox] [--async] [--wait-timeout <seconds>] [--json]`:
  * runs the checks the working tree resolves, or the ones named. Inside a Runner Step, routes through the Runner's
- * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution. Logs go to
+ * local verification queue (respecting `computeConcurrency`) with non-blocking/resumable execution. Logs go to
  * stderr: stdout holds only the results.
  */
 export const verifyRunCommand = <

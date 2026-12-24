@@ -1,0 +1,110 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3b6216a3-8856-41d1-9f22-266a94908efc",
+  "prevIds": [
+    "74b5d6d6-94a7-46cb-94f4-fc7b15818534"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runner_replicas",
+        "compute_claim_turn"
+      ],
+      "writes": [
+        "s|col|public.runner_replicas.compute_claim_turn",
+        "n|col|public.runner_replicas.compute_claim_turn",
+        "e|col|public.runner_replicas.compute_claim_turn"
+      ],
+      "reads": [
+        "n|tbl|public.runner_replicas",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "resource_class"
+      ],
+      "writes": [
+        "s|col|public.work_units.resource_class",
+        "n|col|public.work_units.resource_class",
+        "e|col|public.work_units.resource_class"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_units"
+      ],
+      "writes": [
+        "s|ck|public.work_units.work_units_resource_class_check",
+        "n|ck|public.work_units.work_units_resource_class_check",
+        "e|ck|public.work_units.work_units_resource_class_check",
+        "n|con|public.work_units.work_units_resource_class_check"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.resource_class"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_replicas",
+        "name": "compute_claim_turn",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'overdue'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "resource_class",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'io'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_resource_class_check",
+        "value": "\"resource_class\" IN ('io', 'compute', 'exclusive')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

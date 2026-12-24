@@ -33,7 +33,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import { pmAsk, PmQuestionKind } from './pm-ask'
-import shepherd from './shepherd'
+import conductor from './conductor'
 
 /** The Events about its Mission a PM's Child Run reads. */
 export const missionEventTypes = [
@@ -126,7 +126,7 @@ export const retryRunReason = (reason: string, data: RecordedEvent['data']) => {
   return clamped(failure === undefined ? reason : `${reason}. ${failureWords(failure)}`, retryReasonLimit)
 }
 
-const shepherdLoop = { id: shepherd.id }
+const conductorLoop = { id: conductor.id }
 
 /** Failures of the infrastructure a Run ran on, not of its work: one more attempt may well succeed. */
 const infrastructure: ReadonlySet<string> = new Set([
@@ -160,15 +160,15 @@ const infrastructure: ReadonlySet<string> = new Set([
   'WorkspaceGone'
 ])
 
-/** The Loops whose failed Run the PM replaces with a new Shepherd on its ChangeRequest. */
-const landingLoops: ReadonlySet<string> = new Set([shepherd.id, 'land'])
+/** The Loops whose failed Run the PM replaces with a new Conductor on its ChangeRequest. */
+const landingLoops: ReadonlySet<string> = new Set([conductor.id, 'land'])
 
-const pmShepherdPurpose = 'pm:shepherd'
+const pmConductorPurpose = 'pm:conductor'
 
-/** A Shepherd the PM started once after a Shepherd or Land failed on its infrastructure. */
-const pmShepherdAgainPurpose = 'pm:shepherd-again'
+/** A Conductor the PM started once after a Conductor or Land failed on its infrastructure. */
+const pmConductorAgainPurpose = 'pm:conductor-again'
 
-const pmShepherdPurposes: ReadonlySet<string> = new Set([pmShepherdPurpose, pmShepherdAgainPurpose])
+const pmConductorPurposes: ReadonlySet<string> = new Set([pmConductorPurpose, pmConductorAgainPurpose])
 
 type Stalled = {
   readonly missionId: string
@@ -201,7 +201,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
 
     const refused = yield* pmAsk(`ask_${stalled.ended}:${stalled.key}`, {
       kind: 'person_approval',
-      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "shepherd it", "start it again" or "hand it on", or say what to do.`,
+      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "conductor it", "start it again" or "hand it on", or say what to do.`,
       recommendation:
         recommendation ??
         (taskId === undefined
@@ -229,7 +229,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
 
 /**
  * A failed Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a Build it
- * retries once; a Shepherd or Land that failed on its infrastructure it replaces, once, with a new Shepherd; any other
+ * retries once; a Conductor or Land that failed on its infrastructure it replaces, once, with a new Conductor; any other
  * Run that failed on its infrastructure it retries once; about anything else, it asks a person.
  */
 /** The attempt up to which the PM retries a Build failing on its infrastructure, before handing its Task on. */
@@ -286,8 +286,8 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
       })
 
     const infraClass = [errorClass, childErrorClass].find(found => found !== undefined && infrastructure.has(found))
-    const pmShepherd = loop === shepherdLoop.id && purpose !== undefined && pmShepherdPurposes.has(purpose)
-    const what = loop === buildLoop ? 'Build' : loop === shepherdLoop.id ? 'Shepherd' : `${loop ?? 'unknown'} Run`
+    const pmConductor = loop === conductorLoop.id && purpose !== undefined && pmConductorPurposes.has(purpose)
+    const what = loop === buildLoop ? 'Build' : loop === conductorLoop.id ? 'Conductor' : `${loop ?? 'unknown'} Run`
     const stalled: Stalled = { missionId, runId, attempt, key, taskId, changeRequestId, what, ended: 'failed', why, at }
 
     const ask = (situation: string, recommendation?: string) =>
@@ -295,48 +295,48 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
 
     if (loop === buildLoop) return yield* followFailedBuild(data, { stalled, errorClass, infraClass, where, ask })
 
-    if (purpose === pmShepherdAgainPurpose)
-      return yield* ask('The Shepherd the PM started after its infrastructure failed has failed too')
+    if (purpose === pmConductorAgainPurpose)
+      return yield* ask('The Conductor the PM started after its infrastructure failed has failed too')
 
     if (infraClass === undefined)
       return yield* ask(
-        pmShepherd ? 'The Shepherd the PM started for it failed' : `The PM does not retry ${errorClass} on its own`
+        pmConductor ? 'The Conductor the PM started for it failed' : `The PM does not retry ${errorClass} on its own`
       )
 
     const again = `Start it again: ${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
 
-    if (!pmShepherd && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
+    if (!pmConductor && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
 
     if (changeRequestId === undefined)
       return yield* ask(
-        'It failed on its infrastructure, and left no open ChangeRequest for a new Shepherd to land',
+        'It failed on its infrastructure, and left no open ChangeRequest for a new Conductor to land',
         again
       )
 
     const started = yield* startRun(
-      `shepherd_failed:${key}`,
-      shepherdLoop,
+      `conductor_failed:${key}`,
+      conductorLoop,
       { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
       {
-        purpose: pmShepherdAgainPurpose,
+        purpose: pmConductorAgainPurpose,
         idempotencyKey: `pm-failed:${key}`,
         ...(taskId === undefined ? { missionId } : { taskId })
       }
     ).pipe(
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused a new Shepherd for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
+        ask(`Kitman refused a new Conductor for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
       )
     )
 
     if (started !== undefined)
-      yield* action(`shepherd_started:${key}`, {
+      yield* action(`conductor_started:${key}`, {
         v: 1,
         at,
-        kind: 'shepherd_started',
+        kind: 'conductor_started',
         subject: stalledSubject(stalled),
         reason: clipped(
-          `Started Shepherd ${started} on ChangeRequest ${changeRequestId}, once, after ${what} ${runId} failed on its infrastructure: ${why}`
+          `Started Conductor ${started} on ChangeRequest ${changeRequestId}, once, after ${what} ${runId} failed on its infrastructure: ${why}`
         )
       })
   })
@@ -510,7 +510,7 @@ export const PmDecision = Schema.Struct({ decision: Schema.Union([PmAnswer, PmHa
 
 export type PmDecision = typeof PmDecision.Type
 
-/** A Question whose answer merges a ChangeRequest, as a Shepherd's `merge`. */
+/** A Question whose answer merges a ChangeRequest, as a Conductor's `merge`. */
 const mergeQuestionName = /(^|\/)merge$/
 
 /**
@@ -909,7 +909,7 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
 
 /**
  * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a
- * Build's or Shepherd's open ChangeRequest it Shepherds once per Task; about anything else, it asks a person.
+ * Build's or Conductor's open ChangeRequest it starts a Conductor on once per Task; about anything else, it asks a person.
  */
 const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
@@ -928,9 +928,9 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 
     const loop = text(data.loop)
     const purpose = text(data.purpose)
-    const isShepherd = loop === shepherdLoop.id
+    const isConductor = loop === conductorLoop.id
     const isBuild = loop === buildLoop
-    const pmShepherd = isShepherd && purpose !== undefined && pmShepherdPurposes.has(purpose)
+    const pmConductor = isConductor && purpose !== undefined && pmConductorPurposes.has(purpose)
 
     const taskId = text(data.taskId)
     const attempt = integer(data.attempt) ?? 1
@@ -941,7 +941,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
     const taskRunPurposes = Array.isArray(data.taskRunPurposes) ? data.taskRunPurposes : []
     const key = `${runId}:${attempt}`
     const subject = taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
-    const what = isBuild ? 'Build' : isShepherd ? 'Shepherd' : `${loop ?? 'unknown'} Run`
+    const what = isBuild ? 'Build' : isConductor ? 'Conductor' : `${loop ?? 'unknown'} Run`
 
     const ask = (situation: string) =>
       askAboutStalled(
@@ -970,11 +970,11 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
         reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${partial}`)
       })
 
-    if (!isBuild && !isShepherd) return yield* ask(`The PM starts nothing of its own after a partial ${what}`)
+    if (!isBuild && !isConductor) return yield* ask(`The PM starts nothing of its own after a partial ${what}`)
 
     const actedBefore =
-      pmShepherd ||
-      taskRunPurposes.some(purpose => pmShepherdPurposes.has(String(purpose))) ||
+      pmConductor ||
+      taskRunPurposes.some(purpose => pmConductorPurposes.has(String(purpose))) ||
       (taskId !== undefined && actedOn.has(taskId)) ||
       (retriedBy !== undefined && (yield* pmRunOf(`pm_run_partial:${key}`, retriedBy, missionId)).pm)
 
@@ -999,36 +999,36 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 
     if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
 
-    if (changeRequestId === undefined) return yield* ask('It left no open ChangeRequest for a Shepherd to land')
+    if (changeRequestId === undefined) return yield* ask('It left no open ChangeRequest for a Conductor to land')
 
     const started = yield* startRun(
-      `shepherd:${key}`,
-      shepherdLoop,
+      `conductor:${key}`,
+      conductorLoop,
       { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
       {
-        purpose: pmShepherdPurpose,
+        purpose: pmConductorPurpose,
         idempotencyKey: `pm-partial:${key}`,
         ...(taskId === undefined ? { missionId } : { taskId })
       }
     ).pipe(
       Effect.map(run => run.runId),
       Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused its Shepherd: ${refused.reason}`).pipe(Effect.as(undefined))
+        ask(`Kitman refused its Conductor: ${refused.reason}`).pipe(Effect.as(undefined))
       )
     )
 
     if (started !== undefined)
-      yield* action(`shepherd_started:${key}`, {
+      yield* action(`conductor_started:${key}`, {
         v: 1,
         at,
-        kind: 'shepherd_started',
+        kind: 'conductor_started',
         subject,
-        reason: `Started Shepherd ${started} on ChangeRequest ${changeRequestId} after the ${what} ended partial: ${partial}`
+        reason: `Started Conductor ${started} on ChangeRequest ${changeRequestId} after the ${what} ended partial: ${partial}`
       })
   })
 
 /** What the PM does on a person's answer about stalled work. */
-export const AnswerAction = Schema.Literals(['park', 'shepherd', 'again', 'hand_on'])
+export const AnswerAction = Schema.Literals(['park', 'conductor', 'again', 'hand_on'])
 
 export type AnswerAction = typeof AnswerAction.Type
 
@@ -1047,7 +1047,7 @@ const readAnswerPrompt = (stalled: Stalled, answer: string) =>
     [
       'Read the one action their answer asks for:',
       '- park: move its Task to Backlog and write a finding',
-      `- shepherd: start a Shepherd on its ChangeRequest${stalled.changeRequestId === undefined ? ' (it has none)' : ` ${stalled.changeRequestId}`}`,
+      `- conductor: start a Conductor on its ChangeRequest${stalled.changeRequestId === undefined ? ' (it has none)' : ` ${stalled.changeRequestId}`}`,
       `- again: start ${stalled.what} ${stalled.runId} again`,
       '- hand_on: hand its Task on to diagnosis',
       '- none: it asks for none of these, or you cannot tell which; say why in one sentence.'
@@ -1056,7 +1056,7 @@ const readAnswerPrompt = (stalled: Stalled, answer: string) =>
 
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
- * parks the Task in Backlog with a finding, starts a Shepherd, starts the Run again, or hands the Task on to diagnosis,
+ * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
  * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
  * finding with why, and asked again. A Question of another Run, or one canceled, is left alone.
  */
@@ -1139,16 +1139,16 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
         return
       }
 
-      case 'shepherd': {
+      case 'conductor': {
         if (changeRequestId === undefined)
-          return yield* notCarriedOut(`${stalled.what} ${runId} left no open ChangeRequest for a Shepherd`)
+          return yield* notCarriedOut(`${stalled.what} ${runId} left no open ChangeRequest for a Conductor`)
 
         const started = yield* startRun(
-          `shepherd_answer:${questionId}`,
-          shepherdLoop,
+          `conductor_answer:${questionId}`,
+          conductorLoop,
           { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
           {
-            purpose: pmShepherdPurpose,
+            purpose: pmConductorPurpose,
             idempotencyKey: `pm-answer:${questionId}`,
             ...(taskId === undefined ? { missionId } : { taskId })
           }
@@ -1157,11 +1157,11 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason }))
         )
 
-        if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Shepherd: ${started.refused}`)
+        if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Conductor: ${started.refused}`)
 
         return yield* journal(
-          'shepherd_started',
-          `Started Shepherd ${started.runId} on ChangeRequest ${changeRequestId} on ${answered}`
+          'conductor_started',
+          `Started Conductor ${started.runId} on ChangeRequest ${changeRequestId} on ${answered}`
         )
       }
 
@@ -1387,7 +1387,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    'Drives one Mission for its PM until it completes: retries a failed Build and recovers an idle Run once, shepherds stalled ChangeRequests or asks a person.',
+    'Drives one Mission for its PM until it completes: retries a failed Build and recovers an idle Run once, lands stalled ChangeRequests or asks a person.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -1397,7 +1397,7 @@ export default defineLoop({
   agents: { pm: 'pm' },
   checkout: 'none',
   capabilities: ['agent_work', 'ask', 'call'],
-  lends: capabilitiesOf(shepherd),
+  lends: capabilitiesOf(conductor),
   run: input =>
     Effect.gen(function* () {
       const missionId = input.missionId

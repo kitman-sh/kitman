@@ -58,6 +58,8 @@ export * from './review-recipient'
 
 export * from './transcript.store'
 
+export { releaseDrained } from './release-drained'
+
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
 export * from './release-records'
