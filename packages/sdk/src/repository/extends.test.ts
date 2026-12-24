@@ -165,6 +165,28 @@ describe('extends', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live.each<readonly [string, unknown]>([
+    ["{ command: 'make own', platforms: ['linux/arm64'] }", { command: 'make own', platforms: ['linux/arm64'] }],
+    ["'make own'", 'make own']
+  ])('replaces an inherited build whole with %s', ([own, expected]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(`{ extends: ['./inherited'], commands: { build: ${own} } }`),
+        'inherited/kitman.config.ts': config("{ extends: ['../shared'] }"),
+        'shared/kitman.config.ts': config(
+          "{ commands: { build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64'], emulate: true } } }"
+        )
+      })
+
+      expect((yield* evaluate(root, { cache })).commands).toEqual({ build: expected })
+      expect((yield* evaluateRepositoryConfig(root, 'inherited/kitman.config.ts')).commands).toEqual({
+        build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64'], emulate: true }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('merges an npm config and a git config in order, under the repository own entries', () =>
     Effect.gen(function* () {
       const { base, cache } = yield* scratch

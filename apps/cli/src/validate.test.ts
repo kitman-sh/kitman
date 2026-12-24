@@ -60,6 +60,24 @@ describe('kitman validate', () => {
     )
   )
 
+  it.live('prints a build command with the platforms it builds for', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'] }"),
+          'shared/kitman.config.ts': repositoryConfig(
+            "{ commands: { build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64', 'linux/arm64'], emulate: true } } }"
+          )
+        })
+        yield* validate([root])
+
+        expect(yield* logged).toContain(
+          'build  make images  in ops, for linux/amd64 and linux/arm64, under emulation where needed  from shared/kitman.config.ts'
+        )
+      })
+    )
+  )
+
   it.live('prints the resolved value with --json', () =>
     cliTest(root =>
       Effect.gen(function* () {
