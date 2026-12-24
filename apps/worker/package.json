@@ -9,7 +9,7 @@
     "build": "tsc --noEmit",
     "start": "bun src/index.ts",
     "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
-    "test": "vitest run"
+    "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.2",

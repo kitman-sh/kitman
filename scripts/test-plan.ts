@@ -42,10 +42,13 @@ export const startedWithoutEnvFile = (execArgv: readonly string[], presentEnvFil
 const withoutEnvFile = (bunOptions: string | undefined) =>
   holdsNoEnvFile(bunOptions) ? bunOptions : [bunOptions, noEnvFile].filter(Boolean).join(' ')
 
+const defaultPaths = (root: string, cwd: string) =>
+  cwd === root ? bunTestWorkspaces.map(dir => `${root}/${dir}`) : [cwd]
+
 /** bun test's arguments and environment for the harness's own: paths, `--files-from=<file>` or `--flag=value`s. */
-export const bunTestPlan = (args: readonly string[], env: Environment, root: string) => {
-  // bun test would run the workspaces' tests as well as the listed or named ones.
-  const workspaces = readsFileList(args) || namesPaths(args) ? [] : bunTestWorkspaces.map(dir => `${root}/${dir}`)
+export const bunTestPlan = (args: readonly string[], env: Environment, root: string, cwd = root) => {
+  // bun test would run the default paths' tests as well as the listed or named ones.
+  const paths = readsFileList(args) || namesPaths(args) ? [] : defaultPaths(root, cwd)
   const runFiles = env.KITMAN_RUN_FILES_DIR
 
   const junit =
@@ -62,7 +65,7 @@ export const bunTestPlan = (args: readonly string[], env: Environment, root: str
       `--preload=${root}/scripts/test-preload.ts`,
       ...junit,
       ...args,
-      ...workspaces
+      ...paths
     ],
     env: { BUN_OPTIONS: withoutEnvFile(env.BUN_OPTIONS) }
   }

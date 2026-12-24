@@ -40,6 +40,10 @@ ENTRYPOINT ["bun", "src/index.ts"]
 FROM dev AS test
 USER 0
 WORKDIR /app
+# The test and typecheck scripts run through these.
+COPY scripts/script.ts scripts/test.ts scripts/test-plan.ts scripts/test-preload.ts scripts/test-workspaces.ts scripts/thread-budget.ts scripts/with-threads.ts scripts/
+# The verify tests run git and make.
+RUN apt-get update && apt-get install -y --no-install-recommends git make && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
 RUN bun --filter @kitman-sh/cli test && bun --filter @kitman-sh/cli typecheck
 
