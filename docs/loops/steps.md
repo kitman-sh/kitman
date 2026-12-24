@@ -1645,7 +1645,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `plan` | `{ title, spec, tickets, outOfScope, afterMerge }` | yes |  |
+| `plan` | `{ title, spec, uiWork, tickets, outOfScope, afterMerge }` | yes |  |
 | `concerns` | `({ ticket?, concern, criterion?, id, earlier? })[]` | yes |  |
 | `asked` | `string` | yes | The settled goal and scope. |
 | `round` | `number` | yes |  |

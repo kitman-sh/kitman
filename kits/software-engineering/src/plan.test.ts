@@ -56,6 +56,7 @@ const drafted = (tickets: readonly ReturnType<typeof ticket>[], title = 'Single 
   title,
   spec: `# ${title}\n\nAdmins sign in with SSO.`,
   tickets,
+  uiWork: { level: 'none', reason: 'Only the API changes' },
   outOfScope: ['SAML', 'Self-service sign-up'],
   afterMerge: []
 })
@@ -224,6 +225,7 @@ describe('plan', () => {
 
         expect(Exit.isSuccess(run.result) && run.result.value.outOfScope).toEqual(['SAML', 'Self-service sign-up'])
         expect(stored.find(entry => entry.kind === 'plan_spec')?.data).toEqual({
+          uiWork: { level: 'none', reason: 'Only the API changes' },
           outOfScope: ['SAML', 'Self-service sign-up']
         })
       })
@@ -1577,6 +1579,8 @@ describe('plan', () => {
           '# Single sign-on',
           '# Single sign-on',
           'Admins sign in with SSO.',
+          '## UI work',
+          '`none`: Only the API changes',
           '## Out of scope',
           '- SAML\n- Self-service sign-up',
           '## Tickets',
@@ -1595,7 +1599,7 @@ describe('plan', () => {
           revision: 1,
           comments: [
             placed('c1', 'Admins', 5, 'Members sign in too.'),
-            placed('c2', 'Build api', 14, 'Name what the API does.'),
+            placed('c2', 'Build api', 18, 'Name what the API does.'),
             { id: 'c3', quote: 'gone', body: 'Not in the plan.', line: 2 }
           ]
         }
@@ -1642,7 +1646,7 @@ describe('plan', () => {
 
         expect(revise?.agent).toBe('planner')
         expect(revise?.prompt).toContain('c1, on line 5: "Admins"\nMembers sign in too.')
-        expect(revise?.prompt).toContain('c2, on line 14: "Build api"\nName what the API does.')
+        expect(revise?.prompt).toContain('c2, on line 18: "Build api"\nName what the API does.')
         expect(revise?.prompt).toContain('c3, on line 2: "gone"\nNot in the plan.')
         expect(revise?.prompt).toContain('Admins sign in with SSO.')
 
@@ -1656,7 +1660,7 @@ describe('plan', () => {
               revision: 1,
               comments: [
                 { ...review.comments[0], quote: 'Admins', line: 5 },
-                { ...review.comments[1], quote: 'Build api', line: 14 },
+                { ...review.comments[1], quote: 'Build api', line: 18 },
                 review.comments[2]
               ]
             },
@@ -2257,6 +2261,185 @@ describe('plan', () => {
         })
       })
     ))
+
+  describe('UI work', () => {
+    const needsDesign = { level: 'needs_design', reason: 'Adds a sign-in screen' }
+    const section = '## UI work\n\n`needs_design`: Adds a sign-in screen'
+
+    const definitions = [
+      '`needs_design`: a new screen, a new flow, a layout change or a new component pattern.',
+      '`minor`: copy, spacing, or reuse of existing components where they already belong.',
+      '`none`: nothing a person sees changes.',
+      'When unsure, `needs_design`.'
+    ]
+
+    const { uiWork: _uiWork, ...unstated } = drafted([ticket('api')])
+
+    const storing = () => {
+      const stored: { readonly kind: string; readonly text: string; readonly data?: unknown }[] = []
+
+      return {
+        textOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.text,
+        dataOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.data,
+        artifact: {
+          run: (request: (typeof stored)[number]) =>
+            Effect.sync(() => {
+              stored.push(request)
+
+              return { artifactId: `artifact-${stored.length}` }
+            })
+        }
+      }
+    }
+
+    const modes = [
+      { mode: 'interactively', input: { words: 'add SSO' }, made: 'drafted/' },
+      {
+        mode: 'in file mode',
+        input: {
+          mode: 'file',
+          missionId: 'mission-1',
+          goal: 'add SSO',
+          scope: { in: [], out: [] },
+          teamId: 'team-1'
+        },
+        made: ''
+      }
+    ]
+
+    describe.each(modes)('$mode', ({ input, made }) => {
+      it.each([
+        ['no uiWork', unstated],
+        ['an unknown level', { ...unstated, uiWork: { level: 'major', reason: 'Adds a screen' } }],
+        ['an empty reason', { ...unstated, uiWork: { level: 'none', reason: '' } }],
+        ['a blank reason', { ...unstated, uiWork: { level: 'none', reason: ' \n' } }]
+      ])('refuses a plan with %s', (_, refused) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* planLoop({
+              input,
+              outputs: { [`${made}plan`]: refused },
+              sentBack: { [`${made}plan`]: [refused] }
+            })
+
+            expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
+              value: expect.any(OutputInvalid)
+            })
+            expect(run.agentLaunches[1]?.prompt).toContain('uiWork')
+          })
+        )
+      )
+
+      it('shows the level and reason after the spec, stores them with it, and defines the levels to planner and reviewer', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { textOf, dataOf, artifact } = storing()
+
+            const run = yield* planLoop({
+              input,
+              outputs: {
+                [`${made}plan`]: { ...drafted([ticket('api')]), uiWork: needsDesign },
+                [`${made}plan-review`]: noConcerns,
+                [`${made}criteria-check`]: noneMet
+              },
+              answers: { 'chosen/next': 'Finish' },
+              activities: { ...missionWithPromise({ promise: 'People sign in' }).activities, artifact }
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(textOf('plan_document')).toContain(`Admins sign in with SSO.\n\n${section}\n\n## Out of scope`)
+            expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+
+            for (const step of ['plan', 'plan-review']) {
+              const prompt = run.agentLaunches.find(launch => launch.step === `${made}${step}`)?.prompt
+
+              for (const definition of definitions) expect(prompt).toContain(definition)
+            }
+
+            expect(run.agentLaunches.find(launch => launch.step === `${made}plan-review`)?.prompt).toContain(section)
+          })
+        ))
+    })
+
+    it('revises a level the reviewer holds wrong, and says in the changelog that it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const refinedPlan = drafted([ticket('api'), ticket('web')])
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: {
+              ...planned,
+              'drafted/plan': drafted([ticket('api')]),
+              'refined/refine-plan': refinedPlan,
+              'refined/plan-review': { concerns: [{ concern: 'web adds a screen, so its UI work needs a design' }] },
+              'refined/plan-review:revise': { ...refinedPlan, uiWork: needsDesign, declined: [] },
+              'refined/plan-review:recheck': noConcerns,
+              'refined/criteria-check': noneMet
+            },
+            answers: {
+              'chosen/next': 'Refine',
+              'refined/refine': 'Add a sign-in screen',
+              'chosen#2/next': 'Finish'
+            },
+            activities: { artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
+
+          expect(prompt('refined/plan-review:revise')).toContain('c1: web adds a screen, so its UI work needs a design')
+
+          for (const step of ['refine-plan', 'plan-review', 'plan-review:revise', 'plan-review:recheck'])
+            for (const definition of definitions) expect(prompt(`refined/${step}`)).toContain(definition)
+
+          expect(prompt('refined/plan-review:recheck')).toContain(section)
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+          expect(textOf('plan_changes')).toBe(
+            [
+              'Asked: Add a sign-in screen',
+              '- Added web: Build web',
+              '- Changed the UI work from `none` to `needs_design`: Adds a sign-in screen'
+            ].join('\n')
+          )
+        })
+      ))
+
+    it('revises a wrong level in file mode before it files the plan', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* planLoop({
+            input: modes[1]?.input ?? {},
+            outputs: {
+              plan: drafted([ticket('api')]),
+              'plan-review': { concerns: [{ concern: 'api adds a screen, so its UI work needs a design' }] },
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([ticket('api')]),
+                uiWork: needsDesign,
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            },
+            activities: { ...mission.activities, artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          for (const { step, prompt } of run.agentLaunches.filter(launch => launch.step.startsWith('reviewRevised')))
+            for (const definition of definitions) expect(prompt, step).toContain(definition)
+
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+        })
+      ))
+  })
 
   it("files a ticket's Promise and Out of scope list, and shows them in the plan a person reviews", () =>
     Effect.runPromise(

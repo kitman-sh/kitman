@@ -54,6 +54,7 @@ import {
   type DisputedConcern
 } from './plan-review'
 import shepherd from './shepherd'
+import { UiWork, uiWorkChange, uiWorkLevels, uiWorkText } from './ui-work'
 
 const planner = agent('planner')
 
@@ -95,6 +96,7 @@ const Plan = Schema.Struct({
   title: Schema.String,
   /** The spec, as Markdown. */
   spec: Schema.String,
+  uiWork: UiWork,
   tickets: ScopedTickets,
   /** What the plan leaves out; each becomes a constraint on the Builds of its tickets. */
   outOfScope: Schema.Array(Schema.String),
@@ -206,12 +208,16 @@ const ticketRules = [
   "Each acceptance criterion is something a Build can show before its ChangeRequest: a behaviour a test or a check proves. A text search is never a criterion, nor is something the code already does. Outcomes only visible after merge go under afterMerge, not under a ticket's criteria."
 ].join('\n\n')
 
+const uiWorkRule = `Set uiWork to the level of UI work the spec and the tickets need, with the reason in one sentence:\n\n${uiWorkLevels}`
+
+const planRules = [ticketRules, uiWorkRule].join('\n\n')
+
 const planPrompt = (words: string) =>
   [
     `Plan this: ${words}`,
     'You run the grill-with-docs skill as a Kitman Step. Interview the person with the Kitman MCP ask tool, one question at a time, and ask only what changes what gets built: a clear goal needs no interview. Write the ADR and glossary changes the grilling settles in the checkout, and no other files.',
     'Then write the spec and the tickets from the goal, the code and the answers.',
-    ticketRules,
+    planRules,
     'List in outOfScope what the plan deliberately leaves out, one item each; each holds the Builds of its tickets.',
     'If you left ADR or glossary changes, give docs a ChangeRequest title and a summary of the decisions; Kitman opens it. Your Output is the plan, and Kitman stores it.'
   ].join('\n\n')
@@ -220,6 +226,7 @@ const planText = (plan: Plan) =>
   [
     `# ${plan.title}`,
     plan.spec,
+    ...uiWorkText(plan.uiWork),
     ...(plan.outOfScope.length === 0 ? [] : ['## Out of scope', plan.outOfScope.map(item => `- ${item}`).join('\n')]),
     ...(plan.afterMerge.length === 0 ? [] : ['## After merge', plan.afterMerge.map(item => `- ${item}`).join('\n')]),
     '## Tickets',
@@ -231,7 +238,7 @@ const documentText = (plan: Plan, disputed: readonly DisputedConcern[]) =>
   [planText(plan), ...disputedText(disputed)].join('\n\n')
 
 const refinePrompt = (document: string, words: string) =>
-  [`Change the plan as the user asks: ${words}`, ticketRules, document].join('\n\n')
+  [`Change the plan as the user asks: ${words}`, planRules, document].join('\n\n')
 
 const commentText = (comment: PlanReview['comments'][number]) => {
   const on =
@@ -248,7 +255,7 @@ const revisePrompt = (document: string, review: PlanReview) =>
   [
     `A person reviewed revision ${review.revision} of the plan and requested changes. Each comment names its id, then the text it quotes and the line of the plan's Markdown below it is on, then what the person said. Revise the plan to answer each comment; list in addressed the id of each comment the new revision answers and how, in one sentence. List in declined the id of each comment you did not act on and why, in one sentence; keep that out of the plan itself.`,
     commentsText(review),
-    ticketRules,
+    planRules,
     document
   ].join('\n\n')
 
@@ -313,11 +320,11 @@ const answeredText = ({ addressed, declined }: Answered) =>
 
 const rework = (step: string, prompt: string, answered: Answered | undefined) =>
   answered === undefined
-    ? planner(step, { prompt: [prompt, ticketRules].join('\n\n'), output: Reworked }).pipe(
+    ? planner(step, { prompt: [prompt, planRules].join('\n\n'), output: Reworked }).pipe(
         Effect.map(({ declined, ...plan }) => ({ plan: { plan }, declined }))
       )
     : planner(step, {
-        prompt: [prompt, ticketRules, answeredText(answered)].join('\n\n'),
+        prompt: [prompt, planRules, answeredText(answered)].join('\n\n'),
         output: ReworkedAnswer
       }).pipe(
         Effect.map(({ declined, comments, ...plan }) => ({
@@ -367,7 +374,7 @@ const storePlan = (
       kind: 'plan_spec',
       title: plan.title,
       text: plan.spec,
-      data: { outOfScope: [...plan.outOfScope] }
+      data: { uiWork: { ...plan.uiWork }, outOfScope: [...plan.outOfScope] }
     })
     yield* artifact('tickets', {
       kind: 'plan_tickets',
@@ -416,6 +423,7 @@ const changelog = (before: Plan, after: Plan, words: string) => {
       .filter(ticket => was.has(ticket.key) && was.get(ticket.key) !== now.get(ticket.key))
       .map(ticket => `- Changed ${ticket.key}: ${ticket.title}`),
     ...(before.spec === after.spec ? [] : ['- Changed the spec']),
+    ...uiWorkChange(before.uiWork, after.uiWork),
     ...(before.title === after.title ? [] : [`- Renamed the plan from "${before.title}"`])
   ]
 
@@ -1386,7 +1394,7 @@ export const reviewRevised = step('reviewRevised', {
         held: concerns,
         text: planText,
         revise: (name, prompt) =>
-          planner(name, { prompt: [prompt, ticketRules].join('\n\n'), output: Reworked }).pipe(
+          planner(name, { prompt: [prompt, planRules].join('\n\n'), output: Reworked }).pipe(
             Effect.map(({ declined, ...revised }) => ({ plan: revised, declined }))
           )
       }),
@@ -1410,7 +1418,7 @@ const fileModePrompt = (goal: string, scope: typeof Scope.Type) =>
     ...(scope.in.length === 0 ? [] : ['In scope:', scope.in.map(item => `- ${item}`).join('\n')]),
     ...(scope.out.length === 0 ? [] : ['Out of scope:', scope.out.map(item => `- ${item}`).join('\n')]),
     'Write the spec and the tickets from the goal, the scope and the code.',
-    ticketRules,
+    planRules,
     "List in outOfScope what the plan leaves out, one item each, the scope's own included; each holds the Builds of its tickets."
   ].join('\n\n')
 
@@ -1498,7 +1506,7 @@ const filedUnattended = (input: typeof Input.Type) =>
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.6.0',
+  version: '5.7.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [

@@ -71,6 +71,8 @@ describe('file-tasks', () => {
           'Blocked by: api'
         ])
           expect(prompt).toContain(part)
+
+        expect(prompt).not.toContain('UI work')
       })
     ))
 

@@ -2,6 +2,7 @@ import { agent, PlanTicket, planTicketsOf } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Reason } from './text-limits'
+import { uiWorkLevels } from './ui-work'
 
 const planReviewer = agent('plan-reviewer')
 
@@ -76,7 +77,12 @@ export const ticketText = (ticket: PlanTicket) =>
     ...(ticket.blockedBy.length === 0 ? [] : [`Blocked by: ${ticket.blockedBy.join(', ')}`])
   ].join('\n\n')
 
-const checksOf = (given: string) =>
+const uiWorkCheck = [
+  "Then check the plan's UI work: its level matches the spec and the tickets by these definitions, and its reason says why. A wrong level or reason is a concern on the whole plan: give it no ticket, and name the level that fits.",
+  uiWorkLevels
+].join('\n\n')
+
+const checksOf = (given: string, planChecks: readonly string[] = []) =>
   [
     "Load skills({ name: 'scope-tasks' }) from the Kitman MCP, read the code the plan is about, and check every ticket for each of these:",
     [
@@ -86,10 +92,15 @@ const checksOf = (given: string) =>
       '- Decisions: no design decision is left to the implementer.',
       '- Blockers: it is blocked by each ticket whose code it needs, and by no other.'
     ].join('\n'),
-    `Give each concern its ticket's key, and say what would answer it. ${given} is not a concern. Submit no concerns when every ticket holds. Change nothing.`
+    ...planChecks,
+    `Give each concern on a ticket the ticket's key, and say what would answer it. ${given} is not a concern. Submit no concerns when every check holds. Change nothing.`
   ].join('\n\n')
 
-const checks = checksOf('What the person asked for')
+const askedFor = 'What the person asked for'
+
+const ticketChecks = checksOf(askedFor)
+
+const checks = checksOf(askedFor, [uiWorkCheck])
 
 const askedText = (asked: string) =>
   `What the person asked for, in turn; where two differ, the later one holds:\n\n${asked}`
@@ -109,7 +120,7 @@ const checkPrompt = (asked: string, text: string) =>
 const ticketsPrompt = (tickets: typeof ScopedTickets.Type) =>
   [
     'Review these tickets before they are filed as Tasks. Every concern names one of them: what concerns them all goes on the ticket that would change. With any concern none is filed, and whoever wrote them gets your concerns to revise them.',
-    checks,
+    ticketChecks,
     ...tickets.map(ticketText)
   ].join('\n\n')
 
@@ -136,7 +147,7 @@ const recheckPrompt = (
     text
   ].join('\n\n')
 
-const settledChecks = checksOf('The settled goal and scope')
+const settledChecks = checksOf('The settled goal and scope', [uiWorkCheck])
 
 const settledText = (asked: string) => `The settled goal and scope, which nobody can be asked about:\n\n${asked}`
 
