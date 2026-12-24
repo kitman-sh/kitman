@@ -82,7 +82,7 @@ describe('evaluateRepositoryConfig', () => {
           '  commands: { setup: "go mod download", start: { command: "go run .", url: "http://localhost:8080" }, seed: "go run ./seed" },',
           '  constraints: [`Reserved commands: ${reservedCommandNames.join(", ")}`],',
           '  network: hosts,',
-          '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }] }',
+          '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }], registry: "images" }',
           '})',
           ''
         ].join('\n'),
@@ -102,7 +102,7 @@ describe('evaluateRepositoryConfig', () => {
         },
         constraints: ['Reserved commands: setup, start, after-merge, deploy'],
         network: ['proxy.golang.org'],
-        sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
+        sandbox: { services: [{ kind: 'postgres', checks: ['test'] }], registry: 'images' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -256,7 +256,7 @@ describe('evaluateRepositoryConfig', () => {
           'const config = {',
           '  checks: { test: { command: "go test ./...", retries: 2 }, lint: 3, "unit.api": { command: "go test", directory: 3 } },',
           '  commands: { start: { command: "go run ." }, seed: { command: "go run ./seed", cwd: "seed" }, "after-merge": 4 },',
-          '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }] },',
+          '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }], registry: "registry.gitlab.com/acme" },',
           '  network: ["not a host"],',
           '  constraints: undefined,',
           '  colour: "red",',
@@ -282,6 +282,7 @@ describe('evaluateRepositoryConfig', () => {
           'commands.seed.cwd: is not a key Kitman knows',
           expect.stringMatching(/^commands\["after-merge"\]: Expected/),
           expect.stringMatching(/^sandbox\.services\[0\]\.kind: Expected "postgres"/),
+          expect.stringMatching(/^sandbox\.registry: A Registry Connection name is/),
           expect.stringMatching(/^network\[0\]: /)
         ])
       )

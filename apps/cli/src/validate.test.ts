@@ -82,7 +82,8 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
-            services: {}
+            services: {},
+            registry: {}
           }
         })
       })

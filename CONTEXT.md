@@ -1087,7 +1087,7 @@ A Workspace owner's or admin's trust in one repository branch to deploy one Kit 
 
 ## Registry Connection
 
-A Workspace's or Team's push credential for one container registry. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
+A Workspace's or Team's push credential for one container registry: a name, a host, an optional path prefix, a user name and the credential, which is sealed and write-only as a [Secret](#secret)'s value is. Kitman keeps it only once the registry has granted it a push. A Team's is changed by a member of that Team or a Workspace owner or admin, and the Workspace's by an owner or admin. A repository's config names the one its pushes use in `sandbox.registry`, taken from the Team, else the Workspace. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
 
 ## AgentSkill
 

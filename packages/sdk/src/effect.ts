@@ -263,6 +263,9 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -2585,6 +2588,41 @@ export class KitmanEffectClient {
     return this.request(
       'removeNetworkHost',
       `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}${networkHostQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRegistryConnections(
+    workspaceId: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<RegistryConnectionList, KitmanClientError> {
+    return this.request(
+      'listRegistryConnections',
+      `/workspaces/${segment(workspaceId)}/registry-connections${secretScopeQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Effect.Effect<RegistryConnectionSummary, KitmanClientError> {
+    return this.request(
+      'addRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}${secretScopeQuery(options)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }

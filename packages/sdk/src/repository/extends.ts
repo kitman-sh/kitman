@@ -281,8 +281,15 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
           ...(below.sandbox?.services ?? []).filter(service => !topServices.some(own => own.kind === service.kind))
         ]
 
+  const registry = top.sandbox?.registry ?? below.sandbox?.registry
+
   const sandbox =
-    top.sandbox === undefined && below.sandbox === undefined ? undefined : services === undefined ? {} : { services }
+    top.sandbox === undefined && below.sandbox === undefined
+      ? undefined
+      : {
+          ...(services === undefined ? undefined : { services }),
+          ...(registry === undefined ? undefined : { registry })
+        }
 
   return {
     ...(checks === undefined ? undefined : { checks }),
@@ -301,12 +308,16 @@ export type RepositoryProfileSources = {
   readonly network: Readonly<Record<string, string>>
   /** By the service's kind. */
   readonly services: Readonly<Record<string, string>>
+  /** By the Registry Connection's name. */
+  readonly registry: Readonly<Record<string, string>>
 }
 
 export type ResolvedRepositoryConfig = {
   readonly profile: RepositoryProfile
   readonly sources: RepositoryProfileSources
 }
+
+const registryOf = ({ sandbox }: RepositoryProfile) => (sandbox?.registry === undefined ? [] : [sandbox.registry])
 
 const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
@@ -316,7 +327,8 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
     network: all(profile.network ?? []),
-    services: all((profile.sandbox?.services ?? []).map(service => service.kind))
+    services: all((profile.sandbox?.services ?? []).map(service => service.kind)),
+    registry: all(registryOf(profile))
   }
 }
 
@@ -342,7 +354,8 @@ const sourcesIn = (
     services: pick(
       'services',
       (profile.sandbox?.services ?? []).map(service => service.kind)
-    )
+    ),
+    registry: pick('registry', registryOf(profile))
   }
 }
 

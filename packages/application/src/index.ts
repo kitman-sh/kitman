@@ -119,6 +119,8 @@ export * from './secret.store'
 
 export * from './network-host.store'
 
+export * from './registry-connection.store'
+
 export * from './owner'
 
 export * from './kit.store'

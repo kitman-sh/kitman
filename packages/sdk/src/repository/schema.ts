@@ -1,4 +1,5 @@
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
+import { RegistryConnectionName, registryConnectionNameRefused } from '@kitman/core/registry-connection'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -6,6 +7,12 @@ const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
 const isNetworkHost = Schema.is(NetworkHost)
 
 const RepositoryNetworkHost = Schema.String.check(Schema.makeFilter(host => isNetworkHost(host) || networkHostRefused))
+
+const isRegistryConnectionName = Schema.is(RegistryConnectionName)
+
+const RepositoryRegistry = Schema.String.check(
+  Schema.makeFilter(name => isRegistryConnectionName(name) || registryConnectionNameRefused)
+)
 
 /** A path from the config's directory, where the command runs. */
 const Directory = NonEmptyString
@@ -78,7 +85,11 @@ export const RepositoryService = Schema.Struct({
   checks: Schema.Array(NonEmptyString)
 })
 
-export const RepositorySandbox = Schema.Struct({ services: Schema.optionalKey(Schema.Array(RepositoryService)) })
+export const RepositorySandbox = Schema.Struct({
+  services: Schema.optionalKey(Schema.Array(RepositoryService)),
+  /** The name of the Registry Connection its pushes use. */
+  registry: Schema.optionalKey(RepositoryRegistry)
+})
 
 const profileFields = {
   checks: Schema.optionalKey(Schema.Record(NonEmptyString, RepositoryCheck)),

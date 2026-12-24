@@ -228,6 +228,8 @@ export * from './secret'
 
 export * from './network-host'
 
+export * from './registry-connection'
+
 export * from './kit'
 
 export * from './kit-install'

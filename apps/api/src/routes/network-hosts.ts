@@ -26,7 +26,8 @@ type NetworkHostRouteContext = {
 
 const parseContext = createAuthenticatedRouteContextParser<NetworkHostRouteContext>()
 
-const hostActor = (actor: ActorContext, workspaceId: string) =>
+/** The actor with their person, Workspace role and the Private Teams hidden from them. */
+export const teamResourceActor = (actor: ActorContext, workspaceId: string) =>
   Effect.gen(function* () {
     const snapshot = yield* WorkspaceAccessService.use(access => access.requireWorkspaceMember(actor, workspaceId))
 
@@ -76,7 +77,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const viewer = yield* hostActor(actor, params.workspaceId)
+          const viewer = yield* teamResourceActor(actor, params.workspaceId)
 
           return {
             items: [
@@ -107,7 +108,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, body, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const adder = yield* hostActor(actor, params.workspaceId)
+          const adder = yield* teamResourceActor(actor, params.workspaceId)
           const scope = yield* oneScope(body)
 
           return yield* NetworkHostStore.use(store =>
@@ -129,7 +130,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const remover = yield* hostActor(actor, params.workspaceId)
+          const remover = yield* teamResourceActor(actor, params.workspaceId)
           const scope = yield* oneScope(query)
 
           yield* NetworkHostStore.use(store =>

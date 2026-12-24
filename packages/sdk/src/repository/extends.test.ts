@@ -200,7 +200,9 @@ describe('extends', () => {
         'kitman.config.ts': config(
           "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
         ),
-        'shared/kitman.config.ts': config("{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' } }")
+        'shared/kitman.config.ts': config(
+          "{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' }, sandbox: { registry: 'images' } }"
+        )
       })
 
       const resolved = yield* resolveRepositoryConfig(root, 'kitman.config.ts').pipe(
@@ -218,6 +220,10 @@ describe('extends', () => {
         unit: 'make unit',
         lint: 'golangci-lint run',
         race: 'go test -race ./...'
+      })
+      expect(resolved.profile.sandbox).toEqual({
+        services: [{ kind: 'postgres', checks: ['test'] }],
+        registry: 'images'
       })
       expect(resolved.sources).toEqual({
         checks: {
@@ -237,8 +243,22 @@ describe('extends', () => {
           'From git.': 'github:acme/presets/go#v2.1.0'
         },
         network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
-        services: { postgres: 'kitman.config.ts' }
+        services: { postgres: 'kitman.config.ts' },
+        registry: { images: 'shared/kitman.config.ts' }
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes its own Registry Connection over one it extends', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./shared'], sandbox: { registry: 'own' } }"),
+        'shared/kitman.config.ts': config("{ sandbox: { registry: 'shared' } }")
+      })
+
+      expect(yield* evaluate(root, { cache })).toEqual({ sandbox: { registry: 'own' } })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
