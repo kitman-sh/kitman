@@ -15228,7 +15228,9 @@ contract('ProgramRunStore journal against Postgres', () => {
               runId: started.runId,
               loop: loopSlug,
               status: 'running',
-              startedByRunId: first.id
+              startedByRunId: first.id,
+              input: { name: 'plan' },
+              repoBindingId: `${id}-repo`
             })
 
             yield* run(
@@ -15259,6 +15261,8 @@ contract('ProgramRunStore journal against Postgres', () => {
               loop: loopSlug,
               status: 'completed',
               startedByRunId: first.id,
+              input: { name: 'plan' },
+              repoBindingId: `${id}-repo`,
               output: { planned: true }
             })
           })
@@ -18037,6 +18041,182 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
       )
 
+      describe('a failed Release', () => {
+        let started = Date.parse('2026-12-10T08:00:00.000Z')
+
+        /** A Release Run started an hour after the one seeded before it, ended 30 minutes later unless it runs. */
+        const releaseRun = (fields: Partial<typeof runs.$inferInsert> & { readonly publishes?: string } = {}) =>
+          withDb(db =>
+            Effect.gen(function* () {
+              const { publishes, ...row } = fields
+              const runId = `${id}-standing-release-${createId()}`
+              const createdAt = toDate((started += 3_600_000))
+              const endedAt = toDate(started + 1_800_000)
+
+              yield* db.insert(runs).values({
+                id: runId,
+                workspaceId,
+                teamId,
+                loopId: 'release',
+                role: 'release',
+                resourceVersion: 1,
+                claimable: false,
+                status: 'completed',
+                repoBindingId: `${id}-repo`,
+                triggerJson: {
+                  event: 'manual',
+                  eventId: `${runId}-start`,
+                  occurredAt: createdAt.toISOString(),
+                  metadata: {}
+                },
+                stateJson: { stepStates: [], resultMetadata: {} },
+                inputJson: {},
+                outputJson: { status: 'gate_failed' },
+                createdAt,
+                updatedAt: endedAt,
+                completedAt: row.status === 'running' ? null : endedAt,
+                ...row
+              })
+
+              if (publishes !== undefined)
+                yield* db.insert(releases).values({
+                  id: `${runId}-published`,
+                  workspaceId,
+                  teamId,
+                  repoBindingId: `${id}-repo`,
+                  tag: publishes,
+                  version: publishes,
+                  prerelease: false,
+                  revision: 'f'.repeat(40),
+                  previousTag: '0.9.0',
+                  runId,
+                  source: 'run',
+                  state: 'read',
+                  publishedAt: endedAt
+                })
+
+              return { id: runId, failedAt: endedAt.toISOString() }
+            })
+          )
+
+        const milestone = (milestoneId: string) => ({ releaseScope: { kind: 'milestone', missionId, milestoneId } })
+
+        const pmLease = Effect.gen(function* () {
+          yield* seedSubjects
+
+          return leaseOf(yield* claimRun((yield* earlierPm).child.id))
+        })
+
+        const standing = (lease: ProgramLease, release: { readonly id: string; readonly failedAt: string }) =>
+          withStore(store => store.failureStanding(lease, { runId: release.id, failedAt: release.failedAt, missionId }))
+
+        it.live('is superseded only by a later Release of its scope that runs, released or published', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const inputJson = milestone(`${id}-first`)
+            const failed = yield* run(releaseRun({ inputJson }))
+
+            yield* run(releaseRun({ inputJson: milestone(`${id}-second`), outputJson: { status: 'deployed' } }))
+            yield* run(
+              releaseRun({ inputJson: { ...inputJson, candidate: false }, outputJson: { status: 'deployed' } })
+            )
+            yield* run(releaseRun({ inputJson, repoBindingId: null, outputJson: { status: 'deployed' } }))
+            yield* run(releaseRun({ inputJson }))
+            yield* run(releaseRun({ inputJson, outputJson: { status: 'nothing_to_release' } }))
+
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            const publishing = yield* run(
+              releaseRun({ inputJson, status: 'failed', outputJson: null, publishes: `${id}-1.1.0` })
+            )
+
+            expect(yield* run(standing(lease, failed))).toEqual({
+              needed: false,
+              why: 'superseded',
+              byRunId: publishing.id
+            })
+
+            const released = yield* run(releaseRun({ inputJson, outputJson: { status: 'deployed' } }))
+
+            expect(yield* run(standing(lease, failed))).toMatchObject({ byRunId: released.id })
+
+            const running = yield* run(releaseRun({ inputJson, status: 'running', outputJson: null }))
+
+            expect(yield* run(standing(lease, publishing))).toMatchObject({ byRunId: running.id })
+          })
+        )
+
+        it.live('tells Releases with no scope apart by the branch they release', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const inputJson = { branch: `feature/${id}` }
+            const failed = yield* run(releaseRun({ inputJson }))
+
+            yield* run(releaseRun({ inputJson: { branch: 'other' }, outputJson: { status: 'deployed' } }))
+            yield* run(releaseRun({ outputJson: { status: 'deployed' } }))
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            const later = yield* run(releaseRun({ inputJson, outputJson: { status: 'deployed' } }))
+
+            expect(yield* run(standing(lease, failed))).toMatchObject({ why: 'superseded', byRunId: later.id })
+          })
+        )
+
+        it.live('stays needed though its Task is Done, until it settles again after that failure', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86698))
+
+            yield* run(
+              withDb(db => db.update(tasks).set({ missionId, stateCategory: 'completed' }).where(eq(tasks.id, taskId)))
+            )
+
+            const failed = yield* run(releaseRun({ taskId, inputJson: { branch: `done/${id}` } }))
+
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({ attempt: 2, completedAt: toDate(Date.parse(failed.failedAt) + 1_000) })
+                  .where(eq(runs.id, failed.id))
+              )
+            )
+
+            expect(yield* run(standing(lease, failed))).toEqual({
+              needed: false,
+              why: 'superseded',
+              byRunId: failed.id
+            })
+          })
+        )
+
+        it.live('reads as published what it, or the Release it continued, published before it failed', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const tag = `${id}-2.0.0`
+            const publishing = yield* run(releaseRun({ status: 'failed', outputJson: null, publishes: tag }))
+
+            const continuing = yield* run(
+              releaseRun({
+                status: 'canceled',
+                outputJson: null,
+                inputJson: { continues: { runId: publishing.id, tag, revision: 'f'.repeat(40) } }
+              })
+            )
+
+            const untagged = yield* run(releaseRun())
+            const read = (runId: string) => run(withStore(store => store.runResult(lease, { runId })))
+            const published = { runId: publishing.id, tag, revision: 'f'.repeat(40), previousTag: '0.9.0' }
+
+            expect(yield* read(publishing.id)).toMatchObject({ repoBindingId: `${id}-repo`, published })
+            expect((yield* read(continuing.id)).published).toEqual(published)
+            expect((yield* read(untagged.id)).published).toBeUndefined()
+          })
+        )
+      })
+
       it.live('retryRun refuses a Run in a private Team its Delivery Owner cannot see', () =>
         Effect.gen(function* () {
           const retryHidden = `${id}-retry-hidden-${createId()}`
@@ -18267,6 +18447,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                   by: 'person'
                 }
               ])
+
+              const ofMission = yield* run(
+                readAfter(lease, 0, { types: [questionSettledEvent], correlate: { missionId: own.missionId } })
+              )
+
+              // The Mission's pm-mission Run reads it with its Mission's other Events.
+              expect(ofMission.events.map(event => event.data.questionId)).toEqual([opened.questionId])
               // Its answer resolves no deferred: the PM reads it as an Event and goes on.
               expect((yield* run(withStore(store => store.journal(own.pm.id)))).deferreds).toEqual({})
             })
@@ -18344,6 +18531,12 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(settled.events.map(event => event.data)).toEqual([
                 { questionId: opened.questionId, runId: own.pm.id, name: 'scope', status: 'canceled' }
               ])
+
+              const ofMission = yield* run(
+                readAfter(workLease, 0, { types: [questionSettledEvent], correlate: { missionId: own.missionId } })
+              )
+
+              expect(ofMission.events.map(event => event.data.status)).toEqual(['canceled'])
             })
         )
 

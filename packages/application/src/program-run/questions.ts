@@ -726,7 +726,8 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
                     pmKind: question.pm.kind,
                     pmRecommendation: question.pm.recommendation,
                     pmReason: question.pm.reason,
-                    askedByRunId: run.id
+                    askedByRunId: run.id,
+                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId })
                   })
             })
             .onConflictDoNothing()
@@ -1151,11 +1152,21 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           eq(questions.status, 'open')
         )
       )
-      .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
+      .returning({
+        id: questions.id,
+        stepKey: questions.stepKey,
+        settlesAsEvent: questions.settlesAsEvent,
+        pmMissionId: questions.pmMissionId
+      })
 
     for (const question of canceled)
       if (question.settlesAsEvent)
-        yield* questionSettledIn(tx, run, { id: question.id, name: question.stepKey, at: now }, { status: 'canceled' })
+        yield* questionSettledIn(
+          tx,
+          run,
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
+          { status: 'canceled' }
+        )
   })
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
@@ -1303,7 +1314,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         yield* questionSettledIn(
           tx,
           asker,
-          { id: question.id, name: question.stepKey, at: now },
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           {
             status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
             answer: answer.value,

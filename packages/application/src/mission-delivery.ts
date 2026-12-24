@@ -1,5 +1,4 @@
 import {
-  ReleaseScopeProjectIdKey,
   ReleaseScopeProjectKind,
   canonicalSha256,
   createId,
@@ -50,6 +49,13 @@ import type { Transaction } from './program-journal'
 import { admitIn } from './program-run.store'
 import { shownRelease, type ReleaseReader } from './release-records'
 import {
+  continuedRunId,
+  cutsMissionVersion,
+  publicationsOf,
+  releaseScopeKey,
+  releaseScopeMissionId
+} from './release-runs'
+import {
   lockReleaseAdmission,
   missionMergesOn,
   missionTasksIn,
@@ -99,17 +105,6 @@ const readableMissionRow = (db: Transaction, workspaceId: string, projectId: str
     return project
   })
 
-/** The Release scope kind of a Mission's close, inlined so the same SQL text keys DISTINCT ON and ORDER BY. */
-const releaseScopeMissionKind = sql.raw(`'${ReleaseScopeProjectKind.literal}'`)
-
-const ofMission = (projectId: string) =>
-  sql`${runs.inputJson} -> 'releaseScope' ->> ${sql.raw(`'${ReleaseScopeProjectIdKey}'`)} = ${projectId}`
-
-/** A Release Run that cuts the Project's version, as the Project's close or its last Milestone's, else a candidate. */
-const cutsMissionVersion = sql`(${runs.inputJson} -> 'releaseScope' ->> 'kind' = ${releaseScopeMissionKind} or ${runs.inputJson} ->> 'candidate' = 'false')`
-
-const releaseScopeKey = sql<string>`case when ${cutsMissionVersion} then ${releaseScopeMissionKind} else 'milestone:' || coalesce(${runs.inputJson} -> 'releaseScope' ->> 'milestoneId', '') end`
-
 /** Per repository and scope, newest first, with what it or the Release it continued published. */
 const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: string, reader?: ReleaseReader) =>
   Effect.gen(function* () {
@@ -124,7 +119,7 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
         outcome: sql<string | null>`${runs.outputJson} ->> 'status'`,
         cutsVersion: sql<boolean>`${cutsMissionVersion}`,
         milestoneId: sql<string | null>`${runs.inputJson} -> 'releaseScope' ->> 'milestoneId'`,
-        continuedRunId: sql<string | null>`${runs.inputJson} -> 'continues' ->> 'runId'`,
+        continuedRunId,
         createdAt: runs.createdAt
       })
       .from(runs)
@@ -134,30 +129,13 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
           eq(runs.role, releaseRole),
           isNull(runs.parentRunId),
           isNotNull(runs.repoBindingId),
-          ofMission(projectId),
+          eq(releaseScopeMissionId, projectId),
           reader === undefined ? undefined : readableBy(reader, runs.teamId)
         )
       )
       .orderBy(runs.repoBindingId, releaseScopeKey, desc(runs.createdAt), desc(runs.id))
 
-    const publishers = [
-      ...new Set(rows.flatMap(row => [row.id, ...(row.continuedRunId === null ? [] : [row.continuedRunId])]))
-    ]
-
-    const published =
-      publishers.length === 0
-        ? []
-        : yield* db
-            .select({
-              runId: releases.runId,
-              repoBindingId: releases.repoBindingId,
-              tag: releases.tag,
-              revision: releases.revision,
-              previousTag: releases.previousTag,
-              url: releases.url
-            })
-            .from(releases)
-            .where(and(eq(releases.workspaceId, workspaceId), inArray(releases.runId, publishers)))
+    const publicationOf = yield* publicationsOf(db, workspaceId, rows)
 
     return rows
       .flatMap(row => {
@@ -165,20 +143,10 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
 
         if (repoBindingId === null) return []
 
-        const release =
-          published.find(entry => entry.runId === row.id && entry.repoBindingId === repoBindingId) ??
-          published.find(entry => entry.runId === row.continuedRunId && entry.repoBindingId === repoBindingId)
+        const release = publicationOf(row)
 
         const publication: (PublishedRelease & { readonly previousTag?: string; readonly url?: string }) | undefined =
-          release?.runId == null || release.revision === null
-            ? undefined
-            : {
-                runId: release.runId,
-                tag: release.tag,
-                revision: release.revision,
-                ...(release.previousTag === null ? undefined : { previousTag: release.previousTag }),
-                ...(release.url === null ? undefined : { url: release.url })
-              }
+          release?.revision === undefined ? undefined : { ...release, revision: release.revision }
 
         const settled = settledStatuses.includes(row.status)
 
@@ -334,7 +302,7 @@ const releasesOf = (
             eq(runs.id, releases.runId),
             eq(runs.workspaceId, reader.workspaceId),
             eq(runs.role, releaseRole),
-            ofMission(projectId),
+            eq(releaseScopeMissionId, projectId),
             readableBy(reader, runs.teamId)
           )
         )

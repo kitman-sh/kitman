@@ -1,4 +1,5 @@
-import type { Run } from '@kitman/core'
+import { isReleaseRun, type Run } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { missions, runs, visions } from '@kitman/db'
 import { readableMission, readableRun, readableVision } from '@kitman/db/team-reader'
@@ -7,6 +8,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { publicationsOf } from '../release-runs'
 import { settledResultOf } from '../run-events'
 import { admitIn, namedTask, refuseSecondRun } from './admission'
 import { readerOf } from './missions'
@@ -39,6 +41,16 @@ export type RunResult = {
   readonly status: Run['status']
   readonly parentRunId?: string
   readonly startedByRunId?: string
+  readonly input?: JsonValue
+  readonly repoBindingId?: string
+  /** What a Release Run, or the Release it continued, published, however it ended; `runId` names the Run that did. */
+  readonly published?: {
+    readonly runId: string
+    readonly tag: string
+    readonly revision?: string
+    readonly previousTag?: string
+    readonly url?: string
+  }
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
@@ -101,6 +113,23 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
 
       if (seen === undefined) return yield* new ApplicationNotFoundError('Vision not found')
     }
+  })
+
+/** What a Release Run, or the Release it continued, published in its repository. */
+const publishedBy = (tx: Transaction, row: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    if (!isReleaseRun(row)) return undefined
+
+    const continues = RuntimeType.isJsonObject(row.inputJson) ? row.inputJson.continues : undefined
+    const continued = RuntimeType.isJsonObject(continues) ? continues.runId : undefined
+
+    const run = {
+      id: row.id,
+      repoBindingId: row.repoBindingId,
+      continuedRunId: RuntimeType.isString(continued) ? continued : null
+    }
+
+    return (yield* publicationsOf(tx, row.workspaceId, [run]))(run)
   })
 
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
@@ -174,12 +203,17 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
         if (row === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
+        const published = yield* publishedBy(tx, row)
+
         return {
           runId: row.id,
           loop: row.loopId,
           status: row.status,
           ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
           ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
+          ...(row.inputJson === null ? undefined : { input: row.inputJson }),
+          ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
+          ...(published === undefined ? undefined : { published }),
           ...(unsettledStatuses.includes(row.status) ? undefined : yield* settledResultOf(tx, row))
         }
       })

@@ -26,6 +26,15 @@ export const StartedRun = Schema.Struct({
 
 export type StartedRun = typeof StartedRun.Type
 
+/** What a Release Run, or the Release it continued, published; `runId` names the Run that did. */
+export const PublishedByRun = Schema.Struct({
+  runId: Schema.String,
+  tag: Schema.String,
+  revision: Schema.optionalKey(Schema.String),
+  previousTag: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String)
+})
+
 /** A Run as `runResult` reads it: its Output or failure once it settled. */
 export const RunResult = Schema.Struct({
   runId: Schema.String,
@@ -33,6 +42,12 @@ export const RunResult = Schema.Struct({
   status: Schema.Literals(RunStatuses),
   parentRunId: Schema.optionalKey(Schema.String),
   startedByRunId: Schema.optionalKey(Schema.String),
+  /** The Input it was started with. */
+  input: Schema.optionalKey(Schema.Json),
+  /** The repository it works in, also when its Input names none. */
+  repoBindingId: Schema.optionalKey(Schema.String),
+  /** For a Release Run, however it ended. */
+  published: Schema.optionalKey(PublishedByRun),
   output: ChildSettled.fields.output,
   outputTooLarge: ChildSettled.fields.outputTooLarge,
   failure: ChildSettled.fields.failure

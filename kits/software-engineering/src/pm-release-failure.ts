@@ -1,0 +1,337 @@
+import { action, runResult, type QuestionSettled, type RunResult, startRun } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import { pm } from './agents'
+import { pmAsk } from './pm-ask'
+import { settledWords, standingOf } from './pm-standing'
+import releaseSet from './release-set'
+
+export const JudgedRelease = Schema.Struct({
+  summary: Schema.String.annotate({ description: 'Why the Release or its Deploy failed, in a few sentences.' }),
+  recommendation: Schema.Literals(['retry', 'leave_to_lead']),
+  reason: Schema.String.check(Schema.isMinLength(1)).annotate({ description: 'Why you recommend it.' })
+})
+
+export type JudgedRelease = typeof JudgedRelease.Type
+
+/** A failed Release of the Mission, as pm-mission classified it, with what its `release.finished` said. */
+export type FailedRelease =
+  | { readonly _tag: 'ReleaseFailed'; readonly runId: string; readonly failure?: string | undefined }
+  | {
+      readonly _tag: 'DeployFailed'
+      readonly runId: string
+      readonly tag: string
+      readonly deployIds: readonly string[]
+      readonly deploys: readonly { readonly runId: string; readonly status: string }[]
+    }
+
+export const handleIt = 'I will handle it'
+
+type JsonObject = { readonly [field: string]: Schema.Json }
+
+/** What a retry answer starts: a Release that cuts again, one that only deploys a published tag, or nothing. */
+type RetryPlan =
+  | { readonly _tag: 'Cut'; readonly loop: string; readonly input: JsonObject }
+  | { readonly _tag: 'Deploy'; readonly loop: string; readonly tag: string; readonly input: JsonObject }
+  | { readonly _tag: 'None'; readonly why: string }
+
+/** A Question the PM asked the lead about a failed Release, applied when its `question.settled` arrives. */
+export type ReleaseQuestion = {
+  readonly key: string
+  /** When the Release or its Deploy failed. */
+  readonly at: string
+  readonly questionId: string
+  readonly failed: FailedRelease
+  readonly retry: string
+  readonly reason: string
+  readonly plan: RetryPlan
+}
+
+/** What a Run's own start gave a Release, which Kitman sets again for its retry or which holds for that start alone. */
+const ownToOneStart: ReadonlySet<string> = new Set([
+  'continues',
+  'deliversTo',
+  'deliversInto',
+  'epic',
+  'targetBranch',
+  // The approval and the ready head are of a commit the branch may have moved past.
+  'review',
+  'readyHead',
+  // Else the retry would publish notes nobody approved in it.
+  'approvedByCaller'
+])
+
+/** What a Release that only deploys a published tag reads. */
+const deployFields = [
+  'releaseScope',
+  'closesMission',
+  'candidate',
+  'reopened',
+  'repoBindingId',
+  'taskId',
+  'deliveryTarget',
+  'releaseTrigger',
+  'deploy',
+  'deployTarget',
+  'deployPromote',
+  'deployEvent',
+  'deployTimeoutMinutes'
+] as const
+
+/** A Release Set's ends that tagged nothing in any repository. */
+const setUntaggedStatuses: ReadonlySet<string> = new Set(['gate_failed', 'not_drafted', 'not_released'])
+
+/** The published tag a failed Release Run continued, if it did. */
+const FailedInput = Schema.Struct({
+  continues: Schema.optionalKey(
+    Schema.Struct({
+      runId: Schema.String,
+      tag: Schema.String,
+      revision: Schema.String,
+      previousTag: Schema.optionalKey(Schema.String),
+      url: Schema.optionalKey(Schema.String)
+    })
+  )
+})
+
+/** What a retry reads of the failed Release Run's Output: how it ended, the revision it tagged and the release. */
+const FailedOutput = Schema.Struct({
+  status: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String)
+})
+
+const decodeObject = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
+const decodeInput = Schema.decodeUnknownOption(FailedInput)
+
+const decodeOutput = Schema.decodeUnknownOption(FailedOutput)
+
+/** The branch the published tag is on: where a landing Release landed, as its source branch may be gone since. */
+const publishedBranchOf = ({ land, branch, deliversInto }: JsonObject) =>
+  land === undefined || land === false ? branch : land === true ? deliversInto : land
+
+const fieldsOf = (input: JsonObject, keep: (field: string) => boolean): JsonObject =>
+  Object.fromEntries(Object.entries(input).filter(([field]) => keep(field)))
+
+/**
+ * Release now's continuation rule: a Release whose tag was published, by it or by the Release it continued, however it
+ * ended, is retried by deploying that tag only; one that published nothing is started again as it was.
+ */
+export const retryPlanOf = (failed: FailedRelease, result: RunResult | undefined): RetryPlan => {
+  if (result === undefined) return { _tag: 'None', why: `Kitman could not read Release Run ${failed.runId}` }
+
+  const { loop } = result
+  const input: JsonObject = Option.getOrElse(decodeObject(result.input), () => ({}))
+  const output: typeof FailedOutput.Type = Option.getOrElse(decodeOutput(result.output), () => ({}))
+
+  const again: JsonObject = fieldsOf(input, field => !ownToOneStart.has(field))
+
+  if (loop === releaseSet.id)
+    return failed._tag === 'ReleaseFailed' && setUntaggedStatuses.has(output.status ?? '')
+      ? { _tag: 'Cut', loop, input: again }
+      : { _tag: 'None', why: `Release Set Run ${failed.runId} may have tagged some of its repositories already` }
+
+  const repository = result.repoBindingId === undefined ? undefined : { repoBindingId: result.repoBindingId }
+  const continued = Option.getOrUndefined(decodeInput(result.input))?.continues
+  const publications = [result.published, continued].filter(publication => publication !== undefined)
+  const tag = failed._tag === 'DeployFailed' ? failed.tag : publications[0]?.tag
+
+  if (tag === undefined) return { _tag: 'Cut', loop, input: { ...repository, ...again } }
+
+  const publication = publications.find(published => published.tag === tag)
+  const revision = publication?.revision ?? output.revision
+
+  if (revision === undefined) return { _tag: 'None', why: `Release Run ${failed.runId} names no revision for ${tag}` }
+
+  const url = publication?.url ?? output.url
+  const branch = publishedBranchOf(input)
+  const deploying: ReadonlySet<string> = new Set(deployFields)
+
+  return {
+    _tag: 'Deploy',
+    loop,
+    tag,
+    input: {
+      ...repository,
+      ...fieldsOf(input, field => deploying.has(field)),
+      ...(branch === undefined ? undefined : { branch }),
+      // A promotion skips a target that runs the tag, so it would skip the export left to do.
+      ...(output.status === 'export_failed' ? { deployPromote: false } : undefined),
+      continues: {
+        runId: publication?.runId ?? failed.runId,
+        tag,
+        revision,
+        ...(publication?.previousTag === undefined ? undefined : { previousTag: publication.previousTag }),
+        ...(url === undefined ? undefined : { url })
+      }
+    }
+  }
+}
+
+const retryOptionOf = (plan: RetryPlan) => (plan._tag === 'Deploy' ? `Deploy ${plan.tag} again` : 'Retry the Release')
+
+const what = (failed: FailedRelease) =>
+  failed._tag === 'ReleaseFailed'
+    ? `Release Run ${failed.runId} failed${failed.failure === undefined ? '' : ` (${failed.failure})`}.`
+    : `Release Run ${failed.runId} published ${failed.tag}, and its Deploys ${failed.deployIds.join(', ')} failed or were canceled: ${failed.deploys.map(deploy => `${deploy.runId} ${deploy.status}`).join(', ')}.`
+
+const retryWords = (plan: RetryPlan) =>
+  plan._tag === 'Deploy' ? `deploying ${plan.tag} again` : 'cutting the Release again'
+
+export const judgePrompt = (missionId: string, failed: FailedRelease, plan: RetryPlan) =>
+  [
+    `A Release of the Mission ${missionId} failed. ${what(failed)}`,
+    '## Read',
+    [
+      'Read with the Kitman MCP:',
+      `- Release Run ${failed.runId}: its journal summary, the Step that failed and its failure Output${failed._tag === 'DeployFailed' ? ', and the status of each Deploy' : ''};`,
+      `- the Memory of the Mission ${missionId}.`
+    ].join('\n'),
+    '## Answer',
+    [
+      'Summarize why it failed.',
+      plan._tag === 'None'
+        ? `It cannot be retried from here (${plan.why}): recommend leave_to_lead.`
+        : `Recommend retry when ${retryWords(plan)} would likely succeed, as after a flaky or transient failure; else leave_to_lead.`,
+      'Say why in reason.'
+    ].join('\n')
+  ].join('\n\n')
+
+const retryLine = (plan: RetryPlan, retry: string) =>
+  plan._tag === 'Deploy'
+    ? `"${retry}" starts one Release Run that only deploys ${plan.tag} and cuts nothing.`
+    : plan._tag === 'Cut'
+      ? `"${retry}" starts one Release Run for the same scope, which cuts the release again.`
+      : `"${retry}" starts nothing: ${plan.why}.`
+
+/** The Step a failed Release's Question is asked under. */
+export const releaseQuestionStep = (key: string) => `ask_release:${key}`
+
+/**
+ * Judges a failed Release of the Mission and asks the lead an irreversible Question about it, recommending a retry
+ * or leaving it to them, and returns at once with what `answerReleaseQuestion` needs when its answer arrives; or with
+ * undefined, journaling `not_asked`, when Kitman refuses the Question.
+ */
+export const askAboutFailedRelease = (key: string, missionId: string, failed: FailedRelease, at: string) =>
+  Effect.gen(function* () {
+    const result = yield* runResult(`release_result:${key}`, failed.runId).pipe(
+      Effect.catchTag('StepFailed', () => Effect.undefined)
+    )
+
+    const plan = retryPlanOf(failed, result)
+
+    const unjudged = (why: string): JudgedRelease => ({
+      summary: what(failed),
+      recommendation: 'leave_to_lead',
+      reason: `The PM could not judge it: ${why}`
+    })
+
+    const judged = yield* pm(`judgeRelease:${key}`, {
+      prompt: judgePrompt(missionId, failed, plan),
+      output: JudgedRelease
+    }).pipe(
+      Effect.map(given => (given.reason.trim() === '' ? unjudged('its agent gave no reason') : given)),
+      Effect.catchTags({
+        StepFailed: refused => Effect.succeed(unjudged(refused.reason)),
+        OutputInvalid: invalid => Effect.succeed(unjudged(invalid.message))
+      })
+    )
+
+    const retry = retryOptionOf(plan)
+    const recommendation = judged.recommendation === 'retry' && plan._tag !== 'None' ? retry : handleIt
+
+    const asked = yield* pmAsk(releaseQuestionStep(key), {
+      kind: 'irreversible',
+      prompt: [judged.summary, retryLine(plan, retry), `"${handleIt}" leaves it to you.`].join('\n\n'),
+      options: [retry, handleIt],
+      recommendation,
+      reason: judged.reason,
+      subject: { type: 'mission', id: missionId }
+    }).pipe(
+      Effect.catchTags({
+        StepFailed: refused => Effect.succeed({ refused: refused.reason }),
+        PmQuestionRefused: refused => Effect.succeed({ refused: refused.message })
+      })
+    )
+
+    if ('refused' in asked) {
+      yield* action(`not_asked:${key}`, {
+        v: 1,
+        at,
+        kind: 'not_asked',
+        subject: { type: 'release', id: failed.runId },
+        reason: `Not asked: Kitman refused its Question: ${asked.refused}: ${judged.reason}`
+      })
+
+      return undefined
+    }
+
+    yield* action(`asked:${key}`, {
+      v: 1,
+      at,
+      kind: 'asked',
+      subject: { type: 'release', id: failed.runId },
+      reason: `Asked the lead, recommending "${recommendation}": ${judged.reason}`
+    })
+
+    return {
+      key,
+      at,
+      questionId: asked.questionId,
+      failed,
+      retry,
+      reason: judged.reason,
+      plan
+    } satisfies ReleaseQuestion
+  })
+
+/**
+ * Applies the lead's answer to a ReleaseQuestion: on its retry answer it starts one Release Run as its plan says,
+ * journaling release_retried or deploy_retried, or not_retried when a later Run took its work on meanwhile or Kitman
+ * refuses the start; on any other answer, or a canceled Question, it journals handed_to_lead.
+ */
+export const answerReleaseQuestion = (
+  missionId: string,
+  asked: ReleaseQuestion,
+  settled: QuestionSettled,
+  at: string
+) =>
+  Effect.gen(function* () {
+    const { key, failed, plan, retry } = asked
+
+    const journal = (kind: string, subject: { type: 'release' | 'run'; id: string }, reason: string) =>
+      action(`${kind}:${key}`, { v: 1, at, kind, subject, reason })
+
+    const release = { type: 'release' as const, id: failed.runId }
+
+    if (settled.status === 'canceled')
+      return yield* journal('handed_to_lead', release, 'Its Question was canceled before the lead answered')
+
+    if (settled.answer !== retry)
+      return yield* journal('handed_to_lead', release, `The lead answered "${settled.answer}"`)
+
+    if (plan._tag === 'None') return yield* journal('not_retried', release, `Not retried: ${plan.why}`)
+
+    const standing = yield* standingOf(`retry_standing:${key}`, { runId: failed.runId, failedAt: asked.at, missionId })
+
+    // The lead answered for a failure before this PM's Loop version too, so only a later Run stops the retry.
+    if (standing.why === 'superseded')
+      return yield* journal('not_retried', release, `Not retried: ${settledWords(standing)}`)
+
+    const started = yield* startRun(`release_retry:${key}`, { id: plan.loop }, plan.input, {
+      purpose: 'pm:release-retry',
+      idempotencyKey: `pm:release-retry:${failed.runId}`,
+      scope: { missionId }
+    }).pipe(Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason })))
+
+    if ('refused' in started)
+      return yield* journal('not_retried', release, `Not retried: Kitman refused to start it: ${started.refused}`)
+
+    return yield* journal(
+      plan._tag === 'Deploy' ? 'deploy_retried' : 'release_retried',
+      { type: 'run', id: started.runId },
+      `The lead chose "${retry}": ${asked.reason}`
+    )
+  }).pipe(Effect.asVoid)

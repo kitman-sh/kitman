@@ -5,8 +5,6 @@ import {
   defineLoop,
   type CaughtUpFailure,
   type CaughtUpQuestion,
-  failureStanding,
-  type FailureStanding,
   getMission,
   handOn,
   missionCatchUp,
@@ -32,7 +30,15 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
-import { pmAsk, PmQuestionKind } from './pm-ask'
+import { pmAnswerOf, pmAsk, PmQuestionKind } from './pm-ask'
+import {
+  answerReleaseQuestion,
+  askAboutFailedRelease,
+  type FailedRelease,
+  type ReleaseQuestion,
+  releaseQuestionStep
+} from './pm-release-failure'
+import { settledWords, standingOf } from './pm-standing'
 import conductor from './conductor'
 
 /** The Events about its Mission a PM's Child Run reads. */
@@ -340,27 +346,6 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         )
       })
   })
-
-/** Whether stalled work still needs the PM; needed when Kitman cannot tell. */
-const standingOf = (name: string, failure: Parameters<typeof failureStanding>[1]) =>
-  failureStanding(name, failure).pipe(
-    Effect.catchTag('StepFailed', () => Effect.succeed<FailureStanding>({ needed: true }))
-  )
-
-const settledWords = ({ why, byRunId }: FailureStanding) => {
-  switch (why) {
-    case 'task_done':
-      return 'its Task is Done'
-    case 'task_canceled':
-      return 'its Task is canceled'
-    case 'superseded':
-      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
-    case 'before_version':
-      return 'it failed before this PM moved to its Loop version, and the version before had read it'
-    case undefined:
-      return 'it needs nothing'
-  }
-}
 
 type FailedRun = {
   readonly stalled: Stalled
@@ -1348,7 +1333,7 @@ const journalClassification = (name: string, at: string, classified: ReleaseClas
             ? `Released ${classified.tag}; no deploys`
             : `Released ${classified.tag}; every deploy succeeded`
       })
-    // Until pm-release-failure takes them, failures are only handed on.
+    // Handed on to askAboutFailedRelease, which asks the lead.
     case 'ReleaseFailed':
       return action(name, { v: 1, at, kind: 'handed_on', subject, reason: 'ReleaseFailed: it published no tag' })
     case 'DeployFailed':
@@ -1403,6 +1388,8 @@ export default defineLoop({
       const missionId = input.missionId
       let after = input.after ?? 0
       const waiting = new Map<string, ReleaseState>()
+      const askedReleases = new Map<string, ReleaseQuestion>()
+      const releasesInHand = new Set<string>()
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
       const asked: Asked = new Map()
@@ -1418,19 +1405,66 @@ export default defineLoop({
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
 
-      const classifyEvent = (event: RecordedEvent) => {
-        const name = `classified:${event.sequence}`
+      const settle = (
+        event: RecordedEvent,
+        classified: ReleaseClassification,
+        deploys: ReleaseState['deploys'] | undefined,
+        failure?: string
+      ) => {
+        const key = String(event.sequence)
 
+        const failedRelease: FailedRelease | undefined =
+          classified._tag === 'ReleaseFailed'
+            ? { _tag: 'ReleaseFailed', runId: classified.runId, failure }
+            : classified._tag === 'DeployFailed'
+              ? {
+                  ...classified,
+                  deploys: [...(deploys?.values() ?? [])].map(({ runId, status }) => ({ runId, status }))
+                }
+              : undefined
+
+        return Effect.gen(function* () {
+          yield* journalClassification(`classified:${key}`, event.occurredAt, classified)
+
+          if (failedRelease !== undefined || classified._tag === 'DeployPending') releasesInHand.add(classified.runId)
+          else releasesInHand.delete(classified.runId)
+
+          if (failedRelease === undefined) return
+
+          const standing = yield* standingOf(`release_standing:${key}`, {
+            runId: failedRelease.runId,
+            failedAt: event.occurredAt,
+            missionId,
+            askedAs: releaseQuestionStep(key)
+          })
+
+          if (!standing.needed)
+            return yield* action(`not_needed:${key}`, {
+              v: 1,
+              at: event.occurredAt,
+              kind: 'not_needed',
+              subject: { type: 'release', id: failedRelease.runId },
+              reason: `Nothing to do: ${settledWords(standing)}`
+            })
+
+          const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)
+
+          if (question !== undefined) askedReleases.set(question.questionId, question)
+        })
+      }
+
+      const classifyEvent = (event: RecordedEvent) => {
         if (event.type === 'release.finished') {
           const finished = Option.getOrUndefined(decodeReleaseFinished(event.data))
 
           if (finished === undefined || finished.outcome === 'not_released') return Effect.void
 
           if (finished.outcome !== 'published' || finished.tag === undefined)
-            return journalClassification(
-              name,
-              event.occurredAt,
-              ReleaseFailed.make({ runId: finished.runId, published: false })
+            return settle(
+              event,
+              ReleaseFailed.make({ runId: finished.runId, published: false }),
+              undefined,
+              finished.failure
             )
 
           const release: ReleaseState = {
@@ -1443,7 +1477,7 @@ export default defineLoop({
 
           if (classified._tag === 'DeployPending') waiting.set(release.runId, release)
 
-          return journalClassification(name, event.occurredAt, classified)
+          return settle(event, classified, release.deploys)
         }
 
         if (event.type === 'mission.deploy_finished') {
@@ -1462,11 +1496,24 @@ export default defineLoop({
 
           if (classified._tag !== 'DeployPending') waiting.delete(release.runId)
 
-          return journalClassification(name, event.occurredAt, classified)
+          return settle(event, classified, release.deploys)
         }
 
         return Effect.void
       }
+
+      const followReleaseAnswer = (event: RecordedEvent) =>
+        Effect.gen(function* () {
+          for (const question of askedReleases.values()) {
+            const settled = Option.getOrUndefined(pmAnswerOf(event, question.questionId))
+
+            if (settled === undefined) continue
+
+            askedReleases.delete(question.questionId)
+
+            return yield* answerReleaseQuestion(missionId, question, settled, event.occurredAt)
+          }
+        })
 
       for (let round = 1; ; round++) {
         yield* releaseUnblocked(missionId, round, refusal)
@@ -1492,11 +1539,19 @@ export default defineLoop({
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
             yield* followAnswer(event, asked)
+            yield* followReleaseAnswer(event)
             continue
           }
 
           yield* observed(missionId, event)
           yield* classifyEvent(event)
+
+          // Its release.finished, recorded before its run.failed or run.partial, already has the lead asked.
+          if (
+            releasesInHand.has(text(event.data.runId) ?? '') &&
+            (event.type === 'run.failed' || event.type === 'run.partial')
+          )
+            continue
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))

@@ -375,7 +375,16 @@ describe('pm-mission classifying a finished Release', () => {
       ['handed_on', 'r-1', 'ReleaseFailed: it published no tag'],
       ['handed_on', 'r-2', 'ReleaseFailed: it published no tag']
     ])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question',
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 
   it('checks a published Release with no Deploys, and one whose Deploys all succeeded', async () => {
@@ -411,7 +420,12 @@ describe('pm-mission classifying a finished Release', () => {
     )
 
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 
   it("waits on a pending Deploy's deploy.finished before it classifies", async () => {
@@ -436,7 +450,12 @@ describe('pm-mission classifying a finished Release', () => {
 
     expect(handedOn).toBeGreaterThan(actions.findIndex(step => step.startsWith('event:') && step !== actions[0]))
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 })
 
