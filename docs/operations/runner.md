@@ -484,7 +484,15 @@ selects (claude, codex, pi or opencode) in a herdr-core terminal with auto permi
 its Output with `submit_output`; the Runner never reads a result from terminal output. Where that variable is set,
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
 `skills`, `search_run_files`, `test_failures`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
-Mode.
+Mode of Kitman's.
+
+OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
+the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
+Question, and two park checks in a row that find one open park the Step, however the script made the call. Once the call
+ends, the Transcript shows the Kitman calls OpenCode listed for it; a killed script leaves no list, so only its
+`execute` call shows. OpenCode's experimental `full_codemode` ends that call while the script runs on in the background,
+which would hide that the Step waits, so the Runner adds `-full_codemode` to `OPENCODE_FLAGS` for each Step. That wins
+over the operator's config and variable, and keeps their other flags.
 
 Before starting the Harness, the Runner checks that Kitman MCP answers with the brief; if it cannot, the
 StepAttempt fails before any work starts.
