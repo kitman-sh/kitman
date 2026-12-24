@@ -675,11 +675,11 @@ onBeforeUnmount(() => {
                 <span class="kitman-workspace-avatar" aria-hidden="true">
                   {{ selectedWorkspaceLabel.slice(0, 1).toUpperCase() }}
                 </span>
-                <div class="min-w-0">
-                  <p ref="workspaceLabel" class="truncate text-sm font-semibold text-highlighted">
+                <span class="block min-w-0">
+                  <span ref="workspaceLabel" class="block truncate text-sm font-semibold text-highlighted">
                     {{ selectedWorkspaceLabel }}
-                  </p>
-                </div>
+                  </span>
+                </span>
                 <UIcon name="i-lucide-chevron-down" class="hidden size-3.5 text-muted lg:block" aria-hidden="true" />
               </button>
             </UTooltip>
