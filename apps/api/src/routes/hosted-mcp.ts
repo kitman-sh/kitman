@@ -81,32 +81,21 @@ export function createHostedMcpRoutes(options: HostedMcpRouteOptions = {}) {
 
   return new Elysia({ tags: ['MCP'] })
     .post(
-      '/mcp/approvals/:executionId/approve',
-      ({ params, set, ...context }) => {
+      '/mcp/approvals/:executionId/answer',
+      ({ params, body, set, ...context }) => {
         const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
         const { actor, run } = parseHostedMcpRouteContext(actorCandidate, runCandidate)
 
         return run(
-          decideHostedMcpApproval(executionStore, actor, params.executionId, 'accept').pipe(
+          decideHostedMcpApproval(executionStore, actor, params.executionId, body.value).pipe(
             Effect.map(outcome => hostedMcpApprovalDecision(outcome, set))
           )
         )
       },
-      { params: standard(Schema.Struct({ executionId: Schema.String.check(Schema.isMinLength(1)) })) }
-    )
-    .post(
-      '/mcp/approvals/:executionId/reject',
-      ({ params, set, ...context }) => {
-        const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
-        const { actor, run } = parseHostedMcpRouteContext(actorCandidate, runCandidate)
-
-        return run(
-          decideHostedMcpApproval(executionStore, actor, params.executionId, 'reject').pipe(
-            Effect.map(outcome => hostedMcpApprovalDecision(outcome, set))
-          )
-        )
-      },
-      { params: standard(Schema.Struct({ executionId: Schema.String.check(Schema.isMinLength(1)) })) }
+      {
+        params: standard(Schema.Struct({ executionId: Schema.String.check(Schema.isMinLength(1)) })),
+        body: standard(Schema.Struct({ value: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) }))
+      }
     )
     .all(
       '/mcp',
@@ -389,16 +378,16 @@ function decideHostedMcpApproval(
   executionStore: CodeModeMcpExecutionStore,
   actor: ActorContext,
   executionId: string,
-  action: 'accept' | 'reject'
+  answer: string
 ) {
   return Effect.gen(function* () {
     const service = yield* HostedMcpApprovalService
-    const recorded = yield* service.decide(actor, executionId, action)
+    const recorded = yield* service.decide(actor, executionId, answer)
 
     if (recorded.status !== 'decision_recorded') return recorded
 
     const local = yield* executionStore
-      .resumeForActor({ actorDigest: recorded.approvalActorKey, executionId, action })
+      .resumeForActor({ actorDigest: recorded.approvalActorKey, executionId, action: recorded.action })
       .pipe(Effect.provide(McpPlatformLive))
 
     if (local.status !== 'settled') return recorded

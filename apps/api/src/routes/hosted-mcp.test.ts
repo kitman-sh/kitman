@@ -42,6 +42,7 @@ import {
   type HostedMcpApprovalRecord,
   type HostedMcpApprovalServiceValue
 } from '../services/hosted-mcp-approval.service'
+import { toolApprovalDecision } from '../services/tool-approval-decision'
 import { taskFixture } from '../test/task-fixtures'
 
 const testConfig: AppConfigValue = {
@@ -297,6 +298,7 @@ function createApprovalService(options: { readonly authorizedUsers?: readonly st
           ownerDigest: input.ownerDigest,
           status: 'waiting_for_interaction',
           interaction: input.interaction,
+          decision: toolApprovalDecision(input.interaction),
           createdAt: input.createdAt,
           expiresAt: input.expiresAt
         })
@@ -304,10 +306,11 @@ function createApprovalService(options: { readonly authorizedUsers?: readonly st
       catch: toApiError
     })
 
-  const decide = (actor: ActorContext, executionId: string, action: 'accept' | 'reject') =>
+  const decide = (actor: ActorContext, executionId: string, answer: string) =>
     Effect.try({
       try: (): HostedMcpApprovalDecision => {
         requireAuthorized(actor)
+        const action = answer === 'allow' ? 'accept' : 'reject'
         const record = records.get(executionId)
 
         if (record === undefined) throw new InternalError({ message: 'MCP approval not found' })
@@ -414,6 +417,13 @@ function liveDecide() {
 
   return { decide: service.decide, databaseAccess }
 }
+
+const answerRequest = (executionId: string, value: string, headers: Record<string, string>) =>
+  new Request(`http://localhost/v1/mcp/approvals/${executionId}/answer`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: encodeJsonStringSync({ value })
+  })
 
 const renameWorkspaceCall = (id: number) => ({
   jsonrpc: '2.0',
@@ -964,24 +974,14 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
         expect(encodeJsonStringSync(yield* Effect.promise(() => approvals.json()))).not.toContain('Renamed Workspace')
 
         const forbiddenApproval = yield* Effect.promise(() =>
-          app.handle(
-            new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-              method: 'POST',
-              headers: { 'x-user-id': 'user_2' }
-            })
-          )
+          app.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_2' }))
         )
 
         expect(forbiddenApproval.status).toBe(403)
         expect(calls).toEqual([])
 
         const approved = yield* Effect.promise(() =>
-          app.handle(
-            new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-              method: 'POST',
-              headers: { 'x-user-id': 'user_1' }
-            })
-          )
+          app.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_1' }))
         )
 
         expect(approved.status).toBe(200)
@@ -1054,12 +1054,7 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
       const executionId = yield* executionIdFromMcpResponse(paused)
 
       const rejected = yield* Effect.promise(() =>
-        app.handle(
-          new Request(`http://localhost/v1/mcp/approvals/${executionId}/reject`, {
-            method: 'POST',
-            headers: { 'x-user-id': 'user_1' }
-          })
-        )
+        app.handle(answerRequest(executionId, 'deny', { 'x-user-id': 'user_1' }))
       )
 
       expect(rejected.status).toBe(200)
@@ -1134,24 +1129,14 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
       expect(unauthorizedList.status).toBe(404)
 
       const unauthorizedDecision = yield* Effect.promise(() =>
-        app.handle(
-          new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-            method: 'POST',
-            headers: { 'x-user-id': 'user_2' }
-          })
-        )
+        app.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_2' }))
       )
 
       expect(unauthorizedDecision.status).toBe(403)
       expect(calls).toEqual([])
 
       const approved = yield* Effect.promise(() =>
-        app.handle(
-          new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-            method: 'POST',
-            headers: { 'x-user-id': 'user_1' }
-          })
-        )
+        app.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_1' }))
       )
 
       expect(approved.status).toBe(200)
@@ -1222,12 +1207,7 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
         expect(listedByReplicaB.status).toBe(404)
 
         const decidedByReplicaB = yield* Effect.promise(() =>
-          appB.handle(
-            new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-              method: 'POST',
-              headers: { 'x-user-id': 'user_1' }
-            })
-          )
+          appB.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_1' }))
         )
 
         yield* Effect.promise(() =>
@@ -1332,12 +1312,7 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
       expect(visibleAfterRestart.status).toBe(404)
 
       const decidedAfterRestart = yield* Effect.promise(() =>
-        restartedApp.handle(
-          new Request(`http://localhost/v1/mcp/approvals/${executionId}/approve`, {
-            method: 'POST',
-            headers: { 'x-user-id': 'user_1' }
-          })
-        )
+        restartedApp.handle(answerRequest(executionId, 'allow', { 'x-user-id': 'user_1' }))
       )
 
       yield* Effect.promise(() =>
@@ -1392,14 +1367,9 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
       )
 
       for (const app of [tool, autonomous]) {
-        for (const decision of ['approve', 'reject']) {
+        for (const decision of ['allow', 'deny']) {
           const response = yield* Effect.promise(() =>
-            app.handle(
-              new Request(`http://localhost/v1/mcp/approvals/${executionId}/${decision}`, {
-                method: 'POST',
-                headers: { authorization: 'Bearer agent-token' }
-              })
-            )
+            app.handle(answerRequest(executionId, decision, { authorization: 'Bearer agent-token' }))
           )
 
           expect(response.status).toBe(403)
@@ -1440,7 +1410,7 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
           live.decide(
             { actorType: 'human', actorId: 'user_1', userId: 'user_1', credentialType },
             'execution-1',
-            'accept'
+            'allow'
           )
         )
 

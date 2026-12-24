@@ -114,6 +114,13 @@ describe('DecisionDeclaration', () => {
     expect(refusal({ ...merge, options, recommendation: { option: 'Merge it', why: 'Yes.' } })).toBe('decision_shape')
   })
 
+  it('takes an option id whose words are joined by hyphens or underscores', () => {
+    const options = ['request_changes', 'hold-it'].map(id => ({ id, label: id, consequence: 'It waits.' }))
+    const declared = { options, recommendation: { option: 'request_changes', why: 'A check fails.' } }
+
+    expect(refusal(declared)).toBeUndefined()
+  })
+
   it('refuses a recommendation naming no option', () => {
     const declared = { ...merge, recommendation: { option: 'ship', why: 'It is ready.' } }
 

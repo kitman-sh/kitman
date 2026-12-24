@@ -257,6 +257,41 @@ describe('Questionnaire', () => {
     wrapper.unmount()
   })
 
+  test('shows a decision’s options by label, beside its structured answer, and sends the picked id', async () => {
+    const { wrapper, submit } = await mountWith([
+      question('a', {
+        options: undefined,
+        optionDescriptions: undefined,
+        recommended: undefined,
+        recommendationReason: undefined,
+        answerSchema: Answer.struct({ approve: Answer.literal(true) }),
+        decision: {
+          options: [
+            { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+            { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+          ],
+          recommendation: { option: 'approve', why: 'Every check passed.' }
+        }
+      })
+    ])
+
+    const cards = wrapper.findAll('[data-question-option]')
+
+    expect(cards.map(card => card.get('.kitman-question-option-label').text())).toEqual([
+      expect.stringContaining('Approve'),
+      'Request changes'
+    ])
+    expect(cards[0]?.text()).toContain('Every check passed.')
+    expect(wrapper.text()).toContain('Answer “Approve”')
+    expect(wrapper.text()).toContain('Or answer in JSON: ')
+
+    await cards[1]?.trigger('click')
+    await flushPromises()
+
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'request_changes')
+    wrapper.unmount()
+  })
+
   test('opens the Question asked for when focused with its id', async () => {
     const { wrapper } = await mountWith([question('a'), question('b', { prompt: 'Second **question**' })])
 

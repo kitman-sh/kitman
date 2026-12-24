@@ -1,10 +1,18 @@
-import { createId, type Question } from '@kitman/core'
+import { changeRequestReference, createId, type Question } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { agents, changeRequestReviews, changeRequests, members, questions, runs } from '@kitman/db'
+import { agents, changeRequestReviews, changeRequests, members, organizations, questions, runs } from '@kitman/db'
 import { Notifications } from '@kitman/tasks/application'
 import { TaskId } from '@kitman/tasks/domain'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import {
+  approvalDecision,
+  approvalReview,
+  approveOption,
+  requestChangesOption,
+  requestedChanges
+} from './approval-decision'
+import { checksAtHeadIn } from './change-request-checks'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { changeRequestReadyIn } from './change-request-ready'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -13,18 +21,16 @@ import { kitmanApprovalIngress } from './kitman-approval'
 import { pmQuestionRecipientIn, runHiddenFromIn } from './pm-questions'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
+import { decisionColumns } from './program-run/decision-questions'
 import { lockRuns, recordRunDisplays } from './run-display-record'
 import { runQuestionAskedIn } from './run-events'
+import { workspaceDecisionLimits } from './workspace-preferences'
 
 type RunRow = typeof runs.$inferSelect
 
 type ChangeRequestRow = typeof changeRequests.$inferSelect
 
 type QuestionRow = typeof questions.$inferSelect
-
-export const approveOption = 'Approve'
-
-export const requestChangesOption = 'Request changes'
 
 const fullCommitSha = /^[a-f0-9]{40,64}$/
 
@@ -89,6 +95,22 @@ export const openApprovalQuestionIn = (
     const head = (wait.head ?? changeRequest.providerMetadataJson.headCommitSha)?.toLowerCase()
     const at = head === undefined ? '' : ` at ${head.slice(0, 8)}`
 
+    const [workspace] = yield* tx
+      .select({ metadata: organizations.metadata })
+      .from(organizations)
+      .where(eq(organizations.id, run.workspaceId))
+      .limit(1)
+
+    const decision = approvalDecision(
+      {
+        changeRequestId: changeRequest.id,
+        reference: changeRequestReference({ provider: changeRequest.provider, number: changeRequest.externalId }),
+        ...(head === undefined ? undefined : { head }),
+        checks: head === undefined ? [] : yield* checksAtHeadIn(tx, run, changeRequest, head)
+      },
+      workspaceDecisionLimits(workspace?.metadata)
+    )
+
     const opened = yield* tx
       .insert(questions)
       .values({
@@ -100,11 +122,8 @@ export const openApprovalQuestionIn = (
         waitId: `${run.id}:${deferredName}`,
         prompt: `Approve ${changeRequest.title}${at}?`,
         deferredName,
-        options: [approveOption, requestChangesOption],
-        optionDescriptionsJson: {
-          [approveOption]: `Approves its head${at} as you, as approving it on its page does`,
-          [requestChangesOption]: 'Records that you request changes on it, as its page does'
-        },
+        ...decisionColumns(decision),
+        answerSchemaJson: requestedChanges,
         humanOnly: true,
         approvesChangeRequestId: changeRequest.id,
         approvesHeadCommitSha: head ?? null,
@@ -182,7 +201,15 @@ export const reviewThroughQuestionIn = (
 
     if (refusal !== undefined) return yield* new ApplicationError('approval_refused', refusal)
 
-    const approves = answer.value === approveOption
+    const review = approvalReview(answer.value)
+
+    if (review === undefined)
+      return yield* new ApplicationError(
+        'answer_not_accepted',
+        `Answer ${approveOption}, or ${requestChangesOption} with what to change`
+      )
+
+    const approves = review.outcome === 'approved'
     const head = question.approvesHeadCommitSha
     const current = changeRequest.providerMetadataJson.headCommitSha?.toLowerCase()
 
@@ -196,9 +223,8 @@ export const reviewThroughQuestionIn = (
       )
 
     const now = yield* currentDate
-    const outcome = approves ? 'approved' : 'changes_requested'
 
-    const [review] = yield* tx
+    const [recorded] = yield* tx
       .insert(changeRequestReviews)
       .values({
         id: questionReviewId(question.id),
@@ -207,9 +233,12 @@ export const reviewThroughQuestionIn = (
         changeRequestId: changeRequest.id,
         reviewerActorType: 'human',
         reviewerActorId: person,
-        outcome,
+        outcome: review.outcome,
         headCommitSha: approves ? head : (current ?? null),
-        summary: approves ? 'Approved through its Question.' : 'Requested changes through its Question.',
+        summary:
+          review.outcome === 'approved'
+            ? 'Approved through its Question.'
+            : (review.summary ?? 'Requested changes through its Question.'),
         providerActionRefsJson: [],
         createdAt: now,
         updatedAt: now
@@ -217,14 +246,14 @@ export const reviewThroughQuestionIn = (
       .onConflictDoNothing()
       .returning({ id: changeRequestReviews.id })
 
-    if (review === undefined) return
+    if (recorded === undefined) return
 
     for (const taskId of yield* ChangeRequestTasks.tasksOf(tx, changeRequest.id))
       yield* (yield* Notifications).aboutTask({
         taskId: TaskId.make(taskId),
         kind: 'change_request_update',
-        cause: `review:${review.id}`,
-        payload: { cause: outcome },
+        cause: `review:${recorded.id}`,
+        payload: { cause: review.outcome },
         actor: { type: 'human', id: person }
       })
   })

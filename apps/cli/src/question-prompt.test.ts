@@ -214,6 +214,43 @@ describe('questionLines', () => {
   })
 })
 
+describe('a decision', () => {
+  const approval = {
+    stepKey: 'approval',
+    prompt: 'Approve it?',
+    answerSchema: Answer.describe(Answer.struct({ summary: Answer.string({}) }), 'what to change, as JSON'),
+    decision: {
+      options: [
+        { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+        { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+      ],
+      recommendation: { option: 'approve', why: 'Every check passed.' }
+    }
+  }
+
+  it('lists its options by label with the id that answers it, and takes a structured answer too', () => {
+    expect(questionLines(approval)).toEqual([
+      'Question approval:',
+      '  Approve it?',
+      '  1) Approve  [approve]  (recommended)',
+      '     Approves its head.',
+      '     Why: Every check passed.',
+      '  2) Request changes  [request_changes]',
+      '     Requests changes on it.',
+      '  Or answer in JSON: what to change, as JSON'
+    ])
+    expect(answerPrompt(approval)).toBe('Answer 1-2, Enter for Approve: ')
+  })
+
+  it('answers with the option id for Enter, a number, the label or the id', () => {
+    expect(readReply(approval, '')).toEqual({ answer: 'approve' })
+    expect(readReply(approval, '2')).toEqual({ answer: 'request_changes' })
+    expect(readReply(approval, 'request changes')).toEqual({ answer: 'request_changes' })
+    expect(readReply(approval, 'APPROVE')).toEqual({ answer: 'approve' })
+    expect(readReply(approval, '{"summary":"Fix it"}')).toEqual({ answer: '{"summary":"Fix it"}' })
+  })
+})
+
 const drafted = {
   ...deploy,
   draftedOptions: [

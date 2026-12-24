@@ -1,5 +1,6 @@
 import type { ReadQuestion, ReviewQueueItem } from '@kitman/core'
 import { planReviewDecision } from '@kitman/core/plan-review'
+import { Answer } from '@kitman/core/question-answer'
 import { LiveEventTypes } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
 import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor, reviewQueueShortcuts } from './review-queue'
@@ -148,6 +149,28 @@ describe('reviewActions', () => {
       changes: { label: 'Answer in your own words', enabled: true }
     })
     expect(reviewActions(free).changes).not.toHaveProperty('answer')
+  })
+
+  test('a decision takes its recommended option, named by its label and answered by its id', () => {
+    const approval = item({
+      kind: 'question',
+      key: 'question:q-1',
+      question: question({
+        answerSchema: Answer.struct({ summary: Answer.string({}) }),
+        decision: {
+          options: [
+            { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+            { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+          ],
+          recommendation: { option: 'approve', why: 'Every check passed.' }
+        }
+      })
+    })
+
+    expect(reviewActions(approval)).toMatchObject({
+      approve: { label: 'Approve', enabled: true, answer: 'approve' },
+      changes: { label: 'Answer in JSON', enabled: true }
+    })
   })
 
   test('a Question with no recommendation or no words to type says why the key does nothing', () => {

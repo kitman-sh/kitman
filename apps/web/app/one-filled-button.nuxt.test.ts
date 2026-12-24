@@ -200,7 +200,7 @@ describe('a screen shows one filled button', () => {
     )
 
     expect(labels(approval)).toContain('New run')
-    expect(filledPrimaryButtons(approval.element)).toEqual(['Approve'])
+    expect(filledPrimaryButtons(approval.element)).toEqual(['Allow'])
 
     const update = await mountScreen(() =>
       h(MainActionGroup, () => [

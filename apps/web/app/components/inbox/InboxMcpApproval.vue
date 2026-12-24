@@ -16,21 +16,22 @@ const toast = useToast()
 
 const approveVariant = useMainActionVariant()
 
-const pending = ref<'approve' | 'reject'>()
+const pending = ref<'allow' | 'deny'>()
 
 const failure = ref('')
 
-const decide = async (action: 'approve' | 'reject') => {
-  pending.value = action
+const decide = async (option: 'allow' | 'deny') => {
+  pending.value = option
   failure.value = ''
 
   try {
-    await apiFetch(`/v1/mcp/approvals/${encodeURIComponent(props.executionId)}/${action}`, {
+    await apiFetch(`/v1/mcp/approvals/${encodeURIComponent(props.executionId)}/answer`, {
       baseURL: config.public.kitmanApiBaseUrl,
       credentials: 'include',
-      method: 'POST'
+      method: 'POST',
+      body: { value: option }
     })
-    toast.add({ title: action === 'approve' ? 'Approved' : 'Rejected', color: 'success', icon: 'i-lucide-check' })
+    toast.add({ title: option === 'allow' ? 'Allowed' : 'Denied', color: 'success', icon: 'i-lucide-check' })
     registry.refresh(inboxAtom(props.workspaceId)(props.userId)('inbox'))
     registry.refresh(inboxCountsAtom(props.workspaceId)(props.userId))
   } catch (error) {
@@ -46,28 +47,28 @@ const decide = async (action: 'approve' | 'reject') => {
     <h2 id="inbox-mcp-approval-heading" class="text-sm font-semibold text-highlighted">Your decision</h2>
     <p class="text-sm">
       An agent called <code>{{ payload.toolName ?? 'an MCP tool' }}</code> in
-      {{ payload.workspaceName ?? 'this Workspace' }}. The call runs only once someone approves it.
+      {{ payload.workspaceName ?? 'this Workspace' }}. The call runs only once someone allows it.
     </p>
     <div class="flex flex-wrap gap-2">
       <UButton
         icon="i-lucide-check"
-        label="Approve"
+        label="Allow"
         color="success"
         :variant="approveVariant"
-        :loading="pending === 'approve'"
+        :loading="pending === 'allow'"
         :disabled="pending !== undefined"
-        :title="pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined"
-        @click="decide('approve')"
+        :title="pending === 'deny' ? 'Wait for the denial to be recorded' : undefined"
+        @click="decide('allow')"
       />
       <UButton
         icon="i-lucide-x"
-        label="Reject"
+        label="Deny"
         color="error"
         variant="soft"
-        :loading="pending === 'reject'"
+        :loading="pending === 'deny'"
         :disabled="pending !== undefined"
-        :title="pending === 'approve' ? 'Wait for the approval to be recorded' : undefined"
-        @click="decide('reject')"
+        :title="pending === 'allow' ? 'Wait for the approval to be recorded' : undefined"
+        @click="decide('deny')"
       />
     </div>
     <UAlert

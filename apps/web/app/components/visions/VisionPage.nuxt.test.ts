@@ -448,7 +448,7 @@ describe('a Vision page', () => {
 
     await readAgainAnswering(wrapper, 404)
 
-    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+    await vi.waitFor(() => expect(wrapper.find('#vision-removed-links').exists()).toBe(false))
     expect(wrapper.text()).toContain('The Vision could not be read')
 
     await readAgainAnswering(wrapper, 503)

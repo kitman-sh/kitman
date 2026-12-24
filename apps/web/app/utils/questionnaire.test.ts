@@ -32,6 +32,21 @@ const question = (extra: Partial<ReadQuestion> = {}): ReadQuestion => ({
   ...extra
 })
 
+const decided = question({
+  options: undefined,
+  optionDescriptions: undefined,
+  recommended: undefined,
+  recommendationReason: undefined,
+  answerSchema: Answer.describe(Answer.struct({ summary: Answer.string({}) }), 'what to change, as JSON'),
+  decision: {
+    options: [
+      { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+      { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+    ],
+    recommendation: { option: 'approve', why: 'Every check passed.' }
+  }
+})
+
 describe('questionView', () => {
   test('carries to the form that only a person may answer, and what Kitman refused the agent', () => {
     const view = questionView(question({ humanOnly: true, refusedOperation: 'POST /workspaces/:workspaceId/visions' }))
@@ -132,6 +147,25 @@ describe('questionView', () => {
       informationOnly: false,
       preselected: 'Open a ChangeRequest'
     })
+  })
+
+  test('shows a decision’s options by label with what each does, and answers with the option id', () => {
+    const view = questionView(decided)
+
+    expect(view).toMatchObject({
+      options: [
+        { answer: 'approve', label: 'Approve', description: 'Approves its head.', recommended: true, key: 1 },
+        { answer: 'request_changes', label: 'Request changes', recommended: false, key: 2 }
+      ],
+      freeText: true,
+      accepts: 'what to change, as JSON',
+      reason: 'Every check passed.',
+      preselected: 'approve'
+    })
+    expect(view).not.toHaveProperty('suggestion')
+    expect(keyAnswer(view, '2', view.preselected)).toBe('request_changes')
+    expect(keyAnswer(view, 'Enter', view.preselected)).toBe('approve')
+    expect(moveSelection(view, 'approve', 1)).toBe('request_changes')
   })
 
   test('gives no digit past the ninth option', () => {
