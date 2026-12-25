@@ -323,6 +323,54 @@ contract('Expected sizes against Postgres', () => {
     })
   )
 
+  it.live('does not count a check with only a partial size in the last 30 days towards a Verification', () =>
+    Effect.gen(function* () {
+      const runnerId = yield* run(makeRunner)
+      const three = (fields: Partial<ReportedSize>) => Array.from({ length: 3 }, () => size(fields))
+
+      yield* report(runnerId, [
+        ...three({ work: { kind: 'setup' } }),
+        ...three({}),
+        ...three({ work: check('old'), peakMemoryMib: 9000, endedAt: ago(31 * dayMs) }),
+        size({ work: check('old'), partial: true }),
+        size({ work: check('lost'), partial: true })
+      ])
+
+      expect(yield* expected(runnerId, { kind: 'verification' })).toEqual({
+        memoryMib: 1000,
+        cores: 2,
+        durationMillis: 2 * minute
+      })
+    })
+  )
+
+  it.live('expects nothing of setup in a Verification whose repository has none', () =>
+    Effect.gen(function* () {
+      const runnerId = yield* run(makeRunner)
+      yield* report(runnerId, [size(), size(), size()])
+
+      expect(yield* expected(runnerId, { kind: 'verification', setup: false })).toEqual({
+        memoryMib: 1000,
+        cores: 2,
+        durationMillis: minute
+      })
+      expect(yield* expected(runnerId, { kind: 'verification', setup: false, checks: [] })).toEqual({
+        memoryMib: 0,
+        cores: 0,
+        durationMillis: 0
+      })
+    })
+  )
+
+  it.live('stores a size that ended in a leap second', () =>
+    Effect.gen(function* () {
+      const runnerId = yield* run(makeRunner)
+      yield* report(runnerId, [size({ endedAt: '2016-12-31T23:59:60Z' })])
+
+      expect(yield* listed(runnerId)).toMatchObject({ items: [{ sizes: 1 }] })
+    })
+  )
+
   it.live('stores a size reported twice once, and does not count a partial one', () =>
     Effect.gen(function* () {
       const runnerId = yield* run(makeRunner)

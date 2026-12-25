@@ -1347,8 +1347,11 @@ function reportedProblems(
 /** Whether a heartbeat's `next` value differs from the stored one; an absent value keeps it. */
 const differs = <Value>(next: Value | undefined, stored: Value) => next !== undefined && !Equal.equals(next, stored)
 
+const isRunnerItself = (actor: ActorContext, runner: RunnerRow) =>
+  actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id
+
 function requireRunnerActor(actor: ActorContext, runner: RunnerRow) {
-  if (actor.actorType !== 'agent' || actor.agentId !== runner.agentIdentityId || actor.runnerId !== runner.id) {
+  if (!isRunnerItself(actor, runner)) {
     throw new ForbiddenError('Runner credential required')
   }
 }
@@ -1977,8 +1980,7 @@ export const RunnerServiceLive = Layer.effect(
 
     const requireOperatorOrRunner = (actor: ActorContext, runner: RunnerRow) =>
       Effect.gen(function* () {
-        if (actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id)
-          return yield* requireRunnerCredential(actor, runner)
+        if (isRunnerItself(actor, runner)) return yield* requireRunnerCredential(actor, runner)
 
         const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
         const ownership = runnerOwnershipFromStorage(runner)
@@ -3614,15 +3616,19 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireOperatorOrRunner(actor, runner)
 
-          const workspaceIds = yield* Effect.filter(yield* workspaceIdsOf(runner), workspaceId =>
-            workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
-              Effect.as(true),
-              Effect.catchIf(
-                error => error instanceof ForbiddenError,
-                () => Effect.succeed(false)
+          const served = yield* workspaceIdsOf(runner)
+
+          const workspaceIds = isRunnerItself(actor, runner)
+            ? served
+            : yield* Effect.filter(served, workspaceId =>
+                workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
+                  Effect.as(true),
+                  Effect.catchIf(
+                    error => error instanceof ForbiddenError,
+                    () => Effect.succeed(false)
+                  )
+                )
               )
-            )
-          )
 
           return yield* sizesOf(db, { runnerId, workspaceIds })
         }),

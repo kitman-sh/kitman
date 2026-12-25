@@ -6,7 +6,6 @@ const Amount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 /** Work that is sized by its kind; a check is sized by its name instead. */
 export const SizedKinds = ['agent', 'setup', 'measure', 'command', 'after_merge', 'program', 'preparation'] as const
 
-/** What a size is of. */
 export const SizedWork = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('check'), check: Schema.String }),
   Schema.Struct({ kind: Schema.Literals(SizedKinds) })
@@ -24,7 +23,6 @@ export const ReportedSize = Schema.Struct({
   workUnitId: Schema.optionalKey(Schema.String),
   work: SizedWork,
   peakMemoryMib: Amount,
-  /** Processor time used. */
   cpuMillis: Amount,
   /** Without the time its Environment was paused. */
   durationMillis: Amount,
@@ -62,9 +60,7 @@ export const RunnerSize = Schema.Struct({
   work: SizedWork,
   /** How many sizes it has, without the partial ones. */
   sizes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  /** What the next one is expected to need. */
   expected: WorkSize,
-  /** The highest seen of each. */
   highest: WorkSize
 })
 

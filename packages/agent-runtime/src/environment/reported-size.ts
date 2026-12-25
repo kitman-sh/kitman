@@ -2,8 +2,8 @@ import type { ReportedSize, SizedWork } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import type { EnvironmentSize } from './environment-sizes'
 
-/** The name a repository's setup runs under, as each check runs under its own. */
-export const setupCommandName = 'setup'
+/** The name a repository's setup runs under: no `CheckName`, since a check may be called `setup`. */
+export const setupCommandName = '@setup'
 
 const sizedWork = ({ work, name }: EnvironmentSize): SizedWork | undefined => {
   if (name === setupCommandName) return { kind: 'setup' }

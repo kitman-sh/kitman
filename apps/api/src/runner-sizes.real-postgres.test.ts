@@ -15,6 +15,7 @@ import {
   users
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -172,6 +173,7 @@ const seedSizedRunner = Effect.gen(function* () {
         ownerUserId: ada,
         createdByUserId: ada,
         teamAccessMode: 'all',
+        credentialProvisionedAt: now,
         name: 'laptop',
         status: 'active',
         capabilitiesJson: {
@@ -230,6 +232,20 @@ contract('Runner sizes on real PostgreSQL', () => {
           highest: { memoryMib: 1000, cores: 1, durationMillis: 60_000 }
         }
       ])
+    })
+  )
+
+  it.effect('the Runner itself sees all it learned, also in a Workspace its owner attached it to', () =>
+    Effect.gen(function* () {
+      const { runnerId, repositories } = yield* seedSizedRunner
+
+      const { items } = yield* client({
+        authorization: `Bearer agent:${runnerId}-agent`,
+        [RunnerHeaders.runnerId]: runnerId,
+        [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
+      }).listRunnerSizes(runnerId)
+
+      expect(new Set(items.map(item => item.repository?.repoBindingId))).toEqual(new Set(Object.values(repositories)))
     })
   )
 

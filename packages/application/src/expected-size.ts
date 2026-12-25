@@ -1,5 +1,5 @@
 import type { ReportedSize, RunnerSize, RunnerSizes, SizedWork, WorkSize } from '@kitman/core'
-import { currentDate, toDate } from '@kitman/core/time'
+import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import { repoBindings, runnerSizes } from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, count, eq, gte, inArray, isNull, lte, max, or, sql, type SQL } from 'drizzle-orm'
@@ -97,7 +97,6 @@ const latestByKey = (db: Pick<Transaction, 'select'>, where: SQL | undefined) =>
     return (key: SizeKey): readonly WorkSize[] => sizes.get(textOf(key)) ?? []
   })
 
-/** Work of one repository on one Runner. */
 export type WorkToSize = {
   readonly runnerId: string
   /** `undefined` for work without a repository. */
@@ -108,12 +107,14 @@ export type WorkToSize = {
         readonly kind: 'verification'
         /** The names of its checks, when they are known before it runs. */
         readonly checks?: readonly string[]
+        /** `false` when its repository is known to have none. */
+        readonly setup?: boolean
       }
 }
 
 /**
  * What work is expected to need: of each value, the 90th percentile of the last 20 sizes of its kind, or its check, in
- * that repository on that Runner. A Verification runs its setup and its checks in turn.
+ * that repository on that Runner. A Verification runs its setup, if it has one, and its checks in turn.
  */
 export const expectedSize = (
   db: Pick<Transaction, 'select' | 'selectDistinct'>,
@@ -149,6 +150,7 @@ export const expectedSize = (
               and(
                 ofRepository,
                 isCheck,
+                eq(runnerSizes.partial, false),
                 gte(runnerSizes.endedAt, toDate((yield* currentDate).getTime() - recordedCheckDays * dayMs))
               )
             )).flatMap(({ checkName }) => (checkName === null ? [] : [checkName]))
@@ -165,11 +167,17 @@ export const expectedSize = (
 
     // It runs some check, even where none was recorded.
     if (work.checks === undefined && checks.length === 0) checks.push(checkDefault)
-    const parts = [expectedFrom('setup', latest({ repoBindingId: repository, ...keyOf({ kind: 'setup' }) })), ...checks]
+
+    const setup =
+      work.setup === false
+        ? []
+        : [expectedFrom('setup', latest({ repoBindingId: repository, ...keyOf({ kind: 'setup' }) }))]
+
+    const parts = [...setup, ...checks]
 
     return {
-      memoryMib: Math.max(...parts.map(part => part.memoryMib)),
-      cores: Math.max(...parts.map(part => part.cores)),
+      memoryMib: Math.max(0, ...parts.map(part => part.memoryMib)),
+      cores: Math.max(0, ...parts.map(part => part.cores)),
       durationMillis: parts.reduce((sum, part) => sum + part.durationMillis, 0)
     } satisfies WorkSize
   })
@@ -212,8 +220,8 @@ export const recordSizes = (
         cpuMillis: size.cpuMillis,
         durationMillis: size.durationMillis,
         partial: size.partial,
-        // A Runner's clock may run ahead, which would keep the size among the latest.
-        endedAt: toDate(Math.min(Date.parse(size.endedAt), now.getTime()))
+        // A Runner's clock may run ahead, which would keep the size among the latest; a leap second does not parse.
+        endedAt: toDate(Math.min((parseDate(size.endedAt) ?? now).getTime(), now.getTime()))
       }))
 
     if (rows.length > 0) yield* db.insert(runnerSizes).values(rows).onConflictDoNothing()

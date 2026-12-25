@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
+import { CheckName } from '@kitman/core'
+import * as Schema from 'effect/Schema'
 import type { EnvironmentSize } from './environment-sizes'
-import { reportedSize } from './reported-size'
+import { reportedSize, setupCommandName } from './reported-size'
 
 const size = (fields: Partial<EnvironmentSize> = {}): EnvironmentSize => ({
   id: 'size-1',
@@ -34,8 +36,16 @@ describe('reportedSize', () => {
   it('tells setup from the checks of one Environment', () => {
     const work = { kind: 'check', workUnitId: 'unit-1' } as const
 
-    expect(reportedSize(size({ work, name: 'setup' }))?.work).toEqual({ kind: 'setup' })
+    expect(reportedSize(size({ work, name: setupCommandName }))?.work).toEqual({ kind: 'setup' })
     expect(reportedSize(size({ work, name: 'lint' }))?.work).toEqual({ kind: 'check', check: 'lint' })
+  })
+
+  it('takes a check called setup for a check', () => {
+    expect(reportedSize(size({ work: { kind: 'check' }, name: 'setup' }))?.work).toEqual({
+      kind: 'check',
+      check: 'setup'
+    })
+    expect(Schema.is(CheckName)(setupCommandName)).toBe(false)
   })
 
   it('says when a size from an earlier version ended, by its start and duration', () => {
