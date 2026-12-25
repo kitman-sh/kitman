@@ -121,7 +121,7 @@ const verifyRequestMigration = '20261209164702_verify_request'
 
 const resourceClassesMigration = '20261224093630_resource_classes'
 
-const projectPlatformMigration = '20261225143829_repo_bindings_active_unique'
+const projectPlatformMigration = '20261225173140_repo_bindings_active_unique'
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 

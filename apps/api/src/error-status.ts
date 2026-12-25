@@ -89,6 +89,8 @@ const ApplicationConflictCodes = new Set([
   'run_not_running',
   'run_closed',
   'child_run_settled',
+  'mission_not_planned',
+  'mission_has_no_gate',
   'run_child_not_closable',
   'action_not_offered',
   'kit_deploy_overtaken',
