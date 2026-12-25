@@ -50,7 +50,9 @@ unless every Workspace's Runners could be listed.
 
 A unit or plist only named like a Runner's service is not one: unless its command
 is `kitman runner start` with the id in its name, Kitman never stops, changes or
-deletes it, and `kitman runner status` does not show it. Kitman also recognises
+deletes it, and `kitman runner status` does not show it. The same holds for one that
+systemd or launchd loaded under that name from another directory, and for one whose
+file or drop-in Kitman cannot read. Kitman also recognises
 that command in a shell, such as `bash -lc '… kitman runner start <id>'`, and
 behind `env`, `exec`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`,
 `systemd-inhibit`, `systemd-cat`, `caffeinate`, `command`, `timeout`, `taskset`,

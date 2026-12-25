@@ -23,6 +23,7 @@ import {
   readText,
   runnerRelease,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -191,6 +192,9 @@ const setup = (
   return { api, services, kitman }
 }
 
+/** The `calls` that may change something. */
+const changes = (calls: readonly string[]) => calls.filter(call => !/^id | (show|print) /u.test(call))
+
 const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
 
 /** Claude Code and Codex installed on `home/bin`, which leads `PATH` for `effect`, and logged in. */
@@ -289,7 +293,7 @@ describe('kitman pair', () => {
               Effect.provideService(ServiceManager, { ...services.manager, run })
             )
 
-            expect(timeline).toEqual([
+            expect(changes(timeline)).toEqual([
               'provision',
               'systemctl --user daemon-reload',
               'systemctl --user enable kitman-runner-runner-1.service',
@@ -478,26 +482,21 @@ describe('kitman pair', () => {
         'systemctl --user daemon-reload',
         'systemctl --user enable kitman-runner-runner-1.service',
         'systemctl --user restart kitman-runner-runner-1.service'
-      ],
-      check: [
-        'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
       ]
     },
     {
       platform: 'darwin',
       definition: 'Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist',
       start: (home: string) => [
-        'id -u',
         'launchctl bootout gui/501/dev.kitman.kitman-runner-runner-1',
         `launchctl bootstrap gui/501 ${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`
-      ],
-      check: ['id -u', 'launchctl print gui/501/dev.kitman.kitman-runner-runner-1']
+      ]
     }
   ] as const
 
   it.live.each(userServices)(
     'on $platform, installs and starts the Runner’s user service, leaves it running, and replaces it once it changes',
-    ({ platform, definition, start, check }) =>
+    ({ platform, definition, start }) =>
       cliTest(
         home =>
           Effect.gen(function* () {
@@ -506,14 +505,14 @@ describe('kitman pair', () => {
 
             yield* pair('kp_one')
 
-            expect(services.calls).toEqual(start(home))
+            expect(changes(services.calls)).toEqual(start(home))
             expect(yield* readText(`${home}/${definition}`)).toContain('/usr/bin')
             expect(yield* logged).toContain('Runner service: set up (started)')
 
             services.calls.length = 0
             yield* pair('kp_two')
 
-            expect(services.calls).toEqual(check)
+            expect(changes(services.calls)).toEqual([])
             expect(yield* logged).toContain('Runner service: already set up (running)')
 
             services.calls.length = 0
@@ -524,7 +523,7 @@ describe('kitman pair', () => {
               )
             )
 
-            expect(services.calls).toEqual(start(home))
+            expect(changes(services.calls)).toEqual(start(home))
             expect(yield* readText(`${home}/${definition}`)).toContain('/opt/bin')
             expect(yield* logged).toContain('Runner service: repaired (started)')
           }),
@@ -556,6 +555,96 @@ describe('kitman pair', () => {
             expect(yield* logged).toContain(
               `Runner service: skipped (${file} is not a service Kitman recognises as starting Runner runner-1`
             )
+          }),
+        env
+      )
+  )
+
+  const loadedElsewhere = [
+    {
+      platform: 'linux',
+      service: 'a unit in another directory that runs another program',
+      name: 'kitman-runner-runner-1.service',
+      definition: '[Service]\nExecStart=/usr/bin/ssh-agent -D\n'
+    },
+    {
+      platform: 'linux',
+      service: 'a unit in another directory whose drop-in runs another program',
+      name: 'kitman-runner-runner-1.service',
+      definition: '[Service]\nExecStart=/usr/bin/kitman runner start runner-1\n',
+      dropIn: '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n'
+    },
+    {
+      platform: 'darwin',
+      service: 'an agent in another directory that runs another program',
+      name: 'dev.kitman.kitman-runner-runner-1.plist',
+      definition: '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+    }
+  ] as const
+
+  for (const { platform, service, name, definition, ...rest } of loadedElsewhere)
+    it.live(`on ${platform}, leaves ${service}, neither shadowing nor stopping it, and says so`, () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/system/${name}`
+            const dropIn = `${home}/other/override.conf`
+
+            yield* makeDir(`${home}/system`)
+            yield* makeDir(`${home}/other`)
+            yield* writeText(file, definition)
+
+            if ('dropIn' in rest) yield* writeText(dropIn, rest.dropIn)
+
+            if (platform === 'linux') {
+              yield* services.manager.run('systemctl', ['--user', 'restart', name])
+              services.shown.set(name, `FragmentPath=${file}\nDropInPaths=${'dropIn' in rest ? dropIn : ''}\n`)
+            } else {
+              yield* services.manager.run('launchctl', ['bootstrap', 'gui/501', file])
+              services.shown.set('dev.kitman.kitman-runner-runner-1', `\tpath = ${file}\n`)
+            }
+
+            services.calls.length = 0
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+            expect(changes(services.calls)).toEqual([])
+            expect(yield* exists(`${home}/${userServices[platform === 'linux' ? 0 : 1].definition}`)).toBe(false)
+            expect(yield* logged).toContain(
+              `Runner service: skipped (${file} is not a service Kitman recognises as starting Runner runner-1`
+            )
+          }),
+        env
+      )
+    )
+
+  it.live.each([
+    { platform: 'linux', unreadable: 'its file', suffix: '' },
+    { platform: 'linux', unreadable: 'a drop-in of it', suffix: '.d/override.conf' },
+    { platform: 'darwin', unreadable: 'its file', suffix: '' }
+  ] as const)(
+    'on $platform, leaves a service of the Runner’s name when it cannot read $unreadable',
+    ({ platform, suffix }) =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/${userServices[platform === 'linux' ? 0 : 1].definition}`
+            const definition = '[Service]\nExecStart=/usr/bin/kitman runner start runner-1\n'
+
+            yield* makeDir(platform === 'linux' ? `${file}.d` : file.slice(0, file.lastIndexOf('/')), {
+              recursive: true
+            })
+            yield* writeText(file, definition)
+
+            if (suffix !== '') yield* writeText(`${file}${suffix}`, '')
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl]).pipe(withUnreadable(`${file}${suffix}`))
+
+            expect(yield* readText(file)).toBe(definition)
+            expect(changes(services.calls)).toEqual([])
+            expect(yield* logged).toContain(`Runner service: skipped (${file} is not a service Kitman recognises`)
           }),
         env
       )

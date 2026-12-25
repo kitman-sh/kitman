@@ -122,6 +122,7 @@ type Started = Pick<RunnerStart, 'runnerId' | 'apiUrl'>
 
 const shellStarts = (args: readonly string[]): readonly Started[] => {
   let runsScript = false
+  let readsInput = false
   let index = 0
 
   for (; /^[-+]./u.test(args[index] ?? ''); index += 1) {
@@ -137,11 +138,15 @@ const shellStarts = (args: readonly string[]): readonly Started[] => {
     else if (!option.startsWith('--')) {
       if (option.startsWith('-') && option.includes('c')) runsScript = true
 
+      if (option.startsWith('-') && option.includes('s')) readsInput = true
+
       if (/o/iu.test(option)) index += 1
     }
   }
 
-  return runsScript ? shellCommands(args[index] ?? '').flatMap(runnerStarts) : runnerStarts(args.slice(index))
+  if (runsScript) return shellCommands(args[index] ?? '').flatMap(runnerStarts)
+
+  return readsInput ? [] : runnerStarts(args.slice(index))
 }
 
 /** The Runner `kitman` starts when given `args`, read as it reads them. */
@@ -188,9 +193,13 @@ const runnerStarts = (words: readonly string[]): readonly Started[] => {
 
   const launcher = launchers.get(name)
 
+  if (launcher === undefined) return []
+  const afterLauncher = afterOptions(args, launcher.valueOptions ?? [])
+  const options = args.slice(0, args.length - afterLauncher.length)
+
   // `command -v` only prints where a program is.
-  if (launcher === undefined || (name === 'command' && /^-[vV]/u.test(args[0] ?? ''))) return []
-  const operands = afterOptions(args, launcher.valueOptions ?? []).slice(launcher.operands ?? 0)
+  if (name === 'command' && options.some(option => /^-\w*v/iu.test(option))) return []
+  const operands = afterLauncher.slice(launcher.operands ?? 0)
 
   return runnerStarts(launcher.assignments === true ? dropWhile(operands, word => assignment.test(word)) : operands)
 }

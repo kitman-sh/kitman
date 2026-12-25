@@ -62,6 +62,7 @@ import {
   runnerRelease,
   unconnectable,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -790,6 +791,39 @@ describe('kitman runner start', () => {
         { INVOCATION_ID: 'invocation' }
       )
     )
+
+  it.effect.each([
+    { unit: 'that systemd loaded from another directory and runs another program', elsewhere: true },
+    { unit: 'it cannot read', elsewhere: false }
+  ])('updated under systemd, it leaves a unit of its name $unit', ({ elsewhere }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const unitName = 'kitman-runner-runner-1.service'
+          const directory = `${home}/${elsewhere ? 'system' : '.config/systemd/user'}`
+          const release = runnerRelease(apiUrl, 'v2.0.0')
+          const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+          const services = fakeServiceManager('linux')
+          services.shown.set(unitName, `FragmentPath=${directory}/${unitName}\nMainPID=1\n`)
+          yield* storeRunnerCredential
+          yield* makeDir(`${home}/.local/bin`, { recursive: true })
+          yield* makeDir(directory, { recursive: true })
+          yield* writeText(`${directory}/${unitName}`, '[Service]\nExecStart=/usr/bin/ssh-agent -D\n')
+
+          const { failure } = yield* runAdvancing(
+            start(kitman.fetch).pipe(
+              Effect.provideService(ContainerMarkers, []),
+              Effect.provideService(ServiceManager, services.manager),
+              elsewhere ? effect => effect : withUnreadable(`${directory}/${unitName}`)
+            )
+          )
+
+          expect(failure).toContain('Updated to kitman v2.0.0')
+          expect(services.calls).not.toContain(`systemctl --user restart ${unitName}`)
+        }),
+      { INVOCATION_ID: 'invocation' }
+    )
+  )
 
   it.effect('in a container, reports update_required for the newer release Kitman offers it and keeps claiming', () =>
     cliTest(home =>

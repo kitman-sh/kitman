@@ -34,7 +34,7 @@ const serviceFilePattern = (platform: NodeJS.Platform) =>
 
 /**
  * This user's Kitman Runner services: a systemd unit or launchd plist per Runner. One that is only named like them, and
- * does not start the Runner its name gives, is not among them.
+ * does not start the Runner its name gives, or whose name another loaded service holds, is not among them.
  */
 const machineRunnerServices = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -51,10 +51,13 @@ const machineRunnerServices = Effect.gen(function* () {
       return runnerId === undefined ? [] : [{ runnerId, file: path.join(directory, file) }]
     }),
     ({ runnerId, file }) =>
-      Effect.map(runnerServiceDefinition(file), definition => {
+      Effect.gen(function* () {
+        const definition = yield* runnerServiceDefinition(file).pipe(Effect.orElseSucceed(() => undefined))
         const start = definition === undefined ? undefined : serviceRunnerStart(platform, definition)
 
-        return start?.runnerId === runnerId ? [start] : []
+        if (start?.runnerId !== runnerId || (yield* foreignRunnerServiceFile(runnerId)) !== undefined) return []
+
+        return [start]
       })
   )
 

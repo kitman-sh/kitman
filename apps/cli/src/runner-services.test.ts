@@ -15,6 +15,7 @@ import {
   makeDir,
   readText,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -202,7 +203,7 @@ describe('adopting the Runner services on this machine', () => {
         yield* kitman(['runner', 'status'])
 
         expect(yield* readText(unitPath(home, 'runner-3'))).toBe(managed)
-        expect(services.calls.filter(call => !call.includes(' is-active '))).toEqual([])
+        expect(changes(services.calls)).toEqual([])
       })
     )
   )
@@ -363,7 +364,7 @@ const platforms = [
   }
 ] as const
 
-const changes = (calls: readonly string[]) => calls.filter(call => !/^id | (is-active|print) /u.test(call))
+const changes = (calls: readonly string[]) => calls.filter(call => !/^id | (is-active|show|print) /u.test(call))
 
 describe.each(platforms)('a $platform service named like a Runner service', ({ platform, serviceFile, define }) => {
   const install = (home: string, name: string, definition: string) =>
@@ -557,6 +558,16 @@ describe('the command a systemd unit runs', () => {
       execStart: `/bin/sh -c 'command -v ${kitmanStart}; exec ssh-agent -D'`,
       removed: false
     },
+    {
+      unit: 'only looks the command up in a shell, in the default PATH',
+      execStart: `/bin/sh -c 'command -pv ${kitmanStart}; command -p -v ${kitmanStart}; exec ssh-agent -D'`,
+      removed: false
+    },
+    {
+      unit: 'gives the command as the parameters of a shell that reads its script from its input',
+      execStart: `/bin/sh -s ${kitmanStart}`,
+      removed: false
+    },
     { unit: 'starts it in fish', execStart: `/usr/bin/fish --command '${kitmanStart}'`, removed: true },
     {
       unit: 'names a control plane in its environment',
@@ -619,6 +630,48 @@ describe('a systemd drop-in of a unit that starts a Runner Kitman no longer has'
         expect(changes(services.calls).length > 0).toBe(removed)
       })
     )
+  )
+})
+
+describe('a unit that starts a Runner Kitman no longer has, by its file', () => {
+  it.live('is left as it is when a drop-in of it cannot be read', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = unitPath(home, 'runner-2')
+        const dropIn = `${file}.d/override.conf`
+        yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(dropIn, '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n')
+        const { services, kitman } = setup([])
+
+        yield* kitman(['runner', 'status']).pipe(withUnreadable(dropIn))
+
+        expect(yield* readText(file)).toContain('kitman runner start')
+        expect(changes(services.calls)).toEqual([])
+      })
+    )
+  )
+
+  it.live.each([{ action: 'status' }, { action: 'restart' }, { action: 'install' }, { action: 'remove' }])(
+    'is left as it is by kitman runner $action while systemd has another program loaded under its name',
+    ({ action }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-2'])
+          const file = unitPath(home, 'runner-2')
+          const other = `${home}/kitman-runner-runner-2.service`
+          yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+          yield* writeText(other, unit('/usr/bin/ssh-agent -D'))
+          const { services, kitman } = setup([])
+          services.shown.set('kitman-runner-runner-2.service', `FragmentPath=${other}\n`)
+
+          yield* Effect.ignore(kitman(['runner', action, '--runner', 'runner-2']))
+
+          expect(yield* readText(file)).toContain('kitman runner start')
+          expect(changes(services.calls)).toEqual([])
+        })
+      )
   )
 })
 

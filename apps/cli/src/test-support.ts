@@ -18,6 +18,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as PlatformError from 'effect/PlatformError'
 import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestConsole from 'effect/testing/TestConsole'
@@ -202,7 +203,7 @@ export function readJsonFile<FileContent>(path: string) {
 
 /**
  * systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. `shown`: what
- * `systemctl show` prints for a unit beside its `ActiveState`.
+ * `systemctl show` or `launchctl print` prints for a service beside its state.
  */
 export function fakeServiceManager(platform: 'linux' | 'darwin') {
   const calls: string[] = []
@@ -230,7 +231,10 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
       if (verb === 'show')
         return Effect.succeed(`ActiveState=${loaded.has(target) ? 'active' : 'inactive'}\n${shown.get(target) ?? ''}`)
 
-      if (verb === 'print') return loaded.has(service(target)) ? Effect.succeed('\tstate = running\n') : notLoaded
+      if (verb === 'print')
+        return loaded.has(service(target))
+          ? Effect.succeed(`${shown.get(service(target)) ?? ''}\tstate = running\n`)
+          : notLoaded
 
       return Effect.succeed('')
     })
@@ -241,6 +245,26 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
     manager: { platform, run, attach: (command: string, args: readonly string[]) => Effect.asVoid(run(command, args)) }
   }
 }
+
+/** Runs `effect` as a user who may not read the file `path`. */
+export const withUnreadable =
+  (path: string) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    Effect.flatMap(FileSystem.FileSystem, fs =>
+      Effect.provideService(effect, FileSystem.FileSystem, {
+        ...fs,
+        readFileString: (file, encoding) =>
+          file === path
+            ? Effect.fail(
+                PlatformError.badArgument({
+                  module: 'FileSystem',
+                  method: 'readFileString',
+                  description: `EACCES: ${path}`
+                })
+              )
+            : fs.readFileString(file, encoding)
+      })
+    )
 
 /** This host's architecture as the Runner release names it. */
 export const hostArchitecture = process.arch === 'arm64' ? 'arm64' : 'amd64'
