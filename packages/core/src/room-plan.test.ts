@@ -274,6 +274,33 @@ describe('the room plan', () => {
       expect(after(31, coresCheck, command)).toEqual({ second: 'processor', behind: 'processor' })
     })
 
+    test('holds a check back from that room when no agent runs that may wait for it', () => {
+      const after = (check: Claimed['expected'], occupied: Claimed['expected']) => {
+        const step = agent('step', 9, size(4, 2, 60), { largestCheck: { backend: 'vm', expected: check } })
+
+        return waiting([step, verification('check', 8, check)], [running('now', occupied)])
+      }
+
+      expect(after(size(8, 1, 600), size(8, 1, 10))).toEqual({ step: 'memory', check: 'memory' })
+      expect(after(size(8, 1, 10), size(8, 1, 10))).toEqual({ step: 'memory' })
+      expect(after(size(1, 4, 600), size(1, 4, 10))).toEqual({ step: 'processor', check: 'processor' })
+      expect(after(size(1, 4, 10), size(1, 4, 10))).toEqual({ step: 'processor' })
+    })
+
+    test('holds a check back from that room when it is larger than the largest of each running agent', () => {
+      const occupied = [checkOf(8, 1), checkOf(1, 4)].map((largestCheck, index) =>
+        running(`agent-${index}`, size(1, 1, 60), 0, { work: { kind: 'agent', largestCheck } })
+      )
+
+      const step = agent('step', 9, size(8, 1, 60), { largestCheck: checkOf(8, 1) })
+      const behind = (gib: number, cores: number) => [step, verification('check', 8, size(gib, cores, 600))]
+
+      expect(started(behind(8, 1), occupied)).toEqual(['check'])
+      expect(started(behind(1, 4), occupied)).toEqual(['check'])
+      expect(waiting(behind(14, 1), occupied)).toEqual({ step: 'memory', check: 'memory' })
+      expect(waiting(behind(8, 4), occupied)).toEqual({ step: 'memory', check: 'memory' })
+    })
+
     test('holds a check back for an agent Step that lacks room of its own', () => {
       const big = agent('big', 9, size(12, 1, 60))
       const occupied = [running('now', size(10, 1, 30))]

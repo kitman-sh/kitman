@@ -185,6 +185,14 @@ interface Waiting {
 
 const isVerification = ({ entry }: Waiting) => entry.work.kind === 'verification'
 
+/** Whether a running agent Step may be waiting for `passing`. */
+const mayBeAwaited = (running: readonly Taking[], passing: Waiting) =>
+  isVerification(passing) &&
+  running.some(
+    ({ keepsFree = nothing }) =>
+      passing.taking.memoryMib <= keepsFree.memoryMib && passing.taking.cores <= keepsFree.cores
+  )
+
 /** What `first` would lack, when it has room at last, for `passing` to have started before it. */
 const lackAfterPassing = (
   mayUse: RoomPlanInput['mayUse'],
@@ -194,8 +202,8 @@ const lackAfterPassing = (
 ) => {
   const lacksOnlyCheckRoom = shortage(mayUse, [...running, first]) === undefined
 
-  // A running agent may wait for this check, so it cannot be expected to end first.
-  if (lacksOnlyCheckRoom && isVerification(passing)) return undefined
+  // The agent that waits for this check cannot be expected to end before it.
+  if (lacksOnlyCheckRoom && mayBeAwaited(running, passing)) return undefined
 
   const { inMillis, left } = roomFor(mayUse, running, first)
 
