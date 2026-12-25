@@ -93,6 +93,17 @@ const conflicts = computed(() =>
 )
 
 
+/** The Runs of the row's Task, whose own page would show their PM interruptions; a Run's pane shows its own. */
+const runsToRate = computed(() => [
+  ...new Set(
+    props.items.flatMap(member => {
+      const memberSubject = inboxSubjectOf(member)
+
+      return memberSubject.kind === 'task' && memberSubject.runId !== undefined ? [memberSubject.runId] : []
+    })
+  )
+])
+
 const taskToStart = computed(() => {
   const starting = props.items.find(member => member.action === 'start' && member.subject.kind === 'task')
   const startingSubject = starting === undefined ? undefined : inboxSubjectOf(starting)
@@ -196,9 +207,9 @@ const snoozeItems = computed(() =>
     </CommonMainActionRank>
 
     <InboxPmRatings
-      v-if="subject.kind === 'task' && subject.runId !== undefined"
-      :key="`ratings-${subject.runId}`"
-      :run-id="subject.runId"
+      v-for="runId in runsToRate"
+      :key="`ratings-${runId}`"
+      :run-id="runId"
       :user-id="userId"
     />
 

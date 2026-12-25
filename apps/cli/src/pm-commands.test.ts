@@ -269,6 +269,26 @@ describe('kitman pm', () => {
     ])
   })
 
+  it('leaves the PM interruptions out when an older server does not send them', () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: { items: [] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines).toContain('Tasks released while a PM was on: 0')
+    expect(lines.join('\n')).not.toContain('PM interruptions')
+  })
+
   it('lists each Question whose PM turn lapsed unanswered with its age, and nothing when none did', () => {
     const spend = {
       tokens: { input: '0', output: '0', cached: '0' },

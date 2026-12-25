@@ -61,8 +61,10 @@ async function showOlder() {
         <dd class="tabular-nums">{{ spend.released }}</dd>
         <dt class="text-muted">Per released Task</dt>
         <dd class="tabular-nums">{{ spend.perTask }}</dd>
-        <dt class="text-muted">PM interruptions</dt>
-        <dd class="tabular-nums">{{ pmInterruptionsWords(pm.interruptions) }}</dd>
+        <template v-if="pm.interruptions">
+          <dt class="text-muted">PM interruptions</dt>
+          <dd class="tabular-nums">{{ pmInterruptionsWords(pm.interruptions) }}</dd>
+        </template>
       </dl>
       <p v-if="actions.length === 0" class="text-sm text-muted">No actions yet</p>
       <ol v-else class="space-y-1 text-sm" aria-label="PM actions, newest first">

@@ -867,8 +867,6 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId)
           const addressee = yield* pmQuestionRecipientIn(tx, asking, missionId === undefined ? {} : { missionId })
-          // Its rater comes first: the recipient, else the Delivery Owner the notice goes to.
-          const rater = addressee ?? deliveryOwnerOf(asking)
           const now = yield* currentDate
 
           const [handedOn] = yield* tx
@@ -883,7 +881,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 ...question.responderPolicyJson,
                 eligibleMemberIds: [
                   ...new Set([
-                    ...(rater === undefined ? [] : [rater]),
+                    ...(addressee === undefined ? [] : [addressee]),
                     ...question.responderPolicyJson.eligibleMemberIds
                   ])
                 ],
@@ -937,7 +935,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
-          if (question.pmKind === null || (question.askedByRunId === null && question.handedOnByRunId === null))
+          if (!isPmInterruption(question))
             return yield* new ApplicationError(
               'question_not_pm_interruption',
               'Only a Question a PM asked or handed on is rated'
@@ -946,7 +944,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           if (question.status !== 'answered')
             return yield* new ApplicationError('question_not_answered', 'A PM interruption is rated once answered')
 
-          if (question.responderPolicyJson.eligibleMemberIds[0] !== userId)
+          if (addresseeOfInterruption(question) !== userId)
             return yield* new ApplicationError(
               'question_rating_not_addressee',
               'Only the person a PM interruption was addressed to rates it'
@@ -1243,6 +1241,29 @@ const takenBy = (answer: Answer) =>
         ? 'pm'
         : 'person'
 
+type QuestionRow = typeof questions.$inferSelect
+
+/** A Question a PM asked or handed on to a person. */
+const isPmInterruption = (question: QuestionRow) =>
+  question.pmKind !== null && (question.askedByRunId !== null || question.handedOnByRunId !== null)
+
+/** Who a PM interruption was addressed to, and so who rates it: `putQuestion` and `handOn` name them first. */
+const addresseeOfInterruption = (question: QuestionRow) => question.responderPolicyJson.eligibleMemberIds[0]
+
+/** Asks the addressee of an answered PM interruption whether it was theirs to decide. */
+const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
+  Effect.gen(function* () {
+    const addressee = addresseeOfInterruption(question)
+
+    if (!isPmInterruption(question) || addressee === undefined) return
+
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
+
+    if (run === undefined) return
+
+    yield* notify(tx, { run, kind: 'question_rating', cause: question.waitId, shown: question.stepKey, addressee })
+  })
+
 /** Answers the Question, resolving its deferred and offering its Run again. */
 const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
   Effect.gen(function* () {
@@ -1377,6 +1398,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
+    yield* askForRatingIn(tx, answered)
 
     // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
     if (question.settlesAsEvent) {

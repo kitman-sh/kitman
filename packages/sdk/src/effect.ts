@@ -643,8 +643,8 @@ export type PmShow = {
     readonly releasedTasks: number
     readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
   }
-  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. */
-  readonly interruptions: { readonly asked: number; readonly rated: number; readonly mine: number }
+  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. Absent from an older server. */
+  readonly interruptions?: { readonly asked: number; readonly rated: number; readonly mine: number }
 }
 
 export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }

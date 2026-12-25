@@ -2,7 +2,7 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { Question } from '@kitman/core'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import PmRatings from './PmRatings.vue'
 
@@ -80,6 +80,20 @@ describe('PmRatings', () => {
     expect(sent).toEqual([{ path: '/v1/questions/q-asked/rating', body: JSON.stringify({ mine: false }) }])
     expect(no?.attributes('aria-pressed')).toBe('true')
     expect(yes?.attributes('aria-pressed')).toBe('false')
+  })
+
+  test('shows a rating changed elsewhere over the one given here', async () => {
+    const { wrapper } = await mountFor('lead', [question('q-asked')])
+    const pressed = () => wrapper.findAll('[role="group"] button').map(button => button.attributes('aria-pressed'))
+
+    await wrapper.findAll('[role="group"] button')[0]?.trigger('click')
+    await vi.waitFor(() => expect(pressed()).toEqual(['true', 'false']))
+
+    await wrapper.setProps({ questions: [question('q-asked', { pm: { ...handedOn, mine: true } })] })
+    expect(pressed()).toEqual(['true', 'false'])
+
+    await wrapper.setProps({ questions: [question('q-asked', { pm: { ...handedOn, mine: false } })] })
+    expect(pressed()).toEqual(['false', 'true'])
   })
 
   test('shows nothing to anyone the interruption was not addressed to', async () => {

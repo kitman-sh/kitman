@@ -55,7 +55,7 @@ const subjectNamed = (client: KitmanEffectClient, workspaceId: string, named: st
 const tokenWords = (tokens: PmTokens) =>
   `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
 
-export const pmInterruptionsLine = ({ asked, rated, mine }: PmShow['interruptions']) =>
+export const pmInterruptionsLine = ({ asked, rated, mine }: NonNullable<PmShow['interruptions']>) =>
   `PM interruptions: ${asked} asked, ${rated} rated, ${mine} of ${rated} yours`
 
 const failureWords = ({ runId, summary }: NonNullable<PmShow['actions']['items'][number]['failure']>) =>
@@ -111,7 +111,7 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
     ...(pm.runs === undefined || pm.runs.length === 0 ? [] : ['Loop versions:', ...pm.runs.map(runVersionLine)]),
     `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
     `Tasks released while a PM was on: ${spend.releasedTasks}`,
-    pmInterruptionsLine(pm.interruptions),
+    ...(pm.interruptions === undefined ? [] : [pmInterruptionsLine(pm.interruptions)]),
     `Per released Task: ${
       spend.perTask === 'none yet'
         ? 'none yet'

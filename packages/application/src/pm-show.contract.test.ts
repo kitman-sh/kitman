@@ -30,7 +30,7 @@ import { TaskCommands, TeamCommands, VisionCommands } from '@kitman/tasks/applic
 import { MissionId, TeamId, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { testLoop, type RecordedEvent } from '@kitman-sh/sdk/loop'
-import { eq, sql } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -370,7 +370,12 @@ const recordEvent = (sequence: number, eventType: string, teamId: string | null,
 /** A Question in `runId`: a PM interruption the PM Run `by` asked or handed on, rated or not, else a work Question. */
 const questionIn = (
   runId: string,
-  by?: { readonly asked?: string; readonly handedOn?: string; readonly mine?: boolean }
+  by?: {
+    readonly asked?: string
+    readonly handedOn?: string
+    readonly mine?: boolean
+    readonly aboutMission?: string
+  }
 ) =>
   db(kitman =>
     kitman.insert(questions).values({
@@ -390,7 +395,8 @@ const questionIn = (
             pmReason: 'Two weeks saved.',
             askedByRunId: by.asked ?? null,
             handedOnByRunId: by.handedOn ?? null,
-            pmRatedMine: by.mine ?? null
+            pmRatedMine: by.mine ?? null,
+            pmMissionId: by.aboutMission ?? null
           })
     })
   )
@@ -582,6 +588,37 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           rated: 0,
           mine: 0
         })
+      })
+  )
+
+  it.live(
+    "leaves out an interruption the Vision's PM Run made about a private Mission the reader cannot see, asked or handed on from a Child Run that names none",
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Private asking')
+        const subject = { kind: 'vision', id: visionId } as const
+        const secret = yield* missionOf('Secret', { visionId, privateTo: [insider] })
+        const pmRun = yield* pmRunOf(subject, 10)
+        const task = yield* releasedTask(secret, 5)
+        const onTask = yield* runLike(pmRun, 'build')
+        const work = yield* runLike(pmRun, 'build', { parentRunId: onTask })
+        const nested = yield* runLike(pmRun, 'build', { parentRunId: work })
+
+        yield* moveRun(onTask, teamId, task)
+        yield* db(kitman =>
+          kitman
+            .update(runs)
+            .set({ contextJson: null })
+            .where(inArray(runs.id, [work, nested]))
+        )
+
+        yield* questionIn(pmRun, { asked: pmRun, mine: true, aboutMission: secret })
+        yield* questionIn(nested, { handedOn: pmRun, mine: true })
+        yield* questionIn(pmRun, { asked: pmRun })
+
+        expect((yield* show(subject, outsider)).interruptions).toEqual({ asked: 1, rated: 0, mine: 0 })
+        expect((yield* show(subject, insider)).interruptions).toEqual({ asked: 3, rated: 2, mine: 2 })
       })
   )
 

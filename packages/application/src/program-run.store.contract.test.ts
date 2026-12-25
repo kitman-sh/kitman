@@ -122,8 +122,8 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
 import { JudgeLauncher, JudgeUnlaunchable } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { PmNotAllowed } from '@kitman/tasks/domain'
-import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import { PmNotAllowed, UserId } from '@kitman/tasks/domain'
+import { InboxQueries, type Notifications, type TaskProgress } from '@kitman/tasks/application'
 import { AdmissionsHeld } from './admission-hold'
 import { ApplicationError } from './errors'
 import {
@@ -622,6 +622,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     | ObjectStorage
     | KitmanDb
     | Notifications
+    | InboxQueries
     | TaskProgress
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
@@ -21392,6 +21393,31 @@ contract('ProgramRunStore journal against Postgres', () => {
                     )
                   )
 
+                const ratingsOf = (person: string) =>
+                  run(
+                    Effect.flatMap(InboxQueries, inbox =>
+                      inbox.items({ workspaceId, userId: UserId.make(person), filter: 'inbox' })
+                    )
+                  ).pipe(
+                    Effect.map(items =>
+                      items.flatMap(item =>
+                        item.notifications.some(notice => notice.kind === 'question_rating') &&
+                        [asked.runId, handed.work.id].includes(item.subject.id)
+                          ? [[item.subject.id, item.action]]
+                          : []
+                      )
+                    )
+                  )
+
+                const toRate = [
+                  [asked.runId, undefined],
+                  [handed.work.id, undefined]
+                ]
+
+                expect(yield* ratingsOf(lead)).toEqual(expect.arrayContaining(toRate))
+                expect(yield* ratingsOf('user-1')).toEqual([])
+                expect(yield* waiting(handed.work.id)).toEqual([[lead, 'question_waiting', true]])
+
                 for (const questionId of [asked.questionId, handed.question.id]) {
                   expect((yield* run(rate(questionId, lead, true))).pm).toMatchObject({ mine: true })
                   expect((yield* run(rate(questionId, lead, false))).pm).toMatchObject({ mine: false })
@@ -21399,6 +21425,8 @@ contract('ProgramRunStore journal against Postgres', () => {
                   expect(yield* failure(rate(questionId, visionOwner, true))).toBe('question_rating_not_addressee')
                   expect(yield* failure(rate(questionId, 'user-1', true))).toBe('question_rating_not_addressee')
                 }
+
+                expect(yield* ratingsOf(lead)).toHaveLength(toRate.length)
 
                 const work = yield* run(admitWith({ missionId }))
                 const workLease = leaseOf(yield* run(claimRun(work.id)))
@@ -21430,6 +21458,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(yield* failure(rate(plain.id, lead, true))).toBe('question_not_pm_interruption')
                 expect((yield* run(questionRow(plain.id)))?.pmRatedMine).toBeNull()
+                expect((yield* noticesOf(work.id)).map(([, kind]) => kind)).not.toContain('question_rating')
               })
           )
 

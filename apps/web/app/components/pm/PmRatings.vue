@@ -10,6 +10,13 @@ const rate = useAtomAction(rateQuestionAtom)
 /** Ratings given here, shown before the Run is read again. */
 const given = ref<Record<string, boolean>>({})
 
+watch(
+  () => new Map(props.questions.map(question => [question.id, question.pm?.mine])),
+  (stored, before) => {
+    given.value = Object.fromEntries(Object.entries(given.value).filter(([id]) => stored.get(id) === before.get(id)))
+  }
+)
+
 const ratable = computed(() => ratablePmQuestions(props.questions, props.userId))
 
 const ratingOf = (question: Question) => given.value[question.id] ?? question.pm?.mine

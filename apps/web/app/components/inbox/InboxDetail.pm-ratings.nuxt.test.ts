@@ -4,7 +4,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import InboxDetail from './InboxDetail.vue'
+import InboxItems from './InboxItems.vue'
 
 mockNuxtImport('useSignedInPersonId', () => () => computed(() => 'lead'))
 
@@ -14,11 +14,18 @@ mockNuxtImport('useKitmanLive', () => () => ({
   subscribe: async () => ({ close: async () => undefined })
 }))
 
-afterEach(() => vi.unstubAllGlobals())
+let mounted: { unmount: () => void } | undefined
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 const at = '2026-12-10T10:00:00.000Z'
 
-const answeredPmQuestion = (runId: string): Question => ({
+const pmQuestion = (runId: string, status: 'open' | 'answered'): Question => ({
   id: `q-${runId}`,
   workspaceId: 'ws-1',
   runId,
@@ -28,12 +35,12 @@ const answeredPmQuestion = (runId: string): Question => ({
   options: ['Narrow', 'Keep'],
   responderPolicy: { eligibleMemberIds: ['lead'], allowWorkspaceAdmins: true },
   pm: { kind: 'mission_scope', recommendation: 'Narrow', reason: 'Two weeks saved.', handedOnByRunId: 'run-pm' },
-  status: 'answered',
+  status,
   createdAt: at,
   updatedAt: at
 })
 
-const overview = (runId: string, taskId?: string): RunShow => ({
+const overview = (runId: string, questions: readonly Question[], taskId?: string): RunShow => ({
   run: {
     id: runId,
     workspaceId: 'ws-1',
@@ -52,7 +59,7 @@ const overview = (runId: string, taskId?: string): RunShow => ({
   display: { state: 'running', retried: false },
   graph: { columns: [], needs: [] },
   steps: [],
-  questions: [answeredPmQuestion(runId)],
+  questions,
   children: [],
   activities: [],
   artifacts: [],
@@ -64,25 +71,32 @@ const overview = (runId: string, taskId?: string): RunShow => ({
   closures: []
 })
 
-const answeredItem = (runId: string, taskKey?: string): InboxItem => {
+type Listed = {
+  readonly runId: string
+  readonly kind: InboxItem['notifications'][number]['kind']
+  readonly title: string
+  readonly action?: InboxItem['action']
+  readonly taskKey?: string
+}
+
+const item = ({ runId, kind, title, action, taskKey }: Listed): InboxItem => {
   const subject = { kind: 'run', id: runId } as const
 
   return {
     subject,
+    ...(action === undefined ? undefined : { action }),
     unread: 0,
     latestAt: at,
     notifications: [
       {
-        id: `n-${runId}`,
+        id: `n-${kind}-${runId}`,
         workspaceId: 'ws-1',
         recipientUserId: 'lead',
-        kind: 'question_waiting',
+        kind,
         subject,
-        actorId: runId,
-        actorName: 'Build',
         payload: taskKey === undefined ? {} : { taskKey, taskTitle: 'Group the Inbox' },
-        title: 'Build is waiting on your answer',
-        body: 'The Question "Narrow the Mission to the Inbox?" is open.',
+        title,
+        body: title,
         link: '/inbox',
         createdAt: at,
         readAt: at
@@ -91,62 +105,124 @@ const answeredItem = (runId: string, taskKey?: string): InboxItem => {
   }
 }
 
-const mountItem = async (item: InboxItem, shown: RunShow) => {
-  const answer = async (input: RequestInfo | URL) => {
-    const url = input instanceof Request ? input.url : input.toString()
+const asking = 'Build is waiting on your answer'
 
-    if (url.endsWith(`/runs/${shown.run.id}/overview`)) return Response.json(shown)
+const rating = 'Build: was this yours to decide?'
 
-    if (url.includes('/tasks/')) return Response.json({ message: 'Task not found' }, { status: 404 })
+/** The Inbox as the server lists it: answering `runId`'s Question resolves its item and lists its rating instead. */
+const mountInbox = async (
+  runId: string,
+  options: { readonly taskKey?: string; readonly besides?: readonly InboxItem[] } = {}
+) => {
+  let answered = false
+
+  // SAFETY: useWideLayout reads only `matches` and listens for `change`, which this stand-in has.
+  vi.spyOn(window, 'matchMedia').mockReturnValue(Object.assign(new EventTarget(), { matches: true }) as never)
+
+  const task = options.taskKey === undefined ? undefined : { taskKey: options.taskKey }
+
+  const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(new Request(input, init).url)
+
+    if (pathname.endsWith('/inbox'))
+      return Response.json({
+        items: [
+          ...(options.besides ?? []),
+          answered
+            ? item({ runId, kind: 'question_rating', title: rating, ...task })
+            : item({ runId, kind: 'question_waiting', title: asking, action: 'answer', ...task })
+        ]
+      })
+
+    if (pathname.endsWith('/answer')) {
+      answered = true
+
+      return Response.json({ run: overview(runId, []).run })
+    }
+
+    const shown = /\/runs\/([^/]+)\/overview$/.exec(pathname)?.[1]
+
+    if (shown !== undefined)
+      return Response.json(
+        overview(
+          shown,
+          shown === runId ? [pmQuestion(runId, answered ? 'answered' : 'open')] : [],
+          options.taskKey === undefined ? undefined : 'task-1'
+        )
+      )
+
+    if (pathname.includes('/tasks/')) return Response.json({ message: 'Task not found' }, { status: 404 })
 
     return Response.json({ items: [], files: [] })
   }
 
-  vi.stubGlobal('fetch', answer)
+  vi.stubGlobal('fetch', respond)
 
   const registry = AtomRegistry.make({
-    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', answer))]]
+    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
   })
 
-  const wrapper = await mountSuspended(InboxDetail, {
-    props: {
-      workspaceId: 'ws-1',
-      userId: 'lead',
-      item,
-      items: [item],
-      wide: true,
-      keepFocus: () => undefined,
-      snoozeOpen: false
-    },
+  const wrapper = await mountSuspended(InboxItems, {
+    props: { workspaceId: 'ws-1', userId: 'lead', filter: 'inbox' },
+    route: '/inbox',
+    attachTo: document.body,
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
     global: { provide: { [registryKey as symbol]: registry } }
   })
 
-  await flushPromises()
-  await new Promise(resolve => setTimeout(resolve, 50))
-  await flushPromises()
+  mounted = wrapper
 
-  return wrapper
-}
+  const answer = async () => {
+    const choice = await vi.waitFor(() => wrapper.get('button[aria-label^="Answer “Narrow”"]'))
 
-const ratingControl = (wrapper: Awaited<ReturnType<typeof mountItem>>) => {
-  const group = wrapper.find('[role="group"][aria-labelledby^="rate-"]')
+    await choice.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('button[aria-label^="Answer “Narrow”"]').exists()).toBe(false))
+    await flushPromises()
+  }
 
-  return group.exists() ? group.findAll('button').map(button => button.text().trim()) : []
+  const open = async (key: string) => {
+    const link = await vi.waitFor(() => wrapper.get(`[data-inbox-row="${key}"] [data-row-link]`))
+
+    await link.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.kitman-inbox-pane').exists()).toBe(true))
+  }
+
+  const ratingControls = () =>
+    wrapper
+      .findAll('.kitman-inbox-pane [role="group"][aria-labelledby^="rate-"]')
+      .map(group => group.findAll('button').map(button => button.text().trim()))
+
+  return { wrapper, answer, open, ratingControls }
 }
 
 describe('The Inbox item of an answered PM interruption', () => {
-  test("asks its addressee whether it was theirs to decide, in the Run's pane", async () => {
-    const wrapper = await mountItem(answeredItem('run-pm-ask'), overview('run-pm-ask'))
+  test('stays in the list once answered there, and asks whether it was theirs to decide', async () => {
+    const { wrapper, answer, open, ratingControls } = await mountInbox('run-pm-ask')
 
+    await answer()
+    await vi.waitFor(() => expect(wrapper.text()).toContain(rating))
+    expect(wrapper.text()).not.toContain(asking)
+
+    await open('run:run-pm-ask')
+    await vi.waitFor(() => expect(ratingControls()).toEqual([['Yes', 'No']]))
     expect(wrapper.text()).toContain('Was this yours to decide?')
-    expect(ratingControl(wrapper)).toEqual(['Yes', 'No'])
   })
 
-  test("asks it too when the item opens the Run's Task", async () => {
-    const wrapper = await mountItem(answeredItem('run-handed-on', 'KIT-310'), overview('run-handed-on', 'task-1'))
+  test("asks it in a Task's row led by another of its Runs", async () => {
+    const { answer, open, ratingControls } = await mountInbox('run-handed-on', {
+      taskKey: 'KIT-310',
+      besides: [
+        item({
+          runId: 'run-review',
+          kind: 'run_finished',
+          title: 'Build finished',
+          taskKey: 'KIT-310'
+        })
+      ]
+    })
 
-    expect(wrapper.text()).toContain('Was this yours to decide?')
-    expect(ratingControl(wrapper)).toEqual(['Yes', 'No'])
+    await answer()
+    await open('task-key:KIT-310')
+    await vi.waitFor(() => expect(ratingControls()).toEqual([['Yes', 'No']]))
   })
 })

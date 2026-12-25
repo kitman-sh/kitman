@@ -29,6 +29,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { missionOfRun } from './mission-of-run'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
 import { latestLoopOf, moveHeldBackIn, onDevVersion } from './program-run/pm-loop-upgrade'
@@ -231,7 +232,7 @@ const interruptionsIn = (
 
     if (attributed.length === 0) return { asked: 0, rated: 0, mine: 0 } satisfies PmInterruptions
 
-    const aboutMission = sql`coalesce(${interruptionRun.inputJson}->>'missionId', ${runs.contextJson}->'mission'->>'id')`
+    const aboutMission = sql`coalesce(${questions.pmMissionId}, ${interruptionRun.inputJson}->>'missionId', ${missionOfRun(questions.runId)})`
 
     const [counts] = yield* tx
       .select({

@@ -56,7 +56,7 @@ const tokenWords = (tokens: PmTokens) =>
     .join(', ')
 
 /** How many Questions the PM put to a person, and how many of those they rated theirs to decide. */
-export const pmInterruptionsWords = ({ asked, rated, mine }: PmShow['interruptions']) =>
+export const pmInterruptionsWords = ({ asked, rated, mine }: NonNullable<PmShow['interruptions']>) =>
   `${asked} asked, ${rated} rated, ${mine} of ${rated} yours`
 
 /** The PM's spend as the panel words it. */
