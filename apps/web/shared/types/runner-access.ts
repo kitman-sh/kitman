@@ -70,6 +70,7 @@ const harnessNames = new Map([
 
 const sandboxNames = new Map([
   ['docker', 'Docker'],
+  ['vm', 'Virtual machine'],
   ['host', 'Host']
 ])
 

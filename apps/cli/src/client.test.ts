@@ -242,12 +242,15 @@ describe('authenticated cli client', () => {
     )
 
   /**
-   * Moves the clock until `asking` has ended. A wait starts later than the clock says when the machine is slow to write
-   * a file, so a fixed number of seconds could leave the last one asleep for good.
+   * Moves the clock until `asking` has ended, and only while nothing holds the lock its refreshes run under: on a slow
+   * machine the clock would else run on under a refresh, past the round it belongs to.
    */
-  const passUntilEnded = <A, E>(asking: Fiber.Fiber<A, E>) =>
+  const passUntilEnded = <A, E>(asking: Fiber.Fiber<A, E>, authPath: string) =>
     Effect.gen(function* () {
-      while (asking.pollUnsafe() === undefined) yield* passSeconds(1)
+      while (asking.pollUnsafe() === undefined) {
+        yield* TestClock.withLive(withAuthLock(authPath, Effect.void))
+        yield* passSeconds(1)
+      }
 
       return yield* Fiber.join(asking)
     })
@@ -279,10 +282,13 @@ describe('authenticated cli client', () => {
   it.effect('answers a GET whose refresh waits out a minute, though the SDK gives up on a GET after one', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        const { client, requests } = yield* expiringClient(root, nth => (nth === 1 ? limitedFor(60) : newToken()))
+        const { client, requests, authPath } = yield* expiringClient(root, nth =>
+          nth === 1 ? limitedFor(60) : newToken()
+        )
+
         const asking = yield* Effect.forkChild(client.whoami())
 
-        expect(yield* passUntilEnded(asking)).toEqual(me)
+        expect(yield* passUntilEnded(asking, authPath)).toEqual(me)
         expect(requests).toEqual([tokenPath, tokenPath, '/v1/me'])
       })
     )
@@ -292,13 +298,13 @@ describe('authenticated cli client', () => {
     it.effect(`fails GETs with 429 after three refreshes in all when each is limited for ${seconds} seconds`, () =>
       cliTest(root =>
         Effect.gen(function* () {
-          const { client, requests } = yield* expiringClient(root, () => limitedFor(seconds))
+          const { client, requests, authPath } = yield* expiringClient(root, () => limitedFor(seconds))
 
           const asking = yield* Effect.forkChild(
             Effect.all([Effect.flip(client.whoami()), Effect.flip(client.whoami())], { concurrency: 'unbounded' })
           )
 
-          expect((yield* passUntilEnded(asking)).map(error => [error.status, error.message])).toEqual([
+          expect((yield* passUntilEnded(asking, authPath)).map(error => [error.status, error.message])).toEqual([
             [429, 'OAuth token refresh failed with 429'],
             [429, 'OAuth token refresh failed with 429']
           ])
