@@ -1,7 +1,9 @@
 import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
+  platformNotRun,
   redactCredentials,
+  withPolicyBlock,
   afterMergeCommandName,
   type AfterMergeCommand,
   type AgentEvent,
@@ -10,6 +12,7 @@ import {
   type ForgeAccessPurpose,
   type HeldConstraints,
   type ProfileConstraints,
+  type ProjectPlatform,
   type RunnerAppliedChange,
   type ResolvedChange,
   type RunnerExecutionBackend,
@@ -22,6 +25,7 @@ import {
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
@@ -53,7 +57,7 @@ import { runCommand } from './command'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
-import { harnessAdapter } from './harness-adapters'
+import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
@@ -82,15 +86,19 @@ import { tempDirectoryScoped } from './temp-directory'
 import {
   configProfile,
   profileAtBase,
-  profileConstraints,
+  profileAtBaseWhere,
+  profileAtHead,
+  remoteBranch,
   profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
-  withHosts
+  withHosts,
+  withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
@@ -104,9 +112,29 @@ const newSessionId = SecureRandom.SecureRandom.pipe(
  */
 const transfer = { timeout: '30 minutes' } as const
 
+/** What git says when the forge answers 401 to the credential it was given: it would ask for another one. */
+const credentialRefused = /could not read (?:Username|Password)|Authentication failed/i
+
+/** Whether the forge refused a credential of Kitman's, not the Runner's own git auth. */
+const kitmanCredentialRefused = (env: TransferEnv, error: Error) =>
+  env.GIT_CONFIG_VALUE_0 !== undefined && credentialRefused.test(error.message)
+
+/**
+ * Tries a transfer again while the forge refuses Kitman's credential: GitLab may not know a token yet in the second
+ * after it made it. Without a credential of Kitman's the Runner's own git auth is refused, and that does not pass.
+ */
+export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('1 second'),
+      times: 4,
+      while: error => kitmanCredentialRefused(env, error)
+    })
+  )
+
 /** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
-const gitTransfer = (args: readonly string[], env: TransferEnv) =>
-  preparing(runCommand('git', args, { ...transfer, env }))
+export const gitTransfer = (args: readonly string[], env: TransferEnv) =>
+  preparing(pastNewCredential(env, runCommand('git', args, { ...transfer, env })))
 
 /**
  * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
@@ -117,8 +145,18 @@ const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60
 /** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
 export const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
 
-/** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
-const pushRetry = Schedule.exponential('2 seconds')
+/**
+ * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
+ * `gitTransfer` has already retried a refused credential of Kitman's.
+ */
+const pushTransfer = (args: readonly string[], env: TransferEnv) =>
+  gitTransfer(args, env).pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('2 seconds'),
+      times: 3,
+      while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
+    })
+  )
 
 /** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
 const forgeHiccup =
@@ -605,7 +643,10 @@ export const runCheckouts = (
   const reaches = (repoBinding: RepoBinding) =>
     remote(repoBinding, 'fetch').pipe(
       Effect.flatMap(({ url, env }) =>
-        runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        pastNewCredential(
+          env,
+          runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        )
       ),
       Effect.exit,
       Effect.map(Exit.isSuccess)
@@ -721,7 +762,7 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
 
     const onOrigin = Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
       Effect.map(
-        runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env }),
+        pastNewCredential(env, runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env })),
         listed => listed.trim() !== ''
       )
     )
@@ -981,7 +1022,7 @@ export const pushWork = (
         `Step ${step}`
       )
 
-    const push = gitTransfer(
+    const push = pushTransfer(
       [
         '-C',
         worktree,
@@ -994,11 +1035,19 @@ export const pushWork = (
         `HEAD:refs/heads/${branch}`
       ],
       env
-    ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
+    )
+
+    const pushed = push.pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        error => !kitmanCredentialRefused(env, error),
+        () => Effect.succeed(false)
+      )
+    )
 
     // The Run's own branch belongs to the Run, and a retried Step starts again from the Step's base.
     if (!shared) yield* push
-    else if (Exit.isFailure(yield* Effect.exit(push))) {
+    else if (!(yield* pushed)) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
       // A credential to push need not read.
       yield* gitTransfer(
@@ -1025,7 +1074,7 @@ export const pushWork = (
 
 /** Puts the worktree's head on `branch`, replacing what it held; only for a branch that is Kitman's alone. */
 export const replaceBranch = (worktree: string, branch: string, env: TransferEnv) =>
-  gitTransfer(
+  pushTransfer(
     [
       '-C',
       worktree,
@@ -1038,7 +1087,7 @@ export const replaceBranch = (worktree: string, branch: string, env: TransferEnv
       `HEAD:refs/heads/${branch}`
     ],
     env
-  ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
+  )
 
 /** A Run that continues a branch started its first Step from the branch's head on the forge. */
 const sharedBranch = (work: AgentStepWorkUnit) =>
@@ -1529,9 +1578,23 @@ const afterMergeAtTarget = (
     )
   )
 
+/** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
+type StepProfile =
+  | {
+      readonly work: AgentStepWorkUnit
+      readonly constraints?: ProfileConstraints | undefined
+      readonly signOff?: boolean
+    }
+  | { readonly failed: string }
+  | { readonly unreachable: ForgeUnreachable }
+
+const withPlatform = (work: AgentStepWorkUnit, { platform }: ProfileConstraints): AgentStepWorkUnit =>
+  platform === undefined ? work : { ...work, projectPlatform: platform }
+
 /**
  * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
- * Kitman gave it, the standing constraints it is held to and whether Kitman signs off its commits. A file that does not evaluate fails the Step.
+ * Kitman gave it, what the repository blocks for its agents, the standing constraints it is held to and whether Kitman
+ * signs off its commits. A file that does not evaluate fails the Step.
  */
 const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBinding: RepoBinding, worktree: string) =>
   Effect.gen(function* () {
@@ -1542,21 +1605,28 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     )
 
     // Most repositories have no file, so the base is checked out only to read one.
-    if (baseFound && !(yield* hasRepositoryConfig(worktree, base, repoBinding.pathPrefix))) return { work }
+    if (baseFound && !(yield* hasRepositoryConfig(worktree, base, repoBinding.pathPrefix))) {
+      const constraints = profileAtHead(Option.none(), remoteBranch(base))
 
-    const read = yield* profileAtBase(
+      return { work: withPlatform(work, constraints), constraints }
+    }
+
+    const { read, at } = yield* profileAtBaseWhere(
       { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
       checkouts
     )
 
     const config = configProfile(read)
-
-    if (config === undefined) return { work }
+    const constraints = profileAtHead(read, at.branch)
+    const placed = withPlatform(work, constraints)
 
     return {
-      work: withHosts(work, profileNetwork(config.profile)),
-      constraints: { file: config.file, constraints: profileConstraints(config.profile) },
-      signOff: profileSignsOff(config.profile)
+      work:
+        config === undefined
+          ? placed
+          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+      constraints,
+      signOff: config !== undefined && profileSignsOff(config.profile)
     }
   }).pipe(
     Effect.catchTags({
@@ -1572,21 +1642,69 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     )
   )
 
+const hasNoWebSearch = (adapter: HarnessAdapter | undefined): adapter is HarnessAdapter =>
+  adapter !== undefined && adapter.webSearchOff === undefined
+
+/**
+ * What the Run's repository blocks for a Step with no checkout of it, from the same Profile, read with the Runner's own
+ * access. The Step needs nothing else of the repository, so one that cannot be read withholds what it could block
+ * rather than fail the Step. A Step already blocked above the repository, or with no tools, has nothing to learn from it.
+ */
+const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
+  Effect.gen(function* () {
+    const { repoBinding } = work
+    const level = work.policies?.webSearch?.level
+
+    if (repoBinding === undefined || work.brief.toolless === true || level === 'workspace' || level === 'team')
+      return { work }
+
+    const config = configProfile(
+      yield* profileAtBase({ runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }, checkouts)
+    )
+
+    return { work: config === undefined ? work : withProfilePolicies(work, config.profile) }
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(Effect.logWarning('runner_repository_policy_unread', redactCredentials(error.message)), {
+        work: hasNoWebSearch(harnessAdapter(work.brief.harness))
+          ? work
+          : { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
+      })
+    )
+  )
+
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates; a Run Kitman could not hold to them fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform it did not know; a Run Kitman could not hold to them, or of a
+ * platform the Runner does not run, fails the Work Unit.
  */
-export const holdProfileConstraints = <W>(
-  hold: ((work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>) | undefined,
+export const holdProfileConstraints = <W extends { readonly projectPlatform?: ProjectPlatform }>(
+  runner: {
+    readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
+    readonly projectPlatforms?: readonly ProjectPlatform[]
+  },
   work: W,
   profile: ProfileConstraints | undefined
 ) =>
   Effect.gen(function* () {
-    if (hold === undefined || profile === undefined || profile.constraints.length === 0) return { held: [] }
+    if (profile === undefined) return { held: [] }
 
-    const { added } = yield* hold(work, profile)
+    const { platform } = profile
+    const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
+    const constrains = profile.constraints.length > 0
 
-    return { held: added }
+    const { added } =
+      hold === undefined || (!constrains && platform === work.projectPlatform)
+        ? { added: [] }
+        : yield* hold(work, profile).pipe(
+            Effect.catch(error =>
+              constrains
+                ? Effect.fail(error)
+                : Effect.as(Effect.logWarning('runner_platform_not_recorded', error.message), { added: [] })
+            )
+          )
+
+    return platform === undefined || runs.includes(platform) ? { held: added } : { failed: platformNotRun(platform) }
   }).pipe(
     Effect.catch(error =>
       Effect.succeed({
@@ -1935,6 +2053,16 @@ const runAfterMerge = (
     ].join('\n')
   })
 
+/** Pushes to an attempt's hidden ref: `refspec` is what git push takes after the remote. */
+const pushCheckpointRef = (worktree: string, refspec: readonly string[], env: TransferEnv) =>
+  pastNewCredential(
+    env,
+    runCommand('git', ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', ...refspec], {
+      ...checkpointTransfer,
+      env
+    })
+  )
+
 /** Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref. */
 const pushCheckpoint = (worktree: string, ref: string, previousTree: string | undefined, env: TransferEnv) =>
   Effect.gen(function* () {
@@ -1972,14 +2100,7 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
           'Kitman checkpoint'
         )).trim()
 
-        yield* runCommand(
-          'git',
-          ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', '--force', 'origin', `${revision}:${ref}`],
-          {
-            ...checkpointTransfer,
-            env
-          }
-        )
+        yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], env)
 
         return { tree, ref, revision }
       }),
@@ -1989,22 +2110,10 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
 
 /** Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. */
 const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpointed, env: TransferEnv) =>
-  runCommand(
-    'git',
-    recorded.revision === undefined
-      ? ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref]
-      : [
-          '-C',
-          worktree,
-          ...noHooks,
-          ...stallLimit,
-          'push',
-          '--no-verify',
-          '--force',
-          'origin',
-          `${recorded.revision}:${ref}`
-        ],
-    { ...checkpointTransfer, env }
+  pushCheckpointRef(
+    worktree,
+    recorded.revision === undefined ? ['--delete', ref] : ['--force', `${recorded.revision}:${ref}`],
+    env
   )
 
 type CheckpointedSession = { harness: string; id: string; name: string; content: Uint8Array }
@@ -2041,6 +2150,7 @@ export type AgentStepRun = (
       readonly harnessStarted?: false
       readonly restart?: StepRestart
       readonly failureClass?: WorkUnitFailureClass
+      readonly hostCause?: RunnerHostCause
     },
   Error
 >
@@ -2073,6 +2183,8 @@ type AgentStepExecutorInput = {
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
   readonly forgeAccess?: ForgeAccess
+  /** The Runner's own access to the repositories it serves, which no Work Unit's checkout limits. */
+  readonly repositoryAccess?: GitCredentials
   /** Holds what outlasts an attempt, and ends it with the Runner. */
   readonly runnerScope?: Scope.Scope
   /** Where each attempt leaves what its Harness spent as its agent stops, for a Runner that cut it off to report. */
@@ -2084,6 +2196,10 @@ type AgentStepExecutorInput = {
     work: AgentStepWorkUnit,
     profile: ProfileConstraints
   ) => Effect.Effect<HeldConstraints, Error>
+  /** The platforms whose projects the Runner runs; it fails the Steps of any other. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
+  /** The Runner's platform; this process's by default. */
+  readonly platform?: NodeJS.Platform
   readonly sessionFiles?: SessionFiles
   /**
    * Whether a process the attempt started still runs, after its Harness was stopped. Without it the Runner cannot tell
@@ -2154,14 +2270,17 @@ const stepAttempt =
       const worktree = checkedOut
 
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
-      const hosted = repoBinding === undefined ? { work } : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+      const hosted: StepProfile =
+        repoBinding === undefined
+          ? yield* policiesOfStep(runCheckouts(input.rootDir, input.repositoryAccess, { home }), work)
+          : yield* profileOfStep(checkouts, work, repoBinding, worktree)
 
       if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
       const signOff = hosted.signOff === true
-      const holding = yield* holdProfileConstraints(input.holdConstraints, work, hosted.constraints)
+      const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
       if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
@@ -2291,7 +2410,12 @@ const stepAttempt =
         Effect.orDie
       )
 
-      const backend = work.sandbox ?? (Predicate.isFunction(input.sandbox) ? input.sandbox(work) : input.sandbox)
+      const backend = stepSandbox(
+        hosted.work,
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
+        input.platform
+      )
+
       const writableSessions = adapter === undefined ? undefined : worktreeSessionDirectory(adapter, home, worktree)
 
       // In srt the agent writes its sessions, so the directory starts empty and the Runner reads it only through real files.
@@ -2539,8 +2663,15 @@ const stepAttempt =
               yield* source === undefined ? relay.flush : relay.read(source)
             })
 
+      const webSearchBlock = hosted.work.policies?.webSearch
+
       if (relay !== undefined)
-        yield* relay.record([{ kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' }])
+        yield* relay.record([
+          { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
+          ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
+            ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : [])
+        ])
 
       const relaying =
         relay === undefined
@@ -2825,6 +2956,7 @@ const stepAttempt =
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
           ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
+          ...('hostCause' in ran && ran.hostCause !== undefined ? { hostCause: ran.hostCause } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
       }

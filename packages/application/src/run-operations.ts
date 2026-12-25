@@ -152,6 +152,7 @@ import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
+import { sendOption } from './feedback-confirm-questions'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
 import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
@@ -609,7 +610,12 @@ const isLetGo = (name: string) => name.startsWith('let_go/') || name.startsWith(
 const stepLaunch = /^(agent_work(#\d+)?|output_invalid|ask|call|wait_for)\//
 
 /** The Run whose `retryRun` resumes a Run, and why. */
-export type RunRetry = { readonly byRunId: string; readonly reason: string }
+export type RunRetry = {
+  readonly byRunId: string
+  readonly reason: string
+  /** The failed attempt it retries: refused once the Run is on another, or no longer failed. */
+  readonly failedAttempt?: number
+}
 
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
@@ -625,6 +631,19 @@ const resumeRunIn = (
   { retry, below = false }: { readonly retry?: RunRetry | undefined; readonly below?: boolean }
 ): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
+    // Before the Run, as "Row lock order" says.
+    const failedVerifications = yield* tx
+      .select({
+        id: runVerifications.id,
+        deferredName: runVerifications.deferredName,
+        runsOnce: sql<boolean>`${runVerifications.commandJson} is not null or ${runVerifications.deployJson} is not null`
+      })
+      .from(runVerifications)
+      .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+      .where(and(eq(runVerifications.runId, runId), inArray(runVerifications.status, ['failed', 'canceled'])))
+      .orderBy(asc(runVerifications.id))
+      .for('update')
+
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
 
     if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
@@ -637,6 +656,12 @@ const resumeRunIn = (
       return yield* new ApplicationError('run_not_resumable', `A ${run.status} Run cannot be resumed`)
 
     if (run.notResumableReason !== null) return yield* new ApplicationError('run_not_resumable', run.notResumableReason)
+
+    if (retry?.failedAttempt !== undefined && (run.status !== 'failed' || run.attempt !== retry.failedAttempt))
+      return yield* new ApplicationError(
+        'run_not_resumable',
+        `Its attempt ${retry.failedAttempt} is no longer the one that failed: the Run is ${run.status} on attempt ${run.attempt}`
+      )
     yield* refuseTakenBranch(tx, run)
 
     if (!below && run.loopId === buildLoopId && run.taskId !== null && (yield* writesTaskBranch(tx, run)))
@@ -806,6 +831,53 @@ const resumeRunIn = (
         .returning()
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
+    }
+
+    // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
+    for (const verification of failedVerifications) {
+      if (!unfinished(verification.deferredName)) continue
+
+      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since.
+      if (verification.runsOnce) {
+        yield* tx
+          .update(workUnits)
+          .set({ hostCause: null, hostRunnerId: null })
+          .where(eq(workUnits.id, verification.id))
+        continue
+      }
+
+      retried.push(verification.deferredName)
+
+      yield* tx
+        .update(runVerifications)
+        .set({
+          status: 'waiting',
+          rerunFailed: true,
+          failureSummary: null,
+          resultJson: null,
+          completedAt: null,
+          updatedAt: now
+        })
+        .where(eq(runVerifications.id, verification.id))
+      yield* tx
+        .update(workUnits)
+        .set({
+          status: 'active',
+          leaseOwnerId: null,
+          leaseRunnerReplicaId: null,
+          leaseId: null,
+          fencingToken: null,
+          capacitySlot: null,
+          leaseExpiresAt: null,
+          lastHeartbeatAt: null,
+          claimIdempotencyKey: null,
+          consecutiveCrashes: 0,
+          settledAt: null,
+          hostCause: null,
+          hostRunnerId: null,
+          updatedAt: now
+        })
+        .where(eq(workUnits.id, verification.id))
     }
 
     const reopened = yield* tx
@@ -1500,6 +1572,20 @@ export const RunOperationsLive = Layer.effect(
           )
         )
         .orderBy(asc(questions.createdAt))
+
+    const feedbackConfirmsAnsweredBy = (runId: string, personId: string) =>
+      db
+        .select()
+        .from(questions)
+        .where(
+          and(
+            eq(questions.runId, runId),
+            ne(questions.status, 'open'),
+            isNotNull(questions.confirmsFeedbackDraftId),
+            sql`${questions.answerJson}->>'answeredByUserId' = ${personId}`
+          )
+        )
+        .orderBy(desc(questions.createdAt))
 
     const taskFor = (input: {
       readonly workspaceId: string
@@ -2538,13 +2624,39 @@ export const RunOperationsLive = Layer.effect(
         }),
       answer: input =>
         Effect.gen(function* () {
-          yield* refuseClosed(yield* runRow(input.runId))
+          const run = yield* runRow(input.runId)
           const open = yield* openQuestions(input.runId)
 
-          const matching =
-            input.question === undefined
-              ? open
-              : open.filter(question => question.id === input.question || question.stepKey === input.question)
+          const named = (question: typeof questions.$inferSelect) =>
+            question.id === input.question || question.stepKey === input.question
+
+          const matching = input.question === undefined ? open : open.filter(named)
+
+          // Read after the open ones, so a Question settled between the two reads is still found here.
+          const confirmed = (yield* feedbackConfirmsAnsweredBy(input.runId, input.answeredByUserId)).filter(
+            question => input.question === undefined || named(question)
+          )
+
+          // A retry settles no Question opened since; a repeated Send returns its Feedback, even once the Run is closed.
+          const replayed =
+            confirmed.find(question => question.answerJson?.idempotencyKey === input.idempotencyKey) ??
+            (matching.length === 0 && input.value === sendOption
+              ? confirmed.find(question => question.answerJson?.value === sendOption)
+              : undefined)
+
+          if (replayed !== undefined) {
+            const question = questionFromRow(replayed)
+            yield* input.authorize(question)
+
+            return yield* store.answerQuestion({
+              questionId: question.id,
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              idempotencyKey: input.idempotencyKey
+            })
+          }
+
+          yield* refuseClosed(run)
 
           if (matching.length === 0)
             return yield* new ApplicationError(

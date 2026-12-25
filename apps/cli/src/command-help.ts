@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|registry|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -97,6 +97,11 @@ export const Usage = [
   '  kitman network-host block <host> --workspace | --team <team>   (nothing below can open it; --workspace needs an owner or admin)',
   '  kitman network-host unblock <host> --workspace | --team <team>',
   '',
+  'Policies the Workspace, a Team or a Run may block for its own Runs, such as webSearch; a repository blocks its own in its kitman.config.ts:',
+  '  kitman policy show --workspace | --team <team> | --run <run>   (each level that blocks one)',
+  '  kitman policy block <policy> --workspace | --team <team> | --run <run>   (no level below can lift it; --workspace needs an owner or admin)',
+  '  kitman policy unblock <policy> --workspace | --team <team> | --run <run>',
+  '',
   'Shared resources Runs claim, such as a deploy target:',
   '  kitman claim list',
   '  kitman claim hold <resource> --reason <text>   (no Run gets it until released; merge:<RepoBinding id>:<branch> stops merges into that branch)',
@@ -174,7 +179,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, validate, verify, secret, registry, claim, deploy, dev and kit command takes --json.'
+  'Every docs, run, loop, agent, validate, verify, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -399,6 +404,9 @@ const examples: readonly string[] = [
   'kitman network-host remove registry.npmjs.org --team platform',
   'kitman network-host block pastebin.com --workspace',
   'kitman network-host unblock pastebin.com --workspace',
+  'kitman policy show --run run-1',
+  'kitman policy block webSearch --team platform',
+  'kitman policy unblock webSearch --team platform',
   'kitman claim list',
   'kitman claim hold merge:repo-1:main --reason "0.14.0-rc.1 is cut; fixes only"',
   'kitman claim release staging --reason "Rolled back by hand"',

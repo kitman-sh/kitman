@@ -589,6 +589,116 @@ describe('pm-mission and its gate Task', () => {
   })
 })
 
+describe('pm-mission and a Run that failed on its Runner host', () => {
+  /** As `run.failed` reports a Step whose Runner found its disk full: a generic StepFailed, with that host cause. */
+  const diskFull = { errorClass: 'StepFailed', hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+
+  it('retries no Build that failed on its Runner host, and records the host cause instead', async () => {
+    const ran = await run({ recordedEvents: [buildFailed(diskFull), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Not retried: it failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+  })
+
+  it('records the host cause of a Conductor that failed on its Runner host', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ ...diskFull, runId: 'conductor-1', loop: 'conductor', hostCause: 'docker' }),
+        completed()
+      ]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
+      'Not retried: it failed on Runner mk-desktop, whose docker daemon is unavailable, until a person fixes it'
+    ])
+  })
+
+  it('records a Build that failed again on its host after the PM retried it, rather than handing its Task on', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ ...diskFull, attempt: 2, retriedByRunId: 'pm-run' }), completed()]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['not_retried'])
+  })
+
+  it('starts no Conductor after a Run its Runner host left partial, and records the host cause instead', async () => {
+    const partial = event('run.partial', {
+      runId: 'land-1',
+      loop: 'build',
+      taskId: 'task-1',
+      changeRequestId: 'cr-1',
+      attempt: 1,
+      reason: 'pipeline failed',
+      missionId,
+      ...diskFull
+    })
+
+    const ran = await run({ recordedEvents: [partial, completed()] })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run')).toEqual([])
+    expect(ran.openedQuestions).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
+      'Not retried: it ended partial on Runner mk-desktop, whose disk is full, until a person fixes it'
+    ])
+  })
+
+  it('leaves a Child Run that failed on its Runner host to its parent', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ ...diskFull, runId: 'review-1', parentRunId: 'build-1' }), completed()]
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['left_to_parent'])
+  })
+
+  it('retries no Build it caught up on that failed on its Runner host, and records a restricted one unnamed', async () => {
+    const failed = {
+      runId: 'build-1',
+      loop: 'build',
+      taskId: 'task-1',
+      attempt: 1,
+      stepKind: 'agent',
+      occurredAt: '2026-12-13T00:01:00.000Z',
+      ...diskFull
+    }
+
+    const ran = await run({
+      recordedEvents: [buildFailed(diskFull), completed()],
+      hostSteps: {
+        catch_up: { failedRuns: [{ ...failed, runId: 'build-2', restricted: true }, failed], openQuestions: [] }
+      }
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => [entry.kind, entry.subject.id])).toEqual([
+      ['not_retried', missionId],
+      ['not_retried', 'build-1']
+    ])
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-2')
+  })
+
+  it('records, and does not retry, a Run some reader of its own may not read, and does not name it', async () => {
+    const ran = await run({ recordedEvents: [buildFailed({ ...diskFull, restricted: true }), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'mission', id: missionId },
+        reason:
+          'Not retried: a Run that not every reader here may open failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-1')
+  })
+})
+
 describe('pm-mission and the Events it only reads', () => {
   it('journals no action for an Event it reads and does not act on', async () => {
     const ran = await run({

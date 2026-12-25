@@ -321,6 +321,10 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
   RegistryConnectionAdd,
   RegistryConnectionList,
   RegistryConnectionSummary,
@@ -411,6 +415,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -648,6 +656,18 @@ export class KitmanClient {
 
   draftFeedbackIdea(workspaceId: string, input: FeedbackDraftIdea): Promise<FeedbackDraft> {
     return this.run(this.effectClient.draftFeedbackIdea(workspaceId, input))
+  }
+
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Promise<PreparedBug> {
+    return this.run(this.effectClient.prepareFeedbackBug(workspaceId, input))
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Promise<FeedbackConfirmQuestion> {
+    return this.run(this.effectClient.confirmFeedbackQuestion(workspaceId, draftId, input))
   }
 
   listFeedbackDrafts(workspaceId: string, options: FeedbackDraftListQuery = {}): Promise<FeedbackDraftList> {
@@ -1291,6 +1311,22 @@ export class KitmanClient {
     scope: NetworkHostScopeOptions
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listPolicies(workspaceId: string, scope: PolicyScope): Promise<PolicyBlockList> {
+    return this.run(this.effectClient.listPolicies(workspaceId, scope))
+  }
+
+  blockPolicy(workspaceId: string, policy: PolicyName, scope: PolicyScope): Promise<PolicyBlockSummary> {
+    return this.run(this.effectClient.blockPolicy(workspaceId, policy, scope))
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Promise<{ readonly unblocked: PolicyName }> {
+    return this.run(this.effectClient.unblockPolicy(workspaceId, policy, scope))
   }
 
   listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {

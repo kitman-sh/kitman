@@ -377,6 +377,28 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'listPolicies',
+          call: client => client.listPolicies('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies?runId=run-1',
+          method: 'GET'
+        },
+        {
+          name: 'blockPolicy',
+          call: client => client.blockPolicy('ws_1', 'webSearch', { teamId: 'team-1' }),
+          response: { policy: 'webSearch', level: 'team' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch',
+          method: 'PUT',
+          body: { teamId: 'team-1' }
+        },
+        {
+          name: 'unblockPolicy',
+          call: client => client.unblockPolicy('ws_1', 'webSearch', { level: 'workspace' }),
+          response: { unblocked: 'webSearch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch?level=workspace',
+          method: 'DELETE'
+        },
+        {
           name: 'listRegistryConnections',
           call: client => client.listRegistryConnections('ws_1', { teamId: 'team-1' }),
           response: { items: [] },

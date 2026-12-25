@@ -61,6 +61,8 @@ import type {
   ExternalEffectProviderTargetIdentity,
   ForgeAccessPurpose,
   LoopStepOutput,
+  PolicyValue,
+  ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
   ProposalCheckKind,
@@ -149,6 +151,8 @@ export type ProgramStepLaunch = {
   readonly model?: string
   readonly network?: AgentSandboxNetwork
   readonly sandbox?: 'docker'
+  /** The Agent switches its own web search off. */
+  readonly webSearch?: PolicyValue
   /** The Agent's tool capabilities beyond the base tools. */
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */
@@ -267,18 +271,16 @@ export const repoBindings = pgTable(
     runnerPushTokenRefusedAt: timestamp('runner_push_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
   },
   table => [
     index('repo_bindings_workspace_id_idx').on(table.workspaceId),
     index('repo_bindings_team_idx').on(table.teamId),
-    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
-      table.workspaceId,
-      table.provider,
-      table.host,
-      table.owner,
-      table.name
-    )
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
+      .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
+      .where(sql`${table.status} = 'active'`)
   ]
 )
 
@@ -398,11 +400,18 @@ export const feedbackDrafts = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
+    /** An agent drafts ideas; it prepares bugs, which only a person sends through their Question. */
+    kind: text('kind').$type<'idea' | 'bug'>().default('idea').notNull(),
+    /** Empty for a bug: an agent never writes a bug's text. */
     text: text('text').notNull(),
+    /** A prepared bug's exact payload, as a person's send of it carries it. */
+    payload: jsonb('payload').$type<JsonValue>(),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     sentFeedbackId: text('sent_feedback_id'),
+    /** A person answered Don't send to its Question. */
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
@@ -1255,7 +1264,7 @@ export const integrations = pgTable(
   ]
 )
 
-/** Each fine-grained token Kitman made at a forge for a Runner, until the forge has revoked it. */
+/** Each fine-grained token Kitman made at a forge for a Runner, until it expired or the forge has revoked it. */
 export const forgeTokens = pgTable(
   'forge_tokens',
   {
@@ -1268,7 +1277,7 @@ export const forgeTokens = pgTable(
       .references(() => integrations.id, { onDelete: 'cascade' }),
     repoBindingId: text('repo_binding_id').notNull(),
     runnerId: text('runner_id').notNull(),
-    // No foreign key: a token outlives a pruned Work Unit until it is revoked.
+    // Only on tokens made before Kitman shared them between a Runner's Work Units; nothing writes these two now.
     workUnitId: text('work_unit_id'),
     leaseId: text('lease_id'),
     /** `any` covers each purpose, for a Runner that does not say which. */
@@ -2371,6 +2380,8 @@ export const runs = pgTable(
     baseBranch: text('base_branch'),
     /** Which layer `baseBranch` came from; null for a Run admitted before Kitman recorded it. */
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
+    /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */
@@ -2678,6 +2689,9 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
+    confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
+    confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
     pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),

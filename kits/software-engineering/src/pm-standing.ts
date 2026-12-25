@@ -7,7 +7,10 @@ export const standingOf = (name: string, failure: Parameters<typeof failureStand
     Effect.catchTag('StepFailed', () => Effect.succeed<FailureStanding>({ needed: true }))
   )
 
-export const settledWords = ({ why, byRunId }: FailureStanding) => {
+export const settledWords = ({
+  why,
+  byRunId
+}: Pick<FailureStanding, 'why'> & { readonly byRunId?: string | undefined }) => {
   switch (why) {
     case 'task_done':
       return 'its Task is Done'

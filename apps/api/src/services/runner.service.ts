@@ -141,9 +141,11 @@ import {
   LiveEventTypes,
   type LiveEvent,
   type LiveEventPayload,
+  projectPlatformsOf,
   runnerTakesAgentSteps,
   deployCommandName,
-  type RunnerUpdateDrain
+  type RunnerUpdateDrain,
+  withPolicyBlock
 } from '@kitman/core'
 import {
   auditEvents,
@@ -164,7 +166,8 @@ import {
   teams,
   runs as runRecords,
   runVerifications,
-  tasks
+  tasks,
+  type ProgramStepLaunch
 } from '@kitman/db'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
@@ -212,6 +215,7 @@ import {
   SecretStore,
   NetworkHostStore,
   type NetworkHostStoreValue,
+  PolicyStore,
   TranscriptStore,
   recordSizes,
   sizesOf,
@@ -232,6 +236,7 @@ import {
   ApplicationError,
   claimInOrder,
   holdConfigConstraintsIn,
+  recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -1468,6 +1473,16 @@ export const RunnerServiceLive = Layer.effect(
     const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
+    const policyStore = Option.getOrUndefined(yield* Effect.serviceOption(PolicyStore))
+
+    /** What the Workspace, the Team, the Run or the Step's own Agent blocks for it. */
+    const policiesOf = (runId: string, launch: Pick<ProgramStepLaunch, 'webSearch'>) =>
+      (policyStore === undefined ? Effect.succeed({}) : policyStore.blockedForRun(runId)).pipe(
+        Effect.map(blocked =>
+          launch.webSearch === undefined ? blocked : withPolicyBlock(blocked, 'webSearch', 'agent')
+        ),
+        Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
+      )
 
     /** What a Work Unit's Workspace and Team allow and block, as its `hosts` and `blockedHosts`. */
     const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
@@ -1512,7 +1527,6 @@ export const RunnerServiceLive = Layer.effect(
     const runFileStore = Option.getOrUndefined(yield* Effect.serviceOption(RunFileStore))
     const forgeContent = Option.getOrUndefined(yield* Effect.serviceOption(ForgeContentAccess))
     const forgeTokens = Option.getOrUndefined(yield* Effect.serviceOption(ForgeTokens))
-    const serviceScope = yield* Effect.scope
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
     const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
@@ -2462,6 +2476,7 @@ export const RunnerServiceLive = Layer.effect(
         const resumeNotes = stepResumeNotes(claimed)
 
         const hosts = yield* networkHostsOf({ workspaceId: claimed.run.workspaceId, teamId: attempt.teamId })
+        const policies = yield* policiesOf(attempt.runId, claimed.launch)
 
         return {
           kind: 'agent_step',
@@ -2502,8 +2517,10 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
+          ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
+          ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
@@ -2550,6 +2567,7 @@ export const RunnerServiceLive = Layer.effect(
           lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
+        ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -2837,9 +2855,13 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
+            ...(runner.capabilities.harnessesInSrt === undefined
+              ? undefined
+              : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
-            isolates: runner.capabilities.isolate === true
+            isolates: runner.capabilities.isolate === true,
+            projectPlatforms: projectPlatformsOf(runner.capabilities)
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
@@ -2876,16 +2898,6 @@ export const RunnerServiceLive = Layer.effect(
           password: yield* forgeTokens.forRunner(connection, binding, request)
         }
       })
-
-    /** Revokes the forge tokens of a Work Unit that ended, beside its Runner's call; the sweep takes what this misses. */
-    const revokeForgeTokens = (workUnitId: string) =>
-      forgeTokens === undefined
-        ? Effect.void
-        : forgeTokens.revokeEnded(workUnitId).pipe(
-            Effect.catchCause(cause => Effect.logWarning('forge_token_revocation_failed', loggedFailure(cause))),
-            Effect.forkIn(serviceScope),
-            Effect.asVoid
-          )
 
     const findRepoBinding = (repoBindingId: string) =>
       Effect.map(db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)), ([binding]) => binding)
@@ -2965,10 +2977,6 @@ export const RunnerServiceLive = Layer.effect(
           Effect.flatMap(binding =>
             bindingCredential(binding, {
               runnerId: runner.id,
-              workUnit:
-                'workUnitId' in asked.subject
-                  ? { id: asked.subject.workUnitId, leaseId: asked.subject.leaseId }
-                  : undefined,
               purpose: asked.purpose
             })
           ),
@@ -4857,6 +4865,7 @@ export const RunnerServiceLive = Layer.effect(
                 ...claimant,
                 turn,
                 isolates: capabilities.isolates,
+                projectPlatforms: capabilities.projectPlatforms,
                 measures,
                 resolves,
                 deploys,
@@ -5075,7 +5084,10 @@ export const RunnerServiceLive = Layer.effect(
                 status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                 failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`,
                 // A canceled program ended; one that failed here stopped without ending, as a crash does.
-                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined)
+                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined),
+                ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                  ? { hostCause: input.outcome.hostCause }
+                  : undefined)
               })
             case 'agent_step':
               return yield* programs.completeAgentStep(
@@ -5112,6 +5124,9 @@ export const RunnerServiceLive = Layer.effect(
                         : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.restart !== undefined
                         ? { restart: input.outcome.restart }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
                         : undefined)
                     }
               )
@@ -5126,13 +5141,16 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
                         ? { failureClass: input.outcome.failureClass }
                         : undefined)
                     }
               )
           }
-        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
+        }),
       releaseWorkUnit: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = parseWorkUnitReleaseInput(candidate)
@@ -5165,7 +5183,12 @@ export const RunnerServiceLive = Layer.effect(
 
             // Kitman refused its program, or it crashed every time it ran: the Run fails, and its Delivery Owner is told.
             if (failureSummary !== undefined)
-              yield* programs.finish(lease, { status: 'failed', failureSummary, died: true })
+              yield* programs.finish(lease, {
+                status: 'failed',
+                failureSummary,
+                died: true,
+                ...(input.crashed?.hostCause === undefined ? undefined : { hostCause: input.crashed.hostCause })
+              })
 
             return
           }
@@ -5175,7 +5198,7 @@ export const RunnerServiceLive = Layer.effect(
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
-        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
+        }),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {
           yield* heldAgentStep(actor, runnerId, workUnitId)
@@ -5579,6 +5602,22 @@ export const RunnerServiceLive = Layer.effect(
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
 
+          const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
+
+          const [work] = yield* db
+            .select({ repoBindingId: held.repoBindingId })
+            .from(held)
+            .where(eq(held.id, lease.workUnitId))
+            .limit(1)
+
+          if (work !== undefined && work.repoBindingId !== null)
+            yield* recordProjectPlatform(db, {
+              runId: unit.runId,
+              repoBindingId: work.repoBindingId,
+              platform: profile.platform,
+              branch: profile.branch
+            })
+
           if (profile.constraints.length === 0) return { added: [] }
 
           const added = yield* holdConfigConstraintsIn(db, {
@@ -5751,8 +5790,6 @@ export const RunnerServiceLive = Layer.effect(
             secret: yield* stepCredentialSecret,
             output
           })
-
-          yield* revokeForgeTokens(stepAttemptId)
 
           const runner = attempt.lease === undefined ? undefined : yield* findRunner(attempt.lease.ownerId)
 

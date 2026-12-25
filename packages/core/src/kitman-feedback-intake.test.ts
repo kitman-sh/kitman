@@ -52,6 +52,17 @@ describe('validateFeedbackIntake', () => {
     )
   })
 
+  it("accepts a person's bug with no text, kept as kind bug, as the person's", () => {
+    expect(validateFeedbackIntake({ ...agent, kind: 'bug' })).toEqual(
+      Result.succeed({
+        ...ids,
+        sender: 'person',
+        payload: { kind: 'bug', evidence, kitmanVersion: '0.12.3', hosting: 'self_hosted' }
+      })
+    )
+    expect(refusal({ ...agent, kind: 'idea' })).toBe('Field text is missing or invalid')
+  })
+
   it('names a field neither shape has, at any level, and text on an AgentBug', () => {
     expect(refusal({ ...person, workspaceId: 'ws' })).toBe('Field workspaceId is not part of a Kitman Feedback intake')
     expect(refusal({ ...agent, text: 'x' })).toBe(
@@ -95,7 +106,14 @@ describe('validateFeedbackIntake', () => {
 
 describe('feedbackIntakeOf', () => {
   it("sends a person's payload as it is and an agent's bug without its kind", () => {
-    expect(feedbackIntakeOf(ids, personPayload)).toEqual(person)
-    expect(feedbackIntakeOf(ids, agentPayload)).toEqual(agent)
+    expect(feedbackIntakeOf(ids, personPayload, 'person')).toEqual(person)
+    expect(feedbackIntakeOf(ids, agentPayload, 'agent')).toEqual(agent)
+  })
+
+  it("keeps the kind of a person's bug with no text, so the intake reads it as the person's", () => {
+    const sent = feedbackIntakeOf(ids, agentPayload, 'person')
+
+    expect(sent).toEqual({ ...agent, kind: 'bug' })
+    expect(validateFeedbackIntake(sent)).toMatchObject({ success: { sender: 'person' } })
   })
 })

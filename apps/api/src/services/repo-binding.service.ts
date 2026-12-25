@@ -21,11 +21,11 @@ import {
 import { randomBase64Url } from '@kitman/core/crypto'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
 import { integrations, teamDeliverySettings, repoBindings, teams, type RepoBindingWebhook } from '@kitman/db'
-import { and, asc, eq, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, ne, notExists, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import { BadRequestError, ConflictError, NotFoundError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { recordAuditEvent, type AuditActorAttribution } from './audit.service'
 import { AppConfig } from '../infra/config'
 import { Db, type DbValue } from '../infra/db'
@@ -498,32 +498,102 @@ export const RepoBindingServiceLive = Layer.effect(
             input.pathPrefix === undefined ? undefined : normalizeRepoBindingPathPrefix(input.pathPrefix)
 
           const now = yield* currentDate
+          const readable = readableTeam(repoBindings.teamId, yield* TeamReader)
 
-          const [inserted] = yield* db
-            .insert(repoBindings)
-            .values({
-              id: createId(),
-              workspaceId,
-              teamId: input.teamId ?? null,
-              provider: input.provider,
-              host: input.host,
-              owner: input.owner,
-              name: input.name,
-              ...(input.repositoryUrl === undefined ? undefined : { repositoryUrl: input.repositoryUrl }),
-              ...(pathPrefix === undefined ? undefined : { pathPrefix }),
-              defaultTargetBranch: input.defaultTargetBranch,
-              ...(input.expectedBranch === undefined ? undefined : { expectedBranch: input.expectedBranch }),
-              ...(input.expectedCommitSha === undefined ? undefined : { expectedCommitSha: input.expectedCommitSha }),
-              credentialRefsJson: credentialRefs(input),
-              status: 'active',
-              createdAt: now,
-              updatedAt: now
-            })
+          const sameRepository = and(
+            eq(repoBindings.workspaceId, workspaceId),
+            eq(repoBindings.provider, input.provider),
+            eq(repoBindings.host, input.host),
+            eq(repoBindings.owner, input.owner),
+            eq(repoBindings.name, input.name)
+          )
+
+          // Adding a repository, again or not, makes Kitman forget the platform it read.
+          const fresh = {
+            teamId: input.teamId ?? null,
+            repositoryUrl: input.repositoryUrl ?? null,
+            pathPrefix: pathPrefix ?? null,
+            defaultTargetBranch: input.defaultTargetBranch,
+            expectedBranch: input.expectedBranch ?? null,
+            expectedCommitSha: input.expectedCommitSha ?? null,
+            credentialRefsJson: credentialRefs(input),
+            status: 'active',
+            projectPlatform: null,
+            updatedAt: now
+          }
+
+          // A removed binding holds its Team's history, so only a person who may read it binds it again.
+          const [again] = yield* db
+            .update(repoBindings)
+            .set(fresh)
+            .where(
+              and(
+                ne(repoBindings.status, 'active'),
+                inArray(
+                  repoBindings.id,
+                  db
+                    .select({ id: repoBindings.id })
+                    .from(repoBindings)
+                    .where(and(sameRepository, ne(repoBindings.status, 'active'), readable))
+                    .orderBy(desc(repoBindings.updatedAt), desc(repoBindings.id))
+                    .limit(1)
+                ),
+                notExists(
+                  db
+                    .select({ id: repoBindings.id })
+                    .from(repoBindings)
+                    .where(and(sameRepository, eq(repoBindings.status, 'active')))
+                )
+              )
+            )
             .returning()
 
-          if (!inserted) return yield* Effect.die(new Error('RepoBinding insert did not return a row'))
+          const [bound] =
+            again !== undefined
+              ? [again]
+              : yield* db
+                  .insert(repoBindings)
+                  .values({
+                    id: createId(),
+                    workspaceId,
+                    provider: input.provider,
+                    host: input.host,
+                    owner: input.owner,
+                    name: input.name,
+                    ...fresh,
+                    createdAt: now
+                  })
+                  .onConflictDoUpdate({
+                    target: [
+                      repoBindings.workspaceId,
+                      repoBindings.provider,
+                      repoBindings.host,
+                      repoBindings.owner,
+                      repoBindings.name
+                    ],
+                    targetWhere: sql`${repoBindings.status} = 'active'`,
+                    set: {
+                      ...(input.repositoryUrl === undefined ? undefined : { repositoryUrl: input.repositoryUrl }),
+                      ...(pathPrefix === undefined ? undefined : { pathPrefix }),
+                      defaultTargetBranch: input.defaultTargetBranch,
+                      ...(input.expectedBranch === undefined ? undefined : { expectedBranch: input.expectedBranch }),
+                      ...(input.expectedCommitSha === undefined
+                        ? undefined
+                        : { expectedCommitSha: input.expectedCommitSha }),
+                      ...(input.credentialRefs === undefined
+                        ? undefined
+                        : { credentialRefsJson: credentialRefs(input) }),
+                      projectPlatform: null,
+                      updatedAt: now
+                    },
+                    ...(readable === undefined ? undefined : { setWhere: readable })
+                  })
+                  .returning()
 
-          return yield* oneWithRunnerAccess(yield* createWebhook(inserted))
+          // Saying why would tell them of a private Team's repository.
+          if (bound === undefined) return yield* new ForbiddenError('You cannot add this repository')
+
+          return yield* oneWithRunnerAccess(bound.webhookJson === null ? yield* createWebhook(bound) : bound)
         }),
       getTeamSettings: (workspaceId, teamId) =>
         db.transaction(tx => ensureSettings(tx, workspaceId, teamId).pipe(Effect.map(settingsValue))),

@@ -125,9 +125,13 @@ export type { TeamResourceActor } from './team-resource'
 
 export * from './network-host.store'
 
+export * from './policy.store'
+
 export * from './registry-connection.store'
 
 export * from './repository-profile-checks'
+
+export { recordProjectPlatform } from './project-platform'
 
 export * from './owner'
 
@@ -182,6 +186,10 @@ export * from './push'
 export * from './retention'
 
 export * from './feedback-forwarding'
+
+export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
 
 export * from './feedback-fixes'
 
