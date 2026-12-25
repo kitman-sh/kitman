@@ -99,13 +99,13 @@ const started = Effect.gen(function* () {
 })
 
 /** Holds an implementation of `Engine` to what callers rely on. */
-export const engineSuite = <E>(
+export const engineSuite = <E, R = never>(
   name: string,
-  underTest: Layer.Layer<Engine | EngineUnderTest, E>,
+  underTest: Layer.Layer<Engine | EngineUnderTest | R, E>,
   options: {
     readonly skip?: boolean
     /** Tests of one implementation alone, on the same Engine. */
-    readonly more?: (it: Vitest.MethodsNonLive<Engine | EngineUnderTest>) => void
+    readonly more?: (it: Vitest.MethodsNonLive<Engine | EngineUnderTest | R>) => void
   } = {}
 ) =>
   describe.skipIf(options.skip === true)(`${name}`, () => {
