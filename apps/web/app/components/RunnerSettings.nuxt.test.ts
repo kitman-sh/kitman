@@ -17,6 +17,7 @@ const settings: Settings = {
   computeConcurrency: 'auto',
   priority: 'normal',
   sandbox: 'srt',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
