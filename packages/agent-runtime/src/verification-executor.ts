@@ -68,6 +68,7 @@ import {
   gitIdentity,
   noHooks,
   pushWork,
+  pastNewCredential,
   replaceBranch,
   workUnitCredentials,
   unfetchable,
@@ -1982,13 +1983,15 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       { seed: false, removeOnClose: true }
     )
 
-    yield* runCommand(
-      'git',
-      ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
-      {
-        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
-        timeout: '5 minutes'
-      }
+    const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+
+    yield* pastNewCredential(
+      env,
+      runCommand(
+        'git',
+        ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
+        { env, timeout: '5 minutes' }
+      )
     )
 
     const completed = (evidence: Omit<VerificationEvidence, 'head'>) =>
@@ -2079,10 +2082,12 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
       const present =
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
-          runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], {
-            env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
-            timeout: '5 minutes'
-          })
+          Effect.flatMap(checkouts.transferEnv(work.repoBinding, 'fetch'), env =>
+            pastNewCredential(
+              env,
+              runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], { env, timeout: '5 minutes' })
+            )
+          )
         ))
 
       if (!present) {
@@ -2570,10 +2575,12 @@ const commitsOfTree = (
     // Newest first, so a few find a train whose branch another has replaced; the rest are not worth the wait.
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
-        yield* runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], {
-          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
-          timeout: '1 minute'
-        }).pipe(Effect.ignore)
+        const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+
+        yield* pastNewCredential(
+          env,
+          runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], { env, timeout: '1 minute' })
+        ).pipe(Effect.ignore)
 
         return (yield* treeAt(commit)) === tree
       })

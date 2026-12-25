@@ -105,9 +105,25 @@ const newSessionId = SecureRandom.SecureRandom.pipe(
  */
 const transfer = { timeout: '30 minutes' } as const
 
+/** What git says when the forge answers 401 to the credential it was given: it would ask for another one. */
+const credentialRefused = /could not read (?:Username|Password)|Authentication failed/i
+
+/**
+ * Tries a transfer again while the forge refuses Kitman's credential: GitLab may not know a token yet in the second
+ * after it made it. Without a credential of Kitman's the Runner's own git auth is refused, and that does not pass.
+ */
+export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('1 second'),
+      times: 4,
+      while: error => env.GIT_CONFIG_VALUE_0 !== undefined && credentialRefused.test(error.message)
+    })
+  )
+
 /** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
-const gitTransfer = (args: readonly string[], env: TransferEnv) =>
-  preparing(runCommand('git', args, { ...transfer, env }))
+export const gitTransfer = (args: readonly string[], env: TransferEnv) =>
+  preparing(pastNewCredential(env, runCommand('git', args, { ...transfer, env })))
 
 /**
  * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
@@ -606,7 +622,10 @@ export const runCheckouts = (
   const reaches = (repoBinding: RepoBinding) =>
     remote(repoBinding, 'fetch').pipe(
       Effect.flatMap(({ url, env }) =>
-        runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        pastNewCredential(
+          env,
+          runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        )
       ),
       Effect.exit,
       Effect.map(Exit.isSuccess)

@@ -41,6 +41,7 @@ import {
   agentStepExecutor as stepExecutorOf,
   clearSettledCheckpoints,
   gitRemote,
+  gitTransfer,
   listenForSignals,
   pushWork,
   repositoryClone,
@@ -6850,6 +6851,60 @@ describe('gitRemote', () => {
 
   it("keeps the binding's own URL and the host's git auth without a credential", () => {
     expect(gitRemote(binding, undefined)).toEqual({ url: binding.repositoryUrl, env: { GIT_TERMINAL_PROMPT: '0' } })
+  })
+
+  describe('a transfer whose credential the forge refuses', () => {
+    /** Answers 401 to its first `refusals` requests, then as an empty repository; tells how many it got. */
+    const refusingForge = (refusals: number) =>
+      Effect.acquireRelease(
+        Effect.callback<{ readonly url: string; readonly asked: () => number; readonly close: () => void }>(resume => {
+          let asked = 0
+
+          const server = createServer((_request, response) => {
+            asked += 1
+
+            if (asked <= refusals) response.writeHead(401, { 'www-authenticate': 'Basic realm="GitLab"' }).end()
+            else
+              response
+                .writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+                .end('001e# service=git-upload-pack\n00000000')
+          })
+
+          // SAFETY: a server listening on a TCP port has an AddressInfo address.
+          server.listen(0, '127.0.0.1', () =>
+            resume(
+              Effect.succeed({
+                url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/repo.git`,
+                asked: () => asked,
+                close: () => server.close()
+              })
+            )
+          )
+        }),
+        ({ close }) => Effect.sync(close)
+      )
+
+    const noPrompt = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ASKPASS: '', SSH_ASKPASS: '' }
+
+    it.live('goes through once GitLab knows the token it just made', () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const { env } = gitRemote(binding, { username: 'oauth2', password: 'secret-token' })
+
+        yield* gitTransfer(['ls-remote', url], { ...env, ...noPrompt })
+        expect(asked()).toBe(2)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live("fails at once with the Runner's own git auth", () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const failed = yield* Effect.flip(gitTransfer(['ls-remote', url], noPrompt))
+
+        expect(failed.message).toContain('could not read Username')
+        expect(asked()).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
   })
 })
 
