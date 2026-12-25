@@ -4,7 +4,7 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pmAnswerOf, pmAsk } from './pm-ask'
-import { conductorLoop, pmConductorPurpose } from './pm-stalled-work'
+import { conductorLoop, pmConductorPurpose, pmLoops, releaseLoops } from './pm-stalled-work'
 import { settledWords, standingOf } from './pm-standing'
 
 /** What each host cause a Runner reports is, as a person reads it after "its". */
@@ -15,7 +15,7 @@ const causes: ReadonlyMap<string, string> = new Map([
   ['credentials', 'Harness login was refused']
 ])
 
-/** How close together host failures of one Runner and cause fall to be asked about as one outage. */
+/** How long a lone host failure waits for another of its Runner and cause before a person is asked about it. */
 export const hostOutageWindowMillis = 30 * 60 * 1000
 
 export const hostFixed = 'The host is fixed: retry them'
@@ -46,7 +46,7 @@ export type HostFailure = {
 
 /**
  * The failure on its Runner's host that the data of a `run.failed` or `run.partial` reports, if it reports one. A Child
- * Run's is its parent's, which reports it as its own once it ends.
+ * Run's is its parent's, which reports it as its own; a Release's is asked about once its `release.finished` is read.
  */
 export const hostFailureOf = (data: RecordedEvent['data'], ended: Ended): HostFailure | undefined => {
   const runId = text(data.runId)
@@ -54,6 +54,10 @@ export const hostFailureOf = (data: RecordedEvent['data'], ended: Ended): HostFa
   const cause = causes.get(hostCause)
 
   if (runId === undefined || cause === undefined || text(data.parentRunId) !== undefined) return undefined
+
+  const loop = text(data.loop) ?? ''
+
+  if (releaseLoops.has(loop) || pmLoops.has(loop)) return undefined
 
   const missionId = text(data.missionId)
   const taskId = text(data.taskId)
@@ -101,115 +105,122 @@ type Stopped = {
   readonly missionId: string
   readonly taskId: string | undefined
   readonly changeRequestId: string | undefined
+  /** The Event, or the caught-up Run, it was read from. */
+  readonly source: string
   readonly at: string
 }
 
-/**
- * Runs one Runner's host stopped for one cause, each within the window of the one before. Once asked about, it takes
- * every later one too until its Question settles: the host is not fixed before then.
- */
+/** One Runner failing Runs for one cause. While its Question is open, the host counts as not fixed. */
 type Outage = {
-  /** Names it: the Event, or the caught-up Run, of its first failure. */
-  readonly id: string
   readonly runner: string
   readonly cause: string
-  readonly stopped: Map<string, Stopped>
-  lastAt: string
-  questionId?: string
-  settled?: true
+  /** The attempt last taken in of each Run. */
+  readonly seen: Map<string, number>
+  /** Not named by a Question yet. */
+  waiting: readonly Stopped[]
+  open?: { readonly questionId: string; readonly stopped: Stopped[] }
 }
 
 const listed = (stopped: readonly Stopped[]) =>
   stopped.map(({ runId, ended }) => (ended === 'partial' ? `${runId} (ended partial)` : runId)).join(', ')
 
-const apart = (one: string, other: string) => Math.abs(Date.parse(one) - Date.parse(other))
+const earliest = (stopped: readonly Stopped[]) => Math.min(...stopped.map(({ at }) => Date.parse(at)))
 
 /**
- * A PM's watch over Runs of its Missions that a Runner's host stopped. Each outage, two or more Runs stopped on one
- * Runner for one cause, each within the window of the one before, is asked about in one human-only Question naming the
- * Runner, the cause and those Runs, however they were read; a Run stopped the same way while it is open joins it. A Run
- * is asked about, and retried, only while `drives` says the PM drives its Mission. When a person says the host is
- * fixed, each failed Run is retried once, only from the attempt that failed, and each partial one's open ChangeRequest
- * gets one new Conductor.
+ * A PM's watch over Runs of its Missions that a Runner's host stopped. It asks one human-only Question per Runner and
+ * cause: once two Runs stopped, or once the window passed after a lone one. Runs stopped the same way while it is open
+ * join it. `standing` says whether the PM drives a Mission: a paused one's Runs wait until it resumes.
  */
 export const hostOutages = (
   subject: { readonly type: ActionSubjectType; readonly id: string },
-  drives: (missionId: string) => boolean
+  standing: (missionId: string) => 'driven' | 'paused' | undefined
 ) => {
-  const outages = new Map<string, Outage[]>()
+  const outages = new Map<string, Outage>()
 
-  /** Takes a failure the PM may name, of a Runner it can tell apart, as `id`; only `ask` asks about it. */
-  const failed = (failure: HostFailure, id: string, at: string) =>
+  const isDriven = ({ missionId }: Stopped) => standing(missionId) === 'driven'
+
+  /** The Runs of `outage` a Question may name now; none while one is open. */
+  const askable = (outage: Outage) => (outage.open === undefined ? outage.waiting.filter(isDriven) : [])
+
+  /** Takes in a failure the PM may name, of a Runner it can tell apart; only `ask` asks about it. */
+  const failed = (failure: HostFailure, source: string, at: string) =>
     Effect.gen(function* () {
       const { runId, attempt, ended, runnerId, missionId, taskId, changeRequestId } = failure
 
-      if (failure.restricted || runnerId === undefined || missionId === undefined || !drives(missionId)) return
+      if (failure.restricted || runnerId === undefined || missionId === undefined) return
+
+      if (standing(missionId) === undefined) return
 
       const key = `${runnerId}:${failure.hostCause}`
-      const known = outages.get(key) ?? []
 
-      if (known.some(outage => (outage.stopped.get(runId)?.attempt ?? 0) >= attempt)) return
-
-      const asked = known.find(outage => outage.questionId !== undefined && outage.settled !== true)
-
-      const open =
-        asked ??
-        known.find(outage => outage.questionId === undefined && apart(at, outage.lastAt) <= hostOutageWindowMillis)
-
-      const outage = open ?? {
-        id,
+      const outage = outages.get(key) ?? {
         runner: failure.runner ?? runnerId,
         cause: failure.cause,
-        stopped: new Map<string, Stopped>(),
-        lastAt: at
+        seen: new Map<string, number>(),
+        waiting: []
       }
 
-      outage.stopped.set(runId, { runId, attempt, ended, missionId, taskId, changeRequestId, at })
+      outages.set(key, outage)
 
-      if (Date.parse(at) > Date.parse(outage.lastAt)) outage.lastAt = at
+      if ((outage.seen.get(runId) ?? 0) >= attempt) return
+      outage.seen.set(runId, attempt)
 
-      // A lone failure the window has passed will never be asked about.
-      const kept = known.filter(
-        other =>
-          other === open ||
-          other.questionId !== undefined ||
-          other.stopped.size > 1 ||
-          apart(at, other.lastAt) <= hostOutageWindowMillis
-      )
+      const stopped = { runId, attempt, ended, missionId, taskId, changeRequestId, source, at }
 
-      outages.set(key, open === undefined ? [...kept, outage] : kept)
+      if (outage.open === undefined || !isDriven(stopped)) {
+        outage.waiting = [...outage.waiting, stopped]
 
-      if (asked?.questionId !== undefined)
-        yield* action(`host_joined:${runId}:${attempt}`, {
-          v: 1,
-          at,
-          kind: 'asked',
-          subject: { type: 'question', id: asked.questionId },
-          reason: `Its Question about Runner ${asked.runner}, whose ${asked.cause}, now covers Run ${runId} too`
-        })
+        return
+      }
+
+      outage.open.stopped.push(stopped)
+
+      yield* action(`host_joined:${runId}:${attempt}`, {
+        v: 1,
+        at,
+        kind: 'asked',
+        subject: { type: 'question', id: outage.open.questionId },
+        reason: `Its Question about Runner ${outage.runner}, whose ${outage.cause}, now covers Run ${runId} too`
+      })
     })
 
-  /** Asks about each outage not yet asked about that stopped two or more Runs in Missions the PM drives. */
-  const ask = Effect.gen(function* () {
-    for (const [key, known] of outages)
-      for (const outage of known) {
-        if (outage.questionId !== undefined) continue
+  /** When, as an ISO time, the window of the first lone failure passes, so a wait on Events ends to ask about it. */
+  const due = () => {
+    const ends = [...outages.values()].flatMap(outage => {
+      const stopped = askable(outage)
 
-        const stopped = [...outage.stopped.values()].filter(({ missionId }) => drives(missionId))
+      return stopped.length === 0 ? [] : [earliest(stopped) + hostOutageWindowMillis]
+    })
 
-        if (stopped.length < 2) continue
+    return ends.length === 0 ? undefined : new Date(Math.min(...ends)).toISOString()
+  }
 
-        const step = `${key}:${outage.id}`
+  /** Asks about each outage that is due at the ISO time `now`: without one, only about two Runs or more. */
+  const ask = (now?: string) =>
+    Effect.gen(function* () {
+      for (const [key, outage] of outages) {
+        const stopped = askable(outage)
+        const [first] = stopped
 
-        const opened = yield* pmAsk(`host_outage:${step}`, {
+        if (first === undefined) continue
+
+        const passed = now !== undefined && Date.parse(now) >= earliest(stopped) + hostOutageWindowMillis
+
+        if (stopped.length < 2 && !passed) continue
+
+        const step = `${key}:${first.source}`
+        const at = now ?? first.at
+        const what = `Runner ${outage.runner}, whose ${outage.cause}, failing ${listed(stopped)}`
+
+        const asked = yield* pmAsk(`host_outage:${step}`, {
           kind: 'person_approval',
           humanOnly: true,
           prompt:
-            `Runner ${outage.runner} failed ${stopped.length} Runs on its host: its ${outage.cause}. ` +
-            `None was retried, since a retry fails the same way until the host is fixed: ${listed(stopped)}. ` +
-            'Answer once the host is fixed: each that is still failed is retried once, and each that ended partial ' +
-            'gets a new Conductor on the ChangeRequest it left open. A Run that fails the same way before you answer ' +
-            'is taken up with them.',
+            `Runner ${outage.runner} failed ${stopped.length === 1 ? 'a Run' : `${stopped.length} Runs`} on its host: ` +
+            `its ${outage.cause}. A retry fails the same way until the host is fixed, so none was made: ` +
+            `${listed(stopped)}. Answer once the host is fixed: each that is still failed is retried once, and each ` +
+            'that ended partial gets a new Conductor on the ChangeRequest it left open. A Run that fails the same ' +
+            'way before you answer is taken up with them.',
           options: [
             { value: hostFixed, description: 'Takes up once each of these Runs that still needs it.' },
             { value: leaveFailed, description: 'Leaves them for a person to restart.' }
@@ -217,48 +228,65 @@ export const hostOutages = (
           recommendation: hostFixed,
           reason: 'They failed only on their Runner host, so once it is fixed a single retry should pass.',
           subject
-        })
+        }).pipe(
+          Effect.map(({ questionId }) => ({ questionId })),
+          Effect.catchTags({
+            StepFailed: ({ reason }) => Effect.succeed({ refused: reason }),
+            PmQuestionRefused: ({ message }) => Effect.succeed({ refused: message })
+          })
+        )
 
-        outage.questionId = opened.questionId
+        outage.waiting = outage.waiting.filter(run => !stopped.includes(run))
 
-        yield* action(`host_asked:${step}`, {
-          v: 1,
-          at: outage.lastAt,
-          kind: 'asked',
-          subject: { type: 'question', id: opened.questionId },
-          reason: `Asked a person to fix Runner ${outage.runner}, whose ${outage.cause}, failing ${listed(stopped)}`
-        })
+        if ('questionId' in asked) outage.open = { questionId: asked.questionId, stopped: [...stopped] }
+
+        yield* action(
+          `host_asked:${step}`,
+          'questionId' in asked
+            ? {
+                v: 1,
+                at,
+                kind: 'asked',
+                subject: { type: 'question', id: asked.questionId },
+                reason: `Asked a person to fix ${what}`
+              }
+            : {
+                v: 1,
+                at,
+                kind: 'not_asked',
+                subject,
+                reason: `Not asked: Kitman refused its Question about ${what}: ${asked.refused}`
+              }
+        )
       }
-  })
-
-  /** Takes up, once, each Run of a Mission it still drives that the outage `event` settles stopped, if the host is fixed. */
-  const settled = (event: RecordedEvent) =>
-    Effect.gen(function* () {
-      for (const known of outages.values())
-        for (const outage of known) {
-          if (outage.questionId === undefined || outage.settled === true) continue
-
-          const answer = Option.getOrUndefined(pmAnswerOf(event, outage.questionId))
-
-          if (answer === undefined) continue
-          outage.settled = true
-
-          const fixed = answer.status === 'answered' && answer.by === 'person' && answer.answer === hostFixed
-          const stopped = [...outage.stopped.values()].filter(({ missionId }) => drives(missionId))
-
-          if (fixed) yield* takeUp(stopped, outage.runner, event.occurredAt)
-          else
-            for (const run of stopped)
-              yield* notRetried(
-                'host_left',
-                run,
-                event.occurredAt,
-                `nobody said Runner ${outage.runner}'s host is fixed`
-              )
-        }
     })
 
-  return { failed, ask, settled }
+  /** Once `event` settles an outage's Question, takes up its Runs if the host is fixed; a paused Mission's wait on. */
+  const settled = (event: RecordedEvent) =>
+    Effect.gen(function* () {
+      for (const outage of outages.values()) {
+        const { open } = outage
+
+        if (open === undefined) continue
+
+        const answer = Option.getOrUndefined(pmAnswerOf(event, open.questionId))
+
+        if (answer === undefined) continue
+
+        delete outage.open
+        outage.waiting = [...outage.waiting, ...open.stopped.filter(run => standing(run.missionId) === 'paused')]
+
+        const stopped = open.stopped.filter(isDriven)
+
+        if (answer.status === 'answered' && answer.by === 'person' && answer.answer === hostFixed)
+          yield* takeUp(stopped, outage.runner, event.occurredAt)
+        else
+          for (const run of stopped)
+            yield* notRetried('host_left', run, event.occurredAt, `nobody said Runner ${outage.runner}'s host is fixed`)
+      }
+    })
+
+  return { failed, due, ask, settled }
 }
 
 const runKey = ({ runId, attempt }: Stopped) => `${runId}:${attempt}`
@@ -272,19 +300,39 @@ const notRetried = (step: string, stopped: Stopped, at: string, why: string) =>
     reason: `Not retried: ${why}`
   })
 
+/** Why a stopped Run needs nothing any more, such as its Task being Done; undefined while it still needs its PM. */
+const settledSince = (run: Stopped) =>
+  Effect.map(
+    standingOf(`host_standing:${runKey(run)}`, {
+      runId: run.runId,
+      attempt: run.attempt,
+      failedAt: run.at,
+      missionId: run.missionId
+    }),
+    standing =>
+      standing.needed || standing.why === 'before_version' ? undefined : (settledWords(standing) ?? 'it needs nothing')
+  )
+
 /** Retries the failed Runs, then starts a Conductor for each partial one whose ChangeRequest none of them works on. */
 const takeUp = (stopped: readonly Stopped[], runner: string, at: string) =>
   Effect.gen(function* () {
     const takenUp = new Set<string>()
+    const left = (run: Stopped, why: string) => notRetried('not_retried_after_fix', run, at, why)
 
     for (const run of stopped.filter(({ ended }) => ended === 'failed')) {
       const { runId, attempt, changeRequestId } = run
       const reason = `Retried once after a person fixed Runner ${runner}'s host`
+      const needless = yield* settledSince(run)
+
+      if (needless !== undefined) {
+        yield* left(run, needless)
+        continue
+      }
 
       const retried = yield* retryRun(`retry:${runKey(run)}`, runId, reason, { attempt }).pipe(
         Effect.as(true),
         Effect.catchTag('StepFailed', refused =>
-          Effect.as(notRetried('not_retried_after_fix', run, at, `Kitman refused its retry: ${refused.reason}`), false)
+          Effect.as(left(run, `Kitman refused its retry: ${refused.reason}`), false)
         )
       )
 
@@ -304,17 +352,19 @@ const takeUp = (stopped: readonly Stopped[], runner: string, at: string) =>
       const { changeRequestId } = run
 
       if (changeRequestId === undefined) {
-        yield* notRetried(
-          'not_retried_after_fix',
-          run,
-          at,
-          'it ended partial and left no open ChangeRequest for a Conductor, so a person starts it again'
-        )
+        yield* left(run, 'it ended partial and left no open ChangeRequest for a Conductor, so a person starts it again')
         continue
       }
 
       if (takenUp.has(changeRequestId)) {
-        yield* notRetried('not_retried_after_fix', run, at, `ChangeRequest ${changeRequestId} is already taken up`)
+        yield* left(run, `ChangeRequest ${changeRequestId} is already taken up`)
+        continue
+      }
+
+      const needless = yield* settledSince(run)
+
+      if (needless !== undefined) {
+        yield* left(run, needless)
         continue
       }
 
@@ -322,18 +372,10 @@ const takeUp = (stopped: readonly Stopped[], runner: string, at: string) =>
     }
   })
 
-/** Starts a Conductor on the ChangeRequest a partial Run left open, unless the work needs none any more. */
+/** Starts a Conductor on the ChangeRequest a partial Run left open; whether it started. */
 const landPartial = (run: Stopped, changeRequestId: string, runner: string, at: string) =>
   Effect.gen(function* () {
-    const { runId, attempt, taskId, missionId } = run
-    const standing = yield* standingOf(`host_standing:${runKey(run)}`, { runId, attempt, failedAt: run.at, missionId })
-
-    if (!standing.needed && standing.why !== 'before_version') {
-      yield* notRetried('not_retried_after_fix', run, at, settledWords(standing) ?? 'it needs nothing')
-
-      return false
-    }
-
+    const { runId, taskId, missionId } = run
     const started = yield* startRun(
       `conductor_host:${runKey(run)}`,
       conductorLoop,

@@ -630,20 +630,16 @@ const resumeRunIn = (
   { retry, below = false }: { readonly retry?: RunRetry | undefined; readonly below?: boolean }
 ): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
-    // Before the Run, as "Row lock order" says. A command or deploy runs once for its Step name, so only checks and
-    // reads are offered again.
+    // Before the Run, as "Row lock order" says.
     const failedVerifications = yield* tx
-      .select({ id: runVerifications.id, deferredName: runVerifications.deferredName })
+      .select({
+        id: runVerifications.id,
+        deferredName: runVerifications.deferredName,
+        runsOnce: sql<boolean>`${runVerifications.commandJson} is not null or ${runVerifications.deployJson} is not null`
+      })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-      .where(
-        and(
-          eq(runVerifications.runId, runId),
-          inArray(runVerifications.status, ['failed', 'canceled']),
-          isNull(runVerifications.commandJson),
-          isNull(runVerifications.deployJson)
-        )
-      )
+      .where(and(eq(runVerifications.runId, runId), inArray(runVerifications.status, ['failed', 'canceled'])))
       .orderBy(asc(runVerifications.id))
       .for('update')
 
@@ -839,6 +835,16 @@ const resumeRunIn = (
     // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
     for (const verification of failedVerifications) {
       if (!unfinished(verification.deferredName)) continue
+
+      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since.
+      if (verification.runsOnce) {
+        yield* tx
+          .update(workUnits)
+          .set({ hostCause: null, hostRunnerId: null })
+          .where(eq(workUnits.id, verification.id))
+        continue
+      }
+
       retried.push(verification.deferredName)
 
       yield* tx

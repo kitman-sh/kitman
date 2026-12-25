@@ -115,7 +115,11 @@ export default defineLoop({
 
       const outages = hostOutages(
         visionId === undefined ? { type: 'mission', id: missionId ?? '' } : { type: 'vision', id: visionId },
-        id => driving.has(id)
+        id => {
+          const child = driving.get(id)
+
+          return child === undefined ? undefined : child.paused ? 'paused' : 'driven'
+        }
       )
 
       const journal = (
@@ -212,7 +216,7 @@ export default defineLoop({
       for (const mission of snapshot.missions)
         if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
 
-      yield* outages.ask
+      yield* outages.ask()
 
       // Shapes after the snapshot, so Events recorded meanwhile are read.
       if (visionId !== undefined) yield* proposeMissions(visionId, 'start', 'its PM started on the active Vision')
@@ -353,7 +357,14 @@ export default defineLoop({
       const decided = new Set<string>()
 
       for (let round = 1; ended === undefined || driving.size > 0; round++) {
-        const read = yield* nextEvents(`events:${round}`, { types: pmEventTypes, after: cursor, steered: true })
+        const until = ended === undefined ? outages.due() : undefined
+
+        const read = yield* nextEvents(`events:${round}`, {
+          types: pmEventTypes,
+          after: cursor,
+          steered: true,
+          ...(until === undefined ? undefined : { until })
+        })
 
         cursor = read.cursor
 
@@ -367,7 +378,10 @@ export default defineLoop({
 
         for (const event of read.events) yield* handle(event)
 
-        if (ended === undefined) yield* outages.ask
+        // A read that found nothing and was not steered waited until its deadline.
+        const now = read.events.at(-1)?.occurredAt ?? (read.steered === true ? undefined : until)
+
+        if (ended === undefined) yield* outages.ask(now)
       }
 
       const status = ended ?? 'completed'

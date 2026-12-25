@@ -3476,9 +3476,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
     const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
+    const hostDisks = measureDiskSpace(diskPaths)
     let diskLow = false
 
-    const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
+    const initialDiskProblems = Effect.map(hostDisks, disks => {
       const assessed = assessDiskSpace(disks, currentPools().compute)
       diskLow = assessed.tier === 'disk_low'
 
@@ -3938,7 +3939,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const diskProblems = Effect.suspend(() =>
             retention
               .checkDiskSpace({
-                measure: measureDiskSpace(diskPaths),
+                measure: hostDisks,
                 concurrency: currentPools().compute,
                 activeRunIds: activeRunIds(),
                 reclaim: reclaimUnderDiskPressure
@@ -4256,6 +4257,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             const sandbox = checkSandbox()
 
             const execution = verificationExecutor({
+              disks: hostDisks,
               rootDir: layout.root,
               packageCacheDir: layout.cache,
               known: rpcKnownEvidence(rpc),
@@ -4402,7 +4404,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
 
           // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
-          const onHost = onRunnerHost(measureDiskSpace(diskPaths))
+          const onHost = onRunnerHost(hostDisks)
 
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {

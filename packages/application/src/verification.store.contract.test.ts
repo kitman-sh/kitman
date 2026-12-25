@@ -1268,7 +1268,10 @@ contract('Evidence against Postgres', () => {
               .update(runVerifications)
               .set({ status: 'failed', failureSummary: 'The deploy failed' })
               .where(eq(runVerifications.id, started.verificationId)),
-            db.update(workUnits).set({ status: 'failed' }).where(eq(workUnits.id, started.verificationId))
+            db
+              .update(workUnits)
+              .set({ status: 'failed', hostCause: 'disk_full', hostRunnerId: runnerId })
+              .where(eq(workUnits.id, started.verificationId))
           ])
         )
       )
@@ -1282,14 +1285,15 @@ contract('Evidence against Postgres', () => {
       const [deploy] = yield* run(
         Effect.flatMap(KitmanDb, db =>
           db
-            .select({ status: runVerifications.status, unit: workUnits.status })
+            .select({ status: runVerifications.status, unit: workUnits.status, hostCause: workUnits.hostCause })
             .from(runVerifications)
             .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
             .where(eq(runVerifications.id, started.verificationId))
         )
       )
 
-      expect(deploy).toEqual({ status: 'failed', unit: 'failed' })
+      // Its failure is replayed, no longer as its host's: that may be fixed by now.
+      expect(deploy).toEqual({ status: 'failed', unit: 'failed', hostCause: null })
     })
   )
 

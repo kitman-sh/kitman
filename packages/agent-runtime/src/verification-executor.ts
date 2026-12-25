@@ -45,7 +45,8 @@ import {
   type WorkUnitOutcome,
   missingDirectoryOutput
 } from '@kitman/core'
-import { hostCauseOfError } from './runner-host-cause'
+import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
+import type { DiskSpace } from './step-containers'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -2721,6 +2722,8 @@ export const verificationExecutor =
     readonly reapProcesses?: ReapProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
+    /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
+    readonly disks?: Effect.Effect<readonly DiskSpace[]>
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -3289,7 +3292,11 @@ export const verificationExecutor =
           ...(hostCause === undefined ? undefined : { hostCause })
         })
       }),
-      Effect.map((outcome): WorkUnitOutcome => outcome),
+      Effect.flatMap((outcome: WorkUnitOutcome) =>
+        input.disks === undefined
+          ? Effect.succeed(outcome)
+          : Effect.map(input.disks, disks => verifiedOnHost(outcome, disks))
+      ),
       Effect.scoped
     )
 

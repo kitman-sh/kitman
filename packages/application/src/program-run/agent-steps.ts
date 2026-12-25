@@ -983,8 +983,6 @@ export const agentStepsStore = ({
           const now = yield* currentDate
 
           const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
-          // A refused login leaves the Agent's other choices; any other host failure fails a new attempt the same way.
-          const hostStopped = hostCause !== undefined && hostCause !== 'credentials'
 
           const recordHostCause =
             hostCause === undefined
@@ -999,7 +997,7 @@ export const agentStepsStore = ({
                   failureSummary: yield* storedFailureSummary(attempt.runId, reported.failureSummary)
                 }
 
-          const restart = outcome.status === 'failed' && !hostStopped ? outcome.restart : undefined
+          const restart = outcome.status === 'failed' ? outcome.restart : undefined
           const plan = restart === undefined ? undefined : restartPlan(restart, attempt.launchJson)
 
           if (outcome.status === 'failed' && plan?.again !== undefined) {
@@ -1021,16 +1019,11 @@ export const agentStepsStore = ({
           }
 
           const harnessHold =
-            outcome.status !== 'failed' || hostStopped
-              ? undefined
-              : plan === undefined
-                ? outcome.harnessHold
-                : plan.exhausted.hold
+            outcome.status !== 'failed' ? undefined : plan === undefined ? outcome.harnessHold : plan.exhausted.hold
 
           // A Harness that failed to start never ran the session, so the next attempt may still resume it.
           if (
             outcome.status === 'failed' &&
-            !hostStopped &&
             harnessHold?.reason !== 'failed_to_start' &&
             outcome.harnessStarted !== false
           )

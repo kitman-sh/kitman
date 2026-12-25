@@ -7,7 +7,7 @@ import { ContainerError } from './docker-sandbox'
 import { SecretProxyUnavailable } from './docker-secret-proxy'
 import { HerdrCoreMissing } from './herdr-core-connection'
 import { CommandFailed } from './command'
-import { fullDiskBytes, hostCauseOfError, withHostCause } from './runner-host-cause'
+import { fullDiskBytes, hostCauseOfError, verifiedOnHost, withHostCause } from './runner-host-cause'
 
 const gib = 1024 ** 3
 
@@ -46,6 +46,13 @@ describe('withHostCause', () => {
     expect(withHostCause({ ...failed, hostCause: 'docker' }, [disk(fullDiskBytes - 1)]).hostCause).toBe('disk_full')
   })
 
+  it('takes a small filesystem as full by its size', () => {
+    const tmpfs = (available: number) => ({ paths: ['/tmp'], available, size: gib / 2 })
+
+    expect(withHostCause(failed, [tmpfs(gib / 4)])).toEqual(failed)
+    expect(withHostCause(failed, [tmpfs(1024 ** 2)]).hostCause).toBe('disk_full')
+  })
+
   it('names no host cause for a failure that only mentions a full disk while the disk has room', () => {
     const mentioned: WorkUnitOutcome = { status: 'failed', failureSummary: 'expected ENOSPC: no space left on device' }
 
@@ -80,5 +87,31 @@ describe('withHostCause', () => {
   it('keeps the cause the failure named, and leaves an outcome that did not fail as it is', () => {
     expect(withHostCause({ ...failed, hostCause: 'sandbox' }, [disk(200 * gib)]).hostCause).toBe('sandbox')
     expect(withHostCause({ status: 'completed' }, [disk(0)])).toEqual({ status: 'completed' })
+  })
+})
+
+describe('verifiedOnHost', () => {
+  const checked = (status: 'passed' | 'failed'): WorkUnitOutcome => ({
+    status: 'completed',
+    evidence: {
+      head: {
+        revision: 'a'.repeat(40),
+        tree: 'b'.repeat(40),
+        checks: [{ name: 'test', command: 'bun test', status, durationMs: 1, outputTail: 'ENOSPC' }]
+      }
+    }
+  })
+
+  it('fails a verification whose checks failed on a full disk, naming the disk', () => {
+    expect(verifiedOnHost(checked('failed'), [disk(0)])).toEqual({
+      status: 'failed',
+      failureSummary: "The Runner's disk is full, so these failed checks say nothing of the change: test",
+      hostCause: 'disk_full'
+    })
+  })
+
+  it('keeps the evidence of checks that failed with room on the disk, or that passed', () => {
+    expect(verifiedOnHost(checked('failed'), [disk(200 * gib)])).toEqual(checked('failed'))
+    expect(verifiedOnHost(checked('passed'), [disk(0)])).toEqual(checked('passed'))
   })
 })

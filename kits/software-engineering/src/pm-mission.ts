@@ -43,7 +43,14 @@ import {
 } from './pm-release-failure'
 import { settledWords, standingOf } from './pm-standing'
 import conductor from './conductor'
-import { conductorLoop, pmConductorAgainPurpose, pmConductorPurpose, pmConductorPurposes } from './pm-stalled-work'
+import {
+  conductorLoop,
+  pmConductorAgainPurpose,
+  pmConductorPurpose,
+  pmConductorPurposes,
+  pmLoops,
+  releaseLoops
+} from './pm-stalled-work'
 import release from './release'
 import releaseSet from './release-set'
 
@@ -169,9 +176,6 @@ const infrastructure: ReadonlySet<string> = new Set([
   'NpmRegistryError',
   'WorkspaceGone'
 ])
-
-/** The Loops whose failed Run only its `release.finished` is followed for, which asks the lead before any retry. */
-const releaseLoops: ReadonlySet<string> = new Set([release.id, releaseSet.id])
 
 /** The Loops whose failed Run the PM replaces with a new Conductor on its ChangeRequest. */
 const landingLoops: ReadonlySet<string> = new Set([conductor.id, 'land'])
@@ -471,9 +475,6 @@ const followFailedBuild = (data: RecordedEvent['data'], { stalled, errorClass, i
         ...(failure === undefined ? undefined : { failure })
       })
   })
-
-/** The Loops a PM's own Questions come from, which it never answers. */
-const pmLoops: ReadonlySet<string> = new Set(['pm', 'pm-mission'])
 
 /** Refusals that mean the Question no longer waits on the PM: settled, or its turn ended. */
 const settledCodes: ReadonlySet<string> = new Set(['question_not_open', 'pm_turn_not_open'])

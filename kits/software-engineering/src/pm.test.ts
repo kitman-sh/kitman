@@ -542,10 +542,10 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(prompts(ran)[0]).toContain('failed 2 Runs')
   })
 
-  it('asks about an outage however its Events were read, though a later failure falls outside its window', async () => {
+  it('asks one Question about an outage however far apart, and in whatever order, its failures were read', async () => {
     const first = at(hostFailed('build-1', 'm-1'), '2026-12-10T10:00:00.000Z')
-    const second = at(hostFailed('build-2', 'm-2'), '2026-12-10T10:01:00.000Z')
-    const later = at(hostFailed('build-3', 'm-1'), '2026-12-10T12:00:00.000Z')
+    const second = at(hostFailed('build-2', 'm-2'), '2026-12-10T15:00:00.000Z')
+    const later = at(hostFailed('build-3', 'm-1'), '2026-12-10T10:10:00.000Z')
 
     const ran = await run({
       input: { visionId },
@@ -554,8 +554,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     })
 
     expect(ran.openedQuestions.map(opened => opened.step)).toEqual([askedAbout(first)])
-    expect(prompts(ran)[0]).toContain('build-1, build-2')
-    expect(prompts(ran)[0]).not.toContain('build-3')
+    expect(prompts(ran)[0]).toContain('build-1, build-2, build-3')
   })
 
   it('asks one Question about an outage that goes on, and retries every Run it stopped before the answer', async () => {
@@ -766,7 +765,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(ran.openedQuestions).toEqual([])
   })
 
-  it('asks about no single failure, nor failures of distinct Runners that share a name', async () => {
+  it('waits for another before it asks about a single failure, and about those of Runners that share a name', async () => {
     const ran = await run({
       input: { visionId },
       hostSteps: { ...twoMissions, ...thenRead() },
@@ -776,13 +775,86 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(ran.openedQuestions).toEqual([])
   })
 
-  it('asks about no two failures further apart than its window', async () => {
+  it('asks about a lone failure once its window passed with no other', async () => {
+    const lone = at(hostFailed('build-1', 'm-1'), '2026-12-10T10:00:00.000Z')
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { ...twoMissions, 'events:3': { events: [end], cursor: end.sequence } },
+      recordedEvents: [lone]
+    })
+
+    expect(prompts(ran)).toHaveLength(1)
+    expect(prompts(ran)[0]).toContain('failed a Run on its host: its disk is full')
+  })
+
+  it("asks about a paused Mission's Runs only once it resumes, though their host was fixed meanwhile", async () => {
+    const first = hostFailed('build-1', 'm-1')
+    const status = (from: string, to: string) => event('mission.status_changed', { missionId: 'm-2', from, to })
+    const paused = status('active', 'paused')
+    const settled = answered(askedAbout(first), hostFixed)
+    const resumed = at(status('paused', 'active'), '2099-01-01T00:00:00.000Z')
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'events:2': { events: [paused, settled], cursor: settled.sequence },
+        'events:3': { events: [resumed], cursor: resumed.sequence },
+        'events:4': { events: [end], cursor: end.sequence }
+      },
+      recordedEvents: [first, hostFailed('build-2', 'm-2')]
+    })
+
+    expect(retried(ran).map(([name]) => name)).toEqual(['retry:build-1:1'])
+    expect(prompts(ran)).toHaveLength(2)
+    expect(prompts(ran)[1]).toContain('build-2')
+    expect(prompts(ran)[1]).not.toContain('build-1')
+  })
+
+  it('goes on driving its Missions when Kitman refuses its Question', async () => {
+    const first = hostFailed('build-1', 'm-1')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        [askedAbout(first)]: scriptedFailure('Nobody may answer it', 'question_refused'),
+        ...thenRead()
+      },
+      recordedEvents: [first, hostFailed('build-2', 'm-2')]
+    })
+
+    expect(ran.steps.find(step => step.name === 'events:2')?.status).toBe('succeeded')
+    expect(actionKinds(ran.journal.activities)).toContain(`not_asked ${visionId}`)
+  })
+
+  it('retries no Run whose work needs nothing any more once the host is fixed', async () => {
+    const first = hostFailed('build-1', 'm-1')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'host_standing:build-1:1': { needed: false, why: 'task_canceled' },
+        ...thenRead(answered(askedAbout(first), hostFixed))
+      },
+      recordedEvents: [first, hostFailed('build-2', 'm-2')]
+    })
+
+    expect(retried(ran).map(([name]) => name)).toEqual(['retry:build-2:1'])
+  })
+
+  it("leaves a Release to its own Question, and a PM's Run to its next PM", async () => {
     const ran = await run({
       input: { visionId },
       hostSteps: { ...twoMissions, ...thenRead() },
       recordedEvents: [
-        at(hostFailed('build-1', 'm-1'), '2026-12-10T10:00:00.000Z'),
-        at(hostFailed('build-2', 'm-2'), '2026-12-10T12:00:00.000Z')
+        hostFailed('build-1', 'm-1'),
+        hostFailed('release-1', 'm-1', { loop: 'release' }),
+        hostFailed('pm-1', 'm-1', { loop: 'pm' })
       ]
     })
 

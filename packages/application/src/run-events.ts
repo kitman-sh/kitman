@@ -14,7 +14,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, workUnits } from '@kitman/db'
+import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -208,9 +208,36 @@ const runnerNameIn = (tx: Transaction, runnerId: string) =>
     ([runner]) => runner?.name
   )
 
+/** The Team of the Run of the PM that drives the subjects: their Vision's, else their Mission's. */
+const pmTeamIn = (tx: Transaction, { missionId, visionId }: Subjects) =>
+  Effect.gen(function* () {
+    if (visionId !== undefined) {
+      const [pm] = yield* tx
+        .select({ teamId: runs.teamId })
+        .from(visions)
+        .innerJoin(runs, eq(runs.id, visions.pmRunId))
+        .where(eq(visions.id, visionId))
+        .limit(1)
+
+      return pm?.teamId ?? undefined
+    }
+
+    if (missionId === undefined) return undefined
+
+    const [pm] = yield* tx
+      .select({ teamId: runs.teamId })
+      .from(missions)
+      .innerJoin(runs, eq(runs.id, missions.pmRunId))
+      .where(eq(missions.id, missionId))
+      .limit(1)
+
+    return pm?.teamId ?? undefined
+  })
+
 /**
  * Whether someone who may read the Run of the PM that drives it, its Vision's or else its Mission's, may not read the
- * Run: its Team is private, or it has no Task and its Mission is private within a Vision. As `readableRun` reads both.
+ * Run: its Team is private and not that PM's, or it has no Task and its Mission is private within a Vision. As
+ * `readableRun` reads both.
  */
 const restrictedIn = (tx: Transaction, run: RunRow, subjects: Subjects) =>
   Effect.gen(function* () {
@@ -219,7 +246,7 @@ const restrictedIn = (tx: Transaction, run: RunRow, subjects: Subjects) =>
         ? []
         : yield* tx.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, run.teamId)).limit(1)
 
-    if (team?.visibility === 'private') return true
+    if (team?.visibility === 'private' && run.teamId !== (yield* pmTeamIn(tx, subjects))) return true
 
     if (run.taskId !== null || subjects.missionId === undefined || subjects.visionId === undefined) return false
 

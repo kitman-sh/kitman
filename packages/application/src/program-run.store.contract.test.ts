@@ -4920,7 +4920,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         ).pipe(Effect.map(units => units.map(unit => unit.hostCause)))
 
       it.live.each([{ restart: { reason: 'setup_prompt' } }, { harnessHold: failedToStart }] as const)(
-        'fails a Step its Runner host stopped at once, neither starting it again nor holding its Harness: %o',
+        'offers a Step its Runner host stopped again as any other failure is, recording no host cause yet: %o',
         reported =>
           Effect.gen(function* () {
             const model = ownModel()
@@ -4938,9 +4938,9 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
             )
 
-            expect((yield* attemptsOf(runId)).map(attempt => attempt.status)).toEqual(['failed'])
-            expect(yield* holdsOf(model)).toEqual([])
-            expect(yield* hostCausesOf(runId)).toEqual(['disk_full'])
+            expect((yield* attemptsOf(runId)).map(attempt => attempt.status)).toEqual(['failed', 'waiting'])
+            expect(yield* holdsOf(model)).toHaveLength('harnessHold' in reported ? 1 : 0)
+            expect(yield* hostCausesOf(runId)).toEqual([null, null])
           })
       )
 
@@ -18228,10 +18228,13 @@ contract('ProgramRunStore journal against Postgres', () => {
             )
           )
 
-          const restrictedOf = (mission: string) =>
+          const restrictedOf = (mission: string, team?: string) =>
             Effect.gen(function* () {
               const failing = yield* run(admitWith({ missionId: mission }))
               const lease = leaseOf(yield* run(claimRun(failing.id)))
+
+              if (team !== undefined)
+                yield* run(withDb(db => db.update(runs).set({ teamId: team }).where(eq(runs.id, failing.id))))
 
               yield* run(
                 withStore(store =>
@@ -18251,6 +18254,35 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(yield* restrictedOf(own('alone'))).toEqual(['disk_full', undefined])
           expect(yield* restrictedOf(own('open'))).toEqual(['disk_full', undefined])
           expect(yield* restrictedOf(own('within'))).toEqual(['disk_full', true])
+
+          // A private Team's Run is its own PM's to name, and no other PM's.
+          const driving = yield* run(admitWith({ missionId: own('alone') }))
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db
+                  .insert(teams)
+                  .values({ id: own('team'), workspaceId, name: 'Private', key: 'RSTR', visibility: 'private' })
+                yield* db.insert(teamMembers).values({ teamId: own('team'), userId: 'user-1' })
+                yield* db
+                  .update(missions)
+                  .set({ pmRunId: driving.id })
+                  .where(eq(missions.id, own('alone')))
+              })
+            )
+          )
+          expect(yield* restrictedOf(own('alone'), own('team'))).toEqual(['disk_full', true])
+
+          yield* run(
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ teamId: own('team') })
+                .where(eq(runs.id, driving.id))
+            )
+          )
+          expect(yield* restrictedOf(own('alone'), own('team'))).toEqual(['disk_full', undefined])
         })
       )
 
