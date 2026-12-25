@@ -1449,6 +1449,7 @@ describe('stepSandboxPolicy', () => {
       readDeniedPaths: ['~'],
       readAllowedPaths: ['/work/[1]', '/work/plain'],
       network: { hosts: [] },
+      blockedHosts: [],
       environment: {}
     })
 

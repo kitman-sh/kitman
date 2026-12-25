@@ -78,7 +78,7 @@ export const srtSettings = (
     : {
         network: {
           allowedDomains: [...policy.network.hosts],
-          deniedDomains: [],
+          deniedDomains: [...policy.blockedHosts],
           strictAllowlist: true,
           ...(unixSockets.length === 0 ? undefined : { allowUnixSockets: [...unixSockets] })
         },

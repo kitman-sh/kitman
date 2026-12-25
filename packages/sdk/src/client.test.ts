@@ -362,6 +362,21 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'addNetworkHost',
+          call: client => client.addNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { host: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example',
+          method: 'PUT',
+          body: { level: 'workspace', effect: 'block' }
+        },
+        {
+          name: 'removeNetworkHost',
+          call: client => client.removeNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { removed: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example?level=workspace&effect=block',
+          method: 'DELETE'
+        },
+        {
           name: 'listRegistryConnections',
           call: client => client.listRegistryConnections('ws_1', { teamId: 'team-1' }),
           response: { items: [] },
