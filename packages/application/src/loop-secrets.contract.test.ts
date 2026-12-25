@@ -130,7 +130,8 @@ const seed = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     lastHeartbeatAt: now,
     createdAt: now,
@@ -437,7 +438,8 @@ contract('Loop Secrets against Postgres', () => {
             idempotencyKey: createId(),
             harnesses: ['pi'],
             defaultHarness: 'pi',
-            sandboxBackends: ['host']
+            sandboxBackends: ['host'],
+            readsProfiles: true
           })
         )
       )
@@ -546,7 +548,8 @@ contract('Loop Secrets against Postgres', () => {
             idempotencyKey: createId(),
             harnesses: ['pi'],
             defaultHarness: 'pi',
-            sandboxBackends: ['host']
+            sandboxBackends: ['host'],
+            readsProfiles: true
           })
         )
       )
@@ -619,7 +622,8 @@ contract('Loop Secrets against Postgres', () => {
             idempotencyKey: createId(),
             harnesses: ['pi'],
             defaultHarness: 'pi',
-            sandboxBackends: ['host']
+            sandboxBackends: ['host'],
+            readsProfiles: true
           })
         )
       )
@@ -874,7 +878,8 @@ contract('Loop Secrets against Postgres', () => {
             idempotencyKey: createId(),
             harnesses: ['pi'],
             defaultHarness: 'pi',
-            sandboxBackends: ['host']
+            sandboxBackends: ['host'],
+            readsProfiles: true
           })
         )
       )

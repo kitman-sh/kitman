@@ -117,7 +117,6 @@ export type ProgramCapabilities = {
       readonly prompt: string
       readonly options?: readonly string[]
       readonly answerSchema?: AnswerSchema
-      readonly verification?: SuggestedVerification
       readonly humanOnly?: true
       readonly default?: string
       readonly auto?: string
@@ -607,7 +606,6 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...questionAdvice(launch),
         ...(launch.options === undefined ? undefined : { options: launch.options }),
         ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
-        ...(launch.verification === undefined ? undefined : { verification: launch.verification }),
         ...(launch.humanOnly === true ? { humanOnly: true } : undefined),
         ...(launch.default === undefined ? undefined : { default: launch.default }),
         ...(launch.auto === undefined ? undefined : { auto: launch.auto }),
@@ -1021,7 +1019,6 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...questionAdvice(question),
         ...(question.options === undefined ? undefined : { options: [...question.options] }),
         ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema }),
-        ...(question.verification === undefined ? undefined : { verification: question.verification }),
         ...(question.humanOnly === true ? { humanOnly: true } : undefined),
         ...(question.default === undefined ? undefined : { default: question.default }),
         ...(question.auto === undefined ? undefined : { auto: question.auto }),

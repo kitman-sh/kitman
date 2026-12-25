@@ -1448,20 +1448,10 @@ const decodeReleaseFinished = Schema.decodeUnknownOption(ReleaseFinished)
 
 const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
 
-/** Journals an Event the Child Run read, as an action about its Mission. */
-const observed = (missionId: string, event: RecordedEvent) =>
-  action(`event:${event.sequence}`, {
-    v: 1,
-    at: event.occurredAt,
-    kind: event.type,
-    subject: { type: 'mission', id: missionId },
-    reason: `Read ${event.type}`
-  })
-
 /**
- * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events and journals each as an
- * action, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers once,
- * and hands on to diagnosis when it goes idle again. Pausing the Mission pauses it, with the Events it has not
+ * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events, journals what it does
+ * about them, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers
+ * once, and hands on to diagnosis when it goes idle again. Pausing the Mission pauses it, with the Events it has not
  * read yet left for when it resumes.
  */
 export default defineLoop({
@@ -1580,7 +1570,6 @@ export default defineLoop({
             continue
           }
 
-          yield* observed(missionId, event)
           yield* classifyEvent(event)
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {

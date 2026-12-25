@@ -234,7 +234,7 @@ _Avoid_: non-goals, exclusions
 
 ## Outcome
 
-The kind of result a Run has to prove, and the evidence that closes it. A feature names what it built and its review says the scope was met. A bug reproduces before it is fixed. A refactor preserves behavior. An investigation reaches a supported conclusion and may have no patch. Docs run what they document. A migration proves it can go back. An Outcome is chosen at launch, given by the Task's Task Type, or fixed by the Loop. A Run nobody classified proves only the verifications its repository approves.
+The kind of result a Run has to prove, and the evidence that closes it. A feature names what it built and its review says the scope was met. A bug reproduces before it is fixed. A refactor preserves behavior. An investigation reaches a supported conclusion and may have no patch. Docs run what they document. A migration proves it can go back. An Outcome is chosen at launch, given by the Task's Task Type, or fixed by the Loop. A Run nobody classified proves only its repository's checks.
 
 ## TaskDependency
 
@@ -250,7 +250,7 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints, the network hosts its Steps and checks may reach, the image or Dockerfile it runs in, whether it is a Linux, macOS or Windows project, and whether Kitman signs off its commits there. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Toolchains and system packages belong to that image, not to keys of the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
@@ -532,7 +532,7 @@ Starting the [Release Loop](#release-loop) for a Mission by hand, acting as a Mi
 
 ## Deploy Loop
 
-The software-engineering Kit's Loop that deploys a tag already released to a [Deploy Target](#deploy-target), `production` by default, with no new tag, and records the [Deploy](#deploy). Its guard asks before deploying a tag that lacks ChangeRequests the target runs, and deploys nothing unless someone says to; a rollback skips the guard. It holds the target while it deploys, and runs the repository's approved `deploy` command, `.kitman/deploy` by default, with no agent, or waits for a `deploy` Event from a repository with no such script. Given `promote`, it promotes the tag along the repository's ordered Deploy Targets up to its target, one target at a time, starting after the last that runs it, and asks before each after the first unless the Team delivers in full auto; a failed deploy stops it there.
+The software-engineering Kit's Loop that deploys a tag already released to a [Deploy Target](#deploy-target), `production` by default, with no new tag, and records the [Deploy](#deploy). Its guard asks before deploying a tag that lacks ChangeRequests the target runs, and deploys nothing unless someone says to; a rollback skips the guard. It holds the target while it deploys, and runs the repository's `deploy` [Repository Command](#repository-command) with no agent, or waits for a `deploy` Event from a repository with none. Given `promote`, it promotes the tag along the repository's ordered Deploy Targets up to its target, one target at a time, starting after the last that runs it, and asks before each after the first unless the Team delivers in full auto; a failed deploy stops it there.
 
 ## Release Trigger
 
@@ -826,7 +826,7 @@ What a Work Unit mostly uses, which decides the Runner slots it takes. `io` work
 
 ## Verification
 
-A Work Unit that runs a repository's approved check scripts against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks.
+A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks.
 
 _Avoid_: check run, verify step
 
@@ -898,7 +898,7 @@ _Avoid_: cache, golden image
 
 What a SandboxBackend enforces around one StepAttempt's Harness, separately from AgentEnvironment harness setup: the paths it may write (the workspace and the Harness's config directory), the paths it may not read (the home directory, apart from toolchains and the Harness's own login files; credential paths stay denied within those), the network it reaches (allowlisted hosts, or `open`), its environment (the step credential and the Harness's configuration), and for `docker` the image digest. `host` enforces none of it.
 
-AgentSandboxPolicy has one shape across all SandboxBackends. The Runner chooses the backend: a personal Runner uses `srt` unless its owner sets another, for its agents and its checks alike, and a shared Runner uses `docker` when it has an image, else `srt`. An Agent may require `docker`, and then only Runners that have it take its Steps. The network is closed except to Kitman, the Harness's model provider, package registries, and the repository's git host; an Agent widens it with more hosts, or opens it, and a Team or RepoBinding widens it for its own Steps and checks with network hosts kept in Kitman, as a repository does with its Repository Profile's `network`, never by opening it. The environment holds only what the Harness needs and the Secrets the Step names, not the rest of the Runner's; in `srt` it holds references to the Secrets and to the Harness's provider keys, and in `docker` references to the Secrets, never their values.
+AgentSandboxPolicy has one shape across all SandboxBackends. The Runner chooses the backend: a personal Runner uses `srt` unless its owner sets another, for its agents and its checks alike, and a shared Runner uses `docker` when it has an image, else `srt`. An Agent may require `docker`, and then only Runners that have it take its Steps. The network is closed except to Kitman, the Harness's model provider, package registries, and the repository's git host; an Agent widens it with more hosts, or opens it, and a Team widens it for its own Steps and checks with network hosts kept in Kitman, as a repository does with its Repository Profile's `network`, never by opening it. The environment holds only what the Harness needs and the Secrets the Step names, not the rest of the Runner's; in `srt` it holds references to the Secrets and to the Harness's provider keys, and in `docker` references to the Secrets, never their values.
 
 ## DevelopmentEnvironment
 

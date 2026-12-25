@@ -5,7 +5,6 @@ import { onboardingView } from './setup-steps'
 const fresh: WorkspaceSetup = {
   forgeConnected: false,
   firstRepoBinding: null,
-  verificationsApproved: false,
   machine: { ready: false, harnesses: [], missing: [] },
   secondMember: false,
   taskRun: false,

@@ -136,13 +136,15 @@ pub fn web_url(api_url: &str, web_url_from_env: Option<String>) -> Result<String
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     fn dir_with(config: &str, auth: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(
             "kitman-desktop-config-{}-{}",
             std::process::id(),
-            rand_suffix()
+            next_suffix()
         ));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("config.json"), config).unwrap();
@@ -150,11 +152,10 @@ mod tests {
         dir
     }
 
-    fn rand_suffix() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+    /// Tests run at once and can start at the same clock reading, so a counter tells their folders apart.
+    fn next_suffix() -> usize {
+        static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
     }
 
     #[test]

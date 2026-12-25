@@ -272,10 +272,10 @@ const reported = (
   )
 
 /**
- * Runs the repository's approved command `deploy`, `.kitman/deploy` unless the repository approves another, as
- * `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target, with no agent; its exit code is the outcome.
- * A deploy cut off because its Runner stopped runs again once a Runner is back, up to `maxDeployAttempts` attempts.
- * A repository with no such script reports its deploy with an Event instead, which it waits for.
+ * Runs the repository's `deploy` command as `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target,
+ * with no agent; its exit code is the outcome. A deploy cut off because its Runner stopped runs again once a
+ * Runner is back, up to `maxDeployAttempts` attempts. A repository with no such command reports its deploy with an
+ * Event instead, which it waits for.
  */
 export const ran = step('run', {
   payload: { tag: Schema.String, previous: Schema.optional(Schema.String), target: Schema.String, ...DeployWait },
@@ -664,9 +664,9 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  * Deploys a released tag to a Deploy Target, `production` by default, with no new tag. Its guard compares the tag
  * with what the target runs, and when the target runs ChangeRequests the tag lacks, as a tag cut from another branch
  * does, asks whether to deploy over them; nobody answering, or a full-auto Team, deploys nothing. A `rollback` skips
- * the guard. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's approved command `deploy`
- * (`.kitman/deploy <tag> <previous>`, with `KITMAN_DEPLOY_TARGET`) with no agent, and records the outcome. A repository
- * with no deploy script reports the deploy with an Event instead, and a failed or late one asks whether to retry, roll
+ * the guard. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's `deploy` command
+ * (`deploy <tag> <previous>`, with `KITMAN_DEPLOY_TARGET`) with no agent, and records the outcome. A repository
+ * with no deploy command reports the deploy with an Event instead, and a failed or late one asks whether to retry, roll
  * back or leave it. With `promote`, it promotes the tag along the repository's Deploy Targets up to `target` that way, one
  * target at a time, asking before each but the first; a full-auto Team goes on.
  */

@@ -85,28 +85,6 @@ export class IntentStore extends Context.Service<
   }
 >()('oversight/IntentStore') {}
 
-/** A constraint every Run on a repository starts with, as a person spelled it. */
-export type StandingConstraint = {
-  readonly id: string
-  readonly workspaceId: string
-  readonly teamId: string | null
-  readonly repoBindingId: string
-  readonly text: string
-  readonly addedByUserId: string
-  readonly createdAt: Date
-}
-
-export class StandingConstraintStore extends Context.Service<
-  StandingConstraintStore,
-  {
-    readonly list: (repoBindingId: string) => Effect.Effect<readonly StandingConstraint[], Error>
-    /** Adding the same text again keeps the one already there. */
-    readonly add: (constraint: Omit<StandingConstraint, 'id' | 'createdAt'>) => Effect.Effect<StandingConstraint, Error>
-    /** False when the repository has no such constraint. */
-    readonly remove: (repoBindingId: string, id: string) => Effect.Effect<boolean, Error>
-  }
->()('oversight/StandingConstraintStore') {}
-
 /** An agent Step's accepted Output or a command's push, with its evidence, or why its rules went unchecked. */
 export type Boundary = {
   readonly runId: string
