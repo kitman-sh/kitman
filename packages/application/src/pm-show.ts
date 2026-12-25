@@ -3,7 +3,6 @@ import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
-  events,
   missions,
   pmRuns,
   questions,
@@ -25,7 +24,7 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { ActionEntry } from '@kitman-sh/sdk/loop'
-import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -131,6 +130,10 @@ const hiddenRecordOf = (alias: string, reader: TeamReaderValue) =>
  */
 const namesHiddenWork = (ids: SQL, reader: TeamReaderValue) =>
   sql`(EXISTS (SELECT 1 FROM ${tasks} AS hidden_task WHERE hidden_task.id = ANY(${ids}) AND (${readableTeam(sql.raw('hidden_task.team_id'), reader)}) IS NOT TRUE) OR EXISTS (SELECT 1 FROM ${releases} AS hidden_release WHERE hidden_release.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS hidden_deploy WHERE hidden_deploy.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_deploy', reader)}) OR EXISTS (WITH RECURSIVE covered(id) AS (SELECT named_run.id FROM ${runs} AS named_run WHERE named_run.id = ANY(${ids}) UNION SELECT named_release.run_id FROM ${releases} AS named_release WHERE named_release.id = ANY(${ids}) AND named_release.run_id IS NOT NULL UNION SELECT named_deploy.run_id FROM ${deploys} AS named_deploy WHERE named_deploy.id = ANY(${ids}) AND named_deploy.run_id IS NOT NULL UNION SELECT started.id FROM ${runs} AS started JOIN ${runs} AS starter ON starter.id = started.parent_run_id JOIN covered ON covered.id = starter.id WHERE starter.role = 'release' OR starter.loop_id IN ('release', 'release-set')) SELECT 1 FROM covered JOIN ${runs} AS hidden_run ON hidden_run.id = covered.id WHERE (${readableRunAs('hidden_run', reader)}) IS NOT TRUE OR EXISTS (SELECT 1 FROM ${repoBindings} AS run_repository WHERE run_repository.id IN (SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repositories[*].repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.context_json, 'lax $.repository.repoBinding.id') #>> '{}') AND ${unreadableRepository('run_repository', reader)}) OR EXISTS (SELECT 1 FROM ${releases} AS run_release WHERE run_release.run_id = hidden_run.id AND ${hiddenRecordOf('run_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS run_deploy WHERE run_deploy.run_id = hidden_run.id AND ${hiddenRecordOf('run_deploy', reader)})))`
+
+/** Holds when any of `ids` is a repository the reader may not see. */
+const namesHiddenRepository = (ids: SQL, reader: TeamReaderValue) =>
+  sql`EXISTS (SELECT 1 FROM ${repoBindings} AS hidden_repository WHERE hidden_repository.id = ANY(${ids}) AND ${unreadableRepository('hidden_repository', reader)})`
 
 const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
 
@@ -288,13 +291,15 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
     const subjectId = sql`${entry}->'subject'->>'id'`
     // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
     const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
-    const observedSequence = sql`CASE WHEN ${runJournalActivities.name} ~ '^action/event:[0-9]+$' THEN substring(${runJournalActivities.name} from 14)::bigint END`
+
+    // A Land that was not started names its repository only in its Step's name.
+    const actionNamed = sql`(${subjectAndNamed} || regexp_split_to_array(${runJournalActivities.name}, '[^[:alnum:]_-]+'))`
 
     // A Child Run reads as its Delivery Owner, so it journals about work of private Teams this reader may not be in.
     const aboutReadableWork =
       reader === undefined
         ? undefined
-        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE)) AND NOT EXISTS (SELECT 1 FROM ${events} AS observed WHERE observed.workspace_id = ${workspaceId} AND observed.sequence = ${observedSequence} AND ((${readableTeam(sql.raw('observed.team_id'), reader)}) IS NOT TRUE OR ${namesHiddenWork(sql`ARRAY(SELECT carried #>> '{}' FROM jsonb_path_query(observed.payload_json, 'lax $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`, reader)}))`
+        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT ${namesHiddenRepository(actionNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE))`
 
     const journaled =
       counted.length === 0
@@ -312,6 +317,8 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
               and(
                 inArray(runJournalActivities.runId, counted),
                 like(runJournalActivities.name, 'action/%'),
+                // Older pm-mission bundles journaled each Event they read as `action/event:<sequence>`; no PM action.
+                notLike(runJournalActivities.name, 'action/event:%'),
                 // Entries of a version this reader does not know are skipped.
                 sql`${runJournalActivities.exitJson}->>'_tag' = 'Success'`,
                 sql`${entry}->>'v' = '1'`,

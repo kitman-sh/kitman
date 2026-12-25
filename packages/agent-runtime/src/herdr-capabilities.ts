@@ -1,4 +1,9 @@
-import { runnerDefaultHarness, type RepoBinding, type RunnerCapabilities } from '@kitman/core'
+import {
+  runnerDefaultHarness,
+  type RepoBinding,
+  type RunnerCapabilities,
+  type RunnerExecutionBackend
+} from '@kitman/core'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import type { SandboxHost } from './sandbox-host'
@@ -19,10 +24,10 @@ type HerdrRunnerProfile = {
   readonly sandbox?: SandboxHost
   /** A shared Runner takes agent Steps only where it can sandbox them. */
   readonly shared?: boolean
-  readonly agentSandbox?: 'host' | 'srt' | 'docker'
+  readonly agentSandbox?: RunnerExecutionBackend
 }
 
-const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
+const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker, vm: [] }
 
 /** The detected Harnesses this Runner can launch, and why the others are unavailable. */
 const launchableHarnesses = (input: HerdrRunnerProfile) => {

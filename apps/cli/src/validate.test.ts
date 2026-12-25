@@ -62,6 +62,24 @@ describe('kitman validate', () => {
     )
   )
 
+  it.live('prints a build command with the platforms it builds for', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'] }"),
+          'shared/kitman.config.ts': repositoryConfig(
+            "{ commands: { build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64', 'linux/arm64'], emulate: true } } }"
+          )
+        })
+        yield* validate([root])
+
+        expect(yield* logged).toContain(
+          'build  make images  in ops, for linux/amd64 and linux/arm64, under emulation where needed  from shared/kitman.config.ts'
+        )
+      })
+    )
+  )
+
   it.live('prints the resolved value with --json', () =>
     cliTest(root =>
       Effect.gen(function* () {
@@ -84,6 +102,7 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
+            settings: {},
             services: {},
             sandbox: {}
           }
@@ -141,7 +160,7 @@ describe('kitman validate', () => {
         yield* files(root, {
           'kitman.config.ts': repositoryConfig("{ checks: { lint: 'make lint' } }"),
           'packages/api/kitman.config.ts': repositoryConfig(
-            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' } }"
+            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' }, signOff: true }"
           )
         })
         yield* validate([`${root}/packages/api`], root)
@@ -151,6 +170,7 @@ describe('kitman validate', () => {
         expect(output).toContain('packages/api/kitman.config.ts is a valid repository config')
         expect(output).toContain('test  go test ./...  from packages/api/kitman.config.ts')
         expect(output).toContain('lint  make lint  from kitman.config.ts')
+        expect(output).toContain("Signs off Kitman's commits: yes  from packages/api/kitman.config.ts")
       })
     )
   )

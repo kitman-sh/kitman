@@ -93,7 +93,13 @@ COPY --from=source /app ./
 COPY scripts/compile-kitman.ts scripts/record-runner-bytecode-order.ts scripts/
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
+# The release's Environment image, by the digest scripts/platform-images.sh pushed it with.
+ARG KITMAN_ENVIRONMENT_IMAGE
 RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VERSION" > /app/apps/cli/src/kitman-version.ts \
+  && if [ -n "$KITMAN_ENVIRONMENT_IMAGE" ]; then \
+    printf 'export const releasedEnvironmentImage: string | undefined = "%s"\n' "$KITMAN_ENVIRONMENT_IMAGE" \
+      > /app/packages/agent-runtime/src/environment/released-environment-image.ts; \
+  fi \
   && cd /tmp \
   && bun /app/scripts/compile-kitman.ts /app/apps/cli/src/index.ts "$(bun -p '"bun-" + process.platform + "-" + process.arch')" \
     /tmp/recording/kitman --helper-scripts \

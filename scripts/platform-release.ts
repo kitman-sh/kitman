@@ -31,7 +31,7 @@ const BuildMetadata = Schema.Struct({
   ),
   artifacts: Schema.Array(
     Schema.Struct({
-      component: Schema.Literals(['api', 'web', 'worker', 'mcp', 'runner']),
+      component: Schema.Literals(['api', 'web', 'worker', 'mcp', 'runner', 'environment']),
       architecture: Architecture,
       imageDigest: Schema.String,
       imageSize: Schema.Finite,

@@ -11,9 +11,10 @@ import {
   type RunContext
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { runFailureStep } from '@kitman/core/bug-evidence'
+import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { missions, runs, runVerifications, stepAttempts, tasks } from '@kitman/db'
+import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -159,8 +160,169 @@ const recordFor = (tx: Transaction, run: RunRow, event: (subjects: Subjects) => 
     yield* intakeIn(tx, yield* storeEventIn(tx, yield* event(subjects)))
   })
 
+type HostFailed = { readonly hostCause: RunnerHostCause; readonly runnerId: string | null }
+
+type SettledUnit = { readonly hostCause: RunnerHostCause | null; readonly runnerId: string | null }
+
+const hostFailedOf = ([unit]: readonly SettledUnit[]): HostFailed | undefined =>
+  unit?.hostCause == null ? undefined : { hostCause: unit.hostCause, runnerId: unit.runnerId }
+
+/** The host cause the Runner that held it reported for the newest Work Unit of the Run's Step `deferredName`. */
+const stepHostFailureIn = (tx: Transaction, runId: string, deferredName: string) =>
+  Effect.gen(function* () {
+    const attempt = yield* tx
+      .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+      .from(stepAttempts)
+      .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
+      .orderBy(desc(stepAttempts.attempt))
+      .limit(1)
+
+    if (attempt.length > 0) return hostFailedOf(attempt)
+
+    return hostFailedOf(
+      yield* tx
+        .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+        .from(runVerifications)
+        .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+        .where(and(eq(runVerifications.runId, runId), eq(runVerifications.deferredName, deferredName)))
+        .limit(1)
+    )
+  })
+
+/** The host cause the Runner that held it reported for the Run's newest failed program Work Unit. */
+const programHostFailureIn = (tx: Transaction, runId: string) =>
+  Effect.map(
+    tx
+      .select({ hostCause: workUnits.hostCause, runnerId: workUnits.hostRunnerId })
+      .from(workUnits)
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'failed')))
+      .orderBy(desc(workUnits.settledAt))
+      .limit(1),
+    hostFailedOf
+  )
+
+const runnerNameIn = (tx: Transaction, runnerId: string) =>
+  Effect.map(
+    tx.select({ name: runners.name }).from(runners).where(eq(runners.id, runnerId)).limit(1),
+    ([runner]) => runner?.name
+  )
+
+/** The Team of the Run of the PM that drives the subjects: their Vision's, else their Mission's. */
+const pmTeamIn = (tx: Transaction, { missionId, visionId }: Subjects) =>
+  Effect.gen(function* () {
+    if (visionId !== undefined) {
+      const [pm] = yield* tx
+        .select({ teamId: runs.teamId })
+        .from(visions)
+        .innerJoin(runs, eq(runs.id, visions.pmRunId))
+        .where(eq(visions.id, visionId))
+        .limit(1)
+
+      return pm?.teamId ?? undefined
+    }
+
+    if (missionId === undefined) return undefined
+
+    const [pm] = yield* tx
+      .select({ teamId: runs.teamId })
+      .from(missions)
+      .innerJoin(runs, eq(runs.id, missions.pmRunId))
+      .where(eq(missions.id, missionId))
+      .limit(1)
+
+    return pm?.teamId ?? undefined
+  })
+
+/**
+ * Whether someone who may read the Run of the PM that drives it, its Vision's or else its Mission's, may not read the
+ * Run: its Team is private and not that PM's, or it has no Task and its Mission is private within a Vision. As
+ * `readableRun` reads both.
+ */
+const restrictedIn = (tx: Transaction, run: RunRow, subjects: Subjects) =>
+  Effect.gen(function* () {
+    const [team] =
+      run.teamId === null
+        ? []
+        : yield* tx.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, run.teamId)).limit(1)
+
+    if (team?.visibility === 'private' && run.teamId !== (yield* pmTeamIn(tx, subjects))) return true
+
+    if (run.taskId !== null || subjects.missionId === undefined || subjects.visionId === undefined) return false
+
+    const [mission] = yield* tx
+      .select({ visibility: missions.visibility })
+      .from(missions)
+      .where(eq(missions.id, subjects.missionId))
+      .limit(1)
+
+    return mission?.visibility === 'private'
+  })
+
+/** What a Run's Event says of the Runner host that stopped it, `restricted` when its PM may name it nowhere. */
+const hostFacts = (tx: Transaction, run: RunRow, subjects: Subjects, failed: HostFailed | undefined) =>
+  Effect.gen(function* () {
+    if (failed === undefined) return {}
+
+    const runnerName = failed.runnerId === null ? undefined : yield* runnerNameIn(tx, failed.runnerId)
+    const restricted = yield* restrictedIn(tx, run, subjects)
+
+    return {
+      hostCause: failed.hostCause,
+      ...(failed.runnerId === null ? undefined : { runnerId: failed.runnerId }),
+      ...(runnerName === undefined ? undefined : { runnerName }),
+      ...(restricted ? { restricted: true as const } : undefined)
+    }
+  })
+
+/**
+ * The cause on its Runner's host that failed the Run, with that Runner, as it reported it: of its program, else of the
+ * Step that failed it, else of the Child Run that Step called, followed down.
+ */
+const hostFailureIn = (tx: Transaction, runId: string): Effect.Effect<HostFailed | undefined, Error> =>
+  Effect.gen(function* () {
+    const program = yield* programHostFailureIn(tx, runId)
+
+    if (program !== undefined) return program
+
+    const record = yield* readRunFailure(tx, runId)
+    const step = record === undefined ? undefined : failedDeferredName(record)
+
+    if (step === undefined) return undefined
+
+    const own = yield* stepHostFailureIn(tx, runId, step)
+
+    if (own !== undefined) return own
+
+    const child = yield* failedChildIn(tx, runId, step)
+
+    return child === undefined ? undefined : yield* hostFailureIn(tx, child.id)
+  })
+
+/** What a failed Run's `run.failed` says of the Runner host that failed it; nothing when none did. */
+export const failedHostFactsIn = (tx: Transaction, run: RunRow, subjects: Subjects) =>
+  Effect.flatMap(hostFailureIn(tx, run.id), failed => hostFacts(tx, run, subjects, failed))
+
 /** How a Child Run that fails its parent's call Step ends. */
 const unsettledChild = ['failed', 'canceled', 'expired'] as const
+
+/** The Child Run whose end failed the call Step `deferredName` of the Run `runId`, if one did. */
+const failedChildIn = (tx: Transaction, runId: string, deferredName: string) =>
+  Effect.map(
+    tx
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.parentRunId, runId),
+          eq(runs.parentDeferredName, deferredName),
+          inArray(runs.status, unsettledChild)
+        )
+      )
+      .orderBy(desc(runs.completedAt), desc(runs.id))
+      .limit(1),
+    ([child]) => child
+  )
 
 /**
  * What a failed Run's Event says failed it: the Child Run of the call Step that failed it, when a call did, with the
@@ -176,21 +338,10 @@ export const runFailureCauseIn = (
   Error
 > =>
   Effect.gen(function* () {
-    const [child] =
+    const child =
       failed.stepKind === 'call' && failed.step !== undefined
-        ? yield* tx
-            .select()
-            .from(runs)
-            .where(
-              and(
-                eq(runs.parentRunId, run.id),
-                eq(runs.parentDeferredName, `call/${failed.step}`),
-                inArray(runs.status, unsettledChild)
-              )
-            )
-            .orderBy(desc(runs.completedAt), desc(runs.id))
-            .limit(1)
-        : []
+        ? yield* failedChildIn(tx, run.id, `call/${failed.step}`)
+        : undefined
 
     const summary = child?.failureSummary ?? run.failureSummary
     const childErrorClass = child === undefined ? undefined : yield* failedChildErrorClassIn(tx, child)
@@ -215,7 +366,10 @@ const failedChildErrorClassIn = (tx: Transaction, child: RunRow) =>
     return (yield* runFailureCauseIn(tx, child, failed)).failedChildErrorClass ?? failed.errorClass
   })
 
-/** Records `run.failed` for a Run, or Child Run, that just ended failed. */
+/**
+ * Records `run.failed` for a Run, or Child Run, that just ended failed; with the cause on its Runner's host, if it
+ * failed on one, and that Runner.
+ */
 export const runFailedIn = (tx: Transaction, run: RunRow) =>
   run.status !== 'failed'
     ? Effect.void
@@ -223,6 +377,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
         Effect.gen(function* () {
           const record = yield* readRunFailure(tx, run.id)
           const failed = record === undefined ? { stepKind: 'none', errorClass: 'unknown' } : runFailureStep(record)
+
           const at = run.completedAt ?? run.updatedAt
           const changeRequestId = yield* openChangeRequestOf(tx, run)
 
@@ -242,6 +397,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               attempt: run.attempt,
               ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,
+              ...(yield* failedHostFactsIn(tx, run, subjects)),
               ...(yield* runFailureCauseIn(tx, run, failed)),
               ...subjects
             }
@@ -261,8 +417,15 @@ const failedStepsOf = (tx: Transaction, run: RunRow) => {
   const settledAt = run.completedAt ?? run.updatedAt
 
   return tx
-    .select({ step: stepAttempts.deferredName, failure: stepAttempts.failureSummary })
+    .select({
+      step: stepAttempts.deferredName,
+      failure: stepAttempts.failureSummary,
+      completedAt: stepAttempts.completedAt,
+      hostCause: workUnits.hostCause,
+      runnerId: workUnits.hostRunnerId
+    })
     .from(stepAttempts)
+    .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
     .where(
       and(
         eq(stepAttempts.runId, run.id),
@@ -325,6 +488,43 @@ const partialReasonOf = (tx: Transaction, run: RunRow) =>
       : `${reason.slice(0, partialReasonMaxLength - 1).trimEnd()}…`
   })
 
+/**
+ * The cause on a Runner's host that left a completed Run partial: of the newest of its failed Steps and checks, or, when
+ * none failed, of the newest of its Child Runs that failed or ended partial.
+ */
+const partialHostFailureIn = (tx: Transaction, run: RunRow): Effect.Effect<HostFailed | undefined, Error> =>
+  Effect.gen(function* () {
+    const checks = yield* tx
+      .select({
+        completedAt: runVerifications.completedAt,
+        hostCause: workUnits.hostCause,
+        runnerId: workUnits.hostRunnerId
+      })
+      .from(runVerifications)
+      .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+
+    const own = [...(yield* failedStepsOf(tx, run)), ...checks].sort(
+      (one, other) => (other.completedAt?.getTime() ?? 0) - (one.completedAt?.getTime() ?? 0)
+    )
+
+    if (own.length > 0) return hostFailedOf(own)
+
+    const children = yield* tx
+      .select()
+      .from(runs)
+      .where(and(eq(runs.parentRunId, run.id), inArray(runs.status, ['failed', 'completed'])))
+      .orderBy(desc(runs.completedAt), desc(runs.id))
+
+    for (const child of children) {
+      if (child.status === 'failed') return yield* hostFailureIn(tx, child.id)
+
+      if (yield* readsPartial(tx, child)) return yield* partialHostFailureIn(tx, child)
+    }
+
+    return undefined
+  })
+
 /** The purposes of the Task's other Runs, such as a Conductor a PM started for it. */
 const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
   run.taskId === null
@@ -338,8 +538,8 @@ const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
       )
 
 /**
- * Records `run.partial` for a Run, or Child Run with its parent, that just completed partial, with why, the ChangeRequest it left open
- * and the purposes of its Task's other Runs.
+ * Records `run.partial` for a Run, or Child Run with its parent, that just completed partial, with why, the ChangeRequest it left open,
+ * the purposes of its Task's other Runs and the cause on its Runner's host, if one left it so.
  */
 export const runPartialIn = (tx: Transaction, run: RunRow) =>
   run.status !== 'completed'
@@ -370,6 +570,7 @@ export const runPartialIn = (tx: Transaction, run: RunRow) =>
                 ...(changeRequestId === undefined ? undefined : { changeRequestId }),
                 ...(taskRunPurposes.length === 0 ? undefined : { taskRunPurposes }),
                 reason,
+                ...(yield* hostFacts(tx, run, subjects, yield* partialHostFailureIn(tx, run))),
                 ...subjects
               }
             })
@@ -412,13 +613,14 @@ export type QuestionSettlement =
   | { readonly status: 'canceled' }
 
 /**
- * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission it drives
- * when that Run is a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
+ * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission a PM's
+ * Question names, or else the one its Run drives as that Mission's pm-mission Child Run, so the reads that wake a PM
+ * for its Mission's Events see it.
  */
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly at: Date },
+  question: { readonly id: string; readonly name: string; readonly at: Date; readonly missionId: string | null },
   settlement: QuestionSettlement
 ) =>
   Effect.gen(function* () {
@@ -430,11 +632,14 @@ export const questionSettledIn = (
       data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
     })
 
-    const [driven] = yield* tx
-      .select({ missionId: missions.id })
-      .from(missions)
-      .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
-      .limit(1)
+    const [driven] =
+      question.missionId === null
+        ? yield* tx
+            .select({ missionId: missions.id })
+            .from(missions)
+            .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
+            .limit(1)
+        : [{ missionId: question.missionId }]
 
     yield* intakeIn(
       tx,

@@ -96,6 +96,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       reportSteer: (input: Parameters<typeof client.ReportSteer>[0]) => authorized(client.ReportSteer(input)),
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),
+      reportSizes: (input: Parameters<typeof client.ReportSizes>[0]) => authorized(client.ReportSizes(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
         authorized(client.CreateCheckpointFile(input)),
       checkpointFileParts: (input: Parameters<typeof client.CheckpointFileParts>[0]) =>
@@ -108,7 +109,9 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),
-      gitCredential: (repoBindingId: string) => authorized(client.GitCredential({ repoBindingId })),
+      forgeAccess: (input: Parameters<typeof client.ForgeAccess>[0]) => authorized(client.ForgeAccess(input)),
+      repositoryFetchAccess: (repoBindingId: string) => authorized(client.RepositoryFetchAccess({ repoBindingId })),
+      checkpointCleanupAccess: (repoBindingId: string) => authorized(client.CheckpointCleanupAccess({ repoBindingId })),
       /** Delivers the replica's signals until the stream ends or fails. */
       listen: (runnerReplicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) =>
         authorized(Stream.runForEach(client.Signals({ runnerReplicaId }), onSignal))

@@ -80,6 +80,7 @@ import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix 
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   staleLease,
@@ -101,6 +102,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
@@ -247,8 +249,8 @@ export interface AgentStepsStore {
    * presigned GET; without object storage the session is left out.
    */
   readonly resumePoint: (lease: ProgramLease) => Effect.Effect<ResumedCheckpoint | undefined, Error>
-  /** Checkpoints of these Teams' settled Runs that are still to be deleted. */
-  readonly settledCheckpoints: (teamIds: readonly string[]) => Effect.Effect<
+  /** Checkpoints of the settled Team Runs the Runner serves that are still to be deleted. */
+  readonly settledCheckpoints: (runnerId: string) => Effect.Effect<
     readonly {
       readonly stepAttemptId: string
       readonly ref: string | null
@@ -256,11 +258,8 @@ export interface AgentStepsStore {
     }[],
     Error
   >
-  /** Deletes settled Runs' checkpoints whose refs the Runner deleted, and marks their sessions for disposal. */
-  readonly forgetCheckpoints: (
-    teamIds: readonly string[],
-    stepAttemptIds: readonly string[]
-  ) => Effect.Effect<void, Error>
+  /** Deletes the `settledCheckpoints` whose refs the Runner deleted, and marks their sessions for disposal. */
+  readonly forgetCheckpoints: (runnerId: string, stepAttemptIds: readonly string[]) => Effect.Effect<void, Error>
   /** The Runner's report: the pushed revision and the Run's change once the Output is in, or why the attempt failed. */
   readonly completeAgentStep: (
     lease: ProgramLease,
@@ -289,6 +288,8 @@ export interface AgentStepsStore {
           readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
@@ -955,8 +956,8 @@ export const agentStepsStore = ({
 
       return { ...workspace, session: { ...session, url, ...(headers === undefined ? undefined : { headers }) } }
     }),
-  settledCheckpoints: teamIds => settledCheckpoints(db, teamIds, 100),
-  forgetCheckpoints: (teamIds, stepAttemptIds) => forgetCheckpoints(db, teamIds, stepAttemptIds),
+  settledCheckpoints: runnerId => settledCheckpoints(db, runnerId, 100),
+  forgetCheckpoints: (runnerId, stepAttemptIds) => forgetCheckpoints(db, runnerId, stepAttemptIds),
   pendingSteers: stepAttemptId => pendingSteers(db, stepAttemptId),
   recordSteerDelivery: input => recordSteerDelivery(db, input),
   completeAgentStep: (lease, reported) =>
@@ -980,6 +981,13 @@ export const agentStepsStore = ({
           if (current !== undefined && current.status !== 'waiting') return
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
+
+          const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
+
+          const recordHostCause =
+            hostCause === undefined
+              ? Effect.void
+              : recordHostCauseIn(tx, { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause })
 
           const outcome =
             reported.status === 'completed'
@@ -1086,7 +1094,9 @@ export const agentStepsStore = ({
                 now
               )
 
-              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt))
+              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt)) {
+                yield* recordHostCause
+
                 return yield* Effect.flatMap(earlierFailures(tx, attempt), earlier =>
                   settleAgentStep(
                     tx,
@@ -1101,6 +1111,7 @@ export const agentStepsStore = ({
                     now
                   )
                 )
+              }
 
               const summary = !passed.untried
                 ? clipped(
@@ -1116,6 +1127,7 @@ export const agentStepsStore = ({
           }
 
           if (outcome.status !== 'completed') {
+            yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
 
             return yield* settleAgentStep(

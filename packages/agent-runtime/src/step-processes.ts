@@ -6,6 +6,7 @@ import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
@@ -412,8 +413,8 @@ export const makeStepProcesses = (
   /** The Docker labels whose removal failed, tried again with each report. */
   const unremoved = new Set<string>()
   let removingAgain = false
-  /** The attempts given a Docker environment, so only their end removes anything from Docker. */
-  const labelling = new Set<string>()
+  /** The attempts given a Docker environment, with their Runner, so only their end removes anything from Docker. */
+  const labelling = new Map<string, string>()
   /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
@@ -507,16 +508,43 @@ export const makeStepProcesses = (
           else unremoved.add(label)
         })
 
+  /** The fiber removing each label a report is trying again. */
+  const removing = new Map<string, Fiber.Fiber<unknown, unknown>>()
+
+  // What a running attempt creates carries its Runner's label too, so that label waits until none runs.
+  const removableNow = (label: string) =>
+    ![...labelling.values()].some(runnerId => stepRunnerDockerLabel(runnerId) === label)
+
+  // Checked and registered with no yield between, so an attempt that starts either stops this removal or is seen here.
+  const removeUnlessUsed = (label: string) =>
+    Effect.withFiber(fiber => {
+      if (!removableNow(label)) return Effect.void
+      removing.set(label, fiber)
+
+      return Effect.ensuring(
+        removeLabelled(label),
+        Effect.sync(() => removing.delete(label))
+      )
+    })
+
+  const stopRemoving = (label: string) =>
+    Effect.suspend(() => {
+      const fiber = removing.get(label)
+
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber)
+    })
+
   // A slow or stopped Docker must not hold up the heartbeat that reports problems.
   const removeAgain = Effect.suspend(() => {
-    if (removingAgain || unremoved.size === 0) return Effect.void
+    if (removingAgain || ![...unremoved].some(removableNow)) return Effect.void
     removingAgain = true
 
-    return Effect.forEach([...unremoved], removeLabelled, { discard: true }).pipe(
-      Effect.ensuring(Effect.sync(() => (removingAgain = false))),
-      Effect.forkDetach,
-      Effect.asVoid
-    )
+    // Each in a fiber of its own, so stopping one leaves the rest to go on.
+    return Effect.forEach(
+      [...unremoved],
+      label => Effect.flatMap(Effect.forkChild(removeUnlessUsed(label)), Fiber.await),
+      { discard: true }
+    ).pipe(Effect.ensuring(Effect.sync(() => (removingAgain = false))), Effect.forkDetach, Effect.asVoid)
   })
 
   const problems = Effect.gen(function* () {
@@ -570,11 +598,17 @@ export const makeStepProcesses = (
     dockerEnvironment: (runnerId, attemptId) =>
       containers === undefined
         ? Effect.succeed({})
-        : Effect.tap(containers.environment(runnerId, attemptId), environment =>
-            Effect.sync(() => {
-              if (Object.keys(environment).length > 0) labelling.add(attemptId)
-            })
-          ),
+        : Effect.gen(function* () {
+            // Before the environment is given, so no removal lists what the attempt creates.
+            labelling.set(attemptId, runnerId)
+            yield* stopRemoving(stepRunnerDockerLabel(runnerId))
+
+            const environment = yield* containers.environment(runnerId, attemptId)
+
+            if (Object.keys(environment).length === 0) labelling.delete(attemptId)
+
+            return environment
+          }),
     reapAttempt: (runnerId, attemptId) =>
       reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)).pipe(
         Effect.tap(() =>

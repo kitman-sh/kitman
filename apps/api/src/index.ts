@@ -27,6 +27,7 @@ import type { AgentToolService } from './services/agent-tool.service'
 import type { ApprovalQueueService } from './services/approval-queue.service'
 import type { ContextPackService } from './services/context-pack.service'
 import { ChangeRequestService } from './services/change-request.service'
+import { ForgeTokens } from './services/forge-tokens.service'
 import { RepoBindingService } from './services/repo-binding.service'
 import type { CredentialEncryptionService } from './services/credential-encryption.service'
 import type { DataLifecycleService } from './services/data-lifecycle.service'
@@ -78,6 +79,7 @@ type ApiRuntimeServices =
   | ScheduleHost
   | ReleaseRecords
   | RepoBindingService
+  | ForgeTokens
 
 /** Telemetry is logs-only in development and opt-out there via KITMAN_API_TELEMETRY. */
 const apiTelemetryEnabled = Effect.gen(function* () {
@@ -170,6 +172,14 @@ const serve = Effect.gen(function* () {
       )
     ),
     Effect.repeat(Schedule.spaced('1 hour')),
+    Effect.forkScoped
+  )
+
+  yield* (yield* ForgeTokens).revokeEnded().pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('forge_token.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('10 seconds')),
     Effect.forkScoped
   )
 
