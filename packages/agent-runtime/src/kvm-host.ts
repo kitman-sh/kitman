@@ -29,9 +29,9 @@ const hasNoDriver = ({ reason: { cause } }: PlatformError) =>
   Predicate.hasProperty(cause, 'code') && Predicate.isString(cause.code) && noDriver.includes(cause.code)
 
 const holderOf = (path: string) =>
-  runCommand('stat', ['-c', '%U %G %a', path], { timeout: '10 seconds' }).pipe(
+  runCommand('stat', ['-c', '%U\n%G\n%a', path], { timeout: '10 seconds' }).pipe(
     Effect.map((printed): DeviceHolder | undefined => {
-      const [owner, group, mode] = printed.trim().split(' ')
+      const [owner, group, mode] = printed.trim().split('\n')
 
       return owner === undefined || group === undefined || mode === undefined
         ? undefined
@@ -73,7 +73,7 @@ const udevRule =
 const noKvm = (message: string, fix: string): RunnerProblemReport => ({
   code: 'no_kvm',
   message: message.slice(0, 500),
-  fix
+  fix: fix.slice(0, 500)
 })
 
 const heldBy = (holder: DeviceHolder | undefined) =>
@@ -103,7 +103,7 @@ const accessProblem = (access: KvmAccess, hadOpened: boolean) => {
       return noKvm(
         `This user may not open ${kvmPath} for reading and writing, so it cannot start VMs.${heldBy(access.holder)}`,
         access.holder !== undefined && groupOpens(access.holder)
-          ? `Add this user to its group with \`sudo usermod -aG ${access.holder.group} "$USER"\`, then reboot this machine, so its services have the group too.`
+          ? `Add this user to its group with \`sudo usermod -aG "${access.holder.group}" "$USER"\`, then reboot this machine, so its services have the group too.`
           : udevRule
       )
     case 'failed':
@@ -114,11 +114,8 @@ const accessProblem = (access: KvmAccess, hadOpened: boolean) => {
   }
 }
 
-const notStarted = (error: EngineError, runnerId: string) =>
-  noKvm(
-    `${kvmPath} opens, but a small VM did not start and stop. ${error.message}`,
-    `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit kitman-engine-${runnerId}.service\`. Once it is fixed, restart the Runner.`
-  )
+const notStarted = (error: EngineError, engineFix: string) =>
+  noKvm(`${kvmPath} opens, but a small VM did not start and stop. ${error.message}`, engineFix)
 
 const within = <A, E, R>(step: string, duration: Duration.Input, effect: Effect.Effect<A, E, R>) =>
   Effect.timeoutOrElse(Effect.interruptible(effect), {
@@ -181,9 +178,11 @@ export const makeVmHost = (device: KvmDevice) => {
       readonly usesVm: boolean
       readonly runnerId: string
       readonly engine: EngineValue | undefined
+      /** What to do when `engine` does not start the VM. */
+      readonly engineFix: string
     }): Effect.Effect<RunnerProblemReport | undefined> =>
       Effect.gen(function* () {
-        const { engine, runnerId } = options
+        const { engine, engineFix, runnerId } = options
         unstartable = undefined
 
         if (!options.usesVm) return undefined
@@ -193,7 +192,7 @@ export const makeVmHost = (device: KvmDevice) => {
 
         const failure = yield* startAndStopVm(engine, runnerId).pipe(
           Effect.as(undefined),
-          Effect.catch(error => Effect.succeed(notStarted(error, runnerId)))
+          Effect.catch(error => Effect.succeed(notStarted(error, engineFix)))
         )
 
         const after = yield* openWhileUdevSettles

@@ -8,7 +8,7 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
-On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, or `no_kvm`, with the Problem and its fix.
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
 
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or

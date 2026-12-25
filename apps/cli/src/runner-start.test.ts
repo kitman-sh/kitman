@@ -49,6 +49,7 @@ import {
   SandboxHostProbe
 } from './commands'
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 import { CliError } from './errors'
 import { ServiceManager } from './init'
@@ -2376,6 +2377,10 @@ describe('a Runner whose access to KVM changes while it runs', () => {
               start(kitman.fetch, rpc.open).pipe(
                 onCore(makeFakeHerdrCore()),
                 Effect.provideService(RunnerUsesVm, () => usesVm),
+                // The Runner starts all the same, and still opens the device.
+                Effect.provideService(OpenRunnerEngine, () =>
+                  Effect.fail(new CliError({ message: 'its files are unreadable' }))
+                ),
                 Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) }))
               )
             )

@@ -242,7 +242,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
-import { OpenRunnerEngine } from './runner-engine'
+import { OpenRunnerEngine, runnerEngineFix } from './runner-engine'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
@@ -2799,10 +2799,9 @@ function runnerCommand(args: readonly string[]) {
           return yield* new CliError({ message: `Unsupported runner backend: ${command.flags.backend}` })
         const readiness = yield* checkHerdrRunnerReadiness(runner)
 
-        return yield* printRows(
-          [{ ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }],
-          command.flags.json
-        )
+        const row = { ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }
+
+        return yield* printDiagnoses([{ runner, row, vms: yield* runnerVms(apiUrl, runner.id) }], command.flags.json)
       }
 
       return yield* printDiagnoses([yield* diagnose(runner)], command.flags.json)
@@ -3518,10 +3517,19 @@ function startCanonicalHerdrRunnerCommand(input: {
     const usesVm = yield* RunnerUsesVm
     const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
 
+    const usesVmAtStart = usesVm()
+
+    const engineAtStart = usesVmAtStart
+      ? yield* (yield* OpenRunnerEngine)(input.runnerId).pipe(
+          Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_lookup_failed', error.message), undefined))
+        )
+      : undefined
+
     const vmProblemAtStart = yield* vmHost.check({
-      usesVm: usesVm(),
+      usesVm: usesVmAtStart,
       runnerId: input.runnerId,
-      engine: usesVm() ? yield* (yield* OpenRunnerEngine)(input.runnerId) : undefined
+      engine: engineAtStart,
+      engineFix: runnerEngineFix(input.runnerId)
     })
 
     const problemsNow = (): readonly RunnerProblemReport[] => {
@@ -8167,12 +8175,24 @@ const runnerVms = (apiUrl: string, runnerId: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux' || !(yield* runsRunner(apiUrl, runnerId))) return undefined
     const { makeVmHost } = yield* agentRuntime
-    const engine = yield* (yield* OpenRunnerEngine)(runnerId)
-    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice).check({ usesVm: true, runnerId, engine })
+
+    const { engine, untried } = yield* (yield* OpenRunnerEngine)(runnerId).pipe(
+      Effect.match({
+        onSuccess: found => ({ engine: found, untried: 'no Engine' }),
+        onFailure: error => ({ engine: undefined, untried: error.message })
+      })
+    )
+
+    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice).check({
+      usesVm: true,
+      runnerId,
+      engine,
+      engineFix: runnerEngineFix(runnerId)
+    })
 
     if (problem !== undefined) return { status: problem.code, problem } satisfies RunnerVms
 
-    return { status: engine === undefined ? 'not tried: no Engine' : 'ready' } satisfies RunnerVms
+    return { status: engine === undefined ? `not tried: ${untried}` : 'ready' } satisfies RunnerVms
   })
 
 /** Prints doctor's rows, each Problem and its fix below the table, where a cell would be too wide for them. */

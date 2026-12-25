@@ -19,11 +19,12 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Layer from 'effect/Layer'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime'
-import { Engine, type EngineValue } from '@kitman/agent-runtime/environment/engine'
+import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { CliError } from './errors'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore } from './runner-startup'
 import { ServiceManager } from './init'
@@ -2606,7 +2607,8 @@ describe('CLI commands', () => {
       readonly json: boolean
       /** Whether access disappears once a VM stopped. */
       readonly losesAccess?: boolean
-      readonly engine?: boolean
+      readonly engine?: boolean | 'unreadable' | 'broken'
+      readonly backend?: 'herdr'
     }) =>
       Effect.gen(function* () {
         let access: KvmAccess = { kind: 'open' }
@@ -2615,6 +2617,9 @@ describe('CLI commands', () => {
 
         const engine: EngineValue = {
           ...inMemory,
+          ...(options.engine === 'broken'
+            ? { start: () => Effect.fail(new EngineRefused({ operation: 'start an Environment', reason: 'no' })) }
+            : undefined),
           remove: id =>
             Effect.tap(inMemory.remove(id), () =>
               Effect.sync(() => {
@@ -2639,13 +2644,26 @@ describe('CLI commands', () => {
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
 
         yield* run(
-          ['runner', 'doctor', ...(options.json ? ['--json'] : []), '--api-url', 'https://api.kitman.test'],
+          [
+            'runner',
+            'doctor',
+            ...(options.backend === undefined ? [] : ['runner-1', '--backend', options.backend]),
+            ...(options.json ? ['--json'] : []),
+            '--api-url',
+            'https://api.kitman.test'
+          ],
           fetch
         ).pipe(
+          Effect.provideService(OpenHerdrCore, () =>
+            Effect.provide(Effect.service(HerdrCore), makeFakeHerdrCore().layer)
+          ),
           Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
           Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) })),
           Effect.provideService(OpenRunnerEngine, runnerId => {
             asked.push(runnerId)
+
+            if (options.engine === 'unreadable')
+              return Effect.fail(new CliError({ message: 'its files are unreadable' }))
 
             return Effect.succeed(options.engine === false ? undefined : engine)
           })
@@ -2686,10 +2704,40 @@ describe('CLI commands', () => {
       )
     )
 
+    it.live('gives no_kvm and its fix beside the readiness of one backend', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          expect(
+            decodeJsonStringSync(yield* doctor({ json: true, losesAccess: true, backend: 'herdr' }))
+          ).toMatchObject({
+            items: [
+              { backend: 'herdr', status: 'ready', vms: 'no_kvm', vmsFix: expect.stringContaining('KERNEL=="kvm"') }
+            ]
+          })
+        })
+      )
+    )
+
+    it.live("points at the Runner's Engine when that did not start a VM", () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const printed = yield* doctor({ json: false, engine: 'broken' })
+
+          expect(printed).toContain('kitman runner engine status --runner runner-1')
+          expect(printed).toContain('journalctl --user --unit kitman-engine-runner-1.service')
+        })
+      )
+    )
+
     for (const { machine, engine, vms } of [
+      {
+        machine: 'could not look up the Engine',
+        engine: 'unreadable',
+        vms: 'not tried: its files are unreadable'
+      },
       { machine: 'started and stopped a VM', engine: true, vms: 'ready' },
       { machine: 'opened the device but has no Engine to start a VM with', engine: false, vms: 'not tried: no Engine' }
-    ])
+    ] as const)
       it.live(`says so when it ${machine}`, () =>
         cliTest(() =>
           Effect.gen(function* () {

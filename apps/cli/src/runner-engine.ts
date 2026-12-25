@@ -16,7 +16,6 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
-import type { ChildProcessSpawner } from 'effect/process'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
@@ -125,26 +124,34 @@ const present = (engine: Engine) =>
     return engine.definition !== undefined || (yield* (yield* FileSystem.FileSystem).exists(engine.files.directory))
   })
 
+/** Runner `runnerId`'s Engine on this machine, or part of one; undefined when it has none. */
+const installedEngine = (runnerId: string) =>
+  Effect.gen(function* () {
+    if (!/^[\w-]+$/u.test(runnerId)) return undefined
+    const engine = yield* engineOf(runnerId)
+
+    return (yield* present(engine)) ? engine : undefined
+  })
+
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
-  /^[\w-]+$/u.test(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+  Effect.map(installedEngine(runnerId), engine => engine !== undefined)
+
+/** What to do when Runner `runnerId`'s own Engine starts no VM. */
+export const runnerEngineFix = (runnerId: string) =>
+  `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit ${engineServiceName(runnerId)}.service\`. Once it is fixed, restart the Runner.`
 
 /** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
 export const OpenRunnerEngine = Context.Reference<
-  (
-    runnerId: string
-  ) => Effect.Effect<
-    EngineValue | undefined,
-    Error,
-    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
-  >
+  (runnerId: string) => Effect.Effect<EngineValue | undefined, Error, FileSystem.FileSystem | Path.Path>
 >('kitman/cli/OpenRunnerEngine', {
   defaultValue: () => runnerId =>
     Effect.gen(function* () {
-      if (!(yield* engineInstalled(runnerId))) return undefined
-      const { files } = yield* engineOf(runnerId)
+      const engine = yield* installedEngine(runnerId)
 
-      return yield* Effect.provide(Effect.service(EngineService), engineLayer(files.socket))
+      return engine === undefined
+        ? undefined
+        : yield* Effect.provide(Effect.service(EngineService), engineLayer(engine.files.socket))
     })
 })
 

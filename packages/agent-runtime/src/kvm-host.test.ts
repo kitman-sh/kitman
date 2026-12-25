@@ -5,6 +5,9 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
+import * as Sink from 'effect/Sink'
+import * as Stream from 'effect/Stream'
+import { ChildProcessSpawner } from 'effect/process'
 import * as TestClock from 'effect/testing/TestClock'
 import { Engine, EngineRefused, type EngineValue } from './environment/engine'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
@@ -15,6 +18,8 @@ const open: KvmAccess = { kind: 'open' }
 const missing: KvmAccess = { kind: 'missing' }
 
 const refused: KvmAccess = { kind: 'refused', holder: { owner: 'root', group: 'kvm', mode: '0660' } }
+
+const engineFix = 'Look at the Engine that join started.'
 
 /** A machine whose KVM device opens as `access` says, and an in-memory Engine to change. */
 const machine = (
@@ -38,7 +43,7 @@ const machine = (
     const check = (options: { readonly usesVm?: boolean; readonly engine?: EngineValue | undefined } = {}) =>
       Effect.gen(function* () {
         const checking = yield* Effect.forkChild(
-          host.check({ usesVm: true, runnerId: 'runner-1', engine, ...options }),
+          host.check({ usesVm: true, runnerId: 'runner-1', engine, engineFix, ...options }),
           { startImmediately: true }
         )
 
@@ -112,7 +117,7 @@ describe('a check of a machine for VMs', () => {
       expect(denied).toMatchObject({
         code: 'no_kvm',
         message: expect.stringContaining('root:kvm with mode 0660'),
-        fix: expect.stringContaining('usermod -aG kvm')
+        fix: expect.stringContaining('usermod -aG "kvm"')
       })
     })
   )
@@ -129,6 +134,17 @@ describe('a check of a machine for VMs', () => {
     })
   )
 
+  it.effect('keeps a Problem within what a Runner may report, however long the group of the device is named', () =>
+    Effect.gen(function* () {
+      const { check } = yield* machine({
+        kind: 'refused',
+        holder: { owner: 'root', group: 'g'.repeat(600), mode: '0660' }
+      })
+
+      expect(Schema.is(RunnerProblemReport)(yield* check())).toBe(true)
+    })
+  )
+
   it.effect('says why the Engine could not start the VM on a device that opens, and still removes the VM', () =>
     Effect.gen(function* () {
       const { check, host, left } = yield* machine(open, () => ({
@@ -140,7 +156,7 @@ describe('a check of a machine for VMs', () => {
       expect(problem).toMatchObject({
         code: 'no_kvm',
         message: expect.stringContaining('could not start an Environment'),
-        fix: expect.stringContaining('kitman runner engine status --runner runner-1')
+        fix: engineFix
       })
       expect(Schema.is(RunnerProblemReport)(problem)).toBe(true)
       expect(yield* left).toEqual([])
@@ -194,26 +210,86 @@ describe('a heartbeat on a machine for VMs', () => {
   )
 })
 
+/** A `stat` that prints `printed`. */
+const statPrinting = (printed: string) =>
+  ChildProcessSpawner.make(() =>
+    Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        isRunning: Effect.succeed(false),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stdout: Stream.make(new TextEncoder().encode(printed)),
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty
+      })
+    )
+  )
+
 describe('the KVM device', () => {
-  it.live('opens, is missing, or is refused with its owner, group and mode', () =>
+  const temporaryPath = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return `${yield* fs.makeTempDirectoryScoped()}/kvm`
+  })
+
+  /** A file this user may only read. */
+  const refusedPath = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* temporaryPath
+    yield* fs.writeFileString(path, '')
+    yield* fs.chmod(path, 0o440)
+
+    return path
+  })
+
+  it.live('is missing, or opens', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const directory = yield* fs.makeTempDirectoryScoped()
-      const path = `${directory}/kvm`
+      const path = yield* temporaryPath
       const device = yield* kvmDeviceAt(path)
 
       expect(yield* device.open).toEqual({ kind: 'missing' })
 
       yield* fs.writeFileString(path, '')
       expect(yield* device.open).toEqual({ kind: 'open' })
-
-      if (process.getuid?.() === 0) return
-      yield* fs.chmod(path, 0o440)
-
-      expect(yield* device.open).toEqual({
-        kind: 'refused',
-        holder: { owner: expect.stringMatching(/./u), group: expect.stringMatching(/./u), mode: '0440' }
-      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  // root opens any file.
+  describe.skipIf(process.getuid?.() === 0)('refused', () => {
+    it.live('names an owner and a group that have spaces in their names', () =>
+      Effect.gen(function* () {
+        const device = yield* kvmDeviceAt(yield* refusedPath).pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            statPrinting('EXAMPLE\\jane doe\ndomain users\n660\n')
+          )
+        )
+
+        expect(yield* device.open).toEqual({
+          kind: 'refused',
+          holder: { owner: String.raw`EXAMPLE\jane doe`, group: 'domain users', mode: '0660' }
+        })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    // It asks GNU stat, which macOS does not have.
+    describe.runIf(process.platform === 'linux')('on Linux', () => {
+      it.live('names the owner, group and mode the machine gives it', () =>
+        Effect.gen(function* () {
+          const device = yield* kvmDeviceAt(yield* refusedPath)
+
+          expect(yield* device.open).toEqual({
+            kind: 'refused',
+            holder: { owner: expect.stringMatching(/^.+$/u), group: expect.stringMatching(/^.+$/u), mode: '0440' }
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+  })
 })

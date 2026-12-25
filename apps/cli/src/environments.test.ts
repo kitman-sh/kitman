@@ -144,7 +144,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         const engine = yield* Engine
         const host = makeVmHost(yield* kvmDevice)
 
-        expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine })).toBeUndefined()
+        expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
         expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
       }).pipe(Effect.provide(BunServices.layer))
     )
