@@ -31,6 +31,7 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
+import type { ForgeAccess } from './agent-step-executor'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -4139,6 +4140,35 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('runs the command line of a build with platforms, in its directory, for a command Step naming build', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const host = yield* configured({
+        main: {
+          'kitman.config.ts': config(
+            "{ commands: { build: { command: 'printf \"built %s in $(basename \"$(pwd)\")\"', directory: 'ops', platforms: ['linux/amd64', 'linux/arm64'], emulate: true } } }"
+          ),
+          'ops/README.md': 'ops\n'
+        },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('a command looks up no evidence')
+      })({ ...work(host.origin, 'origin/main'), checks: [], command: { run: 'build', args: ['v1.0.0'] } })
+
+      expect(outcome.evidence?.commanded).toMatchObject({
+        status: 'exited',
+        exitCode: 0,
+        outputTail: 'built v1.0.0 in ops'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live("fails a command Step with its evaluation error when the base branch's file does not evaluate", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -4728,6 +4758,7 @@ describe('running a command', () => {
       readonly srtStepCommand?: readonly [string, ...string[]]
       readonly revokedSecrets?: CommandRevocations
       readonly runsDeployScripts?: boolean
+      readonly forgeAccess?: ForgeAccess
       readonly signOff?: boolean
     } = {}
   ) =>
@@ -4746,6 +4777,7 @@ describe('running a command', () => {
         known: () => Effect.die('no checks to look up'),
         runFiles: { client: capability.runFiles, storage: capability.storage },
         ...(options.runsDeployScripts === undefined ? undefined : { runsDeployScripts: options.runsDeployScripts }),
+        ...(options.forgeAccess === undefined ? undefined : { forgeAccess: options.forgeAccess }),
         ...(srt === undefined
           ? undefined
           : {
@@ -5108,6 +5140,33 @@ describe('running a command', () => {
         expect(yield* runCommand('git', ['-C', origin, 'show', `${pushed}:VERSION`])).toBe('1.2.3\n')
         expect(outcome.evidence?.boundary).toMatchObject({ kind: 'change', changedPaths: ['VERSION'] })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('asks to push only for a command whose change goes to the Run’s branch', () =>
+    Effect.gen(function* () {
+      const askedBy = (branch: { readonly branch?: string }) =>
+        Effect.gen(function* () {
+          const asked: string[] = []
+
+          yield* commanding(
+            yield* commandForge,
+            { run: 'bump', command: '.kitman/bump', args: ['1.2.3'], ...branch },
+            {
+              forgeAccess: ({ id }, purpose) =>
+                Effect.sync(() => {
+                  asked.push(`${id} ${purpose}`)
+
+                  return undefined
+                })
+            }
+          )
+
+          return [...new Set(asked)]
+        })
+
+      expect(yield* askedBy({})).toEqual(['verification-1 fetch'])
+      expect(yield* askedBy({ branch: 'kitman/run-1' })).toEqual(['verification-1 fetch', 'verification-1 push'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.live('signs off the commit of what a command changed only in a repository that asks for it', () =>

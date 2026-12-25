@@ -3173,6 +3173,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
+      rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
       rpcResolveChecks,
@@ -3726,7 +3727,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             cacheDir: bundleCache
           })
 
-          const checkouts = runCheckouts(layout.root, rpc.gitCredential)
+          // Its probes and its deletions of settled Runs' checkpoint refs belong to no Work Unit.
+          const checkouts = runCheckouts(layout.root, repoBinding => rpc.gitCredential(repoBinding.id))
           yield* checkouts.clearScratch
           yield* Effect.ignore(checkouts.warmBases.pruneStale())
           yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
@@ -4054,7 +4056,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             heartbeat: heartbeatOf,
             harnessStarted: work =>
               Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
-            gitCredentials: rpc.gitCredential,
+            forgeAccess: rpcForgeAccess(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
@@ -4194,7 +4196,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               known: rpcKnownEvidence(rpc),
               resolveChecks: rpcResolveChecks(rpc),
               holdConstraints: rpcHoldConstraints(rpc),
-              gitCredentials: rpc.gitCredential,
+              forgeAccess: rpcForgeAccess(rpc),
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),

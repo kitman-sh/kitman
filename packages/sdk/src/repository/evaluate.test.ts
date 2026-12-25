@@ -80,6 +80,14 @@ describe('defineRepository', () => {
     expect(config.commands?.start).toEqual({ command: 'go run .', url: 'http://localhost:8080' })
   })
 
+  it('types a build command with the platforms it builds images for', () => {
+    const config = repository.defineRepository({
+      commands: { build: { command: 'make images', platforms: ['linux/arm64'], emulate: true }, seed: 'make seed' }
+    })
+
+    expect(config.commands?.build).toEqual({ command: 'make images', platforms: ['linux/arm64'], emulate: true })
+  })
+
   it('exports at runtime what the evaluator supplies as @kitman-sh/sdk/repository', () => {
     expect(Object.keys(repository).sort()).toEqual([...sdkModuleExports].sort())
   })
@@ -218,7 +226,7 @@ describe('evaluateRepositoryConfig', () => {
     ['awaits forever', 'await new Promise(() => {})\nexport default defineRepository({})', /never settles/],
     [
       'exhausts its memory',
-      "const held = []\nfor (;;) held.push('x'.repeat(1_000_000) + held.length)\nexport default defineRepository({})",
+      'const held = []\nfor (;;) held.push(new Array(100_000).fill(held.length))\nexport default defineRepository({})',
       /out of memory|did not finish/
     ],
     ['has no default export', 'export const config = defineRepository({})', /no default export/],
@@ -399,6 +407,86 @@ describe('evaluateRepositoryConfig', () => {
       })
 
       expect(error.reason).toBe('commands.start.url: Expected an http or https URL')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reads a build command with the platforms it builds images for', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts':
+          sdkImport +
+          'export default defineRepository({ commands: { build: { command: "make images", directory: "ops", platforms: ["linux/amd64", "linux/arm64"], emulate: true } } })'
+      })
+
+      expect(yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).toEqual({
+        commands: {
+          build: {
+            command: 'make images',
+            directory: 'ops',
+            platforms: ['linux/amd64', 'linux/arm64'],
+            emulate: true
+          }
+        }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([['"make"'], ['{ command: "make", directory: "app" }']])(
+    'reads a build without platforms, %s, as an ordinary command',
+    ([build]) =>
+      Effect.gen(function* () {
+        const evaluated = (name: string) =>
+          Effect.gen(function* () {
+            const root = yield* checkout({
+              'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { ${name}: ${build} } })`
+            })
+
+            return (yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).commands?.[name]
+          })
+
+        expect(yield* evaluated('build')).toEqual(yield* evaluated('seed'))
+        expect(repository.reservedCommandNames).not.toContain('build')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, string]>([
+    [
+      'an empty list of platforms',
+      'build: { command: "make images", platforms: [] }',
+      'commands.build.platforms: Expected a value with a length of at least 1'
+    ],
+    [
+      'an unknown platform',
+      'build: { command: "make images", platforms: ["linux/amd64", "windows/amd64"] }',
+      'commands.build.platforms[1]: Expected "linux/amd64" | "linux/arm64"'
+    ],
+    [
+      'emulation that is not a boolean',
+      'build: { command: "make images", platforms: ["linux/amd64"], emulate: "yes" }',
+      'commands.build.emulate: Expected boolean'
+    ],
+    [
+      'an unknown key beside platforms',
+      'build: { command: "make images", platforms: ["linux/amd64"], registry: "ghcr.io" }',
+      'commands.build.registry: is not a key Kitman knows'
+    ],
+    [
+      'emulation without platforms',
+      'build: { command: "make images", emulate: true }',
+      'commands.build.emulate: Expected platforms beside it'
+    ],
+    [
+      'platforms on another command',
+      'seed: { command: "make seed", platforms: ["linux/amd64"] }',
+      'commands.seed.platforms: is not a key Kitman knows'
+    ]
+  ])('refuses %s, naming its key path', ([, command, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { ${command} } })`
+      })
+
+      expect(error.reason).toBe(reason)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

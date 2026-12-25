@@ -12,7 +12,6 @@ import {
   questions,
   events,
   releases,
-  deploys,
   repoBindings,
   runJournalActivities,
   runs,
@@ -557,12 +556,12 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         yield* releasedTask(open, 310)
         yield* releasedTask(hidden, 320)
 
-        const action = (missionId: string, minutes: number) => ({
+        const retried = (missionId: string, minutes: number) => ({
           v: 1,
           at: at(minutes).toISOString(),
-          kind: 'mission.status_changed',
+          kind: 'retried',
           subject: { type: 'mission', id: missionId },
-          reason: 'Read mission.status_changed'
+          reason: 'Retried once after AgentBackendRefusal in implement'
         })
 
         const started = (missionId: string, minutes: number) => ({
@@ -575,8 +574,8 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
         yield* journalAction(pm, 'child_started:open', started(open, 301))
         yield* journalAction(pm, 'child_started:hidden', started(hidden, 302))
-        yield* journalAction(openChild, 'event:1', action(open, 311))
-        yield* journalAction(hiddenChild, 'event:2', action(hidden, 321))
+        yield* journalAction(openChild, 'retried:1', retried(open, 311))
+        yield* journalAction(hiddenChild, 'retried:2', retried(hidden, 321))
 
         const outside = yield* show(subject, outsider)
 
@@ -700,7 +699,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
     )
 
     it.live(
-      "gives a reader outside a private Team none of the Events about that Team's work a PM's Child Run read and journaled",
+      "shows no reader, inside a private Team or not, an Event an older Child Run read and journaled about that Team's work",
       () =>
         Effect.gen(function* () {
           yield* seedOnce
@@ -730,8 +729,8 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           const kinds = (reader: string) =>
             Effect.map(show(subject, reader), view => view.actions.items.map(item => item.kind))
 
-          expect(yield* kinds(outsider)).toEqual(['mission.status_changed'])
-          expect(yield* kinds(insider)).toEqual(['mission.status_changed', 'task.state_changed', 'run.failed'])
+          expect(yield* kinds(outsider)).toEqual([])
+          expect(yield* kinds(insider)).toEqual([])
         })
     )
 
@@ -768,75 +767,6 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
           expect(yield* shown(outsider)).toEqual([missionId])
           expect(yield* shown(insider)).toEqual([missionId, failed, releaseId, set])
-        })
-    )
-
-    it.live(
-      "gives a reader outside a private Team no Event a Child Run read that carries that Team's Task, Run or Deploy under any field",
-      () =>
-        Effect.gen(function* () {
-          yield* seedOnce
-          const missionId = yield* missionOf('Carried ids')
-          const subject = { kind: 'mission', id: missionId } as const
-          const pm = yield* pmRunOf(subject, 1200)
-          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
-          const hidden = yield* privateTeam('HIDF')
-          const release = yield* runLike(pm, 'release')
-          const deploy = yield* runLike(pm, 'deploy')
-          const { repoBindingId } = yield* releasedIn('deployed-repository', hidden.teamId, release)
-          const deployId = `${id}-hidden-deploy`
-
-          yield* db(kitman =>
-            kitman.update(repoBindings).set({ teamId: null }).where(eq(repoBindings.id, repoBindingId))
-          )
-          yield* moveRun(deploy, hidden.teamId)
-          yield* db(kitman =>
-            kitman.insert(deploys).values({
-              id: deployId,
-              workspaceId,
-              teamId: hidden.teamId,
-              repoBindingId,
-              target: 'production',
-              tag: '1.0.0',
-              status: 'failed',
-              source: 'event',
-              sourceKey: `event:${deployId}`,
-              deployedAt: toDate(wallClockMillis())
-            })
-          )
-          yield* recordEvent(12_001, 'feedback.fixed', null, { missionId, blockerTaskId: hidden.taskId })
-          yield* recordEvent(12_002, 'mission.deploy_finished', null, {
-            missionId,
-            runId: release,
-            deployRunId: deploy
-          })
-          yield* recordEvent(12_003, 'release.finished', null, { missionId, runId: release, taskIds: [hidden.taskId] })
-          yield* recordEvent(12_004, 'release.finished', null, {
-            missionId,
-            runId: release,
-            taskIds: [],
-            deploys: [{ runId: release, deployIds: [deployId] }]
-          })
-          yield* recordEvent(12_005, 'release.finished', null, { missionId, runId: release, taskIds: [] })
-
-          for (const [minutes, sequence] of [
-            [1211, 12_001],
-            [1212, 12_002],
-            [1213, 12_003],
-            [1214, 12_004],
-            [1215, 12_005]
-          ] as const)
-            yield* journalAction(
-              child,
-              `event:${sequence}`,
-              actionAt(minutes, `read ${sequence}`, 'mission', missionId)
-            )
-
-          const kinds = (reader: string) =>
-            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.kind))
-
-          expect(yield* kinds(outsider)).toEqual(['read 12005'])
-          expect(yield* kinds(insider)).toEqual(['read 12005', 'read 12004', 'read 12003', 'read 12002', 'read 12001'])
         })
     )
 
@@ -923,7 +853,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
       yield* storeJournal(pmRun, parent.journal.activities)
       yield* storeJournal(child, driven.journal.activities)
 
-      const actions = (yield* show(subject, owner)).actions.items.filter(item => !item.kind.includes('.'))
+      const actions = (yield* show(subject, owner)).actions.items
 
       expect(actions.map(item => [item.kind, item.reason, item.runId])).toEqual([
         ['retried', 'Retried once after AgentBackendRefusal in implement', child],
@@ -934,7 +864,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
   )
 
   it.live(
-    'pages actions newest first across the PM Run and its Child Runs, skipping entries of an unknown version',
+    'pages actions newest first across the PM Run and its Child Runs, skipping entries of an unknown version and Events only read',
     () =>
       Effect.gen(function* () {
         yield* seedOnce
@@ -955,6 +885,8 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         yield* journalAction(child, 'retried:1', entry(403, 'retried'))
         yield* journalAction(child, 'handed_on:1', entry(405, 'handed_on'))
         yield* journalAction(child, 'future:1', entry(406, 'future', 2))
+        yield* journalAction(child, 'event:1', entry(404, 'task.state_changed'))
+        yield* journalAction(child, 'event:2', entry(407, 'task.state_changed'))
 
         const first = yield* show(subject, owner, { limit: 2 })
 

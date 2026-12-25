@@ -1,5 +1,6 @@
 import type { KitBuild, buildKit } from '@kitman-sh/sdk/build'
 import type {
+  RepositoryBuildCommand,
   RepositoryCheck,
   RepositoryCommand,
   RepositoryPlatform,
@@ -71,12 +72,16 @@ const nearestConfig = (start: string, stopAt: string | undefined) =>
     }
   })
 
-const commandLine = (command: RepositoryCommand | RepositoryStartCommand | RepositoryCheck) => {
+const commandLine = (
+  command: RepositoryCommand | RepositoryStartCommand | RepositoryBuildCommand | RepositoryCheck
+) => {
   if (Predicate.isString(command)) return command
 
   const details = [
     ...('directory' in command && command.directory !== undefined ? [`in ${command.directory}`] : []),
     ...('url' in command ? [`at ${command.url}`] : []),
+    ...('platforms' in command && command.platforms !== undefined ? [`for ${command.platforms.join(' and ')}`] : []),
+    ...('emulate' in command && command.emulate === true ? ['under emulation where needed'] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
     ...('tier' in command && command.tier !== undefined ? [`${command.tier} tier`] : []),
