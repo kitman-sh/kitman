@@ -141,6 +141,7 @@ import {
   profileChecks,
   profileConstraints,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -2491,13 +2492,26 @@ const keepCommandLog = (
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
  * in. Undefined when it changed nothing.
  */
-const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, worktree: string, branch: string) =>
+const pushCommandChange = (
+  checkouts: RunCheckouts,
+  work: VerificationWorkUnit,
+  worktree: string,
+  branch: string,
+  signOff: boolean
+) =>
   Effect.gen(function* () {
     const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
 
     if (!changed) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+    return yield* pushWork(
+      worktree,
+      branch,
+      work.stepKey,
+      true,
+      signOff,
+      yield* checkouts.transferEnv(work.repoBinding)
+    )
   })
 
 const treeOf = (worktree: string) =>
@@ -2612,6 +2626,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
           network: config === undefined ? [] : profileNetwork(config.profile),
+          signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2840,7 +2855,7 @@ export const verificationExecutor =
               const pushed =
                 command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
                   ? undefined
-                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, atBase.signOff))
 
               if (pushed !== undefined && Result.isFailure(pushed))
                 return {
