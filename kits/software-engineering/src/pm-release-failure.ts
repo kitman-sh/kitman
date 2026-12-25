@@ -46,6 +46,8 @@ export type ReleaseQuestion = {
   readonly retry: string
   readonly reason: string
   readonly plan: RetryPlan
+  /** The failed Run's own Task and Team, which its retry stays in, so a private Team's Release stays private. */
+  readonly within: { readonly taskId?: string; readonly teamId?: string }
 }
 
 /** What a Run's own start gave a Release, which Kitman sets again for its retry or which holds for that start alone. */
@@ -137,6 +139,9 @@ export const retryPlanOf = (failed: FailedRelease, result: RunResult | undefined
   const continued = Option.getOrUndefined(decodeInput(result.input))?.continues
   const publications = [result.published, continued].filter(publication => publication !== undefined)
   const tag = failed._tag === 'DeployFailed' ? failed.tag : publications[0]?.tag
+
+  if (tag === undefined && result.publishedHidden === true)
+    return { _tag: 'None', why: `Release Run ${failed.runId} published a release in a Team this PM may not see` }
 
   if (tag === undefined) return { _tag: 'Cut', loop, input: { ...repository, ...again } }
 
@@ -283,7 +288,11 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       failed,
       retry,
       reason: judged.reason,
-      plan
+      plan,
+      within: {
+        ...(result?.taskId === undefined ? undefined : { taskId: result.taskId }),
+        ...(result?.teamId === undefined ? undefined : { teamId: result.teamId })
+      }
     } satisfies ReleaseQuestion
   })
 
@@ -299,7 +308,7 @@ export const answerReleaseQuestion = (
   at: string
 ) =>
   Effect.gen(function* () {
-    const { key, failed, plan, retry } = asked
+    const { key, failed, plan, retry, within } = asked
 
     const journal = (kind: string, subject: { type: 'release' | 'run'; id: string }, reason: string) =>
       action(`${kind}:${key}`, { v: 1, at, kind, subject, reason })
@@ -323,7 +332,8 @@ export const answerReleaseQuestion = (
     const started = yield* startRun(`release_retry:${key}`, { id: plan.loop }, plan.input, {
       purpose: 'pm:release-retry',
       idempotencyKey: `pm:release-retry:${failed.runId}`,
-      scope: { missionId }
+      ...within,
+      ...(within.taskId === undefined ? { scope: { missionId } } : undefined)
     }).pipe(Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason })))
 
     if ('refused' in started)

@@ -4,7 +4,7 @@ import { decodeJournalExit, isReleaseRun, releaseSetLoop } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { missions, questions, releases, runJournalActivities, runs, tasks } from '@kitman/db'
 import { parseDate } from '@kitman/core/time'
-import { readableRun } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -12,7 +12,7 @@ import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
-import { releaseScopeKey, releaseScopeMissionId } from '../release-runs'
+import { continuedRunId, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
 import { runFailureCauseIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
@@ -169,13 +169,14 @@ const unsettledRun: readonly RunStatus[] = ['pending', 'running', 'blocked']
 /**
  * The Run that took a failed Release's work on: itself, running or settled again after `failedAt`, or a later one of the
  * same scope in the same repository that is running, released, or published its tag before it failed. A Release with no
- * scope is told apart by the branch, prerelease and prefix it releases.
+ * scope is told apart by the branch, prerelease and prefix it releases, a Release Set by its repositories, and a Release
+ * that continues the failed one's tag, or the tag that one continued, takes it over whatever else its Input names.
  */
 const releaseTakingOver = (
   tx: Transaction,
   failed: typeof runs.$inferSelect,
   failedAt: string,
-  readable: SQL | undefined
+  reader: TeamReaderValue
 ) =>
   Effect.gen(function* () {
     const reported = parseDate(failedAt)
@@ -187,7 +188,7 @@ const releaseTakingOver = (
       return failed.id
 
     const [scope] = yield* tx
-      .select({ key: releaseScopeKey, missionId: releaseScopeMissionId })
+      .select({ key: releaseScopeKey, missionId: releaseScopeMissionId, set: releaseSetKey, continued: continuedRunId })
       .from(runs)
       .where(eq(runs.id, failed.id))
       .limit(1)
@@ -202,6 +203,18 @@ const releaseTakingOver = (
       return sql`${runs.inputJson} ->> ${field} is not distinct from ${RuntimeType.isString(value) ? value : null}::text`
     }
 
+    const sameUnscoped =
+      failed.loopId === releaseSetLoop
+        ? eq(releaseSetKey, scope.set)
+        : and(sameField('branch'), sameField('prerelease'), sameField('prefix'))
+
+    const sameScope =
+      scope.missionId === null
+        ? and(isNull(releaseScopeMissionId), sameUnscoped)
+        : and(eq(releaseScopeMissionId, scope.missionId), eq(releaseScopeKey, scope.key))
+
+    const publishers = [failed.id, ...(scope.continued === null ? [] : [scope.continued])]
+
     const [later] = yield* tx
       .select({ id: runs.id })
       .from(runs)
@@ -215,15 +228,24 @@ const releaseTakingOver = (
             ? eq(runs.loopId, releaseSetLoop)
             : or(eq(runs.role, 'release'), eq(runs.loopId, failed.loopId)),
           failed.repoBindingId === null ? isNull(runs.repoBindingId) : eq(runs.repoBindingId, failed.repoBindingId),
-          scope.missionId === null
-            ? and(isNull(releaseScopeMissionId), sameField('branch'), sameField('prerelease'), sameField('prefix'))
-            : and(eq(releaseScopeMissionId, scope.missionId), eq(releaseScopeKey, scope.key)),
+          or(inArray(continuedRunId, publishers), sameScope),
           or(
             inArray(runs.status, unsettledRun),
             and(eq(runs.status, 'completed'), inArray(sql`${runs.outputJson} ->> 'status'`, releasedStatuses)),
-            exists(tx.select({ id: releases.id }).from(releases).where(eq(releases.runId, runs.id)))
+            exists(
+              tx
+                .select({ id: releases.id })
+                .from(releases)
+                .where(
+                  and(
+                    eq(releases.runId, runs.id),
+                    eq(releases.workspaceId, failed.workspaceId),
+                    readableTeam(releases.teamId, reader)
+                  )
+                )
+            )
           ),
-          readable
+          readableRun(reader)
         )
       )
       .orderBy(desc(runs.createdAt), desc(runs.id))
@@ -368,7 +390,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
           return { needed: false, why: 'task_canceled' } as const
 
         const takenBy = yield* release
-          ? releaseTakingOver(tx, failed, failedAt, readable)
+          ? releaseTakingOver(tx, failed, failedAt, { person: reader.person })
           : workTakenOnBy(tx, failed, { attempt, failedAt, readable })
 
         if (takenBy !== undefined) return { needed: false, why: 'superseded', byRunId: takenBy } as const
