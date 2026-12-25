@@ -35,7 +35,7 @@ describe('kitman verify run on a check whose real-Postgres tests skipped', () =>
       const outcome = yield* defaultLocalVerificationExecutor({
         platform: effect => effect.pipe(Effect.provide(BunServices.layer)),
         postgres: dockerCheckPostgres('runner-test', 'replica-test')
-      })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void })
+      })({ input: { checkout }, blockedHosts: [], onCheck: () => Effect.void, onOutput: () => Effect.void })
 
       const [result] = outcome.results
 

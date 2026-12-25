@@ -23,7 +23,8 @@ export default defineConfig({
     './src/schema/secret.ts',
     './src/schema/kit.ts',
     './src/schema/storage.ts',
-    './src/schema/network-host.ts'
+    './src/schema/network-host.ts',
+    './src/schema/registry-connection.ts'
   ],
   dialect: 'postgresql',
   dbCredentials: {

@@ -9,12 +9,14 @@ import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
-import { ensureRunnerDataDir, resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
+import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
@@ -154,6 +156,31 @@ export const OpenRunnerEngine = Context.Reference<
         : yield* Effect.provide(Effect.service(EngineService), engineLayer(engine.files.socket))
     })
 })
+
+/**
+ * Runner `runnerId`'s Engine, which measures its Environments while it is open; undefined without one, or when it
+ * cannot be found, which never keeps the Runner from starting.
+ */
+export const openMeasuredEngine = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return undefined
+    const engine = yield* (yield* OpenRunnerEngine)(runnerId)
+
+    if (engine === undefined) return undefined
+    const { definition, dataDir } = yield* engineOf(runnerId)
+
+    if (definition === undefined) return engine
+
+    const measured = yield* Layer.build(
+      measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
+        Layer.provide(Layer.succeed(EngineService, engine))
+      )
+    )
+
+    return Context.get(measured, EngineService)
+  }).pipe(
+    Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
+  )
 
 const requireUserManager = systemctl('show', '--property=Version').pipe(
   Effect.mapError(

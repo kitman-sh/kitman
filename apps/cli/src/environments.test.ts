@@ -8,6 +8,8 @@ import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { requestEngine } from '@kitman/agent-runtime/environment/engine-request'
+import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
+import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import {
   EngineUnderTest,
   engineSuite,
@@ -16,11 +18,13 @@ import {
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Config from 'effect/Config'
+import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
 import { engineUnit, freePort } from './runner-engine'
@@ -128,6 +132,9 @@ until docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sle
 tar -C / -c bin/busybox lib | docker import - local >/dev/null
 docker run --rm local /bin/busybox sh -c 'echo hello from $(/bin/busybox hostname -i | /bin/busybox cut -d. -f1)'`
 
+/** Fills a buffer of 1 GiB over and over, which keeps one core busy, for 10 seconds. */
+const takesOneGibAndOneCore = ['timeout', '10', 'dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1G', 'count=1000000'] as const
+
 const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_ENVIRONMENTS'))).pipe(
   Option.contains('required')
 )
@@ -146,6 +153,59 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
         expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
         expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect('measures the memory and processor time a program in an Environment uses', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sizes-' })
+        const runnerId = 'runner-measured'
+        const reported: EnvironmentSize[] = []
+
+        const engine = Context.get(
+          yield* Layer.build(
+            measuredEngine({ runnerId, file: `${directory}/sizes.json` }).pipe(
+              Layer.provide(Layer.succeed(SizeReports, { report: size => Effect.sync(() => void reported.push(size)) }))
+            )
+          ),
+          Engine
+        )
+
+        const { id } = yield* Effect.acquireRelease(
+          engine.create({
+            runnerId,
+            work: { kind: 'program', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
+            image: `${registry}/alpine:3.22`,
+            cpus: 2,
+            memory: GiB.make(2)
+          }),
+          environment => Effect.orDie(engine.remove(environment.id))
+        )
+
+        yield* engine.start(id)
+        const command = yield* engine.run(id, { command: takesOneGibAndOneCore, name: 'busy' })
+        yield* readCommandOutput(command).pipe(Effect.provideService(Engine, engine))
+        yield* engine.remove(id)
+
+        yield* Effect.sync(() => reported.length).pipe(
+          Effect.repeat({ until: count => count === 2, schedule: Schedule.spaced('100 millis') }),
+          Effect.timeout('20 seconds')
+        )
+
+        const [program, whole] = reported
+
+        for (const size of [program, whole]) {
+          expect(size?.partial).toBe(false)
+          expect(size?.peakMemoryMib).toBeGreaterThan(1024 * 0.8)
+          expect(size?.peakMemoryMib).toBeLessThan(1024 * 1.2)
+          expect(size?.cpuMillis).toBeGreaterThan(10_000 * 0.8)
+          expect(size?.cpuMillis).toBeLessThan(10_000 * 1.2)
+        }
+
+        expect(program).toMatchObject({ name: 'busy', environment: id })
+        expect(whole).toMatchObject({ environment: id, work: { kind: 'program', workUnitId: 'unit-1' } })
+        expect(whole).not.toHaveProperty('name')
       }).pipe(Effect.provide(BunServices.layer))
     )
 
