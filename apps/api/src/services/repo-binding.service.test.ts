@@ -87,19 +87,13 @@ type Table = typeof repoBindings | typeof integrations
 const listed = <A>(items: readonly A[]) => {
   const limit = () => Effect.succeed(items)
 
-  return Object.assign(Effect.succeed(items), { limit, orderBy: () => ({ limit }) })
+  return Object.assign(Effect.succeed(items), { limit, orderBy: () => Object.assign(Effect.succeed(items), { limit }) })
 }
 
 /** The repo_bindings table and the Workspace's GitLab connection, in memory. */
 function gitlabDb() {
   const bindings: (typeof repoBindings.$inferSelect)[] = []
   const rows = (table: Table): readonly unknown[] => (table === repoBindings ? bindings : [gitlabConnection])
-
-  const listed = <A>(items: readonly A[]) =>
-    Object.assign(Effect.succeed(items), {
-      limit: () => Effect.succeed(items),
-      orderBy: () => Effect.succeed(items)
-    })
 
   const tables = {
     bindings,
@@ -460,12 +454,6 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
     Effect.gen(function* () {
       const bindings: (typeof repoBindings.$inferSelect)[] = []
       const inserted: Table[] = []
-
-      const listed = <A>(items: readonly A[]) =>
-        Object.assign(Effect.succeed(items), {
-          limit: () => Effect.succeed(items),
-          orderBy: () => Effect.succeed(items)
-        })
 
       const db = {
         insert: (table: Table) => ({

@@ -438,6 +438,39 @@
           "stateId": "backlog"
         }
       },
+      "diagnosis_grounds/diagnosis/1": {
+        "_tag": "Success",
+        "value": {
+          "task": {
+            "id": "task",
+            "key": "task",
+            "title": "task",
+            "acceptanceCriteria": [],
+            "labels": [],
+            "requestedByPerson": false,
+            "closed": false,
+            "parked": false
+          },
+          "mission": {
+            "id": "mission",
+            "name": "mission",
+            "outOfScope": []
+          },
+          "runs": []
+        }
+      },
+      "narrow_task/narrowed/1": {
+        "_tag": "Success",
+        "value": {
+          "taskId": "task"
+        }
+      },
+      "stop_idle_run/idle-stopped/1": {
+        "_tag": "Success",
+        "value": {
+          "outcome": "stopped"
+        }
+      },
       "release_backlog/backlog-released/1": {
         "_tag": "Success",
         "value": {
@@ -843,6 +876,30 @@
     "parked": {
       "taskId": "task",
       "stateId": "backlog"
+    },
+    "diagnosis": {
+      "task": {
+        "id": "task",
+        "key": "task",
+        "title": "task",
+        "acceptanceCriteria": [],
+        "labels": [],
+        "requestedByPerson": false,
+        "closed": false,
+        "parked": false
+      },
+      "mission": {
+        "id": "mission",
+        "name": "mission",
+        "outOfScope": []
+      },
+      "runs": []
+    },
+    "narrowed": {
+      "taskId": "task"
+    },
+    "idleStopped": {
+      "outcome": "stopped"
     },
     "backlogReleased": {
       "released": []
@@ -1567,6 +1624,45 @@
       "result": {
         "taskId": "task",
         "stateId": "backlog"
+      }
+    },
+    {
+      "name": "diagnosis",
+      "kind": "diagnosis_grounds",
+      "status": "succeeded",
+      "result": {
+        "task": {
+          "id": "task",
+          "key": "task",
+          "title": "task",
+          "acceptanceCriteria": [],
+          "labels": [],
+          "requestedByPerson": false,
+          "closed": false,
+          "parked": false
+        },
+        "mission": {
+          "id": "mission",
+          "name": "mission",
+          "outOfScope": []
+        },
+        "runs": []
+      }
+    },
+    {
+      "name": "narrowed",
+      "kind": "narrow_task",
+      "status": "succeeded",
+      "result": {
+        "taskId": "task"
+      }
+    },
+    {
+      "name": "idle-stopped",
+      "kind": "stop_idle_run",
+      "status": "succeeded",
+      "result": {
+        "outcome": "stopped"
       }
     },
     {

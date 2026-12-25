@@ -1484,7 +1484,7 @@ export const RunnerServiceLive = Layer.effect(
         Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
       )
 
-    /** What a Work Unit's Workspace and Team allow and block, as its `hosts` and `blockedHosts`. */
+    /** What a Work Unit's Workspace, Team and Run allow, and its Workspace and Team block, as its `hosts` and `blockedHosts`. */
     const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
       (networkHostStore === undefined
         ? Effect.succeed({ allowed: [], blocked: [] })
@@ -2475,7 +2475,12 @@ export const RunnerServiceLive = Layer.effect(
 
         const resumeNotes = stepResumeNotes(claimed)
 
-        const hosts = yield* networkHostsOf({ workspaceId: claimed.run.workspaceId, teamId: attempt.teamId })
+        const hosts = yield* networkHostsOf({
+          workspaceId: claimed.run.workspaceId,
+          teamId: attempt.teamId,
+          runId: attempt.runId
+        })
+
         const policies = yield* policiesOf(attempt.runId, claimed.launch)
 
         return {
@@ -2585,7 +2590,11 @@ export const RunnerServiceLive = Layer.effect(
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
-        const hosts = yield* networkHostsOf({ workspaceId: verification.workspaceId, teamId: verification.teamId })
+        const hosts = yield* networkHostsOf({
+          workspaceId: verification.workspaceId,
+          teamId: verification.teamId,
+          runId: verification.runId
+        })
 
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
@@ -4828,7 +4837,11 @@ export const RunnerServiceLive = Layer.effect(
               const { kitLoop, workspaceId, ...work } = orchestration
 
               // A program declares its own hosts, so what is allowed adds none; what is blocked still holds it.
-              const { blockedHosts } = yield* networkHostsOf({ workspaceId, teamId: work.teamId ?? null })
+              const { blockedHosts } = yield* networkHostsOf({
+                workspaceId,
+                teamId: work.teamId ?? null,
+                runId: work.runId
+              })
 
               const credential = mintProgramCredential(yield* stepCredentialSecret, {
                 workUnitId: work.id,
