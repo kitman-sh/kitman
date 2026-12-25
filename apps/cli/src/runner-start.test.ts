@@ -16,6 +16,7 @@ import {
   type HerdrCoreValue,
   updateHerdrCore
 } from '@kitman/agent-runtime/herdr-core-connection'
+import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { type AgentStepWorkUnit, type RunnerPriority, type VerificationWorkUnit } from '@kitman/core'
@@ -37,10 +38,12 @@ import {
   OpenRunnerRpc,
   RunnerDockerDaemon,
   RunnerHostPressureReader,
+  RunnerKvmDevice,
   RunnerProcCgroupFile,
   RunnerMachine,
   type RunnerMachineValue,
   RunnerStepContainers,
+  RunnerUsesVm,
   RunningKitmanVersion,
   runEffect,
   SandboxHostProbe
@@ -2349,6 +2352,70 @@ const heartbeatProblems = (calls: readonly Call[]) =>
   calls.flatMap(({ route, body }) =>
     route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(ReportedProblems)(body) ? [body.problems] : []
   )
+
+describe('a Runner whose access to KVM changes while it runs', () => {
+  const NamedProblem = Schema.Struct({ code: Schema.String, message: Schema.String })
+
+  const kvmProblems = (problems: readonly unknown[]) =>
+    problems.filter(Schema.is(NamedProblem)).filter(problem => problem.code === 'no_kvm')
+
+  for (const usesVm of [true, false])
+    it.effect(
+      usesVm
+        ? 'reports no_kvm at the next heartbeat after access is lost, and no more once it returns'
+        : 'reports nothing while its work uses no VMs',
+      () =>
+        cliTest(() =>
+          Effect.gen(function* () {
+            let access: KvmAccess = { kind: 'open' }
+            const kitman = fakeKitman()
+            yield* storeRunnerCredential
+            const rpc = yield* fakeRunnerRpc(undefined)
+
+            const runner = yield* Effect.forkChild(
+              start(kitman.fetch, rpc.open).pipe(
+                onCore(makeFakeHerdrCore()),
+                Effect.provideService(RunnerUsesVm, () => usesVm),
+                Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) }))
+              )
+            )
+
+            /** The no_kvm Problems of the next heartbeat; none is under way once the Runner settled. */
+            const next = Effect.gen(function* () {
+              const seen = heartbeatProblems(kitman.calls).length
+
+              for (let seconds = 0; seconds <= 60; seconds += 1) {
+                yield* settle
+                const reported = heartbeatProblems(kitman.calls)[seen]
+
+                if (reported !== undefined) return kvmProblems(reported)
+                yield* TestClock.adjust('1 second')
+              }
+
+              return yield* Effect.die('no heartbeat came')
+            })
+
+            // The one it starts with, then one of its replica's.
+            yield* next
+            yield* next
+            yield* settle
+            const before = heartbeatProblems(kitman.calls).flatMap(kvmProblems)
+            access = { kind: 'refused', holder: { owner: 'root', group: 'kvm', mode: '0660' } }
+            const lost = yield* next
+            yield* settle
+            access = { kind: 'open' }
+            const returned = yield* next
+            yield* Fiber.interrupt(runner)
+
+            expect(before).toEqual([])
+            expect(lost).toEqual(
+              usesVm ? [expect.objectContaining({ message: expect.stringContaining('no longer') })] : []
+            )
+            expect(returned).toEqual([])
+          })
+        )
+    )
+})
 
 describe('kitman runner start updates herdr-core', () => {
   for (const { kind, answer, session } of [

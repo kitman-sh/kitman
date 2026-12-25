@@ -234,6 +234,7 @@ import {
   initCommand,
   pairCommand,
   restartRunnerService,
+  runnerServiceFile,
   runnerServiceIntoSlice,
   runnerServiceStopTimeout,
   runnerServiceName,
@@ -241,6 +242,8 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { OpenRunnerEngine } from './runner-engine'
+import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -2762,12 +2765,15 @@ function runnerCommand(args: readonly string[]) {
       const askedTeamId =
         command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
 
-      const runnerDoctorRowHere = (runner: Runner) =>
-        Effect.zipWith(
-          runnerDoctorRowOnThisMachine(runner),
-          runnerDelivery(client, runner, askedTeamId),
-          (row, delivery) => ({ ...row, ...delivery })
-        )
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+
+      const diagnose = (runner: Runner) =>
+        Effect.gen(function* () {
+          const row = yield* runnerDoctorRowOnThisMachine(runner)
+          const delivery = yield* runnerDelivery(client, runner, askedTeamId)
+
+          return { runner, row: { ...row, ...delivery }, vms: yield* runnerVms(apiUrl, runner.id) }
+        })
 
       if (command.flags.runnerId === undefined && command.args.length === 0 && command.flags.backend === undefined)
         return yield* runners.items.length === 0
@@ -2775,7 +2781,7 @@ function runnerCommand(args: readonly string[]) {
               [{ status: 'no_runners', workspaceId, message: 'No Runner registered for workspace.' }],
               command.flags.json
             )
-          : printRows(yield* Effect.forEach(runners.items, runnerDoctorRowHere), command.flags.json)
+          : printDiagnoses(yield* Effect.forEach(runners.items, diagnose), command.flags.json)
 
       const runner =
         command.flags.runnerId === undefined && command.args.length === 0
@@ -2799,7 +2805,7 @@ function runnerCommand(args: readonly string[]) {
         )
       }
 
-      return yield* printRows([yield* runnerDoctorRowHere(runner)], command.flags.json)
+      return yield* printDiagnoses([yield* diagnose(runner)], command.flags.json)
     }
 
     return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
@@ -2816,6 +2822,18 @@ export const SandboxHostProbe = Context.Reference<
   Effect.Effect<HostProbe, never, ChildProcessSpawner.ChildProcessSpawner>
 >('kitman/cli/SandboxHostProbe', {
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.commandHostProbe)
+})
+
+/** This machine's KVM device; tests substitute one. */
+export const RunnerKvmDevice = Context.Reference<
+  Effect.Effect<KvmDevice, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
+>('kitman/cli/RunnerKvmDevice', {
+  defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.kvmDevice)
+})
+
+/** Whether a running Runner's work uses VMs, read again at each heartbeat. No setting turns that on yet. */
+export const RunnerUsesVm = Context.Reference<() => boolean>('kitman/cli/RunnerUsesVm', {
+  defaultValue: () => () => false
 })
 
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
@@ -3147,6 +3165,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       readBytes,
       runnerSlicePlacement,
       makeRunnerContainers,
+      makeVmHost,
       probeDocker,
       kitmanBundles,
       kitmanMcpPreflight,
@@ -3496,6 +3515,15 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* checkOwnerLogin
 
+    const usesVm = yield* RunnerUsesVm
+    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
+
+    const vmProblemAtStart = yield* vmHost.check({
+      usesVm: usesVm(),
+      runnerId: input.runnerId,
+      engine: usesVm() ? yield* (yield* OpenRunnerEngine)(input.runnerId) : undefined
+    })
+
     const problemsNow = (): readonly RunnerProblemReport[] => {
       const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
 
@@ -3661,7 +3689,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           Effect.flatMap(initialDiskProblems, disk =>
             controlPlane.client.heartbeatRunner(input.runnerId, {
               ...reported,
-              problems: [...problemsNow(), ...disk],
+              problems: [...problemsNow(), ...disk, ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart])],
               capabilities: capabilitiesNow(),
               labels: runner.labels,
               ...appliedSettingsReport()
@@ -4262,8 +4290,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([stepProcesses.problems, diskProblems, claims.problems]),
-                  ([unreaped, disk, stalled]) =>
+                  Effect.all([
+                    stepProcesses.problems,
+                    diskProblems,
+                    claims.problems,
+                    Effect.suspend(() => vmHost.heartbeat(usesVm()))
+                  ]),
+                  ([unreaped, disk, stalled, vmProblem]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
                       runnerReplicaId: replica.id,
@@ -4272,6 +4305,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...updater.problems(),
                         ...unreaped,
                         ...disk,
+                        ...(vmProblem === undefined ? [] : [vmProblem]),
                         ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
                         ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
                       ],
@@ -8113,6 +8147,63 @@ const runnerDoctorRowOnThisMachine = (runner: Runner) =>
     ...runnerDoctorRow(runner),
     ...(service === undefined ? undefined : { service })
   }))
+
+type RunnerVms = { readonly status: string; readonly problem?: RunnerProblemReport }
+
+/** Whether this machine runs Runner `runnerId`: it has the Runner's service or holds its credential. */
+const runsRunner = (apiUrl: string, runnerId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { platform } = yield* ServiceManager
+
+    return (
+      (yield* storedHerdrRunnerCredential(apiUrl, runnerId)) !== undefined ||
+      (yield* fs.exists(yield* runnerServiceFile(platform, runnerServiceName(runnerId))))
+    )
+  })
+
+/** Whether this machine can start VMs for a Runner it runs; undefined for another machine's, and off Linux. */
+const runnerVms = (apiUrl: string, runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux' || !(yield* runsRunner(apiUrl, runnerId))) return undefined
+    const { makeVmHost } = yield* agentRuntime
+    const engine = yield* (yield* OpenRunnerEngine)(runnerId)
+    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice).check({ usesVm: true, runnerId, engine })
+
+    if (problem !== undefined) return { status: problem.code, problem } satisfies RunnerVms
+
+    return { status: engine === undefined ? 'not tried: no Engine' : 'ready' } satisfies RunnerVms
+  })
+
+/** Prints doctor's rows, each Problem and its fix below the table, where a cell would be too wide for them. */
+const printDiagnoses = (
+  diagnoses: readonly {
+    readonly runner: Runner
+    readonly row: Readonly<Record<string, string | number | boolean | undefined>>
+    readonly vms: RunnerVms | undefined
+  }[],
+  json: boolean | undefined
+) =>
+  Effect.gen(function* () {
+    yield* printRows(
+      diagnoses.map(({ row, vms }) => ({
+        ...row,
+        vms: vms?.status ?? '',
+        ...(json === true && vms?.problem !== undefined
+          ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
+          : undefined)
+      })),
+      json
+    )
+
+    if (json === true) return
+
+    for (const { runner, vms } of diagnoses)
+      if (vms?.problem !== undefined)
+        yield* Console.log(
+          `${runner.name} (${runner.id}): ${vms.problem.code}: ${vms.problem.message}\n  fix: ${vms.problem.fix}`
+        )
+  })
 
 function taskRow(task: Task) {
   return {

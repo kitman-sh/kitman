@@ -13,6 +13,7 @@ import {
   engineSuite,
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
+import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Config from 'effect/Config'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
@@ -137,7 +138,17 @@ it.runIf(required)('can start VMs on this machine', () => {
 
 engineSuite('the Engine as its service, with real VMs', realEngine, {
   skip: obstacle !== undefined,
-  more: it =>
+  more: it => {
+    it.effect('passes the check of a machine for VMs', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const host = makeVmHost(yield* kvmDevice)
+
+        expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine })).toBeUndefined()
+        expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
     it.effect('runs `docker run` inside an Environment', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
@@ -162,4 +173,5 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         })
       })
     )
+  }
 })

@@ -5,14 +5,18 @@ import {
   engineProgram
 } from '@kitman/agent-runtime/environment/engine-files'
 import { askEngine, engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
+import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime/environment/engine'
+import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { ensureRunnerDataDir, resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import type { ChildProcessSpawner } from 'effect/process'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
@@ -124,6 +128,25 @@ const present = (engine: Engine) =>
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
   /^[\w-]+$/u.test(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+
+/** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
+export const OpenRunnerEngine = Context.Reference<
+  (
+    runnerId: string
+  ) => Effect.Effect<
+    EngineValue | undefined,
+    Error,
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  >
+>('kitman/cli/OpenRunnerEngine', {
+  defaultValue: () => runnerId =>
+    Effect.gen(function* () {
+      if (!(yield* engineInstalled(runnerId))) return undefined
+      const { files } = yield* engineOf(runnerId)
+
+      return yield* Effect.provide(Effect.service(EngineService), engineLayer(files.socket))
+    })
+})
 
 const requireUserManager = systemctl('show', '--property=Version').pipe(
   Effect.mapError(
