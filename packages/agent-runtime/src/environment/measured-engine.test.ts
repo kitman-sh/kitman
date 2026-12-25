@@ -402,6 +402,87 @@ describe('measuredEngine', () => {
     }).pipe(withMemoryFiles)
   )
 
+  it.effect('keeps a check whole through a long pause that kept a lower count than was last sampled', () =>
+    Effect.gen(function* () {
+      const machine = yield* testMachine
+      let saving = false
+
+      const sample: EngineValue['sample'] = id =>
+        saving ? Effect.succeed({ cpuMillis: 0, pausedCpuMillis: 0, memoryMib: 0 }) : machine.engine.sample(id)
+
+      const { engine } = yield* machine.startRunner({ base: { ...machine.engine, sample } })
+      const id = yield* machine.makeEnvironment(work('unit-1', 'check'))
+      yield* pass(1)
+      const command = yield* engine.run(id, { command: ['sh'], name: 'test' })
+      yield* machine.fake.setUsage(id, { cpuMillis: 1000, memoryMib: 100 })
+      yield* pass(1)
+      yield* machine.fake.setUsage(id, { cpuMillis: 900, memoryMib: 100 })
+      yield* machine.engine.pause(id)
+      saving = true
+      yield* pass(2)
+      saving = false
+      yield* pass(30)
+      yield* machine.engine.resume(id)
+      yield* machine.fake.setUsage(id, { cpuMillis: 1100, memoryMib: 100 })
+      yield* pass(1)
+      yield* machine.finish('test')
+      yield* exitCodeOf(engine, command)
+      yield* engine.remove(id)
+      yield* pass(2)
+
+      expect(machine.reported).toMatchObject([{ name: 'test', cpuMillis: 1000 + 200, partial: false }])
+    }).pipe(withMemoryFiles)
+  )
+
+  it.effect('counts on from a pause that ended before the next sample', () =>
+    Effect.gen(function* () {
+      const machine = yield* testMachine
+      yield* machine.startRunner()
+      const id = yield* machine.makeEnvironment(work('unit-1'))
+      yield* machine.fake.setUsage(id, { cpuMillis: 1000, memoryMib: 100 })
+      yield* pass(1)
+      yield* machine.engine.pause(id)
+      yield* machine.engine.resume(id)
+      yield* machine.fake.setUsage(id, { cpuMillis: 1400, memoryMib: 100 })
+      yield* pass(1)
+      // The VM started anew.
+      yield* machine.fake.setUsage(id, { cpuMillis: 1200, memoryMib: 100 })
+      yield* pass(1)
+      yield* machine.engine.remove(id)
+      yield* pass(2)
+
+      expect(machine.reported).toMatchObject([{ cpuMillis: 1400 + 200, partial: true }])
+    }).pipe(withMemoryFiles)
+  )
+
+  it.effect('ends a removed Environment once, though a look from before it was gone is still under way', () =>
+    Effect.gen(function* () {
+      const machine = yield* testMachine
+      const answered = yield* Deferred.make<void>()
+      let slow: string | undefined
+
+      const sample: EngineValue['sample'] = id =>
+        Effect.suspend(() => {
+          const answer = machine.engine.sample(id)
+
+          return id === slow ? Effect.tap(answer, () => Deferred.await(answered)) : answer
+        })
+
+      const { engine } = yield* machine.startRunner({ base: { ...machine.engine, sample } })
+      const gone = yield* machine.makeEnvironment(work('unit-1'))
+      const other = yield* machine.makeEnvironment(work('unit-2', 'check'))
+      yield* pass(2)
+      slow = gone
+      yield* pass(1)
+      yield* machine.engine.remove(gone)
+      yield* engine.run(other, { command: ['sh'], name: 'test' })
+      yield* Deferred.succeed(answered, undefined)
+      yield* pass(3)
+
+      expect(machine.reported).toMatchObject([{ environment: gone, partial: false }])
+    }).pipe(withMemoryFiles)
+  )
+
   it.effect('takes a VM that boots, or does not answer for a moment, for no loss', () =>
     Effect.gen(function* () {
       const machine = yield* testMachine

@@ -9,7 +9,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
-import { CommandEvent, Engine, type EngineValue, type Environment } from './engine'
+import { CommandEvent, Engine, type EngineValue, type Environment, type EnvironmentUsage } from './engine'
 import { type Sighting, SizeRecord, SizeReports, sizesFrom } from './environment-sizes'
 
 const sampleInterval = '1 second'
@@ -81,20 +81,27 @@ const measure = (engine: EngineValue, options: { readonly runnerId: string; read
         Effect.catchCause(() => Effect.undefined)
       )
 
+    /** Whether the Engine counts less than before, without a pause that explains it. */
+    const fellBack = (id: string, { cpuMillis, pausedCpuMillis }: EnvironmentUsage) => {
+      const seen = sizes.find(id)
+
+      return seen !== undefined && pausedCpuMillis <= seen.pausedCpuMillis && cpuMillis < seen.countedCpuMillis
+    }
+
     const sighting = (environment: Environment): Effect.Effect<Sighting, Effect.Error<typeof list>> =>
       Effect.gen(function* () {
         const { id, state } = environment
         const nothing = { environment, startedAnew: false }
 
         if (state !== 'running' && state !== 'paused') return nothing
-        const counted = sizes.find(id)?.countedCpuMillis ?? 0
         const usage = yield* sampled(id)
 
         if (usage === undefined) return nothing
 
-        if (usage.cpuMillis >= counted) return { ...nothing, usage }
+        // A paused VM may show a lower count than was last seen, and did not start anew.
+        if (state === 'paused' || !fellBack(id, usage)) return { ...nothing, usage }
 
-        // The count also falls for a moment while the Environment is being paused.
+        // It may have been paused since it was listed.
         const again = (yield* list).find(listed => listed.id === id)
 
         if (again?.state !== 'running') return nothing
@@ -102,7 +109,7 @@ const measure = (engine: EngineValue, options: { readonly runnerId: string; read
 
         return confirmed === undefined
           ? nothing
-          : { environment: again, usage: confirmed, startedAnew: confirmed.cpuMillis < counted }
+          : { environment: again, usage: confirmed, startedAnew: fellBack(id, confirmed) }
       })
 
     /** Sees which Environments there are, and samples them, or only `one`. */
@@ -115,9 +122,9 @@ const measure = (engine: EngineValue, options: { readonly runnerId: string; read
         const listedAt = yield* Clock.currentTimeMillis
 
         for (const { id } of sizes.record().environments)
-          if (latest(id) && lastLook.get(id) !== order && !listed.some(environment => environment.id === id)) {
+          if (latest(id) && !listed.some(environment => environment.id === id)) {
             sizes.gone(id, listedAt)
-            lastLook.delete(id)
+            lastLook.set(id, order)
           }
 
         yield* Effect.forEach(

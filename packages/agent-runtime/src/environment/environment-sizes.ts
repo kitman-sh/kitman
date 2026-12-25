@@ -74,7 +74,7 @@ const SeenEnvironment = Schema.Struct({
   sampledAtMillis: Schema.Finite,
   /** The Engine's count up to which processor time is in the sizes. */
   countedCpuMillis: Schema.Finite,
-  /** The Engine's count when last paused, which is where it counts from when the VM starts anew. */
+  /** The part of the Engine's count from before the last pause, as last sampled. */
   pausedCpuMillis: Schema.Finite,
   /** In use at the last sample. */
   memoryMib: Schema.Finite,
@@ -95,7 +95,7 @@ export type Sighting = {
   readonly environment: Environment
   /** Absent when no sample was taken, or it failed. */
   readonly usage?: EnvironmentUsage
-  /** Whether the VM is known to have started anew since the last sample. */
+  /** Whether the VM is known to have started anew, other than by a resume, since the last sample. */
   readonly startedAnew: boolean
 }
 
@@ -196,17 +196,23 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
       ? environment
       : { ...environment, open: [{ ...begun(environment, at), partial }, ...environment.open] }
 
-  /** Processor time used since the last sample. */
+  /** Processor time used since the last sample, and the Engine's count to go on from. */
   const cpuSince = (before: SeenEnvironment, { usage, startedAnew }: Sighting) => {
-    if (usage === undefined) return 0
+    const { countedCpuMillis } = before
 
-    const counted = startedAnew
-      ? before.pausedCpuMillis <= usage.cpuMillis
-        ? before.pausedCpuMillis
-        : 0
-      : before.countedCpuMillis
+    if (usage === undefined) return { cpu: 0, counted: countedCpuMillis }
+    const { cpuMillis, pausedCpuMillis } = usage
 
-    return Math.max(0, usage.cpuMillis - counted)
+    // A pause can keep a count from just before the last sample, so what was counted since is not used again.
+    if (startedAnew || pausedCpuMillis > before.pausedCpuMillis)
+      return {
+        cpu: Math.max(0, pausedCpuMillis - countedCpuMillis) + Math.max(0, cpuMillis - pausedCpuMillis),
+        counted: cpuMillis
+      }
+
+    const counted = Math.max(cpuMillis, countedCpuMillis)
+
+    return { cpu: counted - countedCpuMillis, counted }
   }
 
   return {
@@ -231,7 +237,7 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
       const stoppedAt = state === 'stopped' ? (before.stoppedAtMillis ?? now) : undefined
       const lost = stoppedAt !== undefined && now - stoppedAt >= lostAfterMillis
       const elapsed = before.state === 'running' ? Math.max(0, now - before.seenAtMillis) : 0
-      const cpu = cpuSince(before, sighting)
+      const { cpu, counted } = cpuSince(before, sighting)
 
       const grown = open.map(size => ({
         ...size,
@@ -242,11 +248,6 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
         sampled: size.sampled || usage !== undefined
       }))
 
-      const counted =
-        usage === undefined
-          ? before.countedCpuMillis
-          : Math.max(usage.cpuMillis, startedAnew ? 0 : before.countedCpuMillis)
-
       const { stoppedAtMillis: _stoppedAt, ...rest } = before
 
       const after: SeenEnvironment = {
@@ -256,7 +257,7 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
         seenAtMillis: now,
         sampledAtMillis: usage === undefined && state !== 'created' ? before.sampledAtMillis : now,
         countedCpuMillis: counted,
-        pausedCpuMillis: state === 'paused' && usage !== undefined ? counted : before.pausedCpuMillis,
+        pausedCpuMillis: usage?.pausedCpuMillis ?? before.pausedCpuMillis,
         memoryMib: usage?.memoryMib ?? before.memoryMib,
         open: grown
       }

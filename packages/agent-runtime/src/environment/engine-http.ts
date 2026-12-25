@@ -232,8 +232,11 @@ const engineOver = (socket: string): EngineValue => {
 
       if (environmentState(metrics.state) === 'stopped') return yield* new EnvironmentLost({ environment })
 
+      const pausedCpuMillis = Number(labels[label.cpuMillis] ?? 0)
+
       return {
-        cpuMillis: Number(labels[label.cpuMillis] ?? 0) + (metrics.cpuMillis ?? 0),
+        cpuMillis: pausedCpuMillis + (metrics.cpuMillis ?? 0),
+        pausedCpuMillis,
         memoryMib: metrics.memoryMb ?? 0
       }
     })

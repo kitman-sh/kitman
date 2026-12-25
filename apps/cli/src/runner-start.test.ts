@@ -2931,6 +2931,33 @@ describe('kitman runner start under host CPU pressure', () => {
   )
 })
 
+describe('kitman runner start without HOME', () => {
+  it.live('starts with KITMAN_HOME and XDG_CONFIG_HOME alone', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const opened = yield* Deferred.make<void>()
+
+        const runner = yield* Effect.forkChild(
+          start(fakeKitman().fetch, () => Effect.andThen(Deferred.succeed(opened, undefined), rpc.open())).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnvRecord({ XDG_CONFIG_HOME: home, KITMAN_HOME: `${home}/.kitman` })
+            )
+          )
+        )
+
+        yield* Effect.raceFirst(Deferred.await(opened), Fiber.join(runner)).pipe(Effect.timeout('20 seconds'))
+        yield* Fiber.interrupt(runner)
+        expect(yield* Deferred.isDone(opened)).toBe(true)
+      })
+    )
+  )
+})
+
 describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engine', () => {
   it.live('measures the Environments of its installed Engine, whoever made them', () =>
     cliTest(home =>
@@ -2974,7 +3001,13 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
         )
 
         const rpc = yield* fakeRunnerRpc(undefined)
-        const runner = yield* Effect.forkChild(start(fakeKitman().fetch, rpc.open).pipe(onCore(makeFakeHerdrCore())))
+
+        const runner = yield* Effect.forkChild(
+          start(fakeKitman().fetch, rpc.open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(ServiceManager, fakeServiceManager('linux').manager)
+          )
+        )
 
         const kept = readText(`${home}/.kitman/runner/data/sizes/runner-1.json`).pipe(Effect.orElseSucceed(() => ''))
 

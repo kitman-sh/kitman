@@ -124,13 +124,19 @@ const present = (engine: Engine) =>
     return engine.definition !== undefined || (yield* (yield* FileSystem.FileSystem).exists(engine.files.directory))
   })
 
+const isUnitNamePart = (runnerId: string) => /^[\w-]+$/u.test(runnerId)
+
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
-  /^[\w-]+$/u.test(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+  isUnitNamePart(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
 
-/** Runner `runnerId`'s installed Engine, which measures its Environments while it is open; undefined without one. */
+/**
+ * Runner `runnerId`'s installed Engine, which measures its Environments while it is open; undefined without one, or
+ * when it cannot be found, which never keeps the Runner from starting.
+ */
 export const openRunnerEngine = (runnerId: string) =>
   Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux' || !isUnitNamePart(runnerId)) return undefined
     const { definition, dataDir, files } = yield* engineOf(runnerId)
 
     if (definition === undefined) return undefined
@@ -140,7 +146,9 @@ export const openRunnerEngine = (runnerId: string) =>
         Layer.provide(engineLayer(files.socket))
       )
     )
-  })
+  }).pipe(
+    Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
+  )
 
 const requireUserManager = systemctl('show', '--property=Version').pipe(
   Effect.mapError(

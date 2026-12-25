@@ -35,10 +35,14 @@ type RunningCommand = {
   fiber?: Fiber.Fiber<void>
 }
 
+type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
+
 type Held = {
   readonly spec: EnvironmentSpec
   environment: Environment
-  usage: EnvironmentUsage
+  usage: Usage
+  /** The processor time used when it was last paused. */
+  pausedCpuMillis: number
   readonly files: Map<string, Uint8Array>
   readonly commands: Map<string, RunningCommand>
   /** Opened, and replaced, at every change a follower may wait for. */
@@ -146,6 +150,7 @@ export const makeInMemoryEngine = (
           spec,
           environment,
           usage: { cpuMillis: 1000, memoryMib: 100 },
+          pausedCpuMillis: 0,
           files: new Map(),
           commands: new Map(),
           changed: Latch.makeUnsafe()
@@ -166,7 +171,10 @@ export const makeInMemoryEngine = (
       Effect.gen(function* () {
         const found = yield* live(id)
 
-        if (found.environment.state !== 'paused') move(yield* running(id, 'pause an Environment'), 'paused')
+        if (found.environment.state === 'paused') return
+        const { usage } = yield* running(id, 'pause an Environment')
+        found.pausedCpuMillis = usage.cpuMillis
+        move(found, 'paused')
       }),
     resume: id =>
       Effect.gen(function* () {
@@ -236,10 +244,12 @@ export const makeInMemoryEngine = (
     writeFile: (environment, path, bytes) =>
       Effect.map(running(environment, 'write a file'), ({ files }) => void files.set(path, bytes.slice())),
     sample: id =>
-      Effect.map(live(id), ({ environment, usage }) => {
-        if (environment.state === 'created') return { cpuMillis: 0, memoryMib: 0 }
+      Effect.map(live(id), ({ environment, usage, pausedCpuMillis }) => {
+        if (environment.state === 'created') return { cpuMillis: 0, pausedCpuMillis, memoryMib: 0 }
 
-        return environment.state === 'paused' ? { ...usage, memoryMib: 0 } : usage
+        return environment.state === 'paused'
+          ? { cpuMillis: pausedCpuMillis, pausedCpuMillis, memoryMib: 0 }
+          : { ...usage, pausedCpuMillis }
       }),
     assign: (id, work) =>
       Effect.map(held(id), found => {
@@ -266,7 +276,7 @@ export const makeInMemoryEngine = (
         yield* endCommands(found)
       }),
     /** Sets what `sample` answers for a running Environment. */
-    setUsage: (environment: string, usage: EnvironmentUsage) =>
+    setUsage: (environment: string, usage: Usage) =>
       Effect.sync(() => {
         const found = environments.get(environment)
 
