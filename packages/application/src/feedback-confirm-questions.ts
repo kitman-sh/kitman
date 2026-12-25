@@ -1,5 +1,5 @@
 import { canonicalJson, createId } from '@kitman/core'
-import { AgentBugPayload, feedbackPayloadText } from '@kitman/core/kitman-feedback'
+import { AgentBugPayload, feedbackPayloadText, FeedbackRefused } from '@kitman/core/kitman-feedback'
 import { currentDate } from '@kitman/core/time'
 import { feedbackDrafts, questions, runs } from '@kitman/db'
 import {
@@ -31,6 +31,8 @@ export const feedbackConfirmKind = 'feedback_confirm'
 const submissionOf = (draftId: string) => `feedback-confirm:${draftId}`
 
 const isBugPayload = Schema.is(AgentBugPayload)
+
+const isFeedbackRefused = Schema.is(FeedbackRefused)
 
 const refused = (reason: string) => new ApplicationError('feedback_confirm_refused', reason)
 
@@ -247,7 +249,12 @@ export const confirmThroughQuestionIn = (
         personId: person,
         payload
       })
-      .pipe(Effect.mapError(error => refused(`The bug could not be sent: ${error.message}`)))
+      .pipe(
+        // Any other failure stays as it is: its text can hold SQL, and a deadlock's transaction is rerun.
+        Effect.mapError(error =>
+          isFeedbackRefused(error) ? refused(`The bug could not be sent: ${error.message}`) : error
+        )
+      )
 
     yield* tx.update(feedbackDrafts).set({ sentFeedbackId: filed.id }).where(eq(feedbackDrafts.id, draft.id))
 

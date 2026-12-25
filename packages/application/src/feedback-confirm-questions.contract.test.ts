@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
-import { type AgentBugPayload, feedbackPayloadText } from '@kitman/core/kitman-feedback'
+import { type AgentBugPayload, feedbackPayloadText, FeedbackRefused } from '@kitman/core/kitman-feedback'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -25,13 +25,13 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import type { Notifications } from '@kitman/tasks/application'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, sql } from 'drizzle-orm'
+import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { ConfirmedFeedbackFiler } from './confirmed-feedback-filer'
 import { KitmanDb, KitmanDbLive } from './db'
-import { ApplicationError } from './errors'
 import { deployedLoop } from './deployed-loop.test-support'
 import { openFeedbackConfirmQuestionIn } from './feedback-confirm-questions'
 import { type ClaimedOrchestration, ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
@@ -138,8 +138,8 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
   const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
-  /** Set to make the next filing fail after it wrote its row, as a filing that broke partway would. */
-  let failNextFiling = false
+  /** Set to make the next filing fail with it after writing its row, as a filing that broke partway would. */
+  let nextFilingFailure: Error | undefined
 
   // Files as the control plane does: once per submission, as the person, in the caller's transaction.
   const filer = Layer.effect(
@@ -164,15 +164,17 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
                 status: 'received'
               })
               .onConflictDoNothing()
+              .pipe(Effect.catchTag('EffectDrizzleQueryError', Effect.die))
 
-            if (failNextFiling) {
-              failNextFiling = false
+            if (nextFilingFailure !== undefined) {
+              const failure = nextFilingFailure
+              nextFilingFailure = undefined
 
-              return yield* new ApplicationError('filing_failed', 'the Task could not be made')
+              return yield* Effect.fail(failure)
             }
 
             return { id: feedback.id }
-          }).pipe(Effect.catchTag('EffectDrizzleQueryError', Effect.die))
+          })
       })
     })
   ).pipe(Layer.provide(database))
@@ -267,8 +269,7 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
     )
 
   /** A bug prepared from a PM's Run on the failure of another Run, and its feedback_confirm Question to the lead. */
-  const prepared = Effect.gen(function* () {
-    const preparing = yield* admit()
+  const preparedOn = Effect.fnUntraced(function* (preparing: { readonly id: string }) {
     const failed = yield* admit()
     const draftId = createId()
 
@@ -284,6 +285,8 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
 
     return { preparingId: preparing.id, failedId: failed.id, draftId, payload, questionId: question.id }
   })
+
+  const prepared = Effect.suspend(() => Effect.flatMap(admit(), preparedOn))
 
   const answer = (questionId: string, value: string, options: { by?: string; key?: string; byAgent?: true } = {}) =>
     Effect.flatten(
@@ -304,6 +307,21 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
 
   const refusal = (questionId: string, value: string, options: { by?: string; byAgent?: true } = {}) =>
     Effect.flip(answer(questionId, value, options))
+
+  /** Answers through the Run, as its answer route does. */
+  const answerRun = (runId: string, value: string, options: { question?: string; key?: string } = {}) =>
+    run(
+      Effect.flatMap(RunOperations, operations =>
+        operations.answer({
+          runId,
+          value,
+          ...(options.question === undefined ? undefined : { question: options.question }),
+          answeredByUserId: leadId,
+          idempotencyKey: options.key ?? createId(),
+          authorize: () => Effect.void
+        })
+      )
+    )
 
   const questionOf = (questionId: string) =>
     withDb(db => db.select().from(questions).where(eq(questions.id, questionId))).pipe(Effect.map(([row]) => row))
@@ -371,19 +389,7 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
       expect((yield* draftOf(draftId))?.sentFeedbackId).toBe(feedbackId)
 
       // So does one through the Run, as people answer, once no Question is open.
-      const sendThroughRun = run(
-        Effect.flatMap(RunOperations, operations =>
-          operations.answer({
-            runId: preparingId,
-            value: 'Send',
-            answeredByUserId: leadId,
-            idempotencyKey: createId(),
-            authorize: () => Effect.void
-          })
-        )
-      )
-
-      const throughRun = yield* sendThroughRun
+      const throughRun = yield* answerRun(preparingId, 'Send')
       expect(throughRun.answer?.feedbackId).toBe(feedbackId)
 
       // And one once the Run is closed.
@@ -400,7 +406,7 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
           .where(eq(runs.id, preparingId))
       )
       expect((yield* answer(questionId, 'Send')).answer?.feedbackId).toBe(feedbackId)
-      expect((yield* sendThroughRun).answer?.feedbackId).toBe(feedbackId)
+      expect((yield* answerRun(preparingId, 'Send')).answer?.feedbackId).toBe(feedbackId)
       expect((yield* sentFeedback()).length).toBe(before + 1)
     })
   )
@@ -488,17 +494,45 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
     })
   )
 
+  it.live('answers no later Question of the Run when an answer is retried under its idempotency key', () =>
+    Effect.gen(function* () {
+      for (const question of [undefined, 'feedback_confirm'])
+        for (const value of ['Send', "Don't send"]) {
+          const first = yield* prepared
+          const retried = { key: createId(), ...(question === undefined ? undefined : { question }) }
+          const answered = yield* answerRun(first.preparingId, value, retried)
+          const before = (yield* sentFeedback()).length
+
+          const second = yield* preparedOn({ id: first.preparingId })
+          const replayed = yield* answerRun(first.preparingId, value, retried)
+
+          expect(replayed.id).toBe(first.questionId)
+          expect(replayed.answer).toEqual(answered.answer)
+          expect((yield* questionOf(second.questionId))?.status).toBe('open')
+          expect(yield* draftOf(second.draftId)).toMatchObject({ sentFeedbackId: null, declinedAt: null })
+          expect((yield* sentFeedback()).length).toBe(before)
+
+          // An answer under a new key is the later Question's own.
+          expect((yield* answerRun(first.preparingId, value)).id).toBe(second.questionId)
+        }
+    })
+  )
+
   it.live('files nothing, and leaves the Question open, when filing fails partway', () =>
     Effect.gen(function* () {
       const before = (yield* sentFeedback()).length
       const { questionId, draftId, preparingId } = yield* prepared
 
-      failNextFiling = true
-
-      expect(yield* refusal(questionId, 'Send')).toMatchObject({
-        code: 'feedback_confirm_refused',
-        message: expect.stringContaining('the Task could not be made')
+      // Kept as it is, so the API logs it and answers 500 without its text.
+      const broken = new EffectDrizzleQueryError({
+        query: 'insert into "tasks"',
+        params: ['kitman-workspace'],
+        cause: undefined
       })
+
+      nextFilingFailure = broken
+
+      expect(yield* refusal(questionId, 'Send')).toBe(broken)
       expect((yield* questionOf(questionId))?.status).toBe('open')
       expect((yield* draftOf(draftId))?.sentFeedbackId).toBeNull()
       expect((yield* sentFeedback()).length).toBe(before)
@@ -508,6 +542,22 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
       const sent = yield* answer(questionId, 'Send')
       const filed = (yield* sentFeedback()).filter(row => row.id === sent.answer?.feedbackId)
       expect(filed).toHaveLength(1)
+    })
+  )
+
+  it.live('gives the reason, and leaves the Question open, when filing refuses the bug', () =>
+    Effect.gen(function* () {
+      const { questionId, draftId } = yield* prepared
+      const refusedFiling = new FeedbackRefused({ reason: 'forwarding_off' })
+
+      nextFilingFailure = refusedFiling
+
+      expect(yield* refusal(questionId, 'Send')).toMatchObject({
+        code: 'feedback_confirm_refused',
+        message: expect.stringContaining(refusedFiling.message)
+      })
+      expect((yield* questionOf(questionId))?.status).toBe('open')
+      expect((yield* draftOf(draftId))?.sentFeedbackId).toBeNull()
     })
   )
 

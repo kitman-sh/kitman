@@ -1502,7 +1502,7 @@ export const RunOperationsLive = Layer.effect(
         )
         .orderBy(asc(questions.createdAt))
 
-    const feedbackSentBy = (runId: string, personId: string) =>
+    const feedbackConfirmsAnsweredBy = (runId: string, personId: string) =>
       db
         .select()
         .from(questions)
@@ -1511,7 +1511,6 @@ export const RunOperationsLive = Layer.effect(
             eq(questions.runId, runId),
             ne(questions.status, 'open'),
             isNotNull(questions.confirmsFeedbackDraftId),
-            sql`${questions.answerJson}->>'value' = ${sendOption}`,
             sql`${questions.answerJson}->>'answeredByUserId' = ${personId}`
           )
         )
@@ -2562,16 +2561,20 @@ export const RunOperationsLive = Layer.effect(
 
           const matching = input.question === undefined ? open : open.filter(named)
 
-          const [sent] =
-            matching.length === 0 && input.value === sendOption && input.answeredByUserId !== undefined
-              ? (yield* feedbackSentBy(input.runId, input.answeredByUserId)).filter(
-                  question => input.question === undefined || named(question)
-                )
-              : []
+          // Read after the open ones, so a Question settled between the two reads is still found here.
+          const confirmed = (yield* feedbackConfirmsAnsweredBy(input.runId, input.answeredByUserId)).filter(
+            question => input.question === undefined || named(question)
+          )
 
-          // A replayed Send returns the Feedback it sent, even once the Run is closed.
-          if (sent !== undefined) {
-            const question = questionFromRow(sent)
+          // A retry settles no Question opened since; a repeated Send returns its Feedback, even once the Run is closed.
+          const replayed =
+            confirmed.find(question => question.answerJson?.idempotencyKey === input.idempotencyKey) ??
+            (matching.length === 0 && input.value === sendOption
+              ? confirmed.find(question => question.answerJson?.value === sendOption)
+              : undefined)
+
+          if (replayed !== undefined) {
+            const question = questionFromRow(replayed)
             yield* input.authorize(question)
 
             return yield* store.answerQuestion({
