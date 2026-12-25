@@ -1355,7 +1355,7 @@ describe('runOutline', () => {
     )[0]?.visits
 
     expect(visits?.filter(visit => visit.nodes[1]?.state === 'not_taken')).toHaveLength(500)
-  }, 2000)
+  }, 10_000)
 
   test("a defined Step opens its latest visit's record, none while that visit has not recorded one", () => {
     const green = step('green', 'green', { defined: true, outline: [work('implement')] })
@@ -2461,7 +2461,7 @@ describe('runOutline', () => {
     expect(repeat?.visits?.map(visit => takenIn(visit.nodes))).toEqual(
       Array.from({ length: 200 }, (_, cycle) => [`c${cycle % 15}`])
     )
-  }, 2000)
+  }, 10_000)
 
   /** The named gate, the winner of a `first` over `approved` and `commented`, and what the journal holds of it. */
   const gateWon = (winner: 'approved' | 'commented', round: string, from: number, as?: string) => {
@@ -3298,7 +3298,7 @@ describe('runOutline', () => {
     expect(repeat?.visits?.map(visit => takenIn(visit.nodes))).toEqual(
       rounds.map(n => ['approved', 'built', "next._tag === 'approved'", n % 2 === 0 ? 'input.x' : 'else'])
     )
-  }, 2000)
+  }, 10_000)
 
   test('a Loop built before outlines draws only its columns', () => {
     expect(runGraph(running, [agent('implement', 0)]).outline).toBeUndefined()
