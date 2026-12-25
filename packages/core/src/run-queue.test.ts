@@ -832,10 +832,10 @@ describe('work no online Runner can run', () => {
 
   test("says a found deploy script waits for its requester's own Runner, or for a requester the Run lacks", () => {
     expect(unrunnableWords([], 'requester_runner_offline')).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and none is online"
+      "only its requester's personal Runner runs its repository's deploy command, and none is online"
     )
     expect(unrunnableWords([], 'no_requester')).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+      "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
   })
 })

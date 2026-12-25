@@ -79,8 +79,8 @@ export const RepoBinding = Schema.Struct({
 })
 
 /**
- * Whether a repository resolves checks at its default target branch: `none` when it has no `kitman.config.ts`, no
- * conventional task and no approved check, so Kitman offers to file a Task that makes it ready for agents; `unknown`
+ * Whether a repository resolves checks at its default target branch: `none` when it has no `kitman.config.ts` and no
+ * conventional task, so Kitman offers to file a Task that makes it ready for agents; `unknown`
  * when its forge could not be read.
  */
 export const RepositoryReadiness = Schema.Struct({

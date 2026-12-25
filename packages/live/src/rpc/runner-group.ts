@@ -163,6 +163,7 @@ export const ResumedCheckpoint = Schema.Struct({
   )
 })
 
+/** What a Loop built before ADR-0112 asked a person to approve; Kitman approves no verifications now. */
 export const SuggestedVerification = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
@@ -321,7 +322,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   /**
    * The checks a verification runs, which Kitman selects from the Repository Profile the Runner read at the Run's base
-   * branch head, or from its approved checks when `profile` is left out, with the values of the Secrets they name.
+   * branch head, or the Work Unit's own when `profile` is left out, with the values of the Secrets they name.
    */
   Rpc.make('ResolveChecks', {
     payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
@@ -382,7 +383,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       recommended: Schema.optional(Schema.String),
       recommendationReason: Schema.optional(Schema.String),
       informationOnly: Schema.optional(Schema.Boolean),
-      /** Approving the Question approves this verification for the Run's repository. */
+      /** Sent by a Loop built before ADR-0112; it makes the Question human-only, and its answer approves nothing. */
       verification: Schema.optional(SuggestedVerification),
       /** Only a person may answer it. */
       humanOnly: Schema.optionalKey(Schema.Literal(true)),
@@ -445,9 +446,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       checks: Schema.optional(Schema.Array(Schema.String)),
       /** The tier to run when no checks are named; every check when left out. */
       tier: Schema.optionalKey(VerifyTier),
-      /** Run, labelled as suggested, when the repository has no approved checks. */
+      /** Run, labelled as suggested, when the repository has no checks. */
       suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-      /** Run besides the approved checks, labelled as suggested. */
+      /** Run besides the repository's checks, labelled as suggested. */
       extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
       /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
       rerunFailed: Schema.optionalKey(Schema.Boolean),
@@ -468,7 +469,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       ),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
-      /** A release tag to deploy with the repository's `.kitman/deploy`, in place of checks. */
+      /** A release tag to deploy with the repository's `deploy` command, in place of checks. */
       deploy: Schema.optionalKey(DeploySpec),
       /** Reads the repository's tags for the next version, in place of checks. */
       versions: Schema.optionalKey(VersionsSpec),
@@ -476,7 +477,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       compare: Schema.optionalKey(CompareSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
-      /** One of the repository's approved commands to run, in place of checks. */
+      /** One of the repository's commands to run, in place of checks. */
       command: Schema.optionalKey(CommandSpec)
     },
     success: Schema.Struct({ verificationId: Schema.String }),
