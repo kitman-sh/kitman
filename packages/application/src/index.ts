@@ -125,6 +125,8 @@ export type { TeamResourceActor } from './team-resource'
 
 export * from './network-host.store'
 
+export * from './policy.store'
+
 export * from './registry-connection.store'
 
 export * from './repository-profile-checks'

@@ -318,6 +318,10 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
   RegistryConnectionAdd,
   RegistryConnectionList,
   RegistryConnectionSummary,
@@ -1304,6 +1308,22 @@ export class KitmanClient {
     scope: NetworkHostScopeOptions
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listPolicies(workspaceId: string, scope: PolicyScope): Promise<PolicyBlockList> {
+    return this.run(this.effectClient.listPolicies(workspaceId, scope))
+  }
+
+  blockPolicy(workspaceId: string, policy: PolicyName, scope: PolicyScope): Promise<PolicyBlockSummary> {
+    return this.run(this.effectClient.blockPolicy(workspaceId, policy, scope))
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Promise<{ readonly unblocked: PolicyName }> {
+    return this.run(this.effectClient.unblockPolicy(workspaceId, policy, scope))
   }
 
   listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {

@@ -214,6 +214,8 @@ export * from './release-outcome'
 
 export * from './run-queue'
 
+export * from './room-plan'
+
 export * from './step-fallback'
 
 export * from './run-graph'
@@ -231,6 +233,8 @@ export * from './kit-declarations'
 export * from './secret'
 
 export * from './network-host'
+
+export * from './policy'
 
 export * from './pinned-image'
 

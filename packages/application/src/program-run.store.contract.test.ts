@@ -42,6 +42,7 @@ import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
+  policyBlocks,
   admissionHolds,
   agentHosts,
   agents,
@@ -13839,6 +13840,23 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(yield* failure(converse(operations => operations.open({ runId, userId: someoneElse })))).toBe(
             'forbidden'
           )
+
+          yield* run(
+            withDb(db =>
+              db.insert(policyBlocks).values({
+                id: createId(),
+                workspaceId,
+                runId,
+                policy: 'webSearch',
+                blockedByActorType: 'human',
+                blockedByActorId: 'user-1',
+                blockedAt: toDate(wallClockMillis())
+              })
+            )
+          )
+          expect(yield* run(converse(operations => operations.open({ runId, userId: 'user-1' })))).toMatchObject({
+            policies: { webSearch: { level: 'run' } }
+          })
 
           const quiet = yield* run(admit())
 

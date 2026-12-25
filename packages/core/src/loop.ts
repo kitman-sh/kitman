@@ -13,6 +13,7 @@ import { AgentModelSelector, AgentReference, RunActorRef, RunResourceRef } from 
 import { ProposalApprovalPolicy } from './proposal'
 import { LoopReferenceSchema } from './loop-version'
 import { AgentCapabilities, AgentEfforts, LoopLayers } from './loop-layers'
+import { BlockedPolicies, PolicyValue } from './policy'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
@@ -1608,6 +1609,8 @@ export const RunConversation = Schema.Struct({
   output: JsonDocumentObject,
   /** The writes, besides its Output, a session may make: each operation about the one subject it names. */
   grants: Schema.optionalKey(Schema.Array(ConversationGrant)),
+  /** What the Workspace, the Team, the Run or the Agent blocks for the session. */
+  policies: Schema.optionalKey(BlockedPolicies),
   attached: Schema.Boolean
 })
 
@@ -1976,6 +1979,8 @@ export const ProgramAgent = Schema.Struct({
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** Steps run only on Runners that run agents in docker. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** Its Steps have no web search. */
+  webSearch: Schema.optionalKey(PolicyValue),
   /** The layer each resolved field came from. */
   fieldLayers: Schema.optionalKey(
     Schema.Struct({
@@ -1987,7 +1992,8 @@ export const ProgramAgent = Schema.Struct({
       tools: Schema.optionalKey(Schema.Literals(LoopLayers)),
       skills: Schema.optionalKey(Schema.Literals(LoopLayers)),
       network: Schema.optionalKey(Schema.Literals(LoopLayers)),
-      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers))
+      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers)),
+      webSearch: Schema.optionalKey(Schema.Literals(LoopLayers))
     })
   )
 })

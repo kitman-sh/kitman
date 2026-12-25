@@ -161,7 +161,9 @@ export const RepositorySandbox = Schema.Struct({
   platform: Schema.optionalKey(ProjectPlatform),
   services: Schema.optionalKey(Schema.Array(RepositoryService)),
   /** The name of the Registry Connection its pushes use. */
-  registry: Schema.optionalKey(RepositoryRegistry)
+  registry: Schema.optionalKey(RepositoryRegistry),
+  /** Switches its agents' web search off; allowed when left out. A config that extends one with it cannot lift it. */
+  webSearch: Schema.optionalKey(Schema.Literal('blocked'))
 }).check(
   Schema.makeFilter(
     ({ image, dockerfile }) =>

@@ -250,7 +250,7 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints, the network hosts its Steps and checks may reach, the image or Dockerfile it runs in, whether it is a Linux, macOS or Windows project, and whether Kitman signs off its commits there. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Toolchains and system packages belong to that image, not to keys of the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints, the network hosts its Steps and checks may reach, the image or Dockerfile it runs in, whether it is a Linux, macOS or Windows project, whether its agents' web search is blocked, and whether Kitman signs off its commits there. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Toolchains and system packages belong to that image, not to keys of the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
@@ -887,6 +887,12 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 ## Network Host
 
 An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. An agent may ask for one; only a person approves it, and chooses its level.
+
+## Policy
+
+Something a Workspace, a Team, a repository or a Run may switch off for its own Runs, such as web search. It is blocked or not set, and never "allowed": not set at any level, it is allowed. One level that blocks is enough, and no level below can lift it. A person sets it, never an agent; a repository sets its own in its `kitman.config.ts`, read from the base branch. An Agent may also switch web search off for itself, which blocks it for no other.
+
+_Avoid_: setting, permission, allowed (as a value)
 
 ## Snapshot
 

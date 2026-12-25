@@ -447,15 +447,22 @@ contract('Pairing Codes', () => {
       const heard = () =>
         Effect.forEach(scopes, scope =>
           inApp(
-            Effect.flatMap(
-              LiveEventService,
-              live =>
-                live.replayWeb?.(actor, { scope, limit: 1000 }) ?? Effect.die('LiveEventService replays web events')
-            )
-          ).pipe(
-            Effect.map(({ events }) =>
-              events.filter(event => event.type === LiveEventTypes.PairingReported).map(event => event.data)
-            )
+            Effect.gen(function* () {
+              const { replayWeb } = yield* LiveEventService
+
+              if (replayWeb === undefined) return yield* Effect.die('LiveEventService replays web events')
+
+              let page = yield* replayWeb(actor, { scope, limit: 1000 })
+              const events = [...page.events]
+
+              // A page scans the events of every Workspace in the database, so this one's may be past the first.
+              while (page.hasMore) {
+                page = yield* replayWeb(actor, { scope, limit: 1000, afterCursor: page.scannedThrough })
+                events.push(...page.events)
+              }
+
+              return events.flatMap(event => (event.type === LiveEventTypes.PairingReported ? [event.data] : []))
+            })
           )
         )
 

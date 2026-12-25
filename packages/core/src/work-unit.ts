@@ -8,6 +8,7 @@ import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { BlockedNetworkHost, NetworkHost } from './network-host'
+import { BlockedPolicies } from './policy'
 import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
@@ -187,6 +188,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
   blockedHosts: BlockedHosts,
+  /** What the Run's Workspace, its Team, the Run or the Agent blocks; the Runner adds the repository's. */
+  policies: Schema.optionalKey(BlockedPolicies),
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** The SandboxBackend the Agent requires. */
