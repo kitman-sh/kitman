@@ -1,0 +1,233 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d6e43cb9-24c3-401e-8d82-48274101d61b",
+  "prevIds": [
+    "0e8f02ca-dd0e-4255-9a06-57b919d244b1"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "network_hosts",
+        "run_id"
+      ],
+      "writes": [
+        "s|col|public.network_hosts.run_id",
+        "n|col|public.network_hosts.run_id",
+        "e|col|public.network_hosts.run_id"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "network_hosts",
+        "network_hosts_workspace_host_uidx"
+      ],
+      "writes": [
+        "s|idx|public.network_hosts_workspace_host_uidx",
+        "n|idx|public.network_hosts_workspace_host_uidx",
+        "e|idx|public.network_hosts_workspace_host_uidx",
+        "n|rel|public.network_hosts_workspace_host_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.workspace_id",
+        "n|col|public.network_hosts.host",
+        "n|col|public.network_hosts.effect"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "f6383b022f4caf2d"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "network_hosts",
+        "network_hosts_run_host_uidx"
+      ],
+      "writes": [
+        "s|idx|public.network_hosts_run_host_uidx",
+        "n|idx|public.network_hosts_run_host_uidx",
+        "e|idx|public.network_hosts_run_host_uidx",
+        "n|rel|public.network_hosts_run_host_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.run_id",
+        "n|col|public.network_hosts.host"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "network_hosts"
+      ],
+      "writes": [
+        "s|fk|public.network_hosts.network_hosts_run_id_runs_id_fkey",
+        "n|fk|public.network_hosts.network_hosts_run_id_runs_id_fkey",
+        "e|fk|public.network_hosts.network_hosts_run_id_runs_id_fkey",
+        "n|con|public.network_hosts.network_hosts_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.network_hosts.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "network_hosts"
+      ],
+      "writes": [
+        "s|ck|public.network_hosts.network_hosts_one_level_check",
+        "n|ck|public.network_hosts.network_hosts_one_level_check",
+        "e|ck|public.network_hosts.network_hosts_one_level_check",
+        "n|con|public.network_hosts.network_hosts_one_level_check"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.team_id",
+        "n|col|public.network_hosts.run_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "network_hosts"
+      ],
+      "writes": [
+        "s|ck|public.network_hosts.network_hosts_run_allows_check",
+        "n|ck|public.network_hosts.network_hosts_run_allows_check",
+        "e|ck|public.network_hosts.network_hosts_run_allows_check",
+        "n|con|public.network_hosts.network_hosts_run_allows_check"
+      ],
+      "reads": [
+        "n|tbl|public.network_hosts",
+        "n|sch|public",
+        "n|col|public.network_hosts.run_id",
+        "n|col|public.network_hosts.effect"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "network_hosts",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "network_hosts",
+        "name": "network_hosts_run_host_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "host",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "network_hosts",
+        "name": "network_hosts_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "network_hosts",
+        "name": "network_hosts_one_level_check",
+        "value": "num_nonnulls(\"team_id\", \"run_id\") <= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "network_hosts",
+        "name": "network_hosts_run_allows_check",
+        "value": "\"run_id\" IS NULL OR \"effect\" = 'allow'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"network_hosts_workspace_host_uidx\"]",
+      "set": {
+        "where": "\"team_id\" IS NULL AND \"run_id\" IS NULL"
+      }
+    }
+  ]
+}

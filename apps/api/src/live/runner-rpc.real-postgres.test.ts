@@ -3503,7 +3503,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
-    "hands a claimed agent Step and check its own levels' network hosts, no other Team's, and each blocked host with its level",
+    "hands a claimed agent Step and check its own levels' network hosts, no other Team's or Run's, and each blocked host with its level",
     () =>
       Effect.gen(function* () {
         const checked = yield* claimedRun(`${id}-hosts-check`, true)
@@ -3512,6 +3512,8 @@ contract('Runner RPC group against Postgres', () => {
         const steppedTeam = `${stepped.runner.workspaceId}-team`
         const steppedRepo = `${steppedTeam}-repo`
         const otherTeam = `${stepped.runner.workspaceId}-other-team`
+        const steppedParent = `${stepped.run.id}-parent`
+        const otherRun = `${stepped.run.id}-other`
 
         const stepAttemptId = yield* inRuntime(
           Effect.gen(function* () {
@@ -3538,11 +3540,29 @@ contract('Runner RPC group against Postgres', () => {
               createdAt: now,
               updatedAt: now
             })
-            yield* db.update(runs).set({ repoBindingId: steppedRepo }).where(eq(runs.id, stepped.run.id))
+
+            const [steppedRun] = yield* db.select().from(runs).where(eq(runs.id, stepped.run.id))
+
+            if (steppedRun === undefined) return yield* new TestFailure({ message: 'expected the Run' })
+
+            yield* db.insert(runs).values([
+              { ...steppedRun, id: steppedParent },
+              { ...steppedRun, id: otherRun }
+            ])
+            yield* db
+              .update(runs)
+              .set({ repoBindingId: steppedRepo, parentRunId: steppedParent })
+              .where(eq(runs.id, stepped.run.id))
             yield* db.insert(networkHosts).values(
               (
                 [
                   [checked.runner.workspaceId, { teamId: checkedTeam }, 'check-team.example'],
+                  [checked.runner.workspaceId, { runId: checked.run.id }, 'check-run.example'],
+                  [checked.runner.workspaceId, { runId: checked.run.id }, 'check-blocked.example'],
+                  [stepped.runner.workspaceId, { runId: stepped.run.id }, 'step-run.example'],
+                  [stepped.runner.workspaceId, { runId: steppedParent }, 'step-parent-run.example'],
+                  [stepped.runner.workspaceId, { runId: otherRun }, 'other-run.example'],
+                  [stepped.runner.workspaceId, { runId: stepped.run.id }, 'team-only.example'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'step-team.example'],
                   [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example'],
                   [stepped.runner.workspaceId, {}, 'step-workspace.example'],
@@ -3609,14 +3629,14 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(yield* claimOf(checked, 'hosts-check-claim', 'compute')).toMatchObject({
           kind: 'verification',
-          hosts: ['check-team.example'],
+          hosts: ['check-run.example', 'check-team.example'],
           blockedHosts: [{ host: 'check-blocked.example', level: 'workspace' }],
           resourceClass: 'exclusive'
         })
         expect(yield* claimOf(stepped, 'hosts-step-claim', 'io')).toMatchObject({
           kind: 'agent_step',
           id: stepAttemptId,
-          hosts: ['step-team.example', 'step-workspace.example'],
+          hosts: ['step-parent-run.example', 'step-run.example', 'step-team.example', 'step-workspace.example'],
           blockedHosts: [
             { host: 'both.example', level: 'workspace' },
             { host: 'team-only.example', level: 'team' }

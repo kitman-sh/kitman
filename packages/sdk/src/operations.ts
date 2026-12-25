@@ -1631,7 +1631,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A repository names its own in its kitman.config.ts."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A Run's (options.runId) are listed only by its id, and stay listed once it settles. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1639,7 +1639,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets the Workspace's (scope.level 'workspace') or a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin. Audited."
+      "Lets the Workspace's (scope.level 'workspace'), a Team's (scope.teamId) or one Run's (scope.runId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it; a Run cannot block. A Run's host reaches its Child Runs too and ends when it settles, until it is resumed. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin, and a Run's a person who may answer its Questions. Audited."
   },
   {
     name: 'removeNetworkHost',
@@ -1647,7 +1647,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
     summary:
-      "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+      "Takes an allowed host away from the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
   },
   {
     name: 'listRegistryConnections',

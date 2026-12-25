@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type NetworkHostScope } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, teamMembers, teams, users } from '@kitman/db'
+import { auditEvents, organizations, questions, runs, teamMembers, teams, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, asc, eq, inArray, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -36,7 +37,10 @@ const outsider = person('outsider', 'member')
 
 const admin = person('admin', 'admin')
 
-const people = [member, outsider, admin].map(actor => actor.userId)
+/** Who requested every Run here, and is no member of its Team. */
+const requester = person('requester', 'member')
+
+const people = [member, outsider, admin, requester].map(actor => actor.userId)
 
 const seed = Effect.gen(function* () {
   const db = yield* KitmanDb
@@ -71,7 +75,42 @@ contract('Network hosts against Postgres', () => {
   const change = (kind: 'add' | 'remove', input: Omit<NetworkHostChange, 'workspaceId'> & NetworkHostScope) =>
     NetworkHostStore.use((store): Effect.Effect<unknown, Error> => store[kind]({ ...input, workspaceId }))
 
-  const effective = (team: string) => run(NetworkHostStore.use(store => store.allowed({ workspaceId, teamId: team })))
+  /** What a Run of the Team without hosts of its own gets. */
+  const effective = (team: string) =>
+    run(NetworkHostStore.use(store => store.allowed({ workspaceId, teamId: team, runId: `${id}-no-run` })))
+
+  const effectiveOf = (runId: string) =>
+    run(NetworkHostStore.use(store => store.allowed({ workspaceId, teamId, runId })))
+
+  const newRun = (values: Partial<typeof runs.$inferInsert> = {}) =>
+    run(
+      Effect.gen(function* () {
+        const runId = createId()
+
+        yield* (yield* KitmanDb).insert(runs).values({
+          id: runId,
+          workspaceId,
+          teamId,
+          loopId: 'build',
+          resourceVersion: 1,
+          claimable: false,
+          status: 'running',
+          triggerJson: {
+            event: 'manual.requested',
+            eventId: runId,
+            occurredAt: '2026-12-25T00:00:00.000Z',
+            metadata: { requestedByUserId: requester.userId }
+          },
+          stateJson: { stepStates: [], resultMetadata: {} },
+          ...values
+        })
+
+        return runId
+      })
+    )
+
+  const setRun = (runId: string, values: Partial<typeof runs.$inferInsert>) =>
+    run(KitmanDb.use(db => db.update(runs).set(values).where(eq(runs.id, runId))))
 
   const audited = (host: string) =>
     run(
@@ -91,9 +130,12 @@ contract('Network hosts against Postgres', () => {
       .runPromise(
         KitmanDb.use(db =>
           db
-            .delete(organizations)
-            .where(eq(organizations.id, workspaceId))
-            .pipe(Effect.andThen(db.delete(users).where(inArray(users.id, people))))
+            .delete(runs)
+            .where(eq(runs.workspaceId, workspaceId))
+            .pipe(
+              Effect.andThen(db.delete(organizations).where(eq(organizations.id, workspaceId))),
+              Effect.andThen(db.delete(users).where(inArray(users.id, people)))
+            )
         )
       )
       .then(() => runtime.dispose())
@@ -272,6 +314,194 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
+  it.live('allows a host for one Run to it and its Child Runs, however deep, and to no other Run', () =>
+    Effect.gen(function* () {
+      const parent = yield* newRun()
+      const mine = yield* newRun({ parentRunId: parent })
+      const child = yield* newRun({ parentRunId: mine })
+      const grandchild = yield* newRun({ parentRunId: child })
+      const others = [parent, yield* newRun({ parentRunId: parent }), yield* newRun({ startedByRunId: mine })]
+
+      expect(yield* run(change('add', { runId: mine, host: 'One.Run.example', actor: requester }))).toMatchObject({
+        host: 'one.run.example',
+        effect: 'allow',
+        runId: mine
+      })
+      yield* run(change('add', { runId: mine, host: 'one.run.example', actor: requester }))
+
+      for (const runId of [mine, child, grandchild])
+        expect((yield* effectiveOf(runId)).allowed).toContain('one.run.example')
+
+      for (const runId of others) expect((yield* effectiveOf(runId)).allowed).not.toContain('one.run.example')
+
+      expect(yield* audited('one.run.example')).toEqual([
+        { action: 'network_host.added', entityId: mine, metadata: { host: 'one.run.example', runId: mine } }
+      ])
+    })
+  )
+
+  it.live("stops counting a Run's host once the Run settles, keeps it listed, and counts it again on a resume", () =>
+    Effect.gen(function* () {
+      const settling = yield* newRun()
+      const child = yield* newRun({ parentRunId: settling })
+
+      yield* run(change('add', { runId: settling, host: 'until-settled.example', actor: requester }))
+
+      for (const status of ['completed', 'failed', 'canceled', 'expired'] as const) {
+        yield* setRun(settling, { status })
+
+        for (const runId of [settling, child])
+          expect((yield* effectiveOf(runId)).allowed).not.toContain('until-settled.example')
+
+        expect(yield* run(NetworkHostStore.use(store => store.list({ workspaceId, runId: settling })))).toMatchObject([
+          { host: 'until-settled.example', runId: settling }
+        ])
+
+        yield* setRun(settling, { status: 'running' })
+
+        for (const runId of [settling, child])
+          expect((yield* effectiveOf(runId)).allowed).toContain('until-settled.example')
+      }
+    })
+  )
+
+  it.live("takes a person who may answer the Run's Questions, to allow a host for it or take one away", () =>
+    Effect.gen(function* () {
+      const asked = yield* newRun()
+      const input = { runId: asked, host: 'answerers.example' }
+
+      // A member of the Run's Team answers none of its Questions either.
+      for (const actor of [member, outsider]) {
+        expect(yield* refusal(change('add', { ...input, actor }))).toBe('forbidden')
+        expect(yield* refusal(change('remove', { ...input, actor }))).toBe('forbidden')
+      }
+
+      expect(yield* audited('answerers.example')).toEqual([])
+
+      for (const actor of [requester, admin]) {
+        yield* run(change('add', { ...input, actor }))
+        yield* run(change('remove', { ...input, actor }))
+      }
+
+      const questionId = createId()
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.insert(questions).values({
+            id: questionId,
+            workspaceId,
+            teamId,
+            runId: asked,
+            stepKey: 'build',
+            waitId: questionId,
+            prompt: 'Which one?',
+            freeText: true,
+            responderPolicyJson: { eligibleMemberIds: [outsider.userId], allowWorkspaceAdmins: true }
+          })
+        )
+      )
+
+      expect(yield* refusal(change('add', { ...input, actor: member }))).toBe('forbidden')
+      yield* run(change('add', { ...input, actor: outsider }))
+      yield* run(
+        KitmanDb.use(db => db.update(questions).set({ status: 'answered' }).where(eq(questions.id, questionId)))
+      )
+      expect(yield* refusal(change('remove', { ...input, actor: outsider }))).toBe('forbidden')
+    })
+  )
+
+  it.live("hides a Run its reader can't see, and one of another Workspace, and refuses a closed one", () =>
+    Effect.gen(function* () {
+      const privateTeamId = `${id}-private-team`
+      const now = toDate(wallClockMillis())
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.insert(teams).values({
+            id: privateTeamId,
+            organizationId: workspaceId,
+            name: privateTeamId,
+            visibility: 'private',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+      const hidden = yield* newRun({ teamId: privateTeamId })
+      const foreign = yield* newRun({ workspaceId: `${id}-elsewhere`, teamId: null })
+
+      for (const runId of [hidden, foreign]) {
+        expect(yield* refusal(change('add', { runId, host: 'unseen.example', actor: admin }))).toBe('not_found')
+        expect(
+          yield* refusal(
+            NetworkHostStore.use(store => store.list({ workspaceId, runId })).pipe(
+              Effect.provideService(TeamReader, { person: admin.userId })
+            )
+          )
+        ).toBe('not_found')
+      }
+
+      yield* run(KitmanDb.use(db => db.delete(runs).where(eq(runs.id, foreign))))
+
+      const closed = yield* newRun({
+        status: 'canceled',
+        latestClosureJson: {
+          kind: 'abandoned',
+          closedByUserId: requester.userId,
+          closedAt: '2026-12-25T00:00:00.000Z'
+        }
+      })
+
+      expect(yield* refusal(change('add', { runId: closed, host: 'closed.example', actor: requester }))).toBe(
+        'run_closed'
+      )
+    })
+  )
+
+  it.live("still refuses a Run's host its Team or Workspace blocks, and lets no Run block one", () =>
+    Effect.gen(function* () {
+      const held = yield* newRun()
+
+      const blocks = [
+        { teamId, host: 'team.held.example', actor: member },
+        { level: 'workspace', host: 'workspace.held.example', actor: admin }
+      ] as const
+
+      for (const block of blocks) {
+        yield* run(change('add', { runId: held, host: block.host, actor: requester }))
+        expect((yield* effectiveOf(held)).allowed).toContain(block.host)
+
+        yield* run(change('add', { ...block, effect: 'block' }))
+
+        const { allowed, blocked } = yield* effectiveOf(held)
+
+        expect(allowed).not.toContain(block.host)
+        expect(blocked).toContainEqual({ host: block.host, level: 'teamId' in block ? 'team' : 'workspace' })
+      }
+
+      expect(
+        yield* refusal(change('add', { runId: held, host: 'evil.example', effect: 'block', actor: requester }))
+      ).toBe('validation_failed')
+    })
+  )
+
+  it.live("lists a Run's hosts only by its Run, never as the Workspace's or a Team's", () =>
+    Effect.gen(function* () {
+      const listed = yield* newRun()
+
+      yield* run(change('add', { runId: listed, host: 'listed.example', actor: requester }))
+
+      for (const query of [{}, { level: 'workspace' as const }, { teamId }])
+        expect(
+          (yield* run(NetworkHostStore.use(store => store.list({ workspaceId, ...query })))).map(item => item.host)
+        ).not.toContain('listed.example')
+
+      expect(yield* run(NetworkHostStore.use(store => store.list({ workspaceId, runId: listed })))).toMatchObject([
+        { host: 'listed.example', runId: listed, addedByActorId: requester.actorId }
+      ])
+    })
+  )
+
   it.live('refuses every change by an agent or a delegated agent, whoever delegated it', () =>
     Effect.gen(function* () {
       const agents = [
@@ -280,6 +510,7 @@ contract('Network hosts against Postgres', () => {
       ]
 
       const changes = [
+        { runId: yield* newRun(), effect: 'allow' },
         { level: 'workspace', effect: 'allow' },
         { level: 'workspace', effect: 'block' },
         { teamId, effect: 'allow' },
@@ -297,6 +528,7 @@ contract('Network hosts against Postgres', () => {
 
       expect(yield* audited('agent.example')).toEqual([])
       expect((yield* audited('person.example')).map(row => row.action).toSorted()).toEqual([
+        'network_host.added',
         'network_host.added',
         'network_host.added',
         'network_host.blocked',

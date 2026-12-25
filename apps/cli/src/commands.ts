@@ -6862,10 +6862,16 @@ function networkHostCommand(args: readonly string[]): CliEffect {
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 
-    const { team: teamFlag, workspaceLevel } = command.flags
+    const { team: teamFlag, workspaceLevel, runId } = command.flags
+    const blocks = command.action === 'block' || command.action === 'unblock'
 
-    if (teamFlag !== undefined && workspaceLevel === true)
-      return yield* new CliError({ message: 'Name one of --workspace or --team' })
+    if ([teamFlag !== undefined, workspaceLevel === true, runId !== undefined].filter(Boolean).length > 1)
+      return yield* new CliError({ message: 'Name one of --workspace, --team or --run' })
+
+    if (blocks && runId !== undefined)
+      return yield* new CliError({
+        message: 'A Run cannot block a network host; block it with --workspace or --team <team>'
+      })
 
     if (command.args.length > (command.action === 'list' ? 0 : 1))
       return yield* new CliError({
@@ -6873,21 +6879,22 @@ function networkHostCommand(args: readonly string[]): CliEffect {
       })
 
     const team = teamFlag === undefined ? undefined : yield* teamNamed(client, workspaceId, teamFlag)
-    const where = team === undefined ? 'the Workspace' : `Team ${teamFlag}`
+    const where = team !== undefined ? `Team ${teamFlag}` : runId !== undefined ? `Run ${runId}` : 'the Workspace'
 
-    const scope =
+    const blockScope =
       team !== undefined ? { teamId: team.id } : workspaceLevel === true ? { level: 'workspace' as const } : undefined
 
-    const scoped = Effect.fromNullishOr(scope).pipe(
-      Effect.mapError(
-        () =>
-          new CliError({
-            message: `network-host ${command.action} needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one`
-          })
-      )
-    )
+    const scope = runId === undefined ? blockScope : { runId }
 
-    const blockScoped = scoped.pipe(Effect.map(level => ({ ...level, effect: 'block' as const })))
+    const needsLevel = new CliError({
+      message: `network-host ${command.action} needs ${blocks ? '--workspace or --team <team>' : '--workspace, --team <team> or --run <run>'}; a repository names its hosts in its kitman.config.ts and cannot block one`
+    })
+
+    const scoped = Effect.fromNullishOr(scope).pipe(Effect.mapError(() => needsLevel))
+
+    const blockScoped = Effect.fromNullishOr(blockScope).pipe(
+      Effect.mapBoth({ onFailure: () => needsLevel, onSuccess: level => ({ ...level, effect: 'block' as const }) })
+    )
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
       command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
@@ -6899,14 +6906,14 @@ function networkHostCommand(args: readonly string[]): CliEffect {
             ? [`No network hosts in ${where}`]
             : listed.items.map(
                 item =>
-                  `${item.host}  ${item.teamId === undefined ? 'workspace' : `team ${item.teamId}`}  ${item.effect === 'block' ? 'blocked' : 'added'} by ${item.addedByActorId} at ${item.addedAt}`
+                  `${item.host}  ${item.teamId !== undefined ? `team ${item.teamId}` : item.runId !== undefined ? `run ${item.runId}` : 'workspace'}  ${item.effect === 'block' ? 'blocked' : 'added'} by ${item.addedByActorId} at ${item.addedAt}`
               )
         )
       case 'add':
         return yield* print(
           yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
           added => [
-            `${where === 'the Workspace' ? 'The Workspace' : where}'s agent Steps and checks may now reach ${added.host}, unless it is blocked`
+            `${where === 'the Workspace' ? 'The Workspace' : where}'s agent Steps and checks may now reach ${added.host}${runId === undefined ? '' : ', and those of its Child Runs, until it settles'}, unless it is blocked`
           ]
         )
       case 'remove':
