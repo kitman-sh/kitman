@@ -60,7 +60,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
       backport: 5,
-      build: 66,
+      build: 68,
       deploy: 24,
       errand: 10,
       'file-tasks': 2,
@@ -72,7 +72,7 @@ describe('the shipped Loops read for their outlines', () => {
       plan: 63,
       'mission-update': 5,
       pm: 33,
-      'pm-mission': 57,
+      'pm-mission': 68,
       release: 35,
       'release-set': 6,
       research: 8,

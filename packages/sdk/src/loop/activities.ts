@@ -1603,6 +1603,27 @@ export const ListMissionsStep = defineStep({
 
 export const MissionWithPermissions = Schema.Struct({
   ...PmMission.fields,
+  /** The Mission's own branch its Tasks merge into, when it has one. */
+  targetBranch: Schema.optionalKey(Schema.String),
+  /** Its done Tasks over all of them, canceled and duplicate ones left out. */
+  progress: Schema.optionalKey(Schema.Struct({ completed: Schema.Int, total: Schema.Int })),
+  /** When Release runs for its work, as the Mission's or else the Workspace's setting says. */
+  releaseTrigger: Schema.optionalKey(ReleaseTrigger),
+  /**
+   * Once every Task is done, the repositories the Run's Delivery Owner may see where its Tasks' work merged into its own
+   * branch, directly or through a Milestone's, each with when Release runs there, as those Tasks' Team's setting adds,
+   * what already delivers that branch there, a Land Run of it that has not settled, and the open ChangeRequest from it.
+   */
+  branchRepositories: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        repoBindingId: Schema.String,
+        releaseTrigger: Schema.optionalKey(ReleaseTrigger),
+        openDelivery: Schema.optionalKey(Schema.String),
+        changeRequestId: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
   may: Schema.Struct({ updateTargetDate: Schema.Boolean, moveGateToPickup: Schema.Boolean })
 })
 
@@ -1937,8 +1958,9 @@ export const MissionCatchUpStep = defineStep({
 
 export const FailureStandingRequest = Schema.Struct({
   runId: Schema.String,
-  attempt: Schema.Int,
-  /** When that attempt failed, as its `run.failed` says. */
+  /** Left out for a Release, whose `release.finished` names none. */
+  attempt: Schema.optionalKey(Schema.Int),
+  /** When that attempt failed, as its `run.failed` or `release.finished` says. */
   failedAt: Schema.String,
   missionId: Schema.String,
   /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */
