@@ -1,5 +1,4 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { RepoBinding } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -8,25 +7,12 @@ import { describe, expect, test } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import AgentBoundaries from './AgentBoundaries.vue'
 
-const binding = (id: string, name: string): RepoBinding => ({
-  id,
-  workspaceId: 'ws-1',
-  provider: 'gitlab',
-  host: 'gitlab.com',
-  owner: 'acme',
-  name,
-  defaultTargetBranch: 'main',
-  credentialRefs: [],
-  status: 'active',
-  createdAt: '2026-11-01T12:00:00.000Z',
-  updatedAt: '2026-11-01T12:00:00.000Z'
-})
-
 const mountBoundaries = async () => {
   const requests: string[] = []
 
   const fetchFake = (input: RequestInfo | URL) => {
-    requests.push(new URL(input instanceof Request ? input.url : input).pathname)
+    const url = new URL(input instanceof Request ? input.url : input)
+    requests.push(`${url.pathname}${url.search}`)
 
     return Promise.resolve(new Response(encodeJsonStringSync(RuntimeType.toJsonValue({ items: [] }))))
   }
@@ -36,11 +22,7 @@ const mountBoundaries = async () => {
   })
 
   const wrapper = await mountSuspended(AgentBoundaries, {
-    props: {
-      workspaceId: 'ws-1',
-      repoBindings: [binding('repo-1', 'platform'), binding('repo-2', 'web')],
-      workspaceAdmin: true
-    },
+    props: { workspaceId: 'ws-1', teamId: 'team-1', workspaceAdmin: true },
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
     global: { provide: { [registryKey as symbol]: registry } }
   })
@@ -51,12 +33,13 @@ const mountBoundaries = async () => {
 }
 
 describe('Settings › Agent boundaries', () => {
-  test('one Repository selector chooses the repository every section edits', async () => {
+  test("names kitman.config.ts as where a repository's settings come from, and edits only the Team's hosts", async () => {
     const { wrapper, requests } = await mountBoundaries()
 
-    expect(wrapper.findAll('label').filter(label => label.text() === 'Repository')).toHaveLength(1)
-    expect(requests.filter(path => path.includes('/repo-bindings/repo-1/'))).not.toHaveLength(0)
-    expect(requests.filter(path => path.includes('repo-2'))).toEqual([])
-    expect(wrapper.text()).toContain('acme/platform')
+    expect(wrapper.text()).toContain('kitman.config.ts')
+    expect(requests.filter(path => path.includes('/network-hosts'))).toEqual([
+      '/v1/workspaces/ws-1/network-hosts?teamId=team-1&effect=allow'
+    ])
+    expect(requests.filter(path => /verifications|constraints|repo-bindings/u.test(path))).toEqual([])
   })
 })

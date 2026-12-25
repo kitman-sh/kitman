@@ -1,6 +1,6 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanClientError } from '@kitman-sh/sdk/effect'
-import type { DeployBindingCreate, RepositoryCheck } from '@kitman/core'
+import type { DeployBindingCreate } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -12,28 +12,23 @@ export const secretsKey = (workspaceId: string, teamId: string | undefined) =>
 
 const deployBindingsKey = (workspaceId: string) => `workspace:${workspaceId}:deploy-bindings`
 
-const verificationsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:verifications`
-
-const constraintsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:constraints`
-
 const deployTargetsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:deploy-targets`
 
 const storageKey = (workspaceId: string) => `workspace:${workspaceId}:storage`
 
-/** Where network hosts apply: a Team or a repository. */
-export type NetworkHostScope = { readonly teamId: string } | { readonly repoBindingId: string }
+/** Where network hosts apply: a Team; a repository names its own in its kitman.config.ts. */
+export type NetworkHostScope = { readonly teamId: string }
 
-const networkHostsKey = (scope: NetworkHostScope) =>
-  'teamId' in scope ? `team:${scope.teamId}:network-hosts` : `repo-binding:${scope.repoBindingId}:network-hosts`
+const networkHostsKey = (scope: NetworkHostScope) => `team:${scope.teamId}:network-hosts`
 
-/** `team:<id>` or `repo-binding:<id>` as a scope; none for anything else, such as an empty repository. */
+/** `team:<id>` as a scope; none for anything else. */
 const networkHostScopeOf = (key: string): NetworkHostScope | undefined => {
   const [kind, id] = key.split(':')
 
-  if (!id) return undefined
-
-  return kind === 'team' ? { teamId: id } : kind === 'repo-binding' ? { repoBindingId: id } : undefined
+  return kind === 'team' && id ? { teamId: id } : undefined
 }
+
+type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
 
 /** The Secrets listed for a Team, or for the Workspace when `teamId` is empty. */
 export const secretsAtom = Atom.family((workspaceId: string) =>
@@ -133,56 +128,23 @@ export const deployBindingChangeAtom = kitmanRuntime.fn(
     ).pipe(Reactivity.mutation([deployBindingsKey(change.workspaceId)]))
 )
 
-/** A repository's approved verifications; none for an empty repository. */
-export const approvedVerificationsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
-    kitmanRuntime
-      .atom(
-        repoBindingId === ''
-          ? Effect.succeed({ items: [] })
-          : withApi(api => api.listApprovedVerifications(workspaceId, repoBindingId))
-      )
-      .pipe(Atom.withReactivity([verificationsKey(repoBindingId)]))
-  )
-)
-
 /** Whether a repository resolves checks, which says whether to offer the Task that makes it ready for agents. */
 export const repositoryReadinessAtom = Atom.family((workspaceId: string) =>
   Atom.family((repoBindingId: string) =>
-    kitmanRuntime
-      .atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
-      .pipe(Atom.withReactivity([verificationsKey(repoBindingId)]))
+    kitmanRuntime.atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
   )
 )
 
-type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
-
-export const verificationChangeAtom = kitmanRuntime.fn(
-  (
-    change: RepositoryScope &
-      (
-        | {
-            readonly kind: 'approve'
-            readonly check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-          }
-        | { readonly kind: 'remove'; readonly name: string }
-      )
-  ) =>
-    withApi<unknown, KitmanClientError>(api =>
-      change.kind === 'approve'
-        ? api.approveVerification(change.workspaceId, change.repoBindingId, change.check)
-        : api.removeVerification(change.workspaceId, change.repoBindingId, change.name)
-    ).pipe(Reactivity.mutation([verificationsKey(change.repoBindingId)]))
-)
-
-/** The hosts a Team's (`team:<id>`) or a repository's (`repo-binding:<id>`) agent Steps and checks may also reach. */
+/** The hosts a Team's (`team:<id>`) agent Steps and checks may also reach. */
 export const networkHostsAtom = Atom.family((workspaceId: string) =>
   Atom.family((scopeKey: string) => {
     const scope = networkHostScopeOf(scopeKey)
 
     return kitmanRuntime
       .atom(
-        scope === undefined ? Effect.succeed({ items: [] }) : withApi(api => api.listNetworkHosts(workspaceId, scope))
+        scope === undefined
+          ? Effect.succeed({ items: [] })
+          : withApi(api => api.listNetworkHosts(workspaceId, { ...scope, effect: 'allow' }))
       )
       .pipe(Atom.withReactivity(scope === undefined ? [] : [networkHostsKey(scope)]))
   })
@@ -200,31 +162,6 @@ export const networkHostChangeAtom = kitmanRuntime.fn(
         ? api.addNetworkHost(change.workspaceId, change.host, change.scope)
         : api.removeNetworkHost(change.workspaceId, change.host, change.scope)
     ).pipe(Reactivity.mutation([networkHostsKey(change.scope)]))
-)
-
-/** A repository's standing constraints; none for an empty repository. */
-export const standingConstraintsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
-    kitmanRuntime
-      .atom(
-        repoBindingId === ''
-          ? Effect.succeed({ items: [] })
-          : withApi(api => api.listStandingConstraints(workspaceId, repoBindingId))
-      )
-      .pipe(Atom.withReactivity([constraintsKey(repoBindingId)]))
-  )
-)
-
-export const standingConstraintChangeAtom = kitmanRuntime.fn(
-  (
-    change: RepositoryScope &
-      ({ readonly kind: 'add'; readonly text: string } | { readonly kind: 'remove'; readonly constraintId: string })
-  ) =>
-    withApi<unknown, KitmanClientError>(api =>
-      change.kind === 'add'
-        ? api.addStandingConstraint(change.workspaceId, change.repoBindingId, change.text)
-        : api.removeStandingConstraint(change.workspaceId, change.repoBindingId, change.constraintId)
-    ).pipe(Reactivity.mutation([constraintsKey(change.repoBindingId)]))
 )
 
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */

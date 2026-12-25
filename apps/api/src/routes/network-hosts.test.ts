@@ -22,6 +22,7 @@ const testConfig: AppConfigValue = {
 
 const summary: NetworkHostSummary = {
   host: 'github.com',
+  effect: 'allow',
   teamId: 'team-1',
   addedByActorType: 'human',
   addedByActorId: 'user_1',
@@ -92,7 +93,37 @@ describe('Network host routes', () => {
     })
   )
 
-  it.effect('refuses `open`, a host srt refuses, and a change that names no scope or both', () =>
+  it.effect("blocks, unblocks and lists the Workspace's hosts, and passes on who asks", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      const blocked: NetworkHostSummary = { ...summary, host: '*.leak.example', effect: 'block' }
+
+      const app = yield* appWith({
+        add: ({ actor: _actor, ...input }) => Effect.sync(() => (calls.push(['add', input]), blocked)),
+        remove: ({ actor: _actor, ...input }) => Effect.sync(() => void calls.push(['remove', input])),
+        list: input => Effect.sync(() => (calls.push(['list', input]), [blocked]))
+      })
+
+      const send = (method: string, path: string, body?: Body) =>
+        Effect.map(
+          Effect.promise(() => app.handle(request(method, path, body))),
+          response => response.status
+        )
+
+      const change = { workspaceId: 'ws_1', level: 'workspace', effect: 'block' }
+
+      expect(yield* send('PUT', 'network-hosts/*.leak.example', { level: 'workspace', effect: 'block' })).toBe(200)
+      expect(yield* send('DELETE', 'network-hosts/*.leak.example?level=workspace&effect=block')).toBe(200)
+      expect(yield* send('GET', 'network-hosts?level=workspace&effect=block')).toBe(200)
+      expect(calls).toEqual([
+        ['add', { ...change, host: '*.leak.example' }],
+        ['remove', { ...change, host: '*.leak.example' }],
+        ['list', change]
+      ])
+    })
+  )
+
+  it.effect('refuses `open`, a host srt refuses, and a change that names no level or both', () =>
     Effect.gen(function* () {
       const app = yield* appWith({ add: () => Effect.succeed(summary) })
 
@@ -107,25 +138,28 @@ describe('Network host routes', () => {
       expect((yield* put('a.com:080', { teamId: 'team-1' })).status).toBe(400)
       expect((yield* put('a.com:99999', { teamId: 'team-1' })).status).toBe(400)
       expect((yield* put('github.com', {})).status).toBe(400)
-      expect((yield* put('github.com', { teamId: 'team-1', repoBindingId: 'repo-1' })).status).toBe(400)
+      expect((yield* put('github.com', { repoBindingId: 'repo-1' })).status).toBe(400)
+      expect((yield* put('github.com', { teamId: 'team-1', level: 'workspace' })).status).toBe(400)
+      expect((yield* put('github.com', { teamId: 'team-1', effect: 'open' })).status).toBe(400)
     })
   )
 
-  it.effect("removes a RepoBinding's host and lists a Team's", () =>
+  it.effect("removes a Team's host and lists a Team's", () =>
     Effect.gen(function* () {
       const removed: unknown[] = []
 
       const app = yield* appWith({
-        remove: input => Effect.sync(() => void removed.push({ host: input.host, scope: 'repoBindingId' in input })),
+        remove: input =>
+          Effect.sync(() => void removed.push({ host: input.host, teamId: 'teamId' in input && input.teamId })),
         list: input => Effect.succeed(input.teamId === 'team-1' ? [summary] : [])
       })
 
       const deleted = yield* Effect.promise(() =>
-        app.handle(request('DELETE', 'network-hosts/*.rune.dev?repoBindingId=repo-1'))
+        app.handle(request('DELETE', 'network-hosts/*.rune.dev?teamId=team-1'))
       )
 
       expect(deleted.status).toBe(200)
-      expect(removed).toEqual([{ host: '*.rune.dev', scope: true }])
+      expect(removed).toEqual([{ host: '*.rune.dev', teamId: 'team-1' }])
 
       const listed = yield* Effect.promise(() => app.handle(request('GET', 'network-hosts?teamId=team-1')))
 

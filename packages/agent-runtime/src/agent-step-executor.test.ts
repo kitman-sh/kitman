@@ -2,7 +2,13 @@ import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
+import {
+  type AgentStepWorkUnit,
+  ForgeAccessPurpose,
+  type RunFileRecord,
+  type TranscriptAppendEntry,
+  type WorkUnitHeartbeatResult
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
@@ -36,6 +42,7 @@ import {
   clearSettledCheckpoints,
   gitRemote,
   listenForSignals,
+  pushWork,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
@@ -81,6 +88,36 @@ const forge = Effect.gen(function* () {
 
   return origin
 })
+
+const repositoryConfig = (body: string) =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+/** Commits `files` to `branch` of `origin`, from `main`. */
+const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+    const git = (...args: string[]) =>
+      runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+    yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+
+    if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
+
+    for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+    yield* git('add', '--all')
+    yield* git('commit', '--quiet', '-m', `${branch} config`)
+    yield* git('push', '--quiet', 'origin', branch)
+  })
+
+/** The `Signed-off-by` lines of a commit's message. */
+const signOffs = (origin: string, revision: string) =>
+  Effect.map(
+    runCommand('git', ['-C', origin, 'log', '-1', '--format=%(trailers:key=Signed-off-by,valueonly)', revision]),
+    lines => lines.split('\n').filter(Boolean)
+  )
 
 /**
  * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
@@ -202,6 +239,13 @@ const submitted: WorkUnitHeartbeatResult = { settled: false, outputSubmitted: tr
 
 class LeaseFault extends Data.TaggedError('LeaseFault')<{ readonly message: string; readonly code: string }> {}
 
+/** Kitman's answer to a Runner call it did not carry out. */
+class KitmanAnswer extends Data.TaggedError('KitmanAnswer')<{
+  readonly message: string
+  readonly code: string
+  readonly status: number
+}> {}
+
 const askCall = encodeJsonStringSync({
   type: 'assistant',
   message: {
@@ -231,6 +275,7 @@ describe('agentStepExecutor', () => {
       const pushed = yield* runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1'])
 
       expect(pushed.trim()).toBe(first.revision)
+      expect(yield* signOffs(origin, first.revision)).toEqual([])
 
       const second = yield* agentStepExecutor({
         rootDir: secondRoot,
@@ -245,6 +290,171 @@ describe('agentStepExecutor', () => {
       expect(second).toEqual({ status: 'settled' })
       expect(seen).toEqual(['the plan\n'])
     }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('asks for access by its Work Unit: to fetch for its checkout, to push for a checkpoint and its work', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, sessionUpdate } = yield* kitman
+      const asked: string[] = []
+      const step = work(origin)
+
+      const attempt = (unit: AgentStepWorkUnit, rootDir: string) => {
+        let done = false
+
+        return agentStepExecutor({
+          rootDir,
+          checkpoints,
+          heartbeat: () => Effect.sync(() => ({ settled: false, outputSubmitted: done })),
+          forgeAccess: ({ id, lease }, purpose) =>
+            Effect.sync(() => {
+              asked.push(`${id} ${lease.leaseId} ${purpose}`)
+
+              return undefined
+            }),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+
+              if (unit.checkout === 'write') yield* sessionUpdate
+              done = true
+
+              return { status: 'finished' as const }
+            })
+        })(unit)
+      }
+
+      yield* attempt(step, yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }))
+      expect([...new Set(asked)]).toEqual(['attempt-1 lease-1 fetch', 'attempt-1 lease-1 push'])
+      // The checkpoint's push and the work's.
+      expect(asked.filter(entry => entry.endsWith('push')).length).toBeGreaterThanOrEqual(2)
+
+      asked.length = 0
+      yield* attempt(
+        { ...step, id: 'attempt-2', checkout: 'read' },
+        yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      )
+      expect([...new Set(asked)]).toEqual(['attempt-2 lease-1 fetch'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect("never pushes with its own git auth what Kitman refused, and does when Kitman can't be reached", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const pushedAfter = (failure: Error) =>
+        Effect.gen(function* () {
+          const origin = yield* forge
+
+          const outcome = yield* agentStepExecutor({
+            rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+            heartbeat: () => Effect.succeed(submitted),
+            forgeAccess: (_work, purpose) => (purpose === 'push' ? Effect.fail(failure) : Effect.undefined),
+            runAgent: (_work, worktree) =>
+              fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+          })(work(origin)).pipe(Effect.exit)
+
+          const branches = yield* runCommand('git', ['-C', origin, 'branch', '--list', 'kitman/run/run-1'])
+
+          return { succeeded: Exit.isSuccess(outcome), pushed: branches.trim() !== '' }
+        })
+
+      const refused = { succeeded: false, pushed: false }
+
+      for (const [code, status] of [
+        ['stale_lease', 409],
+        ['capability_denied', 403],
+        ['conflict', 409],
+        ['not_found', 404],
+        ['forbidden', 403],
+        ['runner_identity_revoked', 401],
+        ['bad_request', 400]
+      ] as const)
+        expect({ code, ...(yield* pushedAfter(new KitmanAnswer({ message: 'Refused', code, status }))) }).toEqual({
+          code,
+          ...refused
+        })
+
+      for (const unreached of [
+        new TestFailure({ message: 'The API is restarting' }),
+        new KitmanAnswer({ message: 'GitHub is down', code: 'forge_unavailable', status: 503 })
+      ])
+        expect(yield* pushedAfter(unreached)).toEqual({ succeeded: true, pushed: true })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('takes back a checkpoint whose lease was lost before Kitman recorded it, asking for no more access', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const lost = new LeaseFault({ message: 'Not held', code: 'stale_lease' })
+      const updates = yield* Queue.unbounded<void>()
+      let held = true
+      let saves = 0
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints: {
+          ...checkpoints,
+          sessionUpdated: () => Queue.take(updates),
+          save: () =>
+            Effect.suspend(() => {
+              held = false
+              saves += 1
+
+              return Effect.fail(lost)
+            })
+        },
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.suspend(() => (held ? Effect.undefined : Effect.fail(lost))),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* Queue.offer(updates, undefined)
+            yield* Effect.sync(() => saves).pipe(
+              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+            )
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.exit)
+
+      expect(saves).toBeGreaterThan(0)
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
+    "signs off a Step's commit when the base branch's file asks for it, not when only the Run's branch does",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const signedOff = (branch: string) =>
+          Effect.gen(function* () {
+            const origin = yield* forge
+            const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+            yield* committed(origin, branch, { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+            const outcome = yield* agentStepExecutor({
+              rootDir,
+              heartbeat: () => Effect.succeed(submitted),
+              runAgent: (_work, worktree) =>
+                fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+            })(work(origin, { baseRevision: `origin/${branch}`, baseline: 'origin/main' }))
+
+            if (outcome.status !== 'completed' || outcome.revision === undefined)
+              return yield* Effect.die('no revision')
+
+            return yield* signOffs(origin, outcome.revision)
+          })
+
+        expect(yield* signedOff('main')).toEqual(['Kitman <runner@kitman.invalid>'])
+        expect(yield* signedOff('feature')).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('leaves out the empty files srt leaves at the worktree root for its masks', () =>
@@ -1305,12 +1515,17 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const afterMerge = { command: 'bun run db:rebase -- --target' }
+    const afterMerge = 'bun run db:rebase -- --target'
 
-    it.effect("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
+    /** A target whose `kitman.config.ts` declares `afterMerge`. */
+    const declaringAfterMerge = {
+      'kitman.config.ts': repositoryConfig(`{ commands: { 'after-merge': '${afterMerge}' } }`)
+    }
+
+    it.live("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const ran: { command: string; args: readonly string[]; merged: string }[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1328,11 +1543,11 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'rebased\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
-        expect(ran).toEqual([{ command: afterMerge.command, args: [main], merged: 'only on main' }])
+        expect(ran).toEqual([{ command: afterMerge, args: [main], merged: 'only on main' }])
         expect(yield* branchAt(origin)).toBe(synced.revision)
         expect(yield* runCommand('git', ['-C', origin, 'show', `${synced.revision}:MIGRATION.sql`])).toBe(
           'regenerated\n'
@@ -1351,10 +1566,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const repositoryConfig = (body: string) =>
-      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-    it.live("runs the after-merge command of the target's kitman.config.ts in place of the approved one", () =>
+    it.live("runs the after-merge command of the target's kitman.config.ts in its directory", () =>
       Effect.gen(function* () {
         const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', {
           'kitman.config.ts': repositoryConfig(
@@ -1374,7 +1586,7 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'regenerated\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(ran).toEqual([{ command: 'make regenerate', workingDirectory: 'db', args: [main] }])
         expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
@@ -1420,7 +1632,7 @@ describe('agentStepExecutor', () => {
             heartbeat: () => Effect.die('a sync that failed asked for a heartbeat'),
             runAgent: () => Effect.die('a sync whose target does not evaluate started the agent'),
             runAfterMerge: () => Effect.die('a sync whose target does not evaluate ran its after-merge')
-          })({ ...mergeStep(origin, branchHead), afterMerge })
+          })(mergeStep(origin, branchHead))
 
           expect(synced).toMatchObject({
             status: 'failed',
@@ -1431,10 +1643,10 @@ describe('agentStepExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
+    it.live('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: (readonly string[] | undefined)[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1456,7 +1668,7 @@ describe('agentStepExecutor', () => {
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
               fs.remove(`${worktree}/TARGET.md`)
             ]).pipe(Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }))
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
@@ -1480,7 +1692,7 @@ describe('agentStepExecutor', () => {
     /** The note the agent starts with when a clean merge's after-merge comes to `runAfterMerge`. */
     const failedAfterMergeNote = (runAfterMerge: AfterMergeRun | undefined) =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: string[] = []
 
         yield* agentStepExecutor({
@@ -1489,7 +1701,7 @@ describe('agentStepExecutor', () => {
           runAgent: (_work, _worktree, session) =>
             Effect.sync(() => notes.push(...(session.notes ?? []))).pipe(Effect.as({ status: 'finished' as const })),
           ...(runAfterMerge === undefined ? undefined : { runAfterMerge })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         return notes.join('\n')
       })
@@ -1510,7 +1722,7 @@ describe('agentStepExecutor', () => {
       ]
     ]
 
-    it.effect.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
+    it.live.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
       Effect.gen(function* () {
         const note = yield* failedAfterMergeNote(runAfterMerge)
 
@@ -1519,7 +1731,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
+    it.live("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
       Effect.gen(function* () {
         const token = ['glpat', 'abcdefghij0123456789'].join('-')
         const end = `\nused ${token}\nfailed`
@@ -1535,9 +1747,9 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('gives after-merge the commit it merged when another fetch has moved the target since', () =>
+    it.live('gives after-merge the commit it merged when another fetch has moved the target since', () =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const given: (readonly string[])[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1549,14 +1761,14 @@ describe('agentStepExecutor', () => {
               Effect.andThen(Effect.sync(() => given.push(args))),
               Effect.as({ exitCode: 0, output: '' })
             )
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(given).toEqual([[main]])
         expect(synced).toMatchObject({ status: 'completed', syncedTarget: main })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts an agent only for a conflict or a failing after-merge', () =>
+    it.live('starts an agent only for a conflict or a failing after-merge', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         let launches = 0
@@ -1564,7 +1776,7 @@ describe('agentStepExecutor', () => {
 
         const sync = (
           moved: { readonly origin: string; readonly rootDir: string; readonly branchHead: string },
-          after: { readonly command?: typeof afterMerge; readonly exitCode?: number }
+          after: { readonly exitCode?: number }
         ) =>
           agentStepExecutor({
             rootDir: moved.rootDir,
@@ -1578,10 +1790,7 @@ describe('agentStepExecutor', () => {
                 Effect.as({ status: 'finished' as const })
               ),
             runAfterMerge: () => Effect.succeed({ exitCode: after.exitCode ?? 0, output: '' })
-          })({
-            ...mergeStep(moved.origin, moved.branchHead),
-            ...(after.command === undefined ? undefined : { afterMerge: after.command })
-          })
+          })(mergeStep(moved.origin, moved.branchHead))
 
         const counted = (moved: Parameters<typeof sync>[0], after: Parameters<typeof sync>[1]) =>
           Effect.gen(function* () {
@@ -1595,10 +1804,10 @@ describe('agentStepExecutor', () => {
         const clean = yield* movedOn('hello\n')
         const noAfterMerge = yield* counted(clean, {})
         const upToDate = yield* counted({ ...clean, branchHead: yield* branchAt(clean.origin) }, {})
-        const passing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge })
-        const failing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge, exitCode: 2 })
-        const conflicting = yield* movedOn('target\n')
-        const conflict = yield* counted(conflicting, { command: afterMerge })
+        const passing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), {})
+        const failing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), { exitCode: 2 })
+        const conflicting = yield* movedOn('target\n', declaringAfterMerge)
+        const conflict = yield* counted(conflicting, {})
 
         expect(lastNotes?.at(-1)?.split('\n').at(-1)).toBe(
           `Once they are settled, run the repository's after-merge command, \`bun run db:rebase -- --target ${conflicting.main}\`, before you answer merged.`
@@ -1878,7 +2087,34 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%an <%ae>', applied.revision])).toBe(
             'Else <else@example.test>\n'
           )
+          expect(yield* signOffs(origin, applied.revision)).toEqual([])
         }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live.each([
+      ['applies cleanly', undefined],
+      ['an agent settles', 'release\n']
+    ] as const)("signs off a change that %s when the base branch's file asks for it", ([, releaseFeature]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash', releaseFeature)
+
+        yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+        const applied = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed({ ...submitted, outputMerged: true }),
+          runAgent: (_work, worktree) =>
+            fs
+              .writeFileString(`${worktree}/FEATURE.md`, 'release\none\ntwo\n')
+              .pipe(Effect.as({ status: 'finished' as const }))
+        })(applyStep(origin, { revision, head }))
+
+        if (applied.status !== 'completed' || applied.revision === undefined) return yield* Effect.die('not applied')
+
+        expect(applied.appliedChange).toMatchObject({ status: 'applied', clean: releaseFeature === undefined })
+        expect(yield* signOffs(origin, applied.revision)).toEqual(['Kitman <runner@kitman.invalid>'])
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('names each commit a rebase replayed in the one commit that applies them', () =>
@@ -1914,6 +2150,32 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head }))
 
         expect(applied).toMatchObject({ status: 'completed', appliedChange: { status: 'applied', clean: true } })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("fails when Kitman refuses the fetch of the change's head, rather than call the head unreadable", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash')
+
+        yield* runCommand('git', ['-C', origin, 'update-ref', 'refs/pull/1/head', head])
+        yield* runCommand('git', ['-C', origin, 'branch', '--quiet', '-D', 'feature'])
+
+        let asked = 0
+
+        const failure = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          // The checkout's own fetch is allowed; the head's is the next one.
+          forgeAccess: () =>
+            Effect.suspend(() =>
+              ++asked === 1
+                ? Effect.undefined
+                : Effect.fail(new KitmanAnswer({ message: 'Not held', code: 'stale_lease', status: 409 }))
+            ),
+          runAgent: noAgent
+        })(applyStep(origin, { revision, head })).pipe(Effect.flip)
+
+        expect(failure).toMatchObject({ name: 'ForgeAccessRefused', code: 'stale_lease', message: 'Not held' })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
@@ -4885,6 +5147,91 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  /** Each git transfer `run` starts: the purpose its env names, or else the one last asked for, and git's command. */
+  const transfersOf = <A, E, R>(
+    run: (asks: (purpose: ForgeAccessPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
+  ) =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const transfers: string[] = []
+      let asked: ForgeAccessPurpose | undefined
+
+      yield* run(purpose =>
+        Effect.sync(() => {
+          asked = purpose
+
+          return undefined
+        })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(command => {
+            const transfer = Predicate.isTagged(command, 'StandardCommand')
+              ? command.args.find(arg => arg === 'fetch' || arg === 'ls-remote' || arg === 'push')
+              : undefined
+
+            if (transfer !== undefined && Predicate.isTagged(command, 'StandardCommand')) {
+              const named = ForgeAccessPurpose.literals.find(
+                purpose => purpose === command.options.env?.['TEST_PURPOSE']
+              )
+
+              transfers.push(`${named ?? asked}: ${transfer}`)
+            }
+
+            return real.spawn(command)
+          })
+        )
+      )
+
+      return transfers
+    })
+
+  it.live('reads the forge with access to fetch, never with access to push, when it deletes a checkpoint ref', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+
+      const transfers = yield* transfersOf(asks =>
+        clearSettledCheckpoints(
+          {
+            settledCheckpoints: Effect.succeed([
+              { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+            ]),
+            forgetCheckpoints: () => Effect.void
+          },
+          runCheckouts(rootDir, (_binding, purpose) => asks(purpose))
+        )
+      )
+
+      expect(transfers.slice(-2)).toEqual(['fetch: ls-remote', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('reads the forge with access to fetch when the branch it pushes to has moved', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const theirs = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const ours = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const author = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com']
+
+      for (const clone of [theirs, ours]) yield* runCommand('git', ['clone', '--quiet', origin, clone])
+      yield* runCommand('git', ['-C', theirs, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'Their commit'])
+      yield* runCommand('git', ['-C', theirs, 'push', '--quiet', 'origin', 'HEAD:refs/heads/fix/theirs'])
+      yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
+
+      const transfers = yield* transfersOf(() =>
+        pushWork(ours, 'fix/theirs', 'build', true, false, purpose => Effect.succeed({ TEST_PURPOSE: purpose }))
+      )
+
+      expect(transfers).toEqual(['push: push', 'fetch: fetch', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   const sweepOneCheckpoint = (rejection: 'after another sweep deleted the ref' | 'outright') =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -6507,29 +6854,6 @@ describe('gitRemote', () => {
 })
 
 describe("an agent Step's network from the base branch's Repository Profile", () => {
-  const repositoryConfig = (body: string) =>
-    `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-  /** Commits `files` to `branch` of `origin`, from `main`. */
-  const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
-
-      const git = (...args: string[]) =>
-        runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
-
-      yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
-
-      if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
-
-      for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
-
-      yield* git('add', '--all')
-      yield* git('commit', '--quiet', '-m', `${branch} config`)
-      yield* git('push', '--quiet', 'origin', branch)
-    })
-
   /** Runs one Step and returns the hosts its agent was started with. */
   const hostsOfStep = (rootDir: string, unit: AgentStepWorkUnit) =>
     Effect.gen(function* () {

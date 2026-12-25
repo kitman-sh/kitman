@@ -1,6 +1,6 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { BugEvidence, BugRunId, KitmanVersion } from './bug-evidence'
+import { BugEvidence, BugRunId, cataloguedErrorClass, KitmanVersion } from './bug-evidence'
 import { credentialLines } from './redaction'
 import { KitmanHosting } from './workspace'
 import { TaskThreadEntryCreate, type TaskStateCategory } from './task'
@@ -45,6 +45,21 @@ export const AgentBugPayload = Schema.Struct({
 export type AgentBugPayload = typeof AgentBugPayload.Type
 
 export type FeedbackPayload = PersonFeedbackPayload | AgentBugPayload
+
+/** A stored payload as its sender reads it back: error classes the catalog has since retired read as unknown. */
+export const cataloguedPayload = <Payload extends FeedbackPayload>(stored: Payload): Payload =>
+  stored.evidence === undefined
+    ? stored
+    : {
+        ...stored,
+        evidence: {
+          ...stored.evidence,
+          failures: stored.evidence.failures.map(failure => ({
+            ...failure,
+            errorClass: cataloguedErrorClass(failure.errorClass)
+          }))
+        }
+      }
 
 export const FeedbackPreview = Schema.Struct({
   payload: PersonFeedbackPayload,

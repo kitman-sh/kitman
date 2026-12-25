@@ -25,18 +25,19 @@ import {
   RunnerDiskSpaceMeter,
   RunnerHostPressureReader,
   RunnerDockerDaemon,
+  RunnerKvmDevice,
   RunnerMachine,
   type RunnerMachineValue,
   RunnerStepContainers
 } from './commands'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 
-type CliTestServices = BunServices.BunServices | Scope.Scope
+export type CliTestServices = BunServices.BunServices | Scope.Scope
 
 /**
  * Runs a CLI test in a fresh temp directory that is both HOME and XDG_CONFIG_HOME. `env` is the whole
  * environment, console output is captured by TestConsole, herdr-core is an in-memory fake that never updates, the
- * machine is `plainMachine`, no Docker is asked, and no disk is measured.
+ * machine is `plainMachine` and has a KVM device, no Docker is asked, and no disk is measured.
  */
 export function cliTest<A, E>(
   body: (root: string) => Effect.Effect<A, E, CliTestServices>,
@@ -56,6 +57,7 @@ export function cliTest<A, E>(
         RunnerDiskSpaceMeter,
         Effect.succeed(() => Effect.succeed([]))
       ),
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed({ kind: 'open' }) })),
       Effect.provideService(RunnerHostPressureReader, () => ({
         memory: {
           totalBytes: 32 * 1024 * 1024 * 1024,

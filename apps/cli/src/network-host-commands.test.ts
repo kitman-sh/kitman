@@ -11,10 +11,19 @@ type Recorded = { readonly method: string; readonly url: string; readonly body?:
 
 const allowed = {
   host: 'github.com',
+  effect: 'allow',
   teamId: 'team-1',
   addedByActorType: 'human',
   addedByActorId: 'user-1',
   addedAt: '2026-11-08T00:00:00.000Z'
+}
+
+const blocked = {
+  host: 'evil.example',
+  effect: 'block',
+  addedByActorType: 'human',
+  addedByActorId: 'user-1',
+  addedAt: '2026-12-24T00:00:00.000Z'
 }
 
 const fakeApi = () => {
@@ -26,7 +35,9 @@ const fakeApi = () => {
       () =>
         Response.json({ items: [{ id: 'team-1', key: 'PLATFORM', name: 'Platform', memberCount: 1, isMember: true }] })
     ],
-    ['GET /v1/workspaces/workspace-1/network-hosts', () => Response.json({ items: [allowed] })],
+    ['GET /v1/workspaces/workspace-1/network-hosts', () => Response.json({ items: [allowed, blocked] })],
+    ['PUT /v1/workspaces/workspace-1/network-hosts/evil.example', () => Response.json(blocked)],
+    ['DELETE /v1/workspaces/workspace-1/network-hosts/evil.example', () => Response.json({ removed: 'evil.example' })],
     ['PUT /v1/workspaces/workspace-1/network-hosts/github.com', () => Response.json(allowed)],
     ['DELETE /v1/workspaces/workspace-1/network-hosts/github.com', () => Response.json({ removed: 'github.com' })]
   ])
@@ -80,20 +91,66 @@ describe('kitman network-host', () => {
     )
   )
 
-  it.live('asks for a Team or the repository before changing a host', () =>
+  it.live('blocks a host for the Workspace, lists it and unblocks it, and allows one for the Workspace', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+        const hosts = `${apiUrl}/v1/workspaces/workspace-1/network-hosts`
+
+        yield* kitman(['network-host', 'block', 'evil.example', '--workspace'], api.fetch)
+        yield* kitman(['network-host', 'list', '--workspace'], api.fetch)
+        yield* kitman(['network-host', 'unblock', 'evil.example', '--workspace'], api.fetch)
+        yield* kitman(['network-host', 'add', 'github.com', '--workspace'], api.fetch)
+
+        expect(api.requests).toEqual([
+          { method: 'PUT', url: `${hosts}/evil.example`, body: { level: 'workspace', effect: 'block' } },
+          { method: 'GET', url: `${hosts}?level=workspace` },
+          { method: 'DELETE', url: `${hosts}/evil.example?level=workspace&effect=block` },
+          { method: 'PUT', url: `${hosts}/github.com`, body: { level: 'workspace' } }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain('Blocked evil.example for the Workspace, whatever allows it')
+        expect(output).toContain('evil.example  workspace  blocked by user-1 at 2026-12-24T00:00:00.000Z')
+        expect(output).toContain('Unblocked evil.example for the Workspace')
+        expect(output).toContain("The Workspace's agent Steps and checks may now reach github.com")
+      })
+    )
+  )
+
+  it.live('blocks for a Workspace or Team only, and takes no value after --workspace', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+
+        expect(yield* failureMessage(kitman(['network-host', 'block', 'evil.example'], api.fetch))).toBe(
+          'network-host block needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one'
+        )
+        expect(
+          yield* failureMessage(kitman(['network-host', 'block', 'evil.example', '--workspace', 'acme'], api.fetch))
+        ).toBe('network-host block does not take acme; --workspace takes no value')
+        expect(api.requests).toEqual([])
+      })
+    )
+  )
+
+  it.live('asks for a level before changing a host', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['network-host', 'add', 'github.com'], api.fetch))).toBe(
-          'network-host add needs --team <team> or --repo'
+          'network-host add needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one'
         )
         expect(
           yield* failureMessage(
-            kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--repo'], api.fetch)
+            kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--workspace'], api.fetch)
           )
-        ).toBe('Name either --team or --repo, not both')
+        ).toBe('Name one of --workspace or --team')
         expect(api.requests).toEqual([])
       })
     )

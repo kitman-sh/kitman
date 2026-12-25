@@ -5,7 +5,6 @@ import {
   isLoopSafeText,
   type AnswerSchema,
   type AnswerSchemaJson,
-  type ApprovedCheck,
   type EarlierAnswer,
   journalSuccess,
   runQuestionAskedEvent,
@@ -45,11 +44,12 @@ import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
-import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { humanOnlyClass } from './human-only'
+import { readerOf, visibleMissions } from './missions'
+import { requireMissionPm } from './park-task'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
@@ -71,8 +71,6 @@ export interface QuestionsStore {
       readonly options?: readonly string[]
       /** The schema a structured answer is checked against. */
       readonly answerSchema?: AnswerSchemaJson
-      /** Answering `Approve` approves this verification for the Run's repository. */
-      readonly verification?: ApprovedCheck
       /** Only a person may answer it; Kitman also holds an approval to a person whether declared or not. */
       readonly humanOnly?: boolean
       /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
@@ -112,7 +110,7 @@ export interface QuestionsStore {
     step: string,
     question: Omit<
       Parameters<QuestionsStore['putQuestion']>[1],
-      'step' | 'deferredName' | 'settlesAsEvent' | 'verification' | 'answerSchema'
+      'step' | 'deferredName' | 'settlesAsEvent' | 'answerSchema'
     >
   ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
   /**
@@ -204,13 +202,27 @@ export type PmHandOff = {
   readonly reason: string
 }
 
-/** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
+/** What a PM's Question declares: its kind, recommendation and reason, and the Mission of that PM's it is about. */
 export type PmQuestionInput = {
   readonly kind: NonNullable<Question['pm']>['kind']
   readonly recommendation: string
   readonly reason: string
   readonly missionId?: string
 }
+
+/** Refuses a Mission the Run's Delivery Owner cannot see, or that the Run is not the PM of. */
+const requireOwnMission = (tx: Transaction, run: typeof runs.$inferSelect, missionId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, missionId, 'asks a Question about it')
+  })
 
 /** Who a Question goes to and may answer it: its `to`, or a PM's recipient; undefined for the Run's requester. */
 const addresseeOf = (
@@ -244,6 +256,8 @@ const addresseeOf = (
     }
 
     if (question.pm === undefined) return undefined
+
+    if (question.pm.missionId !== undefined) yield* requireOwnMission(tx, run, question.pm.missionId)
 
     return yield* pmQuestionRecipientIn(
       tx,
@@ -684,11 +698,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           const answerSchema = yield* declaredSchema(question)
 
-          if (question.verification !== undefined && run.repoBindingId !== null)
-            yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
-
           const addressee = yield* addresseeOf(tx, run, question)
-          const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
+          const classed = humanOnlyClass({ declared: question.humanOnly })
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
 
@@ -707,9 +718,6 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
               prompt: question.prompt,
               deferredName: question.deferredName,
               options: question.options === undefined ? null : [...question.options],
-              ...(question.verification === undefined
-                ? undefined
-                : { suggestedVerificationJson: question.verification }),
               freeText: question.options === undefined && answerSchema === undefined,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
@@ -728,7 +736,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                     pmKind: question.pm.kind,
                     pmRecommendation: question.pm.recommendation,
                     pmReason: question.pm.reason,
-                    askedByRunId: run.id
+                    askedByRunId: run.id,
+                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId })
                   })
             })
             .onConflictDoNothing()
@@ -1158,11 +1167,21 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           eq(questions.status, 'open')
         )
       )
-      .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
+      .returning({
+        id: questions.id,
+        stepKey: questions.stepKey,
+        settlesAsEvent: questions.settlesAsEvent,
+        pmMissionId: questions.pmMissionId
+      })
 
     for (const question of canceled)
       if (question.settlesAsEvent)
-        yield* questionSettledIn(tx, run, { id: question.id, name: question.stepKey, at: now }, { status: 'canceled' })
+        yield* questionSettledIn(
+          tx,
+          run,
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
+          { status: 'canceled' }
+        )
   })
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
@@ -1313,14 +1332,6 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
 
-    // A default never approves a verification: only a person can.
-    if (
-      question.suggestedVerificationJson !== null &&
-      answer.value === 'Approve' &&
-      answer.answeredByUserId !== undefined
-    )
-      yield* approveSuggestion(tx, question, answer.answeredByUserId)
-
     // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
     if (question.settlesAsEvent) {
       const [asker] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
@@ -1329,7 +1340,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         yield* questionSettledIn(
           tx,
           asker,
-          { id: question.id, name: question.stepKey, at: now },
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           {
             status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
             answer: answer.value,
@@ -1340,26 +1351,4 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     } else if (resumes) yield* offerResume(tx, question.runId, now)
 
     return questionFromRow(answered)
-  })
-
-const approveSuggestion = (tx: Transaction, question: typeof questions.$inferSelect, answeredByUserId: string) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
-
-    if (
-      run === undefined ||
-      run.repoBindingId === null ||
-      run.teamId === null ||
-      question.suggestedVerificationJson === null
-    )
-      return yield* new ApplicationError('step_refused', 'The Run has no repository to approve a verification for')
-
-    yield* approveVerificationIn(tx, {
-      workspaceId: run.workspaceId,
-      teamId: run.teamId,
-      repoBindingId: run.repoBindingId,
-      check: question.suggestedVerificationJson,
-      actor: { actorType: 'human', actorId: answeredByUserId },
-      via: 'question'
-    })
   })

@@ -1,10 +1,13 @@
-import type { ActorType } from '@kitman/core'
+import type { ActorType, NetworkHostEffect } from '@kitman/core'
 import { sql } from 'drizzle-orm'
 import { check, index, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
-import { repoBindings } from './kitman'
 
-/** A host a Team's or a RepoBinding's agent Steps and checks may also reach. */
+/**
+ * A host the agent Steps and checks of a Workspace or a Team may also reach, or one it blocks; a repository names its own
+ * in kitman.config.ts. A row without a Team is the Workspace's. One level may both allow and block a host: the block
+ * wins, and lifting it leaves what was allowed.
+ */
 export const networkHosts = pgTable(
   'network_hosts',
   {
@@ -13,20 +16,18 @@ export const networkHosts = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
-    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
     host: text('host').notNull(),
+    effect: text('effect').$type<NetworkHostEffect>().notNull().default('allow'),
     addedByActorType: text('added_by_actor_type').$type<ActorType>().notNull(),
     addedByActorId: text('added_by_actor_id').notNull(),
     addedAt: timestamp('added_at').notNull()
   },
   table => [
-    check('network_hosts_one_scope_check', sql`num_nonnulls(${table.teamId}, ${table.repoBindingId}) = 1`),
-    uniqueIndex('network_hosts_team_host_uidx')
-      .on(table.teamId, table.host)
-      .where(sql`${table.teamId} IS NOT NULL`),
-    uniqueIndex('network_hosts_repo_binding_host_uidx')
-      .on(table.repoBindingId, table.host)
-      .where(sql`${table.repoBindingId} IS NOT NULL`),
+    check('network_hosts_effect_check', sql`${table.effect} IN ('allow', 'block')`),
+    uniqueIndex('network_hosts_workspace_host_uidx')
+      .on(table.workspaceId, table.host, table.effect)
+      .where(sql`${table.teamId} IS NULL`),
+    uniqueIndex('network_hosts_team_host_uidx').on(table.teamId, table.host, table.effect),
     index('network_hosts_workspace_idx').on(table.workspaceId, table.host)
   ]
 )

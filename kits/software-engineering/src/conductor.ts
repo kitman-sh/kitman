@@ -69,6 +69,7 @@ import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
+import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong } from './runner-stopped'
 import { OneSentence } from './text-limits'
 import {
   Baton,
@@ -208,8 +209,11 @@ const Output = ConductorOutput
 type Output = typeof Output.Type
 
 export const CiFix = Schema.Struct({
-  /** fixed: a commit fixes the branch's own failure; pre_existing: it fails on the target branch too; flaky: it passed on its rerun. */
-  verdict: Schema.Literals(['fixed', 'pre_existing', 'flaky']),
+  /**
+   * fixed: a commit fixes the branch's own failure; pre_existing: it fails on the target branch too; flaky: it passed on
+   * its rerun; infrastructure: the Runner stopped the job before its tests, so no rerun there can pass.
+   */
+  verdict: Schema.Literals(['fixed', 'pre_existing', 'flaky', 'infrastructure']),
   summary: OneSentence,
   /** With flaky: the commit `git rev-parse HEAD` named where the failing jobs ran again, and each job that passed there. */
   reran: Schema.optionalKey(Schema.Struct({ revision: Schema.String, passed: Schema.Array(Schema.String) }))
@@ -249,8 +253,15 @@ const passedWhenRerun = (passed: Conducting['passedOnRerun'], pipeline: Pipeline
   )
 }
 
-/** The failing checks the head of the target branch fails too, and those it passes; any other is not known. */
-const OnTarget = Schema.Struct({ failed: Schema.Array(Schema.String), passed: Schema.Array(Schema.String) })
+/**
+ * The failing checks the head of the target branch fails too, those it passes, and those the Runner stopped there; any
+ * other is not known.
+ */
+const OnTarget = Schema.Struct({
+  failed: Schema.Array(Schema.String),
+  passed: Schema.Array(Schema.String),
+  stopped: Schema.optional(RunnerStopped)
+})
 
 type OnTarget = typeof OnTarget.Type
 
@@ -265,7 +276,8 @@ const FailingCheck = Schema.Struct({ name: Schema.String, failedTests: Schema.Ar
 
 type FailingCheck = typeof FailingCheck.Type
 
-const failedTestLine = /^\s*(?:\(fail\)|FAIL|✗|×)\s+(.+?)\s*$/u
+/** `FAIL` counts only before a path or a suite, since gitlab-ci-local prints it before the name of a failed job. */
+const failedTestLine = /^\s*(?:(?:\(fail\)|✗|×)\s+|FAIL\s+(?=\S*[./]|.* > ))(.+?)\s*$/u
 
 /** The tests a job's log tail names as failing. */
 const failedTestsIn = (logTail: string | undefined) =>
@@ -305,18 +317,27 @@ const ciFixPrompt = (
   pipeline: PipelineStatus,
   target: string,
   onTarget: OnTarget,
-  failedAgain: readonly FailingCheck[] | undefined
+  failedAgain: readonly FailingCheck[] | undefined,
+  stoppedAgain: RunnerStopped | undefined
 ) => {
+  const stoppedOnTarget = onTarget.stopped?.stopped ?? []
+
   const unknown = failingJobs(pipeline).filter(
-    name => !onTarget.failed.includes(name) && !onTarget.passed.includes(name)
+    name => !onTarget.failed.includes(name) && !onTarget.passed.includes(name) && !stoppedOnTarget.includes(name)
   )
 
   return [
     `The pipeline at ${pipeline.head} failed. These jobs failed, with the end of each log:`,
     ...failedJobs(pipeline),
+    "A failing job shows a failure of its own when its log above, Kitman's rerun or your own run names what failed in it. If none does, because the Runner's own machinery stopped each before its tests, such as its Docker removing the job's containers, change nothing and answer infrastructure, saying in summary what stopped them. Do not answer flaky or pre_existing for that, or suggest another Runner: the Workspace may have only this one. If the Runner stopped only some, leave those and go on with the others.",
     failedAgain === undefined
       ? `Run each failing job once more here to rule out a flake. If every one passes, change nothing, answer flaky and give in reran the commit \`git rev-parse HEAD\` names and the name of each job that passed; Conductor lands on that only at ${pipeline.head}.`
       : `Kitman ran them again at ${pipeline.head} on the Runner and they failed again, so this is no flake: ${checkWords(failedAgain)}. Do not run a whole failing job to see it fail; run only its failing tests while you fix them, and the whole job once at the end.`,
+    ...(stoppedAgain === undefined
+      ? []
+      : [
+          `The Runner itself stopped ${listed(stoppedAgain.stopped)} when Kitman ran the jobs again (${stoppedAgain.summary}), so leave ${stoppedAgain.stopped.length === 1 ? 'it' : 'them'} and do not run ${stoppedAgain.stopped.length === 1 ? 'it' : 'them'}.`
+        ]),
     ...(onTarget.passed.length === 0
       ? []
       : [
@@ -327,10 +348,15 @@ const ciFixPrompt = (
       : [
           `${onTarget.failed.join(', ')} fail at the head of \`origin/${target}\` too: they are the target's to fix, so leave them as they are.`
         ]),
+    ...(onTarget.stopped === undefined
+      ? []
+      : [
+          `The Runner itself stopped ${listed(stoppedOnTarget)} at the head of \`origin/${target}\` (${onTarget.stopped.summary}), so whether the target fails there is not known: do not run ${stoppedOnTarget.length === 1 ? 'it' : 'them'} on the target branch.`
+        ]),
     ...(unknown.length === 0
       ? []
       : [
-          `Run ${unknown.join(', ')} on the target branch (a worktree of \`origin/${target}\`, which Kitman fetched just before this Step; do not fetch). If every failing job fails there too, the branch did not cause it: change nothing and answer pre_existing.`
+          `Run ${unknown.join(', ')} on the target branch (a worktree of \`origin/${target}\`, which Kitman fetched just before this Step; do not fetch). If every failing job shows a failure of its own there too, the branch did not cause it: change nothing and answer pre_existing.`
         ]),
     "Otherwise it is this branch's own failure: write or fix a test that shows it first, then fix it, and answer fixed. Kitman pushes what you leave."
   ].join('\n\n')
@@ -1114,9 +1140,27 @@ export const caughtUp = step('caughtUp', {
     })
 })
 
+/** Why the Runner could run none of the pipeline's failing checks; `undefined` once one shows a failure of its own. */
+const runnerFailure = (pipeline: PipelineStatus) =>
+  Effect.gen(function* () {
+    if (!failingOnRunner(pipeline)) return undefined
+
+    const failed = pipeline.jobs.filter(job => job.status === 'failed')
+
+    const logs = failed.flatMap(({ name, logTail }) =>
+      logTail === undefined || failedTestsIn(logTail).length > 0 ? [] : [{ name, log: logTail }]
+    )
+
+    if (logs.length < failed.length) return undefined
+
+    const { stopped, summary } = yield* stoppedAmong(pipeline.head, logs)
+
+    return failed.every(({ name }) => stopped.includes(name)) ? summary : undefined
+  })
+
 /**
  * How the head of the target branch does on the failing checks: the forge's own checks on it, and the rest of the
- * repository's Runner checks run there on a Runner.
+ * repository's Runner checks run there on a Runner. One the Runner stopped there is neither failed nor passed.
  */
 export const targetChecked = step('targetChecked', {
   payload: { charge: Charge, pipeline: PipelineStatus },
@@ -1143,9 +1187,15 @@ export const targetChecked = step('targetChecked', {
 
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
 
+      const { own, stopped, summary } = yield* failuresJudged(
+        atTarget?.revision ?? charge.target,
+        ran.filter(check => check.status === 'failed')
+      )
+
       return {
-        failed: [...failed, ...ran.flatMap(check => (check.status === 'failed' ? [check.name] : []))],
-        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))]
+        failed: [...failed, ...own.map(check => check.name)],
+        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))],
+        ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
       }
     })
 })
@@ -1191,19 +1241,36 @@ export const targetReread = step('targetReread', {
 /** How many commits down the target's first-parent line Conductor runs a red target's failing checks. */
 const redTraceDepth = 3
 
-/** Runs the red target's failing checks at `revision`, its head or a commit below it; none when they could not run. */
+/**
+ * Runs the red target's failing checks at `revision`, its head or a commit below it; none when they could not run, and
+ * `stopped`, with why, for one the Runner stopped.
+ */
 export const belowChecked = step('belowChecked', {
   payload: { revision: Schema.String, checks: Schema.Array(Schema.String) },
-  success: Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.Literals(['passed', 'failed']) })),
+  success: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      status: Schema.Literals(['passed', 'failed', 'stopped']),
+      why: Schema.optional(Schema.String)
+    })
+  ),
   run: ({ revision, checks }) =>
-    verify('below', { revision, checks }).pipe(
-      Effect.map(checked =>
-        checked.checks.flatMap(check =>
-          checks.includes(check.name) ? [{ name: check.name, status: check.status }] : []
-        )
-      ),
-      Effect.catchTag('StepFailed', () => Effect.succeed([]))
-    )
+    Effect.gen(function* () {
+      const checked = yield* verify('below', { revision, checks }).pipe(
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
+
+      const ran = checked?.checks.filter(check => checks.includes(check.name)) ?? []
+
+      const { stopped, summary } = yield* failuresJudged(
+        revision,
+        ran.filter(check => check.status === 'failed')
+      )
+
+      return ran.map(({ name, status }) =>
+        stopped.includes(name) ? { name, status: 'stopped' as const, why: summary } : { name, status }
+      )
+    })
 })
 
 /** What turned the target red, as far as Conductor traced it down the target's first-parent line. */
@@ -1212,6 +1279,8 @@ export const RedTarget = Schema.Struct({
   checks: Schema.Array(Schema.String),
   /** The failing checks not seen failing at the target's head: they passed there, or could not be run or read. */
   unconfirmed: Schema.optional(Schema.Array(Schema.String)),
+  /** What stopped the unconfirmed checks the Runner could not run at the target's head. */
+  stoppedBy: Schema.optional(Schema.String),
   /** The target's head the checks fail at, where Kitman resolved or the forge read it. */
   targetHead: Schema.optional(Schema.String),
   /** The first commit at which the checks fail while its first parent passes them. */
@@ -1276,7 +1345,14 @@ export const redTargetTraced = step('redTargetTraced', {
       // Only a failure seen at the pinned head is the target's to trace: the wait may follow no run there, or an older one.
       const atHead = yield* belowChecked({ revision: targetHead, checks: onRunner })
       const red = atHead.flatMap(check => (check.status === 'failed' ? [check.name] : []))
-      const confirmed = { checks: red, ...unconfirmedOf(onRunner, red), targetHead }
+      const stoppedBy = atHead.find(check => check.status === 'stopped')?.why
+
+      const confirmed = {
+        checks: red,
+        ...unconfirmedOf(onRunner, red),
+        ...(stoppedBy === undefined ? undefined : { stoppedBy }),
+        targetHead
+      }
 
       if (red.length === 0) return { ...confirmed, failingBelow: 0 }
 
@@ -1284,7 +1360,8 @@ export const redTargetTraced = step('redTargetTraced', {
         const ran = yield* belowChecked({ revision: `${targetHead}~${below}`, checks: red })
 
         // The line ends there, or the checks could not run: what turned it red is out of reach.
-        if (ran.length < red.length) return { ...confirmed, failingBelow: below - 1 }
+        if (ran.length < red.length || ran.some(check => check.status === 'stopped'))
+          return { ...confirmed, failingBelow: below - 1 }
 
         if (ran.some(check => check.status === 'failed')) continue
 
@@ -1322,16 +1399,17 @@ const wasVerb = (checks: readonly string[]) => (checks.length === 1 ? 'was' : 'w
 const redTargetTold = (target: string, red: RedTarget) => {
   const at = red.targetHead ?? `the head of ${target}`
   const unconfirmed = red.unconfirmed ?? []
+  const stopped = red.stoppedBy === undefined ? '' : ` ${infrastructureReason(red.stoppedBy)}`
 
   if (red.checks.length === 0)
     return red.targetHead === undefined && red.onForge !== true
       ? `Kitman could not resolve the head of ${target} to run ${listed(unconfirmed)} there, so it names no commit that turned it red.`
-      : `${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}, so Conductor names no commit that turned ${target} red.`
+      : `${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}, so Conductor names no commit that turned ${target} red.${stopped}`
 
   const besides =
     unconfirmed.length === 0 ? '' : ` ${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}.`
 
-  return `${redTargetFound(target, red, at)}${besides}`
+  return `${redTargetFound(target, red, at)}${besides}${stopped}`
 }
 
 const redTargetFound = (target: string, red: RedTarget, at: string) => {
@@ -1481,9 +1559,10 @@ export const waitedOut = step('waitedOut', {
     })
 })
 
-/** The pipeline's failing Runner checks failed again at its head, with the tests each failed. */
+/** The pipeline's failing Runner checks failed again at its head, with the tests each failed, less any the Runner stopped. */
 export class FailedAgain extends Schema.TaggedClass<FailedAgain>()('FailedAgain', {
-  checks: Schema.Array(FailingCheck)
+  checks: Schema.Array(FailingCheck),
+  stopped: Schema.optional(RunnerStopped)
 }) {}
 
 /** Notes `text` on the Task, or comments it on the ChangeRequest when the note fails, as on a Run with no Task. */
@@ -1496,11 +1575,12 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
 
 /**
  * Runs a ci-fix's failing Runner checks again at the head before any round is spent on it: `Onward` when they pass
- * there now, so the failure was stale, or `FailedAgain` with what still fails.
+ * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
+ * what still fails.
  */
 export const failureRechecked = step('failureRechecked', {
   payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus },
-  success: Schema.Union([Onward, FailedAgain]),
+  success: Schema.Union([Onward, FailedAgain, NeedsYou]),
   run: ({ charge, at, pipeline }) =>
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
@@ -1511,13 +1591,19 @@ export const failureRechecked = step('failureRechecked', {
         rerunFailed: true
       }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
-      const failedAgain = (again?.checks ?? []).flatMap(check =>
-        failing.includes(check.name) && check.status === 'failed'
-          ? [{ name: check.name, failedTests: check.failedTests ?? [] }]
-          : []
+      const failedAgain = (again?.checks ?? []).filter(
+        check => failing.includes(check.name) && check.status === 'failed'
       )
 
-      if (again?.passed !== true || failedAgain.length > 0) return new FailedAgain({ checks: failedAgain })
+      const { own, stopped, summary } = yield* failuresJudged(pipeline.head, failedAgain)
+
+      if (stopped.length > 0 && own.length === 0) return new NeedsYou({ at, reason: infrastructureReason(summary) })
+
+      if (again?.passed !== true || failedAgain.length > 0)
+        return new FailedAgain({
+          checks: own.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
+          ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
+        })
 
       yield* reportPipeline('failing-again-report', {
         changeRequestId: charge.changeRequestId,
@@ -1590,19 +1676,21 @@ export const ciFixOverran = step('ciFixOverran', {
 
 /**
  * Has the implementer fix a failing pipeline, after ruling out a flake and a target branch that fails the same check;
- * `failedAgain` names the checks Kitman found failing again at the head, so it rules out no flake.
+ * `failedAgain` names the checks Kitman found failing again at the head, so it rules out no flake,
+ * and `stoppedAgain` those the Runner stopped there.
  */
 export const ciFixed = step('ciFixed', {
   payload: {
     target: Schema.String,
     pipeline: PipelineStatus,
     onTarget: OnTarget,
-    failedAgain: Schema.optional(Schema.Array(FailingCheck))
+    failedAgain: Schema.optional(Schema.Array(FailingCheck)),
+    stoppedAgain: Schema.optional(RunnerStopped)
   },
   success: CiFix,
-  run: ({ target, pipeline, onTarget, failedAgain }) =>
+  run: ({ target, pipeline, onTarget, failedAgain, stoppedAgain }) =>
     implementer('ci-fix', {
-      prompt: ciFixPrompt(pipeline, target, onTarget, failedAgain),
+      prompt: ciFixPrompt(pipeline, target, onTarget, failedAgain, stoppedAgain),
       output: CiFix,
       timeout: stepBudget
     })
@@ -1900,7 +1988,10 @@ export const headFixed = step('headFixed', {
     })
 })
 
-/** Runs the checks that read the target against it as it is now, at the head of `pipeline`, and catches up when they fail. */
+/**
+ * Runs the checks that read the target against it as it is now, at the head of `pipeline`, and catches up when they
+ * fail, or stops for a person when the Runner stopped every one that did.
+ */
 export const targetVerified = step('targetVerified', {
   payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, targetHead: Schema.optional(Schema.String) },
   success: Schema.Union([TargetPassed, Again, ...Ended]),
@@ -1921,6 +2012,14 @@ export const targetVerified = step('targetVerified', {
       const at = targetHead === undefined ? before : { ...before, targetChecked: { head: pipeline.head, targetHead } }
 
       if (checked.passed) return new TargetPassed({ at })
+
+      const { own, stopped, summary } = yield* failuresJudged(
+        checked.revision,
+        checked.checks.filter(check => check.status === 'failed' && !check.preExisting)
+      )
+
+      if (stopped.length > 0 && own.length === 0)
+        return new NeedsYou({ at: before, reason: infrastructureReason(summary) })
 
       const caught = yield* caughtUp({ charge, at, head: pipeline.head, targetHead })
 
@@ -2343,8 +2442,9 @@ export const blockerRechecked = step('blockerRechecked', {
 })
 
 /**
- * A failing pipeline at the head: it merges in a target that moved since the failure was found to be the target's, waits
- * out a target that fails the same checks, and otherwise finds a ci-fix due.
+ * A failing pipeline at the head: it merges in a target that moved since the failure was found to be the target's, stops
+ * for a person when the Runner could run none of the failing checks, waits out a target that fails the same checks, and
+ * otherwise finds a ci-fix due.
  */
 const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus) =>
   Effect.gen(function* () {
@@ -2363,6 +2463,11 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
 
     if (targetMoved) return yield* caughtUp({ charge, at: { ...at, redTarget: undefined }, head, targetHead })
 
+    // A failure already found to be the target's was judged before.
+    const stoppedBy = redTarget?.head === head ? undefined : yield* runnerFailure(pipeline)
+
+    if (stoppedBy !== undefined) return new NeedsYou({ at, reason: infrastructureReason(stoppedBy) })
+
     const onTarget = yield* targetChecked({ charge, pipeline })
     const failing = failingJobs(pipeline)
 
@@ -2372,6 +2477,9 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
     // The target passes now what it failed, with nothing merged that this read shows: merge it in.
     if (onTarget.passed.length > 0 && redTarget?.head === head)
       return yield* caughtUp({ charge, at: { ...at, redTarget: undefined }, head, targetHead })
+
+    if (redTarget?.head === head && onTarget.stopped !== undefined)
+      return new NeedsYou({ at, reason: infrastructureReason(onTarget.stopped.summary) })
 
     // Kitman could not check the target, and a ci-fix found its failure the target's: wait on, fixing nothing.
     if (redTarget?.head === head)
@@ -3393,7 +3501,7 @@ export default defineLoop({
     'Takes an open ChangeRequest to merge: catches it up, fixes its pipeline, gets it approved and merges it.',
   input: Input,
   output: Output,
-  agents: { implementer: 'implementer' },
+  agents: { implementer: 'implementer', reviewer: 'reviewer' },
   checkout: 'write',
   when: [
     {
@@ -3469,6 +3577,7 @@ export default defineLoop({
 
         // A failure on the Runner is checked once per head before it takes a round, so a stale one spends none.
         let failedAgain: readonly FailingCheck[] | undefined
+        let stoppedAgain: RunnerStopped | undefined
 
         if (look._tag === 'CiFixDue' && failingOnRunner(look.pipeline) && !recheckedHeads.has(look.pipeline.head)) {
           recheckedHeads.add(look.pipeline.head)
@@ -3485,6 +3594,7 @@ export default defineLoop({
           }
 
           failedAgain = rechecked.checks.length === 0 ? undefined : rechecked.checks
+          stoppedAgain = rechecked.stopped
         }
 
         const kind: RoundKind = look._tag === 'CiFixDue' ? 'ci-fix' : 'head-fix'
@@ -3543,7 +3653,8 @@ export default defineLoop({
           target: charge.target,
           pipeline,
           onTarget,
-          failedAgain
+          failedAgain,
+          stoppedAgain
         }).pipe(
           Effect.catchIf(ranPastBudget, error => ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step })),
           endedOn(charge, at)
@@ -3559,6 +3670,14 @@ export default defineLoop({
         if (fixed.verdict === 'fixed') {
           rounds = withCount(rounds, 'ci-fix', rounds['ci-fix'] + 1)
           next = new Again({ at: { ...at, fixedFrom: { head: pipeline.head, changed: true, looks: 0 } } })
+          continue
+        }
+
+        if (fixed.verdict === 'infrastructure') {
+          next = new NeedsYou({
+            at,
+            reason: infrastructureReason(fixed.summary)
+          })
           continue
         }
 

@@ -59,6 +59,7 @@ import type {
   ExternalEffectLookupIdentity,
   ExternalEffectOutcome,
   ExternalEffectProviderTargetIdentity,
+  ForgeAccessPurpose,
   LoopStepOutput,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
@@ -94,13 +95,13 @@ import type {
   RunnerReplicaCacheHint,
   RunnerReplicaPlacement,
   RunnerReplicaTelemetry,
+  SizedWork,
   StepAttempt,
   StepBrief,
   StepAttemptInputManifest,
   StepAttemptStatus,
   TaskMemberCapability,
   TaskMemberRole,
-  ApprovedCheck,
   QuestionSplit,
   AgentSandboxNetwork,
   LoopLayer,
@@ -210,8 +211,6 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
-  /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
-  readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
@@ -1253,6 +1252,38 @@ export const integrations = pgTable(
   ]
 )
 
+/** Each fine-grained token Kitman made at a forge for a Runner, until the forge has revoked it. */
+export const forgeTokens = pgTable(
+  'forge_tokens',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id').notNull(),
+    runnerId: text('runner_id').notNull(),
+    // No foreign key: a token outlives a pruned Work Unit until it is revoked.
+    workUnitId: text('work_unit_id'),
+    leaseId: text('lease_id'),
+    /** `any` covers each purpose, for a Runner that does not say which. */
+    purpose: text('purpose').$type<ForgeAccessPurpose | 'any'>().notNull(),
+    /** The forge's id for it, which it is revoked by. */
+    externalId: text('external_id').notNull(),
+    encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    /** When Kitman last tried to revoke it and the forge did not agree. */
+    revokeTriedAt: timestamp('revoke_tried_at'),
+    createdAt: timestamp('created_at').notNull()
+  },
+  table => [
+    index('forge_tokens_work_unit_idx').on(table.workUnitId),
+    index('forge_tokens_runner_idx').on(table.runnerId, table.repoBindingId)
+  ]
+)
+
 export const auditEvents = pgTable(
   'audit_events',
   {
@@ -1656,6 +1687,44 @@ export const runnerLosses = pgTable(
   table => [
     index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
     index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
+/** What each piece of work used in an Environment, by the id its Runner gave the size. */
+export const runnerSizes = pgTable(
+  'runner_sizes',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    /** Null for work without a repository. */
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** No reference: a size outlives its Work Unit. */
+    workUnitId: text('work_unit_id'),
+    environment: text('environment').notNull(),
+    kind: text('kind').$type<SizedWork['kind']>().notNull(),
+    /** The check's name, for a check alone. */
+    checkName: text('check_name'),
+    peakMemoryMib: doublePrecision('peak_memory_mib').notNull(),
+    cpuMillis: doublePrecision('cpu_millis').notNull(),
+    durationMillis: doublePrecision('duration_millis').notNull(),
+    partial: boolean('partial').notNull(),
+    endedAt: timestamp('ended_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.id] }),
+    index('runner_sizes_key_idx').on(
+      table.runnerId,
+      table.repoBindingId,
+      table.kind,
+      table.checkName,
+      table.endedAt,
+      table.id
+    ),
+    index('runner_sizes_repo_binding_idx').on(table.repoBindingId),
+    index('runner_sizes_ended_idx').on(table.endedAt),
+    check('runner_sizes_check_name', sql`(${table.kind} = 'check') = (${table.checkName} IS NOT NULL)`)
   ]
 )
 
@@ -2555,8 +2624,6 @@ export const questions = pgTable(
     /** An agent's `ask` from its StepAttempt, which reads the answer back. */
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     options: text('options').array(),
-    /** Approving this Question approves the verification an agent suggested. */
-    suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
     /** Answering `Split` approves this split of the Task it was checked against. */
     splitJson: jsonb('split_json').$type<QuestionSplit>(),
     freeText: boolean('free_text').default(false).notNull(),
@@ -2576,7 +2643,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, and the PM Run that asked it. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2600,6 +2667,7 @@ export const questions = pgTable(
     /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
     confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
     confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
+    pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),

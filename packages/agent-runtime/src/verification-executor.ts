@@ -26,7 +26,7 @@ import {
   type MeasureSpec,
   commandTimeoutMillisDefault,
   commandTextLimit,
-  defaultDeployCommand,
+  deployCommandName,
   type CommandResult,
   type CommandWork,
   type HeldConstraints,
@@ -45,7 +45,6 @@ import {
   type WorkUnitOutcome,
   missingDirectoryOutput
 } from '@kitman/core'
-import { checkServices, checkServicesFile, serviceChecks } from '@kitman/core/check-scripts'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -68,13 +67,14 @@ import {
   noHooks,
   pushWork,
   replaceBranch,
+  workUnitCredentials,
   unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
   holdProfileConstraints,
   type AfterMergeRun,
-  type GitCredentials,
+  type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
@@ -95,6 +95,7 @@ import {
   checkDockerClientConfig,
   checkDockerPort,
   type CheckDocker,
+  type CheckDockerNetwork,
   type StartCheckDocker
 } from './check-docker'
 import {
@@ -112,7 +113,7 @@ import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { runCommand, runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
-import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
+import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -138,9 +139,11 @@ import {
   isConventions,
   postgresChecks,
   profileAtBase,
+  profileAtBaseWhere,
   profileChecks,
   profileConstraints,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -350,6 +353,7 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
 
 /** What a check's sandbox reads of the work it runs for. */
 type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
+  readonly blockedHosts?: readonly { readonly host: string }[]
   /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
   readonly repoBinding: { readonly id: string; readonly host: string | undefined }
 }
@@ -384,13 +388,28 @@ const checkSandboxPolicy = (
     apiUrl: sandbox.apiUrl,
     storageOrigin: work.storageOrigin,
     repoBindingHost: work.repoBinding.host,
-    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts]
+    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts],
+    blocked: blockedHostNames(work)
   }),
+  blockedHosts: blockedHostNames(work),
   environment: {
     ...srtCacheEnvironment(cache),
     ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir))
   }
 })
+
+/** Where a pipeline check's daemon lets its containers connect: where the check itself may, so anywhere on the host. */
+const checkDaemonNetwork = (
+  work: SandboxedWork,
+  sandbox: VerificationSandbox | undefined,
+  checkout: string,
+  cache: string
+): CheckDockerNetwork => {
+  if (sandbox === undefined || sandbox.backend === undefined) return 'open'
+  const { blockedHosts, network } = checkSandboxPolicy(work, sandbox, checkout, cache, [cache], [])
+
+  return network === 'open' ? 'open' : { hosts: network.hosts, blockedHosts }
+}
 
 /**
  * A check answers for the repository, not for the Runner user's dotfiles: an operator's `url.<ssh>.insteadOf https://…`
@@ -749,35 +768,16 @@ class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{ read
 }
 
 /**
- * The Postgres a checkout's checks share when its `checkServicesFile` asks for one, started by the Runner outside the
+ * The Postgres a checkout's checks share when its Repository Profile gives them one, started by the Runner outside the
  * sandbox; a fresh one per checkout, so the head's schema never meets the baseline's.
  */
-const checkoutPostgres = (worktree: string, services: CheckServices) =>
+const checkoutPostgres = (services: CheckServices) =>
   Effect.gen(function* () {
-    if (services.postgresChecks !== undefined)
-      return services.postgres === undefined
-        ? yield* new ServicesUnavailable({
-            reason: `${repositoryConfigFile} gives checks a Postgres, and this Runner cannot start one.`
-          })
-        : yield* services
-            .postgres(services.id)
-            .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
-
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const file = path.join(worktree, checkServicesFile)
-    const declared = checkServices((yield* fs.exists(file)) ? yield* fs.readFileString(file) : undefined)
-
-    if (declared === undefined)
-      return yield* new ServicesUnavailable({
-        reason: `${checkServicesFile} must be {"services": [...]}, naming only "postgres".`
-      })
-
-    if (!declared.includes('postgres')) return undefined
+    if (services.postgresChecks === undefined || services.postgresChecks.length === 0) return undefined
 
     if (services.postgres === undefined)
       return yield* new ServicesUnavailable({
-        reason: `${checkServicesFile} asks for a Postgres, and this Runner cannot start one.`
+        reason: `${repositoryConfigFile} gives checks a Postgres, and this Runner cannot start one.`
       })
 
     return yield* services
@@ -792,8 +792,8 @@ type CheckServices = {
   readonly postgres: StartCheckPostgres | undefined
   readonly docker: StartCheckDocker | undefined
   /** Where a pipeline check's daemon lets its containers connect: the check's own allowlist. */
-  readonly network: 'open' | { readonly hosts: readonly string[] }
-  /** The checks the Repository Profile gives a Postgres; without a Profile, `checkServicesFile` says. */
+  readonly network: CheckDockerNetwork
+  /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[]
   readonly secrets?: CheckSecrets
   /** How long its checks have taken on this Runner, which bounds how long one may make no progress. */
@@ -905,7 +905,7 @@ const reachCheckPostgres = <E, R>(
 
     if (reached.exitCode !== 0)
       return yield* new ServicesUnavailable({
-        reason: `The checks could not reach the Postgres ${checkServicesFile} asks for:\n${redactedOutputTail(reached.output, 2_000)}`
+        reason: `The checks could not reach the Postgres ${repositoryConfigFile} gives them:\n${redactedOutputTail(reached.output, 2_000)}`
       })
 
     return postgres
@@ -1150,22 +1150,12 @@ const startedCheckPostgres = <E, R>(
   Effect.gen(function* () {
     const { postgresChecks } = services
 
-    if (postgresChecks !== undefined && !checks.some(check => postgresChecks.includes(check.name))) return undefined
+    if (postgresChecks === undefined || !checks.some(check => postgresChecks.includes(check.name))) return undefined
 
-    const started = yield* preparing(checkoutPostgres(worktree, services))
+    const started = yield* preparing(checkoutPostgres(services))
 
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
   })
-
-/** The checks a checkout's `checkServicesFile` names as using its services, read before any check could change it. */
-const checksOnServices = (worktree: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const file = path.join(worktree, checkServicesFile)
-
-    return serviceChecks((yield* fs.exists(file)) ? yield* fs.readFileString(file) : undefined)
-  }).pipe(Effect.orElseSucceed((): readonly string[] => []))
 
 const runCheck = <E, R>(
   worktree: string,
@@ -1192,7 +1182,7 @@ const runCheck = <E, R>(
 
     const held = yield* heldSecrets(check, services.secrets)
 
-    const given = services.postgresChecks === undefined || services.postgresChecks.includes(check.name)
+    const given = services.postgresChecks?.includes(check.name) === true
     const database = given ? postgres : undefined
     const history = services.history
     const historic = { repository: history?.repository ?? '', name: check.name, command: check.command }
@@ -1417,10 +1407,12 @@ export const runLocalChecks = (input: {
   readonly checkout: string
   readonly checks: readonly RepositoryCheck[]
   readonly setup: SetupStep | undefined
-  /** The checks the Repository Profile gives a Postgres; without a Profile, `checkServicesFile` says. */
+  /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[] | undefined
   /** The hosts the Repository Profile lets its checks reach beyond the default. */
   readonly network: readonly string[]
+  /** The hosts the Workspace and Team of the Step that asked for the checks block. */
+  readonly blockedHosts?: readonly string[]
   readonly secrets: Readonly<Record<string, string>>
   /** The host of the repository's git remote, which a sandboxed check may reach; none without one. */
   readonly repositoryHost: string | undefined
@@ -1441,7 +1433,13 @@ export const runLocalChecks = (input: {
     const id = `verify-run-${SecureRandom.uuidV4Unsafe()}`
     const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-verify-cache-' })
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
-    const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
+
+    const work = {
+      id,
+      repoBinding: { id: 'local', host: input.repositoryHost },
+      hosts: input.network,
+      blockedHosts: (input.blockedHosts ?? []).map(host => ({ host }))
+    }
 
     const reapProcesses = input.reapProcesses ?? (yield* reapByEnvironment)
 
@@ -1489,20 +1487,13 @@ export const runLocalChecks = (input: {
 
     const { sandbox } = input
 
-    const checkNetwork =
-      sandbox === undefined || sandbox.backend === undefined
-        ? 'open'
-        : checkSandboxPolicy(work, sandbox, input.checkout, cache, [cache], []).network
-
-    const network = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
-
     const services: CheckServices = {
       id,
       backend: sandbox?.backend,
       platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
       postgres: input.postgres,
       docker: undefined,
-      network,
+      network: checkDaemonNetwork(work, sandbox, input.checkout, cache),
       secrets: { values: input.secrets, fromEnvironment: true },
       ...(input.postgresChecks === undefined ? undefined : { postgresChecks: input.postgresChecks })
     }
@@ -1523,9 +1514,7 @@ export const runLocalChecks = (input: {
 
       if (postgres === undefined || !('unavailable' in postgres)) return undefined
 
-      return input.postgresChecks === undefined || input.postgresChecks.includes(check.name)
-        ? postgres.unavailable
-        : undefined
+      return input.postgresChecks?.includes(check.name) === true ? postgres.unavailable : undefined
     }
 
     return yield* Effect.forEach(input.checks, check =>
@@ -1991,7 +1980,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       'git',
       ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
       {
-        env: yield* checkouts.transferEnv(work.repoBinding),
+        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
         timeout: '5 minutes'
       }
     )
@@ -2085,7 +2074,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
           runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], {
-            env: yield* checkouts.transferEnv(work.repoBinding),
+            env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
             timeout: '5 minutes'
           })
         ))
@@ -2122,7 +2111,8 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
 
     const revision = yield* at
 
-    if (cars.length > 0) yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding))
+    if (cars.length > 0)
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -2177,7 +2167,7 @@ export const redactingSecrets = (values: readonly string[]) => {
 }
 
 /**
- * The approved command line with each argument appended as a quoted variable, which the shell expands to exactly one
+ * The command line with each argument appended as a quoted variable, which the shell expands to exactly one
  * argument and never parses: a space, `;` or `$(...)` in an argument stays in it.
  */
 export const commandScript = (command: string, args: readonly string[]) => ({
@@ -2248,7 +2238,8 @@ export const afterMergeRunner =
           id: work.id,
           repoBinding,
           ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-          ...(work.hosts === undefined ? undefined : { hosts: work.hosts })
+          ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
+          ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
         },
         sandbox,
         cache,
@@ -2377,7 +2368,7 @@ const notStarted = (run: string) => (error: { readonly message: string }) =>
   Effect.succeed({ failed: redactCredentials(`${run} could not be set up to run: ${error.message}`) })
 
 /**
- * Runs a `command` Step's approved command once in the checkout, with its arguments, environment and Secrets, and keeps
+ * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
  * its redacted log as a Run File. Missing, running nothing, when the file it runs is not in the checkout. In a sandbox
  * the command holds its Secrets as references, which the sandbox's proxy swaps for values toward their hosts only.
  */
@@ -2522,13 +2513,21 @@ const keepCommandLog = (
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
  * in. Undefined when it changed nothing.
  */
-const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, worktree: string, branch: string) =>
+const pushCommandChange = (
+  checkouts: RunCheckouts,
+  work: VerificationWorkUnit,
+  worktree: string,
+  branch: string,
+  signOff: boolean
+) =>
   Effect.gen(function* () {
     const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
 
     if (!changed) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+    return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+      checkouts.transferEnv(work.repoBinding, purpose)
+    )
   })
 
 const treeOf = (worktree: string) =>
@@ -2566,7 +2565,7 @@ const commitsOfTree = (
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
         yield* runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
+          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
           timeout: '1 minute'
         }).pipe(Effect.ignore)
 
@@ -2577,25 +2576,28 @@ const commitsOfTree = (
 
 /**
  * The checks of the Repository Profile at the Run's base branch head, and its `setup` command; a file that does not
- * evaluate fails. Conventional tasks add to Kitman's approved checks, which keep the names they share.
+ * evaluate fails.
  */
 const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
-    const read = yield* profileAtBase(work, checkouts)
+    const { read, at } = yield* profileAtBaseWhere(work, checkouts)
     const setup = yield* setupCommand(read)
 
-    if (Option.isNone(read)) return { setup }
+    const none: ProfileChecks = { checks: [], ...at }
+
+    if (Option.isNone(read)) return { setup, profile: none }
 
     const checks = yield* profileChecks(read.value)
 
-    if (isConventions(read.value))
-      return checks.length === 0
-        ? { setup }
-        : { setup, profile: { file: checksSource(read.value), checks, conventional: true } satisfies ProfileChecks }
+    if (isConventions(read.value)) {
+      const conventional: ProfileChecks = { file: checksSource(read.value), checks, conventional: true, ...at }
+
+      return { setup, profile: checks.length === 0 ? none : conventional }
+    }
 
     return {
       setup,
-      profile: { file: checksSource(read.value), checks } satisfies ProfileChecks,
+      profile: { file: checksSource(read.value), checks, ...at } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
       network: profileNetwork(read.value.profile),
       constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
@@ -2617,23 +2619,14 @@ const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckout
 
 /**
  * The command line a `command` Step runs: the base branch's Repository Profile's command of its name, or without a
- * `kitman.config.ts` the one Kitman approved, else its conventional task. `deploy` is the repository's `.kitman/deploy`
- * until one of them gives one.
- * None, so the Step is missing, when neither does; a file that does not evaluate fails.
+ * `kitman.config.ts` its conventional task. None, so the Step is missing, when neither gives one; a file that does not
+ * evaluate fails.
  */
 const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
     const read = yield* profileAtBase(work, checkouts)
 
-    const approved =
-      command.command === undefined
-        ? undefined
-        : { command: command.command, workingDirectory: command.workingDirectory }
-
-    const given = yield* repositoryCommand(read, command.run, approved)
-
-    const line =
-      given ?? (command.run === defaultDeployCommand.name ? { command: defaultDeployCommand.command } : undefined)
+    const line = yield* repositoryCommand(read, command.run)
 
     const config = configProfile(read)
 
@@ -2649,12 +2642,13 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
           network: config === undefined ? [] : profileNetwork(config.profile),
+          signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /** A `command` Step with the command line it runs. */
-type RunnableCommand = CommandWork & { readonly command: string }
+type RunnableCommand = CommandWork & { readonly command: string; readonly workingDirectory?: string }
 
 /**
  * Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a
@@ -2662,13 +2656,13 @@ type RunnableCommand = CommandWork & { readonly command: string }
  */
 const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
   Effect.succeed<ResolvedChecks>(
-    profile === undefined || profile.conventional === true
+    profile?.file === undefined || profile.conventional === true
       ? { checks: work.checks }
       : { refused: `This Runner cannot ask Kitman to select checks from ${profile.file}.` }
   )
 
 /**
- * Runs a verification: the checks Kitman selects from the base branch's Repository Profile, or the approved ones, at
+ * Runs a verification: the checks Kitman selects from the base branch's Repository Profile at
  * the revision, and at the baseline's head, which marks failures pre-existing. Evidence holds per tree, so checks a
  * tree already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
  * `runFiles`, each check's log and what it records are kept as Run Files.
@@ -2680,7 +2674,7 @@ export const verificationExecutor =
       work: VerificationWorkUnit,
       profile: ProfileConstraints
     ) => Effect.Effect<HeldConstraints, Error>
-    /** Kitman's selection of the checks to run from the base's Repository Profile, or its approved checks without one. */
+    /** Kitman's selection of the checks to run from the base's Repository Profile. */
     readonly resolveChecks?: (
       work: VerificationWorkUnit,
       profile: ProfileChecks | undefined
@@ -2693,7 +2687,7 @@ export const verificationExecutor =
     ) => Effect.Effect<readonly KnownEvidence[], Error>
     readonly sandbox?: VerificationSandbox
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
-    readonly gitCredentials?: GitCredentials
+    readonly forgeAccess?: ForgeAccess
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2758,7 +2752,7 @@ export const verificationExecutor =
           input.reapProcesses
         )
 
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 
@@ -2857,7 +2851,7 @@ export const verificationExecutor =
                   : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
 
               // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
-              const deploysAsOwner = input.runsDeployScripts === true && command.run === defaultDeployCommand.name
+              const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
               const run = hostedRunner(atBase.network)(head)
 
               const commanded = yield* runApprovedCommand(
@@ -2877,7 +2871,7 @@ export const verificationExecutor =
               const pushed =
                 command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
                   ? undefined
-                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, atBase.signOff))
 
               if (pushed !== undefined && Result.isFailure(pushed))
                 return {
@@ -2944,7 +2938,11 @@ export const verificationExecutor =
             const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
             if ('refused' in resolved)
-              return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+              return {
+                status: 'failed',
+                failureSummary: resolved.refused,
+                ...(resolved.failureClass === undefined ? undefined : { failureClass: resolved.failureClass })
+              } satisfies WorkUnitOutcome
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
@@ -3020,12 +3018,7 @@ export const verificationExecutor =
 
             const sandbox = input.sandbox
 
-            const checkNetwork =
-              sandbox === undefined || sandbox.backend === undefined
-                ? 'open'
-                : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
-
-            const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
+            const daemonNetwork = checkDaemonNetwork(checkedWork, sandbox, head, cache)
 
             const services = (id: string): CheckServices => ({
               id,
@@ -3041,7 +3034,7 @@ export const verificationExecutor =
               ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
             })
 
-            const onServices = atBase.postgresChecks ?? (yield* checksOnServices(head))
+            const onServices = atBase.postgresChecks ?? []
 
             const sameCheck = (a: { readonly name: string; readonly command: string }) => (b: typeof a) =>
               a.name === b.name && a.command === b.command

@@ -7,7 +7,7 @@ import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
-import { NetworkHost } from './network-host'
+import { BlockedNetworkHost, NetworkHost } from './network-host'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
@@ -60,6 +60,11 @@ export const WorkUnitLeaseInput = Schema.Struct({
   capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
+/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
+export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
+
 const WorkUnitStatus = Schema.Union([
   Schema.Literal('pending'),
   Schema.Literal('claimed'),
@@ -76,6 +81,9 @@ export const LoopCheckout = Schema.Union([Schema.Literal('none'), Schema.Literal
 
 /** Kitman's public storage origin, which Run File uploads go to; every sandbox allows its host. */
 const StorageOrigin = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)))
+
+/** Hosts the Run's Workspace and Team block, which its sandbox refuses on an open network too. */
+const BlockedHosts = Schema.optionalKey(Schema.Array(BlockedNetworkHost))
 
 /**
  * Whose a Step's Secret is, which names its reference, the hosts that reference may be swapped for its value at, and
@@ -125,22 +133,22 @@ export const CheckName = Schema.String.check(
   Schema.isPattern(new RegExp('^[A-Za-z0-9][A-Za-z0-9._:-]*$', 'u'))
 )
 
-/** An approved verification as Kitman holds it for a RepoBinding; never read from the branch. */
+/** A check as a verification names it: the repository's, or one an agent suggested. */
 export const ApprovedCheck = Schema.Struct({
   name: CheckName,
   command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
   workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
-  /** An agent suggested it for a repository with none approved; a Run sets it, never an approval. */
+  /** An agent suggested it, to run besides or in place of the repository's checks; only a Run sets it. */
   suggested: Schema.optionalKey(Schema.Boolean)
 })
 
-/** The command every repository approves as `deploy` until it approves its own: its `.kitman/deploy` script. */
-export const defaultDeployCommand = { name: 'deploy', command: '.kitman/deploy' } as const
+/** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
+export const deployCommandName = 'deploy'
 
-/** The approval name of the command a base sync runs after a clean merge, with the target commit as its argument. */
+/** The Repository Command a base sync runs after a clean merge, with the target commit as its argument. */
 export const afterMergeCommandName = 'after-merge'
 
-/** The repository's approved `after-merge` command line and directory, as a base sync's Step launched. */
+/** The repository's `after-merge` command line and directory, as its Repository Profile gives them. */
 export const AfterMergeCommand = Schema.Struct({
   command: ApprovedCheck.fields.command,
   workingDirectory: ApprovedCheck.fields.workingDirectory
@@ -174,8 +182,9 @@ export const AgentStepWorkUnit = Schema.Struct({
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   /** The Agent's own network; the Runner adds the defaults. */
   network: Schema.optionalKey(AgentSandboxNetwork),
-  /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -188,8 +197,6 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
-  /** Run after a clean merge of `mergeTarget`; the agent starts only when it fails or the merge conflicts. */
-  afterMerge: Schema.optionalKey(AfterMergeCommand),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -223,6 +230,7 @@ export const OrchestrationWorkUnit = Schema.Struct({
   journal: RunJournal,
   /** The hosts the Loop declares besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin,
   /** The Runner spawns the Run's bundle with this Loop id and credential. */
   program: Schema.Struct({
@@ -231,8 +239,11 @@ export const OrchestrationWorkUnit = Schema.Struct({
   })
 })
 
-/** What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. */
-export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program']))
+/**
+ * What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. Blocked hosts are left
+ * out: a Kit built against an older SDK refuses a Work Unit with a field it does not know.
+ */
+export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program', 'blockedHosts']))
 
 export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 
@@ -298,6 +309,8 @@ export const VerifyRequest = Schema.Struct({
   reuseProof: Schema.optionalKey(Schema.Boolean)
 })
 
+const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+
 /** How long a pass at a tree proves it to a gate: dependencies, services and images a check uses drift past that. */
 export const gateProofHours = 24
 
@@ -313,10 +326,15 @@ export type GateProof = (typeof GateProof)['Type']
 
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
 export const ProfileChecks = Schema.Struct({
-  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /** Left out when the repository declares no checks there: no kitman.config.ts, and no conventional check. */
+  file: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200)),
-  /** Read from the repository's task runners: they add to the checks approved in Kitman, which keep the names they share. */
-  conventional: Schema.optionalKey(Schema.Literal(true))
+  /** Read from the repository's task runners, as it has no kitman.config.ts. */
+  conventional: Schema.optionalKey(Schema.Literal(true)),
+  /** The branch whose head it was read at, which a ChangeRequest into that branch takes its checks from. */
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** The commit it was read at. */
+  revision: Schema.optionalKey(FullCommitSha)
 })
 
 /** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
@@ -341,7 +359,11 @@ export const ResolvedChecks = Schema.Union([
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
-  Schema.Struct({ refused: Schema.String })
+  Schema.Struct({
+    refused: Schema.String,
+    /** The base branch declares no checks and the verification was given none, so its Step fails with this as its code. */
+    failureClass: Schema.optionalKey(Schema.Literal('NoChecks'))
+  })
 ])
 
 const MetricName = Schema.String.check(
@@ -406,7 +428,7 @@ export const ResolvedRevisions = Schema.Struct({
 
 const ReleaseTag = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
-/** A release tag to deploy with the repository's own `.kitman/deploy <tag> [previousTag]`, running no checks. */
+/** A release tag to deploy with the repository's own `deploy` command, given `<tag> [previousTag]`, running no checks. */
 export const DeploySpec = Schema.Struct({
   tag: ReleaseTag,
   previousTag: Schema.optionalKey(ReleaseTag)
@@ -420,10 +442,10 @@ export const DeployWork = Schema.Struct({
 })
 
 /**
- * What `.kitman/deploy` did, by its exit code: 0 deployed, or published a release candidate without deploying it when
- * its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3 failed and the
- * rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any other exit, or
- * none, is failed. none: the base branch head and the tag both lack an executable `.kitman/deploy`.
+ * What the repository's `deploy` command did, by its exit code: 0 deployed, or published a release candidate without
+ * deploying it when its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3
+ * failed and the rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any
+ * other exit, or none, is failed. none: the base branch head's Repository Profile gives no `deploy` command.
  */
 export const DeployOutcome = Schema.Struct({
   status: Schema.Literals([
@@ -497,8 +519,6 @@ export const TagVersions = Schema.Struct({
 })
 
 const CompareRevision = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
-
-const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
 
 /** Where a train may be pushed: only here does Kitman replace what a branch held. */
 export const trainBranchPrefix = 'kitman/train/'
@@ -624,7 +644,7 @@ export const commandTimeoutMillisDefault = 30 * 60 * 1000
 
 const CommandEnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u))
 
-/** A `command` Step's request: the approved command `run` with `args` appended, each one argument, never through a shell. */
+/** A `command` Step's request: the repository's command `run` with `args` appended, each one argument, never through a shell. */
 export const CommandSpec = Schema.Struct({
   run: CheckName,
   args: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(100))),
@@ -648,14 +668,11 @@ export const CommandLaunched = Schema.Struct({
 })
 
 /**
- * A command as a Runner is given it: the approved command line and directory, its Secrets' values and, for each,
- * where its reference may be swapped for its value.
+ * A command as a Runner is given it: its request, its Secrets' values and, for each, where its reference may be swapped
+ * for its value. Its command line the Runner reads from the base branch's Repository Profile.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
-  /** The approved command line; left out when Kitman approves none of that name, which the Repository Profile may give. */
-  command: Schema.optionalKey(ApprovedCheck.fields.command),
-  workingDirectory: ApprovedCheck.fields.workingDirectory,
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
@@ -669,7 +686,7 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
- * its full log the Run File `logFileId`. missing: the repository approves no command of that name, or the file it runs
+ * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
  * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
@@ -686,11 +703,11 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs approved checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
+ * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
  * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * approved command at the revision.
+ * of the repository's commands at the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -718,8 +735,9 @@ export const VerificationWorkUnit = Schema.Struct({
    * log for each check at the head, at the baseline and run again. All of them when left out.
    */
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin
 })
 
@@ -789,9 +807,10 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a verify with
+ * nothing to run as the base branch declares no checks.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled', 'NoChecks'])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 

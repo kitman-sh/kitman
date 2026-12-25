@@ -2,8 +2,14 @@ import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
-import { BugHarnessKinds, BugRunId, BugStepKinds, type BugEvidence, KitmanVersion } from './bug-evidence'
-import { kitmanErrorClasses } from './kitman-error-classes'
+import {
+  BugHarnessKinds,
+  BugRunId,
+  BugStepKinds,
+  cataloguedErrorClass,
+  type BugEvidence,
+  KitmanVersion
+} from './bug-evidence'
 import {
   type AgentBugPayload,
   FeedbackKind,
@@ -140,15 +146,13 @@ const refusalOf = (error: Schema.SchemaError) => {
   })
 }
 
-const isCatalogued = Schema.is(Schema.Literals(kitmanErrorClasses))
-
 const catalogued = (evidence: IntakeEvidence): BugEvidence => ({
   kitmanVersion: evidence.kitmanVersion,
   failures: evidence.failures.map(failure => ({
     runId: failure.runId,
     stepKind: failure.stepKind,
     harnessKind: failure.harnessKind,
-    errorClass: isCatalogued(failure.errorClass) ? failure.errorClass : 'unknown'
+    errorClass: cataloguedErrorClass(failure.errorClass)
   }))
 })
 

@@ -217,6 +217,7 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'RegistryConnection',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -576,7 +577,7 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'setup'],
     tags: ['workspaces'],
-    summary: 'What the Workspace has set up: forge, repository, your machine, verifications, teammates and a first Run.'
+    summary: 'What the Workspace has set up: forge, repository, your machine, teammates and a first Run.'
   },
   {
     name: 'markOnboardingSeen',
@@ -1646,7 +1647,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1654,14 +1655,38 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+      "Lets the Workspace's (scope.level 'workspace') or a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+    summary:
+      "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listRegistryConnections',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['registryConnections', 'list'],
+    tags: ['registry-connections'],
+    summary:
+      "The Workspace's Registry Connections, or one Team's with options.teamId: name, host, path prefix, user name, who set each and when. Credentials are never returned."
+  },
+  {
+    name: 'addRegistryConnection',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['registryConnections', 'add'],
+    tags: ['registry-connections'],
+    summary:
+      "Adds or replaces a push credential for one container registry, for a Team (input.teamId) or the Workspace, once the registry lets it push to input.repository, or else to input.pathPrefix. A Team's takes a member of the Team or an owner or admin; the Workspace's an owner or admin. Audited without the credential."
+  },
+  {
+    name: 'removeRegistryConnection',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['registryConnections', 'remove'],
+    tags: ['registry-connections'],
+    summary: "Removes a Team's Registry Connection (options.teamId) or the Workspace's. Audited."
   },
   {
     name: 'listClaims',
@@ -1831,51 +1856,6 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Removes a Deploy Binding; its pipeline can no longer deploy. Workspace owners and admins only.'
   },
   {
-    name: 'listApprovedVerifications',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['verifications', 'list'],
-    tags: ['verifications'],
-    summary: "The checks a repository's Runs may run as evidence. Kitman holds them; no branch changes them."
-  },
-  {
-    name: 'approveVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'check'],
-    namespacePath: ['verifications', 'approve'],
-    tags: ['verifications'],
-    summary:
-      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name; with kind command, a command only a `command` Step runs by name. People only; audited.'
-  },
-  {
-    name: 'removeVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'name'],
-    namespacePath: ['verifications', 'remove'],
-    tags: ['verifications'],
-    summary: "Removes a check from a repository's approved verifications. People only; audited."
-  },
-  {
-    name: 'listStandingConstraints',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['constraints', 'list'],
-    tags: ['constraints'],
-    summary:
-      "A repository's standing constraints: every Run on it starts with them in its Intent, with source repository."
-  },
-  {
-    name: 'addStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'text'],
-    namespacePath: ['constraints', 'add'],
-    tags: ['constraints'],
-    summary:
-      'Adds a standing constraint to a repository; `rule:protected_paths:<glob>[,<glob>…]` spells a rule, any other text is semantic. Later Runs start with it; Runs already admitted are unchanged. People only, with the authority approving a verification needs.'
-  },
-  {
-    name: 'removeStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'constraintId'],
-    namespacePath: ['constraints', 'remove'],
-    tags: ['constraints'],
-    summary: 'Removes a standing constraint from a repository. People only.'
-  },
-  {
     name: 'listRepoBindings',
     parameters: ['workspaceId'],
     namespacePath: ['repoBindings', 'list'],
@@ -1893,7 +1873,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'readiness'],
     tags: ['repo-bindings'],
     summary:
-      'Whether a repository resolves checks at its default target branch: none when it has no kitman.config.ts, conventional task or approved check, so Kitman offers to file a Task that makes it ready for agents.'
+      'Whether a repository resolves checks at its default target branch: none when it has neither a kitman.config.ts nor a conventional task, so Kitman offers to file a Task that makes it ready for agents.'
   },
   {
     name: 'removeRepoBinding',
@@ -2730,6 +2710,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'settingsHistory'],
     tags: ['runners'],
     summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
+  },
+  {
+    name: 'listRunnerSizes',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'sizes'],
+    tags: ['runners'],
+    summary:
+      'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
   },
   {
     name: 'setRunnerDefaultHarness',

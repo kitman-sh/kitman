@@ -36,7 +36,7 @@ const Change = Schema.Struct({
   rollback: Schema.optional(SuggestedCheck),
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
-  /** Checks to run when the repository has none approved, from its package scripts or CI config. */
+  /** Checks to run when the base branch declares none: those the change adds, or from its package scripts or CI config. */
   checks: Schema.optional(Schema.Array(SuggestedCheck)),
   /** The command that runs only a bug's reproducing test, when it was renamed or moved. */
   reproducing: Schema.optional(Rebinding),
@@ -58,12 +58,12 @@ type SuggestedCheckType = typeof SuggestedCheck.Type
 const Criteria = Schema.Struct({ criteria: Schema.Array(CriterionAnswer), reproducing: Schema.optional(Rebinding) })
 
 const proofGuidance =
-  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly an approved check's name, command and directory. Kitman runs them on every head; a narrower command than an approved check is its own check."
+  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check's name, command and directory. Kitman runs them on every head; a narrower command than a repository check is its own check."
 
 const outcomeGuidance = {
   feature: 'Deliver the whole scope; review checks it was met.',
   bug: 'Your failing test is already in place: make it pass.',
-  refactor: 'Keep behaviour exactly as it is; the approved verifications must pass before and after.',
+  refactor: "Keep behaviour exactly as it is; the repository's checks must pass before and after.",
   investigation: 'Investigate and report what you found, with its sources.',
   docs: `Name, in \`documented\`, a check for each command you documented that runs exactly it. ${proofGuidance}`,
   migration: `Name, in \`rollback\`, the check that rolls the migration back. ${proofGuidance}`,
@@ -84,8 +84,16 @@ const outOfScopeGuidance = (cases: readonly string[]) =>
         ].join('\n')
       ]
 
-const checksGuidance =
-  'If your brief lists no approved verifications for this repository, name in `checks` the commands from its package scripts or CI config that test, lint and typecheck it, each with a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
+const namedChecksGuidance =
+  'Name in `checks` the commands that test, lint and typecheck it: the checks your change adds, each by the command that runs it, such as `mise run test`, or else the commands of its package scripts or CI config. Give each a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
+
+const checksGuidance = `Kitman reads a repository's checks at the base branch, as it was before your change. If it declared none there, in a kitman.config.ts or as conventional tasks, Kitman runs only the ones you name, even when your change adds the repository's first checks. ${namedChecksGuidance}`
+
+const checksPrompt = [
+  'The base branch declares no checks, in a kitman.config.ts or as conventional tasks, and you named none in `checks`, so Kitman has nothing to verify your change with. Kitman does not read the checks your change adds until it is merged.',
+  namedChecksGuidance,
+  'Name only commands that run in the workspace as you left it, and change nothing in it.'
+].join('\n\n')
 
 /** How Build and Errand adapt the implement skill to a Step. */
 export const implementAdaptation =
@@ -233,6 +241,32 @@ const runnableProofs = (
     }
   })
 
+const NamedChecks = Schema.Struct({ checks: Schema.Array(SuggestedCheck) })
+
+/**
+ * The checks the implementer named, asked for once more when it named none and the base branch declares none. A verify
+ * that names no check runs none, so it only shows whether the base branch declares any; what else fails it is left for
+ * the verify of the change to report.
+ */
+const checksNamed = (checks: readonly SuggestedCheckType[] | undefined, domain: WorkDomain | undefined) =>
+  checks !== undefined && checks.length > 0
+    ? Effect.succeed(checks)
+    : verify('declared', { tier: 'inner', checks: [], resourceClass: 'io' }).pipe(
+        Effect.as(checks),
+        Effect.catchTag('StepFailed', error =>
+          error.code === 'NoChecks'
+            ? Effect.map(
+                implementer('checks', {
+                  prompt: checksPrompt,
+                  output: NamedChecks,
+                  ...(domain === undefined ? undefined : { domain })
+                }),
+                named => named.checks
+              )
+            : Effect.succeed(checks)
+        )
+      )
+
 const caution = { met: 0, after_merge: 1, split: 2, not_met: 3 } as const
 
 /** One answer per criterion; one answered two ways counts as the less settled. */
@@ -258,7 +292,7 @@ export class Implemented extends Schema.TaggedClass<Implemented>()('Implemented'
 
 /**
  * Has the Loop's `implementer`, or its `planned-implementer` for a plan-reviewed Task's first implementation, implement the Task or words and answer the Task's acceptance criteria, sending what is
- * missing or unmet back once.
+ * missing or unmet back once, and asking it once for checks when it named none and the base branch declares none.
  */
 export const implemented = step('implemented', {
   payload: {
@@ -364,9 +398,12 @@ export const implemented = step('implemented', {
 
       const reproducingNow = changedCheck(reproducing, running)
 
+      const checks = yield* checksNamed(change.checks, domain)
+      const named = { ...change, ...(checks === undefined ? undefined : { checks }) }
+
       return new Implemented({
-        ...change,
-        ...(yield* runnableProofs(outcome, change, reproducingNow ?? reproducing)),
+        ...named,
+        ...(yield* runnableProofs(outcome, named, reproducingNow ?? reproducing)),
         criteria: oneAnswerEach(criteria),
         ...(reproducingNow === undefined ? undefined : { reproducing: reproducingNow })
       })
