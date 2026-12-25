@@ -277,9 +277,24 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * As `ForgeAccess`, for a RepoBinding the Runner serves: for transfers that belong to no Work Unit, and for Runners
-   * older than `ForgeAccess`.
+   * As `ForgeAccess` for `fetch`, for a RepoBinding the Runner may serve: for the transfers that belong to no Work
+   * Unit, which are its probe of whether it reaches the repository and the clone it deletes checkpoint refs from.
    */
+  Rpc.make('RepositoryFetchAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `push`, to delete checkpoint refs of settled Runs: only for a RepoBinding the Runner may
+   * serve while `SettledCheckpoints` has a ref there for it.
+   */
+  Rpc.make('CheckpointCleanupAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /** For Runners older than the calls above: a credential as wide as the Workspace's ForgeConnection. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
     success: Schema.UndefinedOr(GitCredential),

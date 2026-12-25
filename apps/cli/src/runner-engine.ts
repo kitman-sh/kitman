@@ -9,6 +9,7 @@ import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/environment-image'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
@@ -69,7 +70,9 @@ export const engineUnit = (spec: {
       '--listen',
       `unix://${spec.files.socket}`,
       '--guest-rollout-port',
-      String(spec.port)
+      String(spec.port),
+      '--local-image-dir',
+      spec.files.images
     ]
       .map(commandWord)
       .join(' ')}`,
@@ -272,6 +275,8 @@ const install = (engine: Engine) =>
       if (!(yield* fs.exists(files.directory))) yield* ensureRunnerDataDir(engine.dataDir)
       yield* installEngineVersion(files)
       yield* fs.chmod(files.directory, 0o700)
+      // smolvm does not start without it.
+      yield* fs.makeDirectory(files.images, { recursive: true })
 
       if (!written) yield* writeUnit(engine, definition)
       yield* systemctl('daemon-reload')
@@ -295,12 +300,20 @@ const status = (engine: Engine) =>
     const { version } = unitSays(engine.definition)
     const answers = (yield* askEngine(engine.files.socket)) !== undefined
 
+    const image = yield* defaultEnvironmentImage(engine.files).pipe(
+      Effect.catchTags({
+        EnvironmentImageMissing: ({ message }) => Effect.succeed(message),
+        EnvironmentImageUnpinned: ({ message }) => Effect.succeed(message)
+      })
+    )
+
     yield* Console.log(
       [
         `Engine of Runner ${engine.runnerId}`,
         `  smolvm: ${version ?? 'not installed'}${version === pinned ? '' : `; this kitman runs ${pinned}: \`kitman runner engine install --runner ${engine.runnerId}\``}`,
         `  service: ${yield* runnerServiceState(engine.name)}`,
-        `  socket: ${engine.files.socket} (${answers ? 'answers' : 'does not answer'})`
+        `  socket: ${engine.files.socket} (${answers ? 'answers' : 'does not answer'})`,
+        `  Environment image: ${image}`
       ].join('\n')
     )
   })

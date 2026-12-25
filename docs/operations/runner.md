@@ -86,6 +86,8 @@ data directory, which only the Runner's user can open:
 - `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
   path to 107 bytes, so install refuses a data directory that is too deep.
 - `state`: its machines, images and database, apart from any smolvm you run.
+- `images`: the only directory whose image archives it boots. A released Runner
+  leaves it empty.
 
 It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
@@ -108,6 +110,16 @@ Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
+
+A project that names no image gets Kitman's own: Debian stable with Docker Engine,
+buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
+tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
+`kitman` release pins that image by digest, and a Runner refuses one named without
+a digest. `kitman runner engine status` shows the image. A `kitman` run from a
+checkout pins none: it boots `images/environment.tar`, which
+`scripts/platform-images.sh archive <path of that file>` builds.
 
 `kitman runner engine remove` stops it, ends any Environment it left running,
 and deletes its unit, socket, state and every version. `kitman runner remove`

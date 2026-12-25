@@ -6,7 +6,7 @@ import * as Predicate from 'effect/Predicate'
 import type { ChildProcessSpawner } from 'effect/process'
 import type * as Duration from 'effect/Duration'
 import { runCommand } from './command'
-import { type EngineError, EngineUnavailable, type EngineValue, GiB } from './environment/engine'
+import { type EngineError, EngineUnavailable, type EngineValue, EnvironmentImage, GiB } from './environment/engine'
 
 const kvmPath = '/dev/kvm'
 
@@ -123,6 +123,10 @@ const within = <A, E, R>(step: string, duration: Duration.Input, effect: Effect.
     orElse: () => Effect.fail(new EngineUnavailable({ reason: `${step} the test VM took too long` }))
   })
 
+const smallImage = EnvironmentImage.make(
+  'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
+)
+
 const startAndStopVm = (engine: EngineValue, runnerId: string) =>
   Effect.acquireUseRelease(
     within(
@@ -131,7 +135,7 @@ const startAndStopVm = (engine: EngineValue, runnerId: string) =>
       engine.create({
         runnerId,
         work: { kind: 'other' },
-        image: 'mirror.gcr.io/library/alpine:3.22',
+        image: smallImage,
         cpus: 1,
         memory: GiB.make(1)
       })
