@@ -1,7 +1,16 @@
 import { isReleaseRun, type Run } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, missions, releases, repoBindings, runs, teams, visions } from '@kitman/db'
+import {
+  changeRequests,
+  missions,
+  releases,
+  repoBindings,
+  runs,
+  teamDeliverySettings,
+  teams,
+  visions
+} from '@kitman/db'
 import {
   readableMission,
   readableRun,
@@ -41,6 +50,8 @@ export type StartRunRequest = {
   /** The Mission or Vision a Run with no Task works for. */
   readonly missionId?: string
   readonly visionId?: string
+  /** Refuses the start with repo_binding_not_found unless its Team has an active default repository. */
+  readonly defaultRepository?: boolean
 }
 
 export type StartedRun = {
@@ -78,7 +89,8 @@ export type RunResult = {
 export interface StartedRunsStore {
   /**
    * Starts a top-level Run with the lease's Run's Delivery Owner, recording that Run as its starter; a start that
-   * repeats the same Step, or the Delivery Owner's `idempotencyKey`, returns the Run it already started.
+   * repeats the same Step, or the Delivery Owner's `idempotencyKey`, returns the Run it already started. A Delivery
+   * Owner no longer in the Workspace, or who may no longer read that Run, is refused with not_found.
    */
   readonly startRun: (lease: ProgramLease, request: StartRunRequest) => Effect.Effect<StartedRun, Error>
   /** A Run the lease's Run's Delivery Owner may read, with its Output or failure once it settled. */
@@ -110,7 +122,7 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
         )
         .limit(1)
 
-      if (seen === undefined) return yield* new ApplicationNotFoundError('Team not found')
+      if (seen === undefined) return yield* new ApplicationError('team_not_found', 'Team not found')
     }
 
     if (request.missionId !== undefined) {
@@ -144,6 +156,33 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
 
       if (seen === undefined) return yield* new ApplicationNotFoundError('Vision not found')
     }
+  })
+
+/** Refuses a Team with no active default repository the Delivery Owner can see. */
+const requireDefaultRepository = (tx: Transaction, workspaceId: string, person: string, teamId: string | undefined) =>
+  Effect.gen(function* () {
+    const [found] =
+      teamId === undefined
+        ? []
+        : yield* tx
+            .select({ id: repoBindings.id })
+            .from(teamDeliverySettings)
+            .innerJoin(repoBindings, eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId))
+            .where(
+              and(
+                eq(teamDeliverySettings.teamId, teamId),
+                eq(repoBindings.workspaceId, workspaceId),
+                eq(repoBindings.status, 'active'),
+                readableTeam(repoBindings.teamId, { person })
+              )
+            )
+            .limit(1)
+
+    if (found === undefined)
+      return yield* new ApplicationError(
+        'repo_binding_not_found',
+        'The Team has no active default RepoBinding to start the Run in'
+      )
   })
 
 /** A ChangeRequest the Input names, refused as not found unless `person` may see it and its repository. */
@@ -295,6 +334,9 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           const caller = yield* requireGranted(tx, lease, 'call')
           const owner = yield* ownerOf(caller)
 
+          if (!(yield* readerOf(tx, caller)).member)
+            return yield* new ApplicationNotFoundError("The Run's Delivery Owner is no longer in the Workspace")
+
           const startKey =
             request.idempotencyKey === undefined
               ? `run:${caller.id}:${request.step}`
@@ -306,12 +348,15 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           )
 
           const [started] = yield* tx
-            .select()
+            .select({ run: runs, readable: sql<boolean>`${readableRun({ person: owner })}` })
             .from(runs)
             .where(and(eq(runs.workspaceId, caller.workspaceId), eq(runs.startKey, startKey)))
             .limit(1)
 
-          if (started !== undefined) return startedRunOf(started)
+          if (started !== undefined)
+            return started.readable
+              ? startedRunOf(started.run)
+              : yield* new ApplicationNotFoundError('The Run already started is not found')
 
           const task =
             request.taskId === undefined
@@ -330,6 +375,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
             ownTeamId: task?.teamId ?? request.teamId ?? caller.teamId,
             input: request.input
           })
+
+          if (request.defaultRepository === true) yield* requireDefaultRepository(tx, caller.workspaceId, owner, teamId)
 
           const run = yield* admitIn(tx, {
             workspaceId: caller.workspaceId,

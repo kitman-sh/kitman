@@ -1,5 +1,6 @@
 import {
   action,
+  activateMission,
   type ActionSubjectType,
   capabilitiesOf,
   claimMissionPm,
@@ -9,12 +10,18 @@ import {
   missionCatchUp,
   nextEvents,
   pauseChild,
+  proposal,
   questionSettledEvent,
+  type PmMission,
   type RecordedEvent,
   releaseMissionPm,
   resumeChild,
+  runResult,
+  type RunResult,
   runSettledEvent,
   startChild,
+  startRun,
+  StepFailed,
   stopChild
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -22,6 +29,8 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
+import plan from './plan'
+import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
@@ -57,16 +66,61 @@ export const pmEventTypes = [
   'vision.measure_moved',
   'vision.shape_requested',
   'vision.owner_changed',
-  runSettledEvent,
+  'vision.mission_accepted',
   'run.failed',
   'run.partial',
-  questionSettledEvent
+  questionSettledEvent,
+  runSettledEvent
 ] as const
 
 /** A Mission's Child Run, while it drives it. */
 type Driving = { readonly runId: string; paused: boolean }
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
+
+const integer = flow(Schema.decodeUnknownOption(Schema.Int), Option.getOrUndefined)
+
+const filedBesidesGate = (output: Schema.Json | undefined, gateTaskId: string) =>
+  Option.match(
+    Schema.decodeUnknownOption(Schema.Struct({ tasks: Schema.Array(Schema.Struct({ taskId: Schema.String })) }))(
+      output
+    ),
+    { onNone: () => false, onSome: ({ tasks }) => tasks.some(task => task.taskId !== gateTaskId) }
+  )
+
+const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
+
+const planAgain = 'Plan again'
+
+const planItYourself = 'I will plan it'
+
+type Advice = { readonly recommendation: string; readonly reason: string }
+
+const retry: Advice = {
+  recommendation: planAgain,
+  reason: 'A new Plan Run often succeeds where one failed, and costs nobody any time.'
+}
+
+const startRefused: Advice = {
+  recommendation: planItYourself,
+  reason:
+    'Kitman refused to start its Plan Run, so starting one again would be refused the same way until that changes.'
+}
+
+const activationRefused: Advice = {
+  recommendation: planItYourself,
+  reason: 'Its Plan Run filed its Tasks, but Kitman refused to set it active, so planning again would file them twice.'
+}
+
+const proposalUnread: Advice = {
+  recommendation: planItYourself,
+  reason: 'Kitman could not read the Proposal it was accepted from, so planning again would fail the same way.'
+}
+
+/** Activation refusals that leave this PM nothing to ask: the Mission moved on, left it, or is hidden from it. */
+const lostMission: ReadonlySet<string> = new Set(['mission_not_planned', 'not_the_pm', 'not_found'])
+
+type Accepted = { readonly missionId: string; readonly proposalId: string; readonly revision: number }
 
 /**
  * The PM Loop of a Vision or a standalone Mission: one Child Run of `pm-mission` drives each of its active Missions,
@@ -88,8 +142,9 @@ export default defineLoop({
   agents: { pm: 'pm' },
   checkout: 'none',
   capabilities: ['call', 'agent_work', 'ask'],
-  lends: capabilitiesOf(conductor),
   calls: () => [pmMission],
+  // The PM starts Plan by id for each Mission a person accepts, and a Conductor for work its Runner's host stopped.
+  lends: [...new Set([...capabilitiesOf(plan), ...capabilitiesOf(conductor)])],
   run: ({ visionId, missionId }) =>
     Effect.gen(function* () {
       if ((visionId === undefined) === (missionId === undefined))
@@ -213,10 +268,202 @@ export default defineLoop({
           yield* journal(`child_resumed:${id}:${sequence}`, 'child_resumed', { type: 'mission', id }, reason, at)
         })
 
+      const planning = new Map<string, Accepted>()
+
+      /** How many times this PM Run planned each Mission, which names the Steps of the next. */
+      const plans = new Map<string, number>()
+
+      const asked = new Map<string, Accepted>()
+
+      /** The Mission when it is still planned and still this PM's; none once it left, moved on or is hidden. */
+      const stillPlanned = (missionId: string, name: string) =>
+        Effect.gen(function* () {
+          if (ended !== undefined || !ours.has(missionId)) return undefined
+
+          const mission = yield* getMission(name, missionId).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+          return mission?.status === 'planned' && mission.visionId === visionId ? mission : undefined
+        })
+
+      // The failure reaches the Mission's readers and the lead, who may not see the Plan's Team: name codes, never its summary.
+      const planFailed = (accepted: Accepted, attempt: string, failure: string, advice: Advice) =>
+        Effect.gen(function* () {
+          if (ended !== undefined) return
+
+          yield* journal(`plan_failed:${attempt}`, 'plan_failed', { type: 'mission', id: accepted.missionId }, failure)
+
+          const opened = yield* pmAsk(`plan_again:${attempt}`, {
+            kind: 'mission_scope',
+            prompt: `Planning Mission ${accepted.missionId} failed: ${failure}. It stays planned. Plan it again, or will you plan it?`,
+            options: [planAgain, planItYourself],
+            recommendation: advice.recommendation,
+            reason: advice.reason,
+            subject: { type: 'mission', id: accepted.missionId }
+          }).pipe(
+            Effect.catchTags({
+              StepFailed: refusal => Effect.succeed({ refused: refusal.code ?? 'refused' }),
+              PmQuestionRefused: refusal => Effect.succeed({ refused: refusal.message })
+            })
+          )
+
+          if ('refused' in opened)
+            return yield* journal(
+              `not_asked:${attempt}`,
+              'not_asked',
+              { type: 'mission', id: accepted.missionId },
+              `Not asked: Kitman refused its Question (${opened.refused}): ${failure}`
+            )
+
+          asked.set(opened.questionId, accepted)
+        })
+
+      const planSettled = (accepted: Accepted, result: RunResult) =>
+        Effect.gen(function* () {
+          const { runId } = result
+          const attempt = `${accepted.missionId}:${runId}`
+          const failed = (failure: string, advice = retry) => planFailed(accepted, attempt, failure, advice)
+
+          const mission = yield* stillPlanned(accepted.missionId, `planned:${runId}`)
+
+          if (mission === undefined) return
+
+          if (result.loop !== plan.id) return yield* failed(`its Run ${runId} is no Plan Run`)
+
+          if (result.status !== 'completed') {
+            const code = result.failure?.code
+
+            return yield* failed(`its Plan Run ${runId} ${result.status}${code === undefined ? '' : ` (${code})`}`)
+          }
+
+          if (mission.gateTaskId === undefined) return yield* failed(`its Plan Run ${runId} filed no gate Task`)
+
+          // An Output too large to carry says nothing of what it filed; the gate Task Plan files with its Tasks does.
+          if (result.outputTooLarge !== true && !filedBesidesGate(result.output, mission.gateTaskId))
+            return yield* failed(`its Plan Run ${runId} filed no Tasks besides its gate Task`)
+
+          const activated = yield* activateMission(`activate:${accepted.missionId}:${runId}`, accepted.missionId).pipe(
+            Effect.catchTag('StepFailed', failure => Effect.succeed(failure))
+          )
+
+          if (activated instanceof StepFailed) {
+            if (activated.code !== undefined && lostMission.has(activated.code)) return
+
+            return yield* activated.code === 'mission_has_no_gate'
+              ? failed(`its Plan Run ${runId} filed no gate Task`)
+              : failed(`Kitman refused to set it active (${activated.code ?? 'refused'})`, activationRefused)
+          }
+
+          if (activated.activated)
+            yield* journal(
+              `mission_activated:${accepted.missionId}`,
+              'mission_activated',
+              { type: 'mission', id: accepted.missionId },
+              `Its Plan Run ${runId} filed its Tasks and gate Task`
+            )
+
+          if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'Its Mission was planned', cursor)
+        })
+
+      /** What `read` finds of the Plan Run; none once it is gone, after asking the lead. */
+      const unlessGone = (accepted: Accepted, runId: string, read: ReturnType<typeof runResult>) =>
+        Effect.gen(function* () {
+          const result = yield* read.pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+          if (result === undefined && (yield* stillPlanned(accepted.missionId, `gone:${runId}`)) !== undefined)
+            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
+
+          return result
+        })
+
+      const follow = (accepted: Accepted, runId: string) =>
+        Effect.gen(function* () {
+          const result = yield* unlessGone(accepted, runId, runResult(`plan_run:${runId}`, runId))
+
+          if (result === undefined) return
+
+          if (result.loop !== plan.id || settledStatuses.has(result.status)) return yield* planSettled(accepted, result)
+
+          planning.set(runId, accepted)
+        })
+
+      const startPlan = (accepted: Accepted, key: string) =>
+        Effect.gen(function* () {
+          const attempt = (plans.get(accepted.missionId) ?? 0) + 1
+          const name = `${accepted.missionId}#${attempt}`
+
+          plans.set(accepted.missionId, attempt)
+
+          const revision = yield* proposal(`proposal:${name}`, accepted.proposalId, accepted.revision).pipe(
+            Effect.catchTag('StepFailed', failure => Effect.succeed(failure))
+          )
+
+          if (revision instanceof StepFailed)
+            return yield* planFailed(
+              accepted,
+              name,
+              `Kitman could not read its accepted Proposal (${revision.code ?? 'refused'})`,
+              proposalUnread
+            )
+
+          const { promise, scope, teamId } = revision.mission
+
+          const started = yield* startRun(
+            `plan:${name}`,
+            { id: 'plan' },
+            {
+              mode: 'file',
+              missionId: accepted.missionId,
+              goal: promise,
+              scope: { in: [...scope.in], out: [...scope.out] },
+              teamId
+            },
+            {
+              purpose: 'pm:plan',
+              idempotencyKey: key,
+              scope: { missionId: accepted.missionId },
+              teamId,
+              defaultRepository: true
+            }
+          ).pipe(Effect.catchTag('StepFailed', failure => Effect.succeed(failure)))
+
+          if (started instanceof StepFailed)
+            return yield* planFailed(
+              accepted,
+              name,
+              `Kitman refused to start its Plan Run (${started.code ?? 'refused'})`,
+              startRefused
+            )
+
+          return yield* follow(accepted, started.runId)
+        })
+
+      const planAccepted = (accepted: Accepted, planRunId: string | undefined) => {
+        if (plans.has(accepted.missionId)) return Effect.void
+
+        if (planRunId === undefined) return startPlan(accepted, `plan:${accepted.missionId}`)
+
+        plans.set(accepted.missionId, 1)
+
+        return follow(accepted, planRunId)
+      }
+
+      const acceptedOf = (mission: PmMission): Accepted | undefined =>
+        mission.status === 'planned' && mission.proposalId !== undefined && mission.proposalRevision !== undefined
+          ? { missionId: mission.id, proposalId: mission.proposalId, revision: mission.proposalRevision }
+          : undefined
+
       for (const mission of snapshot.missions)
         if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
 
       yield* outages.ask()
+
+      // An earlier PM's Plan Run, or none for a Mission accepted while no PM was on, is found from the Mission.
+      if (visionId !== undefined)
+        for (const mission of snapshot.missions) {
+          const accepted = acceptedOf(mission)
+
+          if (accepted !== undefined) yield* planAccepted(accepted, mission.planRunId)
+        }
 
       // Shapes after the snapshot, so Events recorded meanwhile are read.
       if (visionId !== undefined) yield* proposeMissions(visionId, 'start', 'its PM started on the active Vision')
@@ -259,6 +506,10 @@ export default defineLoop({
               if (text(data.from) === visionId && text(data.to) !== visionId) {
                 ours.delete(id)
                 yield* stop(id, 'Its Mission left the Vision', event.occurredAt)
+
+                for (const [runId, accepted] of planning) if (accepted.missionId === id) planning.delete(runId)
+
+                for (const [questionId, accepted] of asked) if (accepted.missionId === id) asked.delete(questionId)
               }
 
               if (text(data.to) === visionId && !ours.has(id)) {
@@ -330,7 +581,61 @@ export default defineLoop({
               return
             }
 
+            case 'vision.mission_accepted': {
+              const proposalId = text(data.proposalId)
+              const revision = integer(data.revision)
+
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              if (id === undefined || proposalId === undefined || revision === undefined || plans.has(id)) return
+
+              ours.add(id)
+
+              const mission = yield* stillPlanned(id, `accepted:${id}:${event.sequence}`)
+
+              if (mission === undefined) return
+
+              return yield* planAccepted({ missionId: id, proposalId, revision }, mission.planRunId)
+            }
+
+            case questionSettledEvent: {
+              yield* outages.settled(event)
+
+              const questionId = text(data.questionId) ?? ''
+              const accepted = asked.get(questionId)
+              const answer = accepted === undefined ? undefined : Option.getOrUndefined(pmAnswerOf(event, questionId))
+
+              if (accepted === undefined || answer === undefined) return
+
+              asked.delete(questionId)
+
+              if (answer.status === 'canceled' || answer.answer !== planAgain) return
+
+              if ((yield* stillPlanned(accepted.missionId, `replan:${questionId}`)) !== undefined)
+                yield* startPlan(accepted, `plan:${accepted.missionId}:${questionId}`)
+
+              return
+            }
+
             case runSettledEvent: {
+              const settledRunId = text(data.runId) ?? ''
+              const planned = planning.get(settledRunId)
+
+              if (planned !== undefined) {
+                const result = yield* unlessGone(
+                  planned,
+                  settledRunId,
+                  runResult(`plan_result:${settledRunId}:${event.sequence}`, settledRunId)
+                )
+
+                // A failed Plan Run may be resumed before its settlement is read, and settles again.
+                if (result !== undefined && !settledStatuses.has(result.status)) return
+
+                planning.delete(settledRunId)
+
+                return result === undefined ? undefined : yield* planSettled(planned, result)
+              }
+
               if (self === undefined || text(data.parentRunId) !== self) return
 
               for (const [id, child] of driving) if (child.runId === text(data.runId)) driving.delete(id)
@@ -347,15 +652,13 @@ export default defineLoop({
 
               return
             }
-
-            case questionSettledEvent:
-              yield* outages.settled(event)
           }
         })
 
       /** The Questions this Run decided on a steered turn, each once. */
       const decided = new Set<string>()
 
+      // A Plan Run still going when its Vision ends is left: its Mission stays planned, and no PM drives it.
       for (let round = 1; ended === undefined || driving.size > 0; round++) {
         const until = ended === undefined ? outages.due() : undefined
 

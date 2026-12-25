@@ -3447,6 +3447,14 @@
                 },
                 "proposalId": {
                   "type": "string"
+                },
+                "proposalRevision": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "planRunId": {
+                  "type": "string"
                 }
               },
               "required": ["id", "name", "status", "gateReady"],
@@ -3513,6 +3521,14 @@
             "type": "string"
           },
           "proposalId": {
+            "type": "string"
+          },
+          "proposalRevision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "planRunId": {
             "type": "string"
           },
           "targetBranch": {
@@ -3821,6 +3837,9 @@
           },
           "visionId": {
             "type": "string"
+          },
+          "defaultRepository": {
+            "type": "boolean"
           }
         },
         "required": ["loop", "input"],
@@ -5289,6 +5308,39 @@
           }
         },
         "required": ["questionId", "runId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "activateMission": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "activated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["missionId", "activated"],
         "additionalProperties": true
       },
       "definitions": {}
