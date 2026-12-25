@@ -52,6 +52,7 @@ import {
   jsonBody,
   withBody,
   logged,
+  loggedErrors,
   loggedLines,
   unconnectable,
   readText,
@@ -423,6 +424,46 @@ describe('command parser', () => {
     })
   })
 })
+
+/** Kitman keeping runner-1's settings and the history of their changes. */
+const fakeRunnerSettings = () => {
+  let settings = { ...defaultRunnerSettings(true) }
+  const changes: object[] = []
+
+  const fetch = fakeFetch((input, init) => {
+    const pathname = new URL(input.toString()).pathname
+
+    if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+    if (pathname === '/v1/runners/runner-1/settings' && init?.method === 'PATCH') {
+      const update = jsonBody(init)
+
+      if (!Schema.is(RunnerSettingsUpdate)(update)) return new Response(null, { status: 400 })
+      const after = { ...settings, ...update }
+
+      for (const change of runnerSettingChanges(settings, after))
+        changes.unshift({
+          id: `change-${changes.length}`,
+          ...change,
+          actorType: 'human',
+          actorId: 'user-1',
+          source: 'person',
+          changedAt: '2026-12-25T10:00:00.000Z'
+        })
+      settings = after
+
+      return Response.json({ ...runner(), settings })
+    }
+
+    if (pathname === '/v1/runners/runner-1/state') return Response.json({ ...runner(), settings })
+
+    if (pathname === '/v1/runners/runner-1/settings/history') return Response.json({ items: changes })
+
+    return new Response(null, { status: 404 })
+  })
+
+  return { fetch }
+}
 
 describe('CLI commands', () => {
   it.live('top-level help leads with kitman init and mentions MCP commands', () =>
@@ -1697,6 +1738,41 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('a repository named by owner/name is its active binding, or its removed one where none is active', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const removed = { id: 'repo-removed', owner: 'acme', name: 'platform', status: 'disabled' }
+        const active = { id: 'repo-active', owner: 'acme', name: 'platform', status: 'active' }
+        let items = [removed, active]
+        const read: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings')) return Response.json({ items })
+
+          const repoBindingId = /\/repo-bindings\/([^/]+)\/unreleased$/u.exec(url)?.[1]
+
+          if (repoBindingId === undefined) return Response.json({ items: [] })
+
+          read.push(repoBindingId)
+
+          return Response.json({ repoBindingId, repository: 'acme/platform', branches: [] })
+        })
+
+        const list = run(['release', 'list', 'acme/platform', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* list
+        items = [removed]
+        yield* list
+
+        expect(read).toEqual(['repo-active', 'repo-removed'])
+      })
+    )
+  )
+
   it.live("deploy-target reads and sets a repository's Deploy Targets, and lists its Deploys", () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -2890,43 +2966,92 @@ describe('CLI commands', () => {
     )
   )
 
-  it.live('runner settings sets the checks alone to vm, and reads it back with its change', () =>
+  it.live('runner show prints what the Runner may use now and what others use, once it reports them', () =>
     cliTest(() =>
       Effect.gen(function* () {
-        let settings = { ...defaultRunnerSettings(true) }
-        const changes: object[] = []
+        let appliedSettings: object | undefined
 
-        const fetch = fakeFetch((input, init) => {
+        const fetch = fakeFetch(input => {
           const pathname = new URL(input.toString()).pathname
 
           if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
 
-          if (pathname === '/v1/runners/runner-1/settings' && init?.method === 'PATCH') {
-            const update = jsonBody(init)
-
-            if (!Schema.is(RunnerSettingsUpdate)(update)) return new Response(null, { status: 400 })
-            const after = { ...settings, ...update }
-
-            for (const change of runnerSettingChanges(settings, after))
-              changes.unshift({
-                id: `change-${changes.length}`,
-                ...change,
-                actorType: 'human',
-                actorId: 'user-1',
-                source: 'person',
-                changedAt: '2026-12-25T10:00:00.000Z'
-              })
-            settings = after
-
-            return Response.json({ ...runner(), settings })
-          }
-
-          if (pathname === '/v1/runners/runner-1/state') return Response.json({ ...runner(), settings })
-
-          if (pathname === '/v1/runners/runner-1/settings/history') return Response.json({ items: changes })
-
-          return new Response(null, { status: 404 })
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json({ ...runner(), appliedSettings })
+            : new Response(null, { status: 404 })
         })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const show = run(['runner', 'show', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* show
+        expect(yield* loggedErrors).toBe('')
+        appliedSettings = { memoryGib: 47.6, cpuCores: 18, othersUse: { memoryGib: 10, cpuCores: 6 } }
+        yield* show
+        appliedSettings = { memoryGib: 57.6, cpuCores: 24, othersUse: {} }
+        yield* show
+
+        const [before, told, untold] = yield* loggedLines
+
+        expect(before).not.toContain('mayUse')
+        expect(decodeJsonStringSync(told ?? '')).toMatchObject({
+          items: [{ mayUseMemoryGib: 47.6, mayUseCpuCores: 18, othersUseMemoryGib: 10, othersUseCpuCores: 6 }]
+        })
+        expect(decodeJsonStringSync(untold ?? '')).toMatchObject({
+          items: [{ mayUseMemoryGib: 57.6, othersUseMemoryGib: 'unknown', othersUseCpuCores: 'unknown' }]
+        })
+        expect(yield* loggedErrors).toContain('change nothing about what this Runner starts yet')
+      })
+    )
+  )
+
+  it.live('runner settings sets memory and processor, says they start nothing yet, and reads them back', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings()
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--json', '--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'settings', 'runner-1', '--memory', '24', '--cpu', '6', ...api], fetch)
+        expect(yield* loggedErrors).toContain('change nothing about what this Runner starts yet')
+        yield* run(['runner', 'settings', 'runner-1', '--memory', 'auto', ...api], fetch)
+        yield* run(['runner', 'settings', 'runner-1', ...api], fetch)
+        yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
+
+        const [set, , shown, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        expect(set).toMatchObject({
+          items: expect.arrayContaining([
+            { setting: 'memoryGib', value: '24' },
+            { setting: 'cpuCores', value: '6' }
+          ])
+        })
+        expect(shown).toMatchObject({
+          items: expect.arrayContaining([
+            { setting: 'memoryGib', value: 'auto' },
+            { setting: 'cpuCores', value: '6' }
+          ])
+        })
+        expect(history).toMatchObject({
+          items: [
+            { setting: 'memoryGib', from: '24', to: 'auto', by: 'human:user-1' },
+            { setting: 'cpuCores', from: 'auto', to: '6', by: 'human:user-1' },
+            { setting: 'memoryGib', from: 'auto', to: '24', by: 'human:user-1' }
+          ]
+        })
+      })
+    )
+  )
+
+  it.live('runner settings sets the checks alone to vm, and reads it back with its change', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings()
 
         yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
@@ -4527,6 +4652,24 @@ describe('agentStepRunOutcome', () => {
     ).toEqual({ status: 'failed', summary: 'The pane never settled.', failureClass: 'HerdrCoreRpcError' })
   })
 
+  test.each(['sandbox_unavailable', 'sandbox_container_unavailable', 'secret_proxy_unavailable'])(
+    'names its sandbox as the host cause of a Step that ended in %s',
+    reason => {
+      expect(agentStepRunOutcome({ status: 'failed', reason, summary: 'No sandbox.' }, unsandboxed)).toEqual({
+        status: 'failed',
+        summary: 'No sandbox.',
+        hostCause: 'sandbox'
+      })
+    }
+  )
+
+  test('names its sandbox as the host cause of a Step whose herdr-core went away', () => {
+    expect(agentStepRunOutcome({ status: 'unreported', reason: 'herdr_unavailable' }, unsandboxed)).toMatchObject({
+      status: 'failed',
+      hostCause: 'sandbox'
+    })
+  })
+
   test('starts the Step again when the Harness lost its login', () => {
     expect(
       agentStepRunOutcome(
@@ -4571,7 +4714,7 @@ describe('agentStepRunOutcome', () => {
     })
   })
 
-  test.each([['sandbox_unavailable'], ['kitman_mcp_unreachable'], ['output_missing'], [undefined]])(
+  test.each([['kitman_mcp_unreachable'], ['output_missing'], [undefined]])(
     'holds nothing for a failure with reason %s',
     reason => {
       expect(

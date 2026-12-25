@@ -11,6 +11,7 @@ import {
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
+import { ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -417,6 +418,10 @@ export const RunnerCapabilities = Schema.Struct({
   sandboxBackends: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   sandboxCapabilities: Schema.optionalKey(Schema.Array(RunnerSandboxCapability).check(Schema.isMaxLength(20))),
   sandboxUnavailable: Schema.optionalKey(Schema.Array(RunnerSandboxUnavailable).check(Schema.isMaxLength(10))),
+  /** The platforms whose projects it runs; one that reports none runs Linux projects. */
+  projectPlatforms: Schema.optionalKey(Schema.Array(ProjectPlatform).check(Schema.isMaxLength(10))),
+  /** Which Harnesses start in `srt`, reported by a Runner of macOS projects, whose Steps always run there. */
+  harnessesInSrt: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
   /** Namespaced native extension identities (id@version) the runner supports. */
   nativeExtensions: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(128))).check(Schema.isMaxLength(50))
@@ -500,12 +505,21 @@ const PoolConcurrencySetting = Schema.Union([
   Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 ])
 
+/** How much of its machine a Runner may use: a number, or `auto`, which leaves room for the machine's other users. */
+const RoomSetting = Schema.Union([Schema.Literal('auto'), Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))])
+
+const RoomAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
   /** How many `io` Work Units, such as agent Steps, each of its processes runs at once. */
   ioConcurrency: PoolConcurrencySetting,
   /** How many `compute` Work Units, such as Verifications, each of its processes runs at once. */
   computeConcurrency: PoolConcurrencySetting,
+  /** The GiB of memory it may use; it starts no work by this yet. */
+  memoryGib: RoomSetting.pipe(Schema.withDecodingDefaultKey(Effect.succeed('auto' as const))),
+  /** The processor cores it may use; it starts no work by this yet. */
+  cpuCores: RoomSetting.pipe(Schema.withDecodingDefaultKey(Effect.succeed('auto' as const))),
   priority: RunnerPriority,
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
@@ -556,13 +570,17 @@ export const RunnerSettingNames = [
   'checkHosts',
   'checkDockerImage',
   'checkRegistryImage',
-  'failedWorkspaceRetentionHours'
+  'failedWorkspaceRetentionHours',
+  'memoryGib',
+  'cpuCores'
 ] as const satisfies readonly RunnerSettingName[]
 
 /** Changes some of a Runner's settings; null clears an image, or `checkSandbox`. */
 export const RunnerSettingsUpdate = Schema.Struct({
   ioConcurrency: Schema.optionalKey(RunnerSettings.fields.ioConcurrency),
   computeConcurrency: Schema.optionalKey(RunnerSettings.fields.computeConcurrency),
+  memoryGib: Schema.optionalKey(RoomSetting),
+  cpuCores: Schema.optionalKey(RoomSetting),
   priority: Schema.optionalKey(RunnerSettings.fields.priority),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
   checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
@@ -638,6 +656,14 @@ export const RunnerAppliedSettings = Schema.Struct({
   ioConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The number of `compute` Work Units it runs at once; a Runner from before resource classes reports none. */
   computeConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The GiB of memory it may use now; a Runner from before this setting reports none. */
+  memoryGib: Schema.optionalKey(RoomAmount),
+  /** The processor cores it may use now; a Runner from before this setting reports none. */
+  cpuCores: Schema.optionalKey(RoomAmount),
+  /** What processes outside the Runner's slice use of its machine now, each left out where the Runner cannot tell. */
+  othersUse: Schema.optionalKey(
+    Schema.Struct({ memoryGib: Schema.optionalKey(RoomAmount), cpuCores: Schema.optionalKey(RoomAmount) })
+  ),
   /** Where its checks run, reported while `checkSandbox` is set; otherwise they follow its `sandbox`. */
   checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
   /** The Priority in effect; a Runner from before Priority reports none. */
@@ -668,6 +694,8 @@ export const RunnerAppliedSettingsReport = Schema.Struct({
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   ioConcurrency: 'auto',
   computeConcurrency: 'auto',
+  memoryGib: 'auto',
+  cpuCores: 'auto',
   priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
   checkSandbox: null,
@@ -773,6 +801,35 @@ export const Runner = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
+
+/** `applied` without what the Runner may use of its machine and what others use, which it measures at each heartbeat. */
+export const withoutMeasuredRoom = (applied: RunnerAppliedSettings): RunnerAppliedSettings => {
+  const { memoryGib: _memory, cpuCores: _cores, othersUse: _others, ...rest } = applied
+
+  return rest
+}
+
+/** `runner` as a Runner from before `memoryGib` and `cpuCores` reads it. */
+export const runnerBeforeRoom = (runner: Runner): Runner => {
+  const { settings, explicitSettings, appliedSettings, ...rest } = runner
+
+  const settingsBefore = () => {
+    if (settings === undefined) return undefined
+    const { memoryGib: _memory, cpuCores: _cores, ...kept } = settings
+
+    // SAFETY: only a Runner from before these settings reads this, and it knows no such setting to miss.
+    return { settings: kept as RunnerSettings }
+  }
+
+  return {
+    ...rest,
+    ...settingsBefore(),
+    ...(explicitSettings === undefined
+      ? undefined
+      : { explicitSettings: explicitSettings.filter(setting => setting !== 'memoryGib' && setting !== 'cpuCores') }),
+    ...(appliedSettings === undefined ? undefined : { appliedSettings: withoutMeasuredRoom(appliedSettings) })
+  }
+}
 
 const withoutVm = <Backend extends string>(backends: readonly Backend[]) => backends.filter(backend => backend !== 'vm')
 

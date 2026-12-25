@@ -236,6 +236,8 @@ export * from './policy'
 
 export * from './pinned-image'
 
+export * from './project-platform'
+
 export * from './registry-connection'
 
 export * from './kit'

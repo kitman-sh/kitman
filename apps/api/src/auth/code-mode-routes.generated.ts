@@ -281,6 +281,8 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/deploy-bindings": {"operation":"kits.bindings.create","readOnly":false},
   "POST /v1/workspaces/{}/feedback": {"operation":"feedback.send","readOnly":false},
   "POST /v1/workspaces/{}/feedback/bugs": {"operation":"feedback.sendBug","readOnly":false},
+  "POST /v1/workspaces/{}/feedback/bugs/prepared": {"operation":"feedback.prepareBug","readOnly":false},
+  "POST /v1/workspaces/{}/feedback/bugs/prepared/{}/question": {"operation":"feedback.confirmQuestion","readOnly":false},
   "POST /v1/workspaces/{}/feedback/drafts": {"operation":"feedback.draftIdea","readOnly":false},
   "POST /v1/workspaces/{}/feedback/preview": {"operation":"feedback.preview","readOnly":false},
   "POST /v1/workspaces/{}/feedback/{}/blockers": {"operation":"feedback.block","readOnly":false},

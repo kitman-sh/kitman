@@ -7,6 +7,7 @@ import {
   defineLoop,
   getMission,
   listMissions,
+  missionCatchUp,
   nextEvents,
   pauseChild,
   proposal,
@@ -27,10 +28,13 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import conductor from './conductor'
 import plan from './plan'
 import { pmAnswerOf, pmAsk } from './pm-ask'
+import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
+import { standingOf } from './pm-standing'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
@@ -50,7 +54,10 @@ export class PmSubjectMissing extends Schema.TaggedError<PmSubjectMissing>()('Pm
   message: Schema.String
 }) {}
 
-/** The Events the PM reads: its Missions' and Vision's changes, its owner's asks to shape, and its Child Runs settling. */
+/**
+ * The Events the PM reads: its Missions' and Vision's changes, its owner's asks to shape, its Child Runs settling, its
+ * Missions' Runs failing or ending partial, for those a Runner's host stopped, and its Questions settling.
+ */
 export const pmEventTypes = [
   'mission.status_changed',
   'mission.vision_changed',
@@ -60,6 +67,8 @@ export const pmEventTypes = [
   'vision.shape_requested',
   'vision.owner_changed',
   'vision.mission_accepted',
+  'run.failed',
+  'run.partial',
   questionSettledEvent,
   runSettledEvent
 ] as const
@@ -134,8 +143,8 @@ export default defineLoop({
   checkout: 'none',
   capabilities: ['call', 'agent_work', 'ask'],
   calls: () => [pmMission],
-  // The PM starts Plan by id for each Mission a person accepts.
-  lends: capabilitiesOf(plan),
+  // The PM starts Plan by id for each Mission a person accepts, and a Conductor for work its Runner's host stopped.
+  lends: [...new Set([...capabilitiesOf(plan), ...capabilitiesOf(conductor)])],
   run: ({ visionId, missionId }) =>
     Effect.gen(function* () {
       if ((visionId === undefined) === (missionId === undefined))
@@ -159,6 +168,15 @@ export default defineLoop({
       let cursor = snapshot.cursor
       let ended: 'completed' | 'canceled' | undefined
 
+      const outages = hostOutages(
+        visionId === undefined ? { type: 'mission', id: missionId ?? '' } : { type: 'vision', id: visionId },
+        id => {
+          const child = driving.get(id)
+
+          return child === undefined ? undefined : child.paused ? 'paused' : 'driven'
+        }
+      )
+
       const journal = (
         name: string,
         kind: string,
@@ -166,6 +184,35 @@ export default defineLoop({
         reason: string,
         at?: string
       ) => action(name, { v: 1, kind, subject, reason, ...(at === undefined ? undefined : { at }) })
+
+      /**
+       * Takes in the Mission's Runs that a Runner's host failed before the PM read its Events, such as before it was
+       * turned on during an outage, and that still need it.
+       */
+      const catchUpOnHosts = (name: string, id: string) =>
+        Effect.gen(function* () {
+          const failedRuns = yield* missionCatchUp(`host_catch_up:${name}`, id).pipe(
+            Effect.map(caughtUp => caughtUp.failedRuns),
+            Effect.catchTag('StepFailed', () => Effect.succeed([]))
+          )
+
+          for (const [index, { occurredAt, ...data }] of failedRuns.entries()) {
+            const failure = hostFailureOf({ ...data, missionId: id }, 'failed', `${name}:${index}`)
+
+            if (failure === undefined) continue
+
+            const { key, runId, attempt } = failure
+
+            const standing = yield* standingOf(`host_caught_up:${name}:${key}`, {
+              runId,
+              attempt,
+              failedAt: occurredAt,
+              missionId: id
+            })
+
+            if (standing.needed) yield* outages.failed(failure, key, occurredAt)
+          }
+        })
 
       /** Starts a Child Run that reads its Mission's Events from `after`, the Event or snapshot that started it. */
       const start = (id: string, reason: string, after: number, at?: string) =>
@@ -181,6 +228,8 @@ export default defineLoop({
           driving.set(id, { runId: child.runId, paused: false })
           yield* claimMissionPm(`claim:${name}`, id, child.runId)
           yield* journal(`child_started:${name}`, 'child_started', { type: 'mission', id }, reason, at)
+          yield* catchUpOnHosts(name, id)
+          yield* outages.applyAnswers(at)
         })
 
       const stop = (id: string, reason: string, at?: string) =>
@@ -217,6 +266,7 @@ export default defineLoop({
           yield* resumeChild(`resume:${id}:${sequence}`, child.runId, reason)
           child.paused = false
           yield* journal(`child_resumed:${id}:${sequence}`, 'child_resumed', { type: 'mission', id }, reason, at)
+          yield* outages.applyAnswers(at)
         })
 
       const planning = new Map<string, Accepted>()
@@ -406,6 +456,8 @@ export default defineLoop({
       for (const mission of snapshot.missions)
         if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
 
+      yield* outages.ask()
+
       // An earlier PM's Plan Run, or none for a Mission accepted while no PM was on, is found from the Mission.
       if (visionId !== undefined)
         for (const mission of snapshot.missions) {
@@ -548,6 +600,8 @@ export default defineLoop({
             }
 
             case questionSettledEvent: {
+              yield* outages.settled(event)
+
               const questionId = text(data.questionId) ?? ''
               const accepted = asked.get(questionId)
               const answer = accepted === undefined ? undefined : Option.getOrUndefined(pmAnswerOf(event, questionId))
@@ -586,6 +640,19 @@ export default defineLoop({
               if (self === undefined || text(data.parentRunId) !== self) return
 
               for (const [id, child] of driving) if (child.runId === text(data.runId)) driving.delete(id)
+
+              return
+            }
+
+            // Its Child Runs record each failed Run not retried; across the Missions it drives, the PM asks about them.
+            case 'run.failed':
+            case 'run.partial': {
+              const source = String(event.sequence)
+              const failure = hostFailureOf(data, event.type === 'run.failed' ? 'failed' : 'partial', source)
+
+              if (failure !== undefined) yield* outages.failed(failure, source, event.occurredAt)
+
+              return
             }
           }
         })
@@ -595,7 +662,14 @@ export default defineLoop({
 
       // A Plan Run still going when its Vision ends is left: its Mission stays planned, and no PM drives it.
       for (let round = 1; ended === undefined || driving.size > 0; round++) {
-        const read = yield* nextEvents(`events:${round}`, { types: pmEventTypes, after: cursor, steered: true })
+        const until = ended === undefined ? outages.due() : undefined
+
+        const read = yield* nextEvents(`events:${round}`, {
+          types: pmEventTypes,
+          after: cursor,
+          steered: true,
+          ...(until === undefined ? undefined : { until })
+        })
 
         cursor = read.cursor
 
@@ -608,6 +682,11 @@ export default defineLoop({
           )
 
         for (const event of read.events) yield* handle(event)
+
+        // A read that found nothing and was not steered waited until its deadline.
+        const now = read.events.at(-1)?.occurredAt ?? (read.steered === true ? undefined : until)
+
+        if (ended === undefined) yield* outages.ask(now)
       }
 
       const status = ended ?? 'completed'

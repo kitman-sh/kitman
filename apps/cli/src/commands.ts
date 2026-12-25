@@ -1,4 +1,4 @@
-import { homedir, hostname, tmpdir } from 'node:os'
+import { cpus, homedir, hostname, tmpdir, totalmem } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { Compression } from '@kitman/core/compression'
 import { waitingOnWords } from '@kitman/core/waiting-on'
@@ -46,6 +46,7 @@ import type {
   Proposal,
   ProposalTargetType,
   RepoBindingCreate,
+  ProjectPlatform,
   RepoBindingCredentialRef,
   RepoBindingProvider,
   Task,
@@ -146,8 +147,10 @@ import type {
   HostPressureSample,
   HostProbe,
   KitmanMcpLaunch,
+  OthersUse,
   RepositoryReached,
   RunnerContainers,
+  RunnerMachineSize,
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
@@ -200,10 +203,13 @@ import {
   AllowFullAccessVariable,
   appliedCheckSandbox,
   appliedSandbox,
+  changesRoom,
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
   isRunnerSettingFlag,
+  roomRow,
+  roomStartsNothing,
   sandboxProblems,
   settingChangeRows,
   settingFromFlag,
@@ -253,6 +259,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
 import { sizeRows } from './runner-sizes'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
@@ -1834,9 +1841,12 @@ export const repositoryNamed = (client: KitmanEffectClient, workspaceId: string,
   Effect.gen(function* () {
     const wanted = named.toLowerCase()
 
-    const matches = (yield* client.listRepoBindings(workspaceId)).items.filter(
+    const bindings = (yield* client.listRepoBindings(workspaceId)).items.filter(
       binding => `${binding.owner}/${binding.name}`.toLowerCase() === wanted || binding.name.toLowerCase() === wanted
     )
+
+    const active = bindings.filter(binding => binding.status === 'active')
+    const matches = active.length === 0 ? bindings : active
 
     const [binding, ...others] = matches
 
@@ -2575,7 +2585,12 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
-      return yield* printRows([runnerRow(yield* client.getRunner(runner.id))], command.flags.json)
+      const shown = yield* client.getRunner(runner.id)
+      const room = roomRow(shown.appliedSettings)
+
+      yield* printRows([{ ...runnerRow(shown), ...room }], command.flags.json)
+
+      return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
 
     if (command.action === 'settings') {
@@ -2600,7 +2615,9 @@ function runnerCommand(args: readonly string[]) {
       if (changed.settings === undefined)
         return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
 
-      return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+      yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+
+      return yield* changesRoom(command.flags.runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
     }
 
     if (command.action === 'sizes') {
@@ -3006,6 +3023,14 @@ export const RunnerHostPressureReader = Context.Reference<((runnerId: string) =>
   }
 )
 
+/** Reads the size of the Runner's machine and what it is let have of it; tests substitute a machine of known size. */
+export const RunnerMachineSizeReader = Context.Reference<(() => RunnerMachineSize) | undefined>(
+  'kitman/cli/RunnerMachineSizeReader',
+  {
+    defaultValue: () => undefined
+  }
+)
+
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
   defaultValue: () => '/proc/self/cgroup'
@@ -3194,13 +3219,19 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
+      hostProjectPlatforms,
+      runnerProjectPlatforms,
+      alwaysInSrt,
+      stepSandbox,
       computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
       hostPressureProblems,
       hostThrottle,
       makeHostPressureMonitor,
+      makeOthersMeter,
       readHostPressureSample,
+      runnerRoom,
       throttleEased,
       stepContainerBudget,
       cpuShares,
@@ -3217,6 +3248,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       lacksLoginSecret,
       listenForSignals,
       failedWhenUnrun,
+      onRunnerHost,
       makeReplicaSignals,
       makeChecksUnderWay,
       makeCheckHistory,
@@ -3310,7 +3342,21 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
-    const hostResources = () => ({ cores: effectiveCores(), totalMemoryBytes: effectiveMemoryBytes() })
+
+    const machineSize =
+      (yield* RunnerMachineSizeReader) ??
+      ((): RunnerMachineSize => ({
+        cores: effectiveCores(),
+        memoryBytes: effectiveMemoryBytes(),
+        machineCores: cpus().length,
+        machineMemoryBytes: totalmem()
+      }))
+
+    const hostResources = () => {
+      const { cores, memoryBytes } = machineSize()
+
+      return { cores, totalMemoryBytes: memoryBytes }
+    }
 
     // A control plane that keeps no settings leaves them to the environment.
     const settings: RunnerSettings = {
@@ -3540,9 +3586,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
     const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
+    const hostDisks = measureDiskSpace(diskPaths)
     let diskLow = false
 
-    const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
+    const initialDiskProblems = Effect.map(hostDisks, disks => {
       const assessed = assessDiskSpace(disks, currentPools().compute)
       diskLow = assessed.tier === 'disk_low'
 
@@ -3551,14 +3598,23 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const detected = yield* detectHarnesses
 
+    const startInSrt = startupStep(
+      'start each Harness in srt',
+      '120 seconds',
+      harnessesInSrt({ detection: detected, runner: runnerState })
+    )
+
+    const hostRunsMacos = hostProjectPlatforms(host.backends).includes('macos')
+
+    // A macOS project's Steps run in srt whatever the setting, and a Mac that cannot start them there takes none.
     const inSrt =
       sandbox === 'srt'
-        ? yield* startupStep(
-            'start each Harness in srt',
-            '120 seconds',
-            harnessesInSrt({ detection: detected, runner: runnerState })
-          )
-        : undefined
+        ? yield* startInSrt
+        : hostRunsMacos
+          ? yield* startInSrt.pipe(
+              Effect.catch(error => Effect.as(Effect.logWarning('runner_macos_projects_off', error.message), undefined))
+            )
+          : undefined
 
     const live: LiveRunnerSettings<typeof inSrt> = {
       settings,
@@ -3596,6 +3652,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
 
+    const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
+    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
 
@@ -3605,7 +3664,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         fullAccess,
         sandbox: hostNow('agents'),
         shared: !personal,
-        agentSandbox: live.sandbox
+        agentSandbox: live.sandbox,
+        projectPlatforms: projectPlatformsNow(),
+        harnessesInSrt: harnessesInSrtNow()
       }
 
       const advertised =
@@ -3674,6 +3735,17 @@ function startCanonicalHerdrRunnerCommand(input: {
       readSample: () => readPressure(input.runnerId)
     })
 
+    const othersMeter = yield* makeOthersMeter({
+      readSample: () => readPressure(input.runnerId),
+      machineCores: () => machineSize().machineCores
+    })
+
+    let othersUse: OthersUse = { memoryBytes: undefined, cores: undefined }
+    const measureOthers = Effect.map(othersMeter.measure, measured => void (othersUse = measured))
+    // A control plane from before these settings refuses a heartbeat that reports them.
+    const keepsRoom = (heartbeat: Runner) => heartbeat.settings !== undefined && 'memoryGib' in heartbeat.settings
+    let reportsRoom = keepsRoom(runner)
+
     const uid = process.getuid?.()
     const gid = process.getgid?.()
 
@@ -3712,6 +3784,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       ...capacityOf(currentPools()),
+      ...(reportsRoom ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
       ...(priority === undefined
         ? undefined
         : {
@@ -3792,14 +3865,16 @@ function startCanonicalHerdrRunnerCommand(input: {
         'heartbeat',
         '30 seconds',
         stopOnRefusal(
-          Effect.flatMap(initialDiskProblems, disk =>
-            controlPlane.client.heartbeatRunner(input.runnerId, {
-              ...reported,
-              problems: [...problemsNow(), ...disk],
-              capabilities: capabilitiesNow(),
-              labels: runner.labels,
-              ...appliedSettingsReport()
-            })
+          Effect.flatMap(
+            Effect.tap(initialDiskProblems, () => measureOthers),
+            disk =>
+              controlPlane.client.heartbeatRunner(input.runnerId, {
+                ...reported,
+                problems: [...problemsNow(), ...disk],
+                capabilities: capabilitiesNow(),
+                labels: runner.labels,
+                ...appliedSettingsReport()
+              })
           ).pipe(
             Effect.tap(followUpdateSettings),
             Effect.andThen(
@@ -3930,8 +4005,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               reapProcesses,
-              sandbox: () => {
-                const active = checkSandbox()
+              sandbox: projectPlatform => {
+                const active = checkSandbox(projectPlatform)
 
                 return active === undefined
                   ? undefined
@@ -4017,7 +4092,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const diskProblems = Effect.suspend(() =>
             retention
               .checkDiskSpace({
-                measure: measureDiskSpace(diskPaths),
+                measure: hostDisks,
                 concurrency: currentPools().compute,
                 activeRunIds: activeRunIds(),
                 reclaim: reclaimUnderDiskPressure
@@ -4076,7 +4151,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
-          const checkSandbox = () => {
+          const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
+            if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
+
             const { sandbox: checks } = checksNow()
 
             // With no backend a check is refused, rather than run where its settings do not say.
@@ -4167,7 +4244,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           // A Step keeps the sandbox it started in.
           const stepSandboxes = new Map<string, RunnerExecutionBackend>()
-          const sandboxOf = (work: AgentStepWorkUnit) => stepSandboxes.get(work.id) ?? live.sandbox
+          const sandboxOf = (work: AgentStepWorkUnit) => stepSandbox(work, stepSandboxes.get(work.id) ?? live.sandbox)
 
           const runKitProgram = programProcessExecutor({
             bundles,
@@ -4217,9 +4294,12 @@ function startCanonicalHerdrRunnerCommand(input: {
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
+            get projectPlatforms() {
+              return projectPlatformsNow()
+            },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
             runAfterMerge: (work, worktree, command, args, setup) => {
-              const sandbox = checkSandbox()
+              const sandbox = checkSandbox(work.projectPlatform)
 
               return afterMergeRunner(
                 sandbox === undefined
@@ -4264,9 +4344,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                       recordRefusal: refused,
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
-                      // An Agent that requires docker was offered only because this Runner advertises it.
+                      ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
-                        backend: work.sandbox ?? sandboxOf(work),
+                        backend: sandboxOf(work),
                         policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
                       },
                       // A write Step's Output waits for its push; the agent is done either way.
@@ -4290,12 +4371,18 @@ function startCanonicalHerdrRunnerCommand(input: {
                     .pipe(
                       Effect.map(outcome =>
                         agentStepRunOutcome(outcome, {
-                          sandbox: work.sandbox ?? sandboxOf(work),
+                          sandbox: sandboxOf(work),
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                      Effect.catch(refusal =>
+                        Effect.succeed({
+                          status: 'failed' as const,
+                          summary: refusal.summary,
+                          ...hostCauseOfReason(refusal.reason)
+                        })
+                      )
                     )
               )
           })
@@ -4345,9 +4432,16 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const runVerification = (work: VerificationWorkUnit) => {
-            const sandbox = checkSandbox()
+            const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
+              const sandbox = checkSandbox(projectPlatform)
+
+              return sandbox === undefined
+                ? undefined
+                : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+            }
 
             const execution = verificationExecutor({
+              disks: hostDisks,
               rootDir: layout.root,
               packageCacheDir: layout.cache,
               known: rpcKnownEvidence(rpc),
@@ -4369,9 +4463,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
                   .pipe(Effect.map(state => state.revokedSecrets ?? [])),
-              ...(sandbox === undefined
-                ? undefined
-                : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
+              sandbox: sandboxFor,
+              projectPlatforms: projectPlatformsNow()
             })(work)
 
             return runInClass(
@@ -4419,7 +4512,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem]),
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem, measureOthers]),
                   ([unreaped, disk, stalled]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
@@ -4440,6 +4533,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ).pipe(
                   Effect.tap(followUpdateSettings),
                   Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
+                  Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                   Effect.flatMap(() => {
                     const capacity = poolsOf(live.settings)
@@ -4487,10 +4581,13 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
+          const onHost = onRunnerHost(hostDisks)
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
-                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform))
+                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform), onHost)
               case 'agent_step':
                 return updater
                   .handsOver(
@@ -4509,7 +4606,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
-                    failedWhenUnrun('agent Step')
+                    failedWhenUnrun('agent Step'),
+                    onHost
                   )
               case 'verification':
                 return runVerification(work).pipe(
@@ -4521,7 +4619,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       Effect.succeed(deferredStalledVerification(stalled))
                     )
                   ),
-                  failedWhenUnrun('verification')
+                  failedWhenUnrun('verification'),
+                  onHost
                 )
             }
           }
@@ -5970,6 +6069,7 @@ const runShowLines = (shown: RunShow) => [
   ...(shown.header.baseBranch === undefined
     ? []
     : [`Base branch: ${shown.header.baseBranch.branch}, from ${baseBranchLayerWords[shown.header.baseBranch.layer]}`]),
+  ...(shown.header.isolationNotice === undefined ? [] : [shown.header.isolationNotice]),
   ...(shown.header.inputSources === undefined
     ? []
     : [
@@ -9061,7 +9161,7 @@ export function agentStepRunOutcome(
     case 'canceled':
       return { status: 'canceled' as const, summary: outcome.reason }
     case 'unreported':
-      return { status: 'failed' as const, summary: outcome.reason }
+      return { status: 'failed' as const, summary: outcome.reason, ...hostCauseOfReason(outcome.reason) }
     case 'blocked':
       return { status: 'failed' as const, summary: outcome.summary }
     case 'failed':
@@ -9081,7 +9181,8 @@ export function agentStepRunOutcome(
       if (outcome.reason === 'harness_interactive_prompt')
         return { status: 'failed' as const, summary: outcome.summary, harnessStarted: false as const }
 
-      if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
+      if (!failedToStart(outcome.reason))
+        return { status: 'failed' as const, summary: outcome.summary, ...hostCauseOfReason(outcome.reason) }
 
       return {
         status: 'failed' as const,

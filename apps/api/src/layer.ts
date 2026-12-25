@@ -18,6 +18,7 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
   SecretKeyringLive,
@@ -95,7 +96,7 @@ import { TaskLinkServiceLive } from './services/task-link.service'
 import { TaskThreadServiceLive } from './services/task-thread.service'
 import { WorkspaceAccessServiceLive } from './services/workspace-access.service'
 import { WorkspaceServiceLive } from './services/workspace.service'
-import { KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
+import { KitmanFeedbackService, KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
 import { WorkspaceSetupServiceLive } from './services/workspace-setup.service'
 import { PairingServiceLive } from './services/pairing.service'
 import { SignInOnboardingLive } from './services/sign-in-onboarding'
@@ -364,8 +365,23 @@ const DriftLayer = DriftAppLive.pipe(Layer.provide(NotifyingDbLive))
 
 const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
 
+const ConfirmedFeedbackFilerAppLive = Layer.effect(
+  ConfirmedFeedbackFiler,
+  Effect.gen(function* () {
+    return (yield* KitmanFeedbackService).confirmedFiler
+  })
+).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, TasksAppLive, ObjectStorageAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      ApplicationDbLive,
+      SecretStoreAppLive,
+      TasksAppLive,
+      ObjectStorageAppLive,
+      ConfirmedFeedbackFilerAppLive
+    )
+  )
 )
 
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))

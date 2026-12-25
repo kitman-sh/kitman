@@ -131,6 +131,7 @@ const repoBindingRow = (
   webhookJson: null,
   encryptedWebhookSecretJson: null,
   deployTargetsJson: [],
+  projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

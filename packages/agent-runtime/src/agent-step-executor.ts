@@ -1,6 +1,7 @@
 import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
+  platformNotRun,
   redactCredentials,
   withPolicyBlock,
   afterMergeCommandName,
@@ -11,6 +12,7 @@ import {
   type ForgeAccessPurpose,
   type HeldConstraints,
   type ProfileConstraints,
+  type ProjectPlatform,
   type RunnerAppliedChange,
   type ResolvedChange,
   type RunnerExecutionBackend,
@@ -23,6 +25,7 @@ import {
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
@@ -83,7 +86,9 @@ import { tempDirectoryScoped } from './temp-directory'
 import {
   configProfile,
   profileAtBase,
-  profileConstraints,
+  profileAtBaseWhere,
+  profileAtHead,
+  remoteBranch,
   profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
@@ -93,6 +98,7 @@ import {
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
@@ -1535,11 +1541,14 @@ const afterMergeAtTarget = (
 type StepProfile =
   | {
       readonly work: AgentStepWorkUnit
-      readonly constraints?: ProfileConstraints
+      readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
   | { readonly failed: string }
   | { readonly unreachable: ForgeUnreachable }
+
+const withPlatform = (work: AgentStepWorkUnit, { platform }: ProfileConstraints): AgentStepWorkUnit =>
+  platform === undefined ? work : { ...work, projectPlatform: platform }
 
 /**
  * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
@@ -1555,21 +1564,28 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     )
 
     // Most repositories have no file, so the base is checked out only to read one.
-    if (baseFound && !(yield* hasRepositoryConfig(worktree, base, repoBinding.pathPrefix))) return { work }
+    if (baseFound && !(yield* hasRepositoryConfig(worktree, base, repoBinding.pathPrefix))) {
+      const constraints = profileAtHead(Option.none(), remoteBranch(base))
 
-    const read = yield* profileAtBase(
+      return { work: withPlatform(work, constraints), constraints }
+    }
+
+    const { read, at } = yield* profileAtBaseWhere(
       { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
       checkouts
     )
 
     const config = configProfile(read)
-
-    if (config === undefined) return { work }
+    const constraints = profileAtHead(read, at.branch)
+    const placed = withPlatform(work, constraints)
 
     return {
-      work: withProfilePolicies(withHosts(work, profileNetwork(config.profile)), config.profile),
-      constraints: { file: config.file, constraints: profileConstraints(config.profile) },
-      signOff: profileSignsOff(config.profile)
+      work:
+        config === undefined
+          ? placed
+          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+      constraints,
+      signOff: config !== undefined && profileSignsOff(config.profile)
     }
   }).pipe(
     Effect.catchTags({
@@ -1618,19 +1634,36 @@ const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
 
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates; a Run Kitman could not hold to them fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform it did not know; a Run Kitman could not hold to them, or of a
+ * platform the Runner does not run, fails the Work Unit.
  */
-export const holdProfileConstraints = <W>(
-  hold: ((work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>) | undefined,
+export const holdProfileConstraints = <W extends { readonly projectPlatform?: ProjectPlatform }>(
+  runner: {
+    readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
+    readonly projectPlatforms?: readonly ProjectPlatform[]
+  },
   work: W,
   profile: ProfileConstraints | undefined
 ) =>
   Effect.gen(function* () {
-    if (hold === undefined || profile === undefined || profile.constraints.length === 0) return { held: [] }
+    if (profile === undefined) return { held: [] }
 
-    const { added } = yield* hold(work, profile)
+    const { platform } = profile
+    const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
+    const constrains = profile.constraints.length > 0
 
-    return { held: added }
+    const { added } =
+      hold === undefined || (!constrains && platform === work.projectPlatform)
+        ? { added: [] }
+        : yield* hold(work, profile).pipe(
+            Effect.catch(error =>
+              constrains
+                ? Effect.fail(error)
+                : Effect.as(Effect.logWarning('runner_platform_not_recorded', error.message), { added: [] })
+            )
+          )
+
+    return platform === undefined || runs.includes(platform) ? { held: added } : { failed: platformNotRun(platform) }
   }).pipe(
     Effect.catch(error =>
       Effect.succeed({
@@ -2085,6 +2118,7 @@ export type AgentStepRun = (
       readonly harnessStarted?: false
       readonly restart?: StepRestart
       readonly failureClass?: WorkUnitFailureClass
+      readonly hostCause?: RunnerHostCause
     },
   Error
 >
@@ -2130,6 +2164,10 @@ type AgentStepExecutorInput = {
     work: AgentStepWorkUnit,
     profile: ProfileConstraints
   ) => Effect.Effect<HeldConstraints, Error>
+  /** The platforms whose projects the Runner runs; it fails the Steps of any other. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
+  /** The Runner's platform; this process's by default. */
+  readonly platform?: NodeJS.Platform
   readonly sessionFiles?: SessionFiles
   /**
    * Whether a process the attempt started still runs, after its Harness was stopped. Without it the Runner cannot tell
@@ -2210,7 +2248,7 @@ const stepAttempt =
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
       const signOff = hosted.signOff === true
-      const holding = yield* holdProfileConstraints(input.holdConstraints, work, hosted.constraints)
+      const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
       if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
@@ -2340,7 +2378,12 @@ const stepAttempt =
         Effect.orDie
       )
 
-      const backend = work.sandbox ?? (Predicate.isFunction(input.sandbox) ? input.sandbox(work) : input.sandbox)
+      const backend = stepSandbox(
+        hosted.work,
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
+        input.platform
+      )
+
       const writableSessions = adapter === undefined ? undefined : worktreeSessionDirectory(adapter, home, worktree)
 
       // In srt the agent writes its sessions, so the directory starts empty and the Runner reads it only through real files.
@@ -2881,6 +2924,7 @@ const stepAttempt =
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
           ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
+          ...('hostCause' in ran && ran.hostCause !== undefined ? { hostCause: ran.hostCause } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
       }

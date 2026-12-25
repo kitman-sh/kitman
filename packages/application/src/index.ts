@@ -131,6 +131,8 @@ export * from './registry-connection.store'
 
 export * from './repository-profile-checks'
 
+export { recordProjectPlatform } from './project-platform'
+
 export * from './owner'
 
 export * from './kit.store'
@@ -184,6 +186,10 @@ export * from './push'
 export * from './retention'
 
 export * from './feedback-forwarding'
+
+export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
 
 export * from './feedback-fixes'
 
