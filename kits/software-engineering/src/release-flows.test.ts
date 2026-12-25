@@ -220,12 +220,13 @@ const outputOf = <A>(result: Exit.Exit<A, unknown>) => {
 }
 
 describe('the release flows as Kit code', () => {
-  it('trunk per Milestone: both release.due clauses of the fork version from tags, and the ready start is untouched', async () => {
+  it('trunk per Milestone: every release.due clause of the fork versions from tags, and the ready start is untouched', async () => {
     const manifest = await Effect.runPromise(loopManifest(releaseFromTags))
 
     expect(manifest.when.map(clause => [clause.name, clause.values])).toEqual([
       ['milestone', { scheme: 'semver-tags' }],
       ['mission', { scheme: 'semver-tags' }],
+      ['drain', { scheme: 'semver-tags' }],
       ['change-request-ready', undefined]
     ])
   })

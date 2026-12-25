@@ -560,7 +560,7 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'setup'],
     tags: ['workspaces'],
-    summary: 'What the Workspace has set up: forge, repository, your machine, verifications, teammates and a first Run.'
+    summary: 'What the Workspace has set up: forge, repository, your machine, teammates and a first Run.'
   },
   {
     name: 'markOnboardingSeen',
@@ -1630,7 +1630,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+      "The hosts the Workspace's Teams let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1638,14 +1638,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+      "Lets a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+    summary: 'Takes a host away from a Team (scope.teamId). Audited.'
   },
   {
     name: 'listClaims',
@@ -1669,7 +1669,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'hold'],
     tags: ['claims'],
     summary:
-      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Shepherd merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
+      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Conductor merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
   },
   {
     name: 'uploadKitBundle',
@@ -1815,51 +1815,6 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Removes a Deploy Binding; its pipeline can no longer deploy. Workspace owners and admins only.'
   },
   {
-    name: 'listApprovedVerifications',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['verifications', 'list'],
-    tags: ['verifications'],
-    summary: "The checks a repository's Runs may run as evidence. Kitman holds them; no branch changes them."
-  },
-  {
-    name: 'approveVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'check'],
-    namespacePath: ['verifications', 'approve'],
-    tags: ['verifications'],
-    summary:
-      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name; with kind command, a command only a `command` Step runs by name. People only; audited.'
-  },
-  {
-    name: 'removeVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'name'],
-    namespacePath: ['verifications', 'remove'],
-    tags: ['verifications'],
-    summary: "Removes a check from a repository's approved verifications. People only; audited."
-  },
-  {
-    name: 'listStandingConstraints',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['constraints', 'list'],
-    tags: ['constraints'],
-    summary:
-      "A repository's standing constraints: every Run on it starts with them in its Intent, with source repository."
-  },
-  {
-    name: 'addStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'text'],
-    namespacePath: ['constraints', 'add'],
-    tags: ['constraints'],
-    summary:
-      'Adds a standing constraint to a repository; `rule:protected_paths:<glob>[,<glob>…]` spells a rule, any other text is semantic. Later Runs start with it; Runs already admitted are unchanged. People only, with the authority approving a verification needs.'
-  },
-  {
-    name: 'removeStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'constraintId'],
-    namespacePath: ['constraints', 'remove'],
-    tags: ['constraints'],
-    summary: 'Removes a standing constraint from a repository. People only.'
-  },
-  {
     name: 'listRepoBindings',
     parameters: ['workspaceId'],
     namespacePath: ['repoBindings', 'list'],
@@ -1877,7 +1832,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'readiness'],
     tags: ['repo-bindings'],
     summary:
-      'Whether a repository resolves checks at its default target branch: none when it has no kitman.config.ts, conventional task or approved check, so Kitman offers to file a Task that makes it ready for agents.'
+      'Whether a repository resolves checks at its default target branch: none when it has neither a kitman.config.ts nor a conventional task, so Kitman offers to file a Task that makes it ready for agents.'
   },
   {
     name: 'removeRepoBinding',
@@ -2036,7 +1991,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'mergeThrough'],
     tags: ['change-requests'],
     summary:
-      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
+      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Conductor gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
   },
   {
     name: 'recordChangeRequestReview',
@@ -2044,7 +1999,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'recordReview'],
     tags: ['change-requests'],
     summary:
-      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Shepherd, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
+      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Conductor, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
   },
   {
     name: 'submitChangeRequestReview',
@@ -2216,7 +2171,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'setWhen'],
     tags: ['loops'],
     summary:
-      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Conductor on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
   },
   {
     name: 'getLoopInputDefaults',

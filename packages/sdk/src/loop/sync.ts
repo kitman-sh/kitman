@@ -20,13 +20,17 @@ const merged = {
 /** What the agent answers. */
 const SyncAnswer = Schema.Union([UpToDate, Schema.Struct(merged), Conflict])
 
-/** The target's commit the Runner merged in, or tried to: the base a review of the branch diffs against. */
-const reported = { base: Schema.optionalKey(Schema.String) }
+const reported = {
+  /** The target's commit the Runner merged in, or tried to: the base a review of the branch diffs against. */
+  base: Schema.optionalKey(Schema.String),
+  /** The commit the Runner left the branch at. */
+  head: Schema.optionalKey(Schema.String)
+}
 
 /**
  * What a base sync did: nothing to take, a merge that went in, or the files it could not settle. A merge carries the
  * Runner's `catchUp` report of what it did to the branch's own change, when the Runner made one; each carries `base`,
- * the commit the Runner read the target branch at, when the Runner reports one.
+ * the commit the Runner read the target branch at, and `head`, the branch's own after it, when the Runner reports them.
  */
 export const BaseSync = Schema.Union([
   Schema.Struct({ ...UpToDate.fields, ...reported }),
@@ -53,7 +57,7 @@ const prompt = (target: string) =>
 /**
  * Merges the target branch's head into the Run's branch, so a review sees what will merge and a conflict is met while
  * it is small. The Runner merges outside the agent's sandbox, which cannot write the git directory. After a clean merge
- * it runs the repository's approved command `after-merge`, when it has one, with the target commit it merged as its
+ * it runs the repository's command `after-merge`, when it has one, with the target commit it merged as its
  * argument, and pushes what that changed after the merge. `agent` starts, in one short Step, only to settle a conflict or
  * to do what a failed `after-merge` could not; it is handed no steers or Corrections, which wait for the next Step that
  * works on the change. The Runner commits the merge only on `merged`, so `conflict` comes back with the branch unchanged.

@@ -71,7 +71,7 @@ describe("the Kit's Agents", () => {
       own({
         id: 'reviewer',
         role: 'reviewer',
-        effort: 'high',
+        effort: 'medium',
         opens: expect.stringMatching(/^You are a reviewer\./)
       }),
       extending('reviewer', { id: 'code-reviewer', skills: ['code-review'] }),
@@ -145,7 +145,7 @@ describe("the Kit's Agents", () => {
     const planReviewerInstructions = await Bun.file(new URL('../agents/plan-reviewer.md', import.meta.url)).text()
 
     expect(implementerInstructions).toMatch(/`kitman verify run --changed`/u)
-    expect(implementerInstructions).toMatch(/`verify` Step is the authoritative full gate/u)
+    expect(implementerInstructions).toMatch(/`verify` Step runs the repository's `inner` checks/u)
     expect(implementerInstructions).toMatch(/long-term abstractions/u)
     expect(reviewerInstructions).toMatch(/Rely on Kitman's `verify` Step evidence/u)
     expect(reviewerInstructions).toMatch(/instead of re-running the repository's test suite/u)

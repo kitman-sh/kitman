@@ -239,6 +239,7 @@ const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 /** Their launch is an Activity too, and all of it when it fails. */
 const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
 
+/** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
 
 const launchedKinds = new Set<RunGraphNode['kind']>(['agent', 'question', 'child'])
@@ -1595,6 +1596,9 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     integration_branch: ['deliveryBase'],
     branch: ['branch', 'integrationBranch'],
     merge_change_request: ['mergeChangeRequest'],
+    branch_pipeline: ['branchPipeline'],
+    merge_queue: ['mergeQueue'],
+    enqueue_change_request: ['enqueueChangeRequest'],
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
     rerun_pipeline: ['rerunPipeline'],
@@ -1604,6 +1608,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
+    claim_offers: ['claimOffers'],
     task_criteria: ['taskCriteria'],
     task_split: ['taskSplit'],
     list_missions: ['listMissions'],
@@ -1657,6 +1662,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     deploy: ['runDeploy'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
+    train: ['buildTrain'],
     versions: ['versions'],
     sync: ['syncBase'],
     apply: ['applyChange'],

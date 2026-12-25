@@ -15,3 +15,4 @@ coverage
 .bundles
 .benchmark/
 .benchmark-checks/
+*.tsbuildinfo

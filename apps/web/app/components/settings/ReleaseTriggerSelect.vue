@@ -3,6 +3,7 @@ import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import * as Exit from 'effect/Exit'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
 import {
+  maxWaitItems,
   projectReleaseTriggerAtom,
   releaseTriggerChoice,
   releaseTriggerFromChoice,
@@ -10,6 +11,7 @@ import {
   releaseWhenWords,
   setReleaseTriggerAtom,
   teamReleaseTriggerAtom,
+  waitWords,
   workspaceReleaseTriggerAtom,
   type ReleaseTriggerChoice
 } from '~/utils/release-trigger'
@@ -57,10 +59,16 @@ watch(
   { immediate: true }
 )
 
+const maxWait = computed(() => readValue(view.value)?.maxWaitMinutes)
+
+const waits = computed(() => (maxWait.value === undefined ? [] : maxWaitItems(maxWait.value)))
+
 const resolvedWords = computed(() => {
   const resolved = readValue(view.value)?.resolved
 
-  return resolved === undefined ? undefined : releaseWhenWords(resolved)
+  if (resolved === undefined) return undefined
+
+  return `${releaseWhenWords(resolved)}${maxWait.value === undefined ? '' : `; a merge waits ${waitWords(maxWait.value)} at most`}`
 })
 
 const saving = ref(false)
@@ -69,17 +77,21 @@ const failure = ref('')
 
 const toast = useToast()
 
-const change = async (next: ReleaseTriggerChoice) => {
+const change = async (next: ReleaseTriggerChoice, maxWaitMinutes?: number) => {
   choice.value = next
   saving.value = true
-  const trigger = releaseTriggerFromChoice(next)
+
+  const update = {
+    trigger: releaseTriggerFromChoice(next),
+    ...(maxWaitMinutes === undefined ? undefined : { maxWaitMinutes })
+  }
 
   const exit = await save(
     props.layer === 'workspace'
-      ? { layer: 'workspace', workspaceId: props.workspaceId, trigger }
+      ? { layer: 'workspace', workspaceId: props.workspaceId, update }
       : props.layer === 'team'
-        ? { layer: 'team', teamId: props.teamId ?? '', trigger }
-        : { layer: 'mission', workspaceId: props.workspaceId, missionId: props.projectId ?? '', trigger }
+        ? { layer: 'team', teamId: props.teamId ?? '', update }
+        : { layer: 'mission', workspaceId: props.workspaceId, missionId: props.projectId ?? '', update }
   )
 
   saving.value = false
@@ -111,6 +123,16 @@ const change = async (next: ReleaseTriggerChoice) => {
         :disabled="!canChange || saving"
         :aria-label="label"
         @update:model-value="change($event as ReleaseTriggerChoice)"
+      />
+    </UFormField>
+    <UFormField v-if="choice === 'drain' && maxWait !== undefined" label="Longest a merge waits">
+      <USelect
+        :model-value="maxWait"
+        :items="waits"
+        class="w-64"
+        :disabled="!canChange || saving"
+        :aria-label="`${label}: longest a merge waits`"
+        @update:model-value="change('drain', Number($event))"
       />
     </UFormField>
     <UAlert v-if="failure" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />

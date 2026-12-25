@@ -58,6 +58,8 @@ export * from './review-recipient'
 
 export * from './transcript.store'
 
+export { releaseDrained } from './release-drained'
+
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
 export * from './release-records'
@@ -99,8 +101,6 @@ export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './ru
 
 export { notifyRunnerPeople } from './runner-people'
 
-export * from './verification.store'
-
 export {
   ownerChainKits,
   programAgents,
@@ -118,6 +118,8 @@ export * from './secret-keyring'
 export * from './secret.store'
 
 export * from './network-host.store'
+
+export * from './repository-profile-checks'
 
 export * from './owner'
 

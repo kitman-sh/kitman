@@ -5,7 +5,7 @@ import {
   verifyQueueUrlVariable
 } from '@kitman/agent-runtime/local-verification-queue'
 import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
-import { verificationPermits } from '@kitman/agent-runtime/runner-replica'
+import { computePermits } from '@kitman/agent-runtime/runner-replica'
 import { GitSourceLocation } from '@kitman-sh/sdk/build'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -204,7 +204,7 @@ describe('kitman verify run', () => {
     )
   )
 
-  it.live('fails each check whose services cannot start, saying why, and reports every one', () =>
+  it.live('reads no .kitman/checks.json', () =>
     cliTest(root =>
       Effect.gen(function* () {
         const repo = yield* checkout(`${root}/repo`, {
@@ -212,13 +212,9 @@ describe('kitman verify run', () => {
           '.kitman/checks.json': '{"services":["redis"]}'
         })
 
-        const message = yield* failureMessage(kitmanIn(repo, ['verify', 'run']))
-        const output = yield* logged
+        yield* kitmanIn(repo, ['verify', 'run'])
 
-        expect(message).toContain('2 of 2 checks failed')
-        expect(output).toMatch(/failed lint/u)
-        expect(output).toMatch(/failed test/u)
-        expect(output).toContain('naming only "postgres"')
+        expect(yield* logged).not.toContain('failed')
       })
     )
   )
@@ -545,7 +541,7 @@ describe('kitman verify queued through Runner', () => {
         const release = yield* Deferred.make<void>()
 
         const server = yield* startLocalVerificationQueueServer({
-          permits: verificationPermits(Effect.succeed(1)),
+          permits: computePermits(Effect.succeed(1)),
           scope,
           execute: ({ onOutput }) =>
             Effect.gen(function* () {
@@ -617,7 +613,7 @@ describe('kitman verify queued through Runner', () => {
         const scope = yield* Effect.scope
 
         const server = yield* startLocalVerificationQueueServer({
-          permits: verificationPermits(Effect.succeed(1), { paused: Effect.succeed(true) }),
+          permits: computePermits(Effect.succeed(1), { paused: Effect.succeed(true) }),
           scope,
           pausedReason: () => 'host_overloaded (load 14.00/12.00 on 8 cores)',
           execute: () => Effect.succeed({ results: [], skipped: [] })
@@ -665,7 +661,8 @@ describe('the Postgres container of a kitman verify run', () => {
           const repository = (name: string) =>
             checkout(`${root}/${name}`, {
               Makefile: 'test:\n\ttouch started; while [ -e hold ]; do sleep 0.1; done\n',
-              '.kitman/checks.json': '{"services":["postgres"]}'
+              'kitman.config.ts':
+                "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ checks: { test: 'make test' }, sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } })\n"
             })
 
           /** A run whose check goes on until `hold` is removed, and the container it started. */

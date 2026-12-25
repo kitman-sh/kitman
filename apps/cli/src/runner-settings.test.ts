@@ -12,7 +12,7 @@ import {
 const pinned = `agents@sha256:${'c'.repeat(64)}`
 
 describe('environmentSettings', () => {
-  it('reads each deprecated variable that is set, as the setting it gave', () => {
+  it('reads each deprecated variable that is set, as the setting it gave, a low concurrency as 8 io slots', () => {
     expect(
       environmentSettings({
         KITMAN_RUNNER_CONCURRENCY: '4',
@@ -24,7 +24,7 @@ describe('environmentSettings', () => {
       })
     ).toEqual({
       settings: {
-        concurrency: 4,
+        ioConcurrency: 8,
         sandbox: 'host',
         dockerImage: pinned,
         checkHosts: ['registry.npmjs.org', 'github.com'],
@@ -55,7 +55,7 @@ describe('environmentSettings', () => {
         KITMAN_RUNNER_CHECK_HOSTS: 'registry.npmjs.org,*'
       })
     ).toEqual({
-      settings: { concurrency: 99, checkHosts: ['registry.npmjs.org'] },
+      settings: { ioConcurrency: 99, checkHosts: ['registry.npmjs.org'] },
       variables: [
         'KITMAN_RUNNER_CONCURRENCY',
         'KITMAN_RUNNER_SANDBOX',
@@ -179,7 +179,7 @@ describe('deprecationWarnings', () => {
   it('names each variable still set, the setting Kitman now keeps and how to change it', () => {
     const warnings = deprecationWarnings(['KITMAN_RUNNER_CONCURRENCY', 'KITMAN_RUNNER_SANDBOX'], {
       ...defaultRunnerSettings(true),
-      concurrency: 3
+      ioConcurrency: 3
     })
 
     expect(warnings).toHaveLength(2)
@@ -192,11 +192,12 @@ describe('deprecationWarnings', () => {
 
 describe('settingFromFlag', () => {
   it('turns each kitman runner settings flag into the setting it changes, none clearing it', () => {
-    expect(settingFromFlag('--concurrency', '3')).toEqual({ concurrency: 3 })
-    expect(settingFromFlag('--concurrency', '40')).toEqual({ concurrency: 40 })
-    expect(settingFromFlag('--verification-concurrency', '2')).toEqual({ verificationConcurrency: 2 })
-    expect(settingFromFlag('--verification-concurrency', '32')).toEqual({ verificationConcurrency: 32 })
-    expect(settingFromFlag('--verification-concurrency', 'auto')).toEqual({ verificationConcurrency: 'auto' })
+    expect(settingFromFlag('--io-concurrency', '3')).toEqual({ ioConcurrency: 3 })
+    expect(settingFromFlag('--io-concurrency', '40')).toEqual({ ioConcurrency: 40 })
+    expect(settingFromFlag('--io-concurrency', 'auto')).toEqual({ ioConcurrency: 'auto' })
+    expect(settingFromFlag('--compute-concurrency', '2')).toEqual({ computeConcurrency: 2 })
+    expect(settingFromFlag('--compute-concurrency', '32')).toEqual({ computeConcurrency: 32 })
+    expect(settingFromFlag('--compute-concurrency', 'auto')).toEqual({ computeConcurrency: 'auto' })
     expect(settingFromFlag('--priority', 'background')).toEqual({ priority: 'background' })
     expect(settingFromFlag('--priority', 'normal')).toEqual({ priority: 'normal' })
     expect(settingFromFlag('--sandbox', 'docker')).toEqual({ sandbox: 'docker' })
@@ -212,12 +213,14 @@ describe('settingFromFlag', () => {
   })
 
   it('refuses a value Kitman would, saying what the flag takes', () => {
-    for (const value of ['0', '-1', '1.5', '1.0000000000000001', '1e1', '0x10', 'auto', '', '9007199254740992'])
-      expect(() => settingFromFlag('--concurrency', value)).toThrow('--concurrency takes a whole number from 1 up')
+    for (const value of ['0', '-1', '1.5', '1.0000000000000001', '1e1', '0x10', 'many', '', '9007199254740992'])
+      expect(() => settingFromFlag('--io-concurrency', value)).toThrow(
+        '--io-concurrency takes auto or a whole number from 1 up'
+      )
 
     for (const value of ['0', '2.5', '40.000000000000001', 'many', ''])
-      expect(() => settingFromFlag('--verification-concurrency', value)).toThrow(
-        '--verification-concurrency takes auto or a whole number from 1 up'
+      expect(() => settingFromFlag('--compute-concurrency', value)).toThrow(
+        '--compute-concurrency takes auto or a whole number from 1 up'
       )
     expect(() => settingFromFlag('--priority', 'idle')).toThrow('--priority takes normal or background')
     expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
@@ -232,18 +235,19 @@ describe('settingFromFlag', () => {
 
 describe('settingRows', () => {
   it('shows each setting, and what the Runner applies where that differs', () => {
-    const settings = { ...defaultRunnerSettings(true), concurrency: 2, sandbox: 'host' as const }
+    const settings = { ...defaultRunnerSettings(true), ioConcurrency: 2, sandbox: 'host' as const }
 
     expect(
       settingRows(settings, {
         ...settings,
-        verificationConcurrency: 1,
+        ioConcurrency: 2,
+        computeConcurrency: 1,
         sandbox: 'srt',
         fullAccessAllowed: false
       }).slice(0, 5)
     ).toEqual([
-      { setting: 'concurrency', value: '2' },
-      { setting: 'verificationConcurrency', value: 'auto', applied: '1' },
+      { setting: 'ioConcurrency', value: '2' },
+      { setting: 'computeConcurrency', value: 'auto', applied: '1' },
       { setting: 'priority', value: 'normal' },
       { setting: 'sandbox', value: 'host', applied: 'srt' },
       { setting: 'dockerImage', value: 'none' }
@@ -256,7 +260,8 @@ describe('settingRows', () => {
     expect(
       settingRows(settings, {
         ...settings,
-        verificationConcurrency: 1,
+        ioConcurrency: 2,
+        computeConcurrency: 1,
         priority: 'normal',
         priorityNotApplied: 'its machine has no systemd user manager',
         fullAccessAllowed: false
@@ -275,21 +280,28 @@ describe('settingRows', () => {
     expect(
       settingRows(
         { ...settings, priority: 'background' },
-        { ...settings, verificationConcurrency: 1, priorityNotApplied: 'set-property failed', fullAccessAllowed: false }
+        {
+          ...settings,
+          ioConcurrency: 2,
+          computeConcurrency: 1,
+          priorityNotApplied: 'set-property failed',
+          fullAccessAllowed: false
+        }
       )[2]
     ).toEqual({ setting: 'priority', value: 'background', applied: 'not applied', why: 'set-property failed' })
   })
 
-  it('shows no applied verification concurrency for a Runner from before it', () => {
+  it('shows no applied compute concurrency for a Runner that reports none', () => {
     const settings = defaultRunnerSettings(true)
-    const { verificationConcurrency: _, ...applied } = settings
+    const { ioConcurrency: _io, computeConcurrency: _compute, ...applied } = settings
 
     expect(settingRows(settings, { ...applied, fullAccessAllowed: false })[1]).toEqual({
-      setting: 'verificationConcurrency',
+      setting: 'computeConcurrency',
       value: 'auto'
     })
-    expect(
-      settingRows({ ...settings, verificationConcurrency: 32 }, { ...applied, fullAccessAllowed: false })[1]
-    ).toEqual({ setting: 'verificationConcurrency', value: '32' })
+    expect(settingRows({ ...settings, computeConcurrency: 32 }, { ...applied, fullAccessAllowed: false })[1]).toEqual({
+      setting: 'computeConcurrency',
+      value: '32'
+    })
   })
 })

@@ -4,7 +4,7 @@ export default defineRepository({
   checks: {
     lint: 'bun run lint',
     typecheck: 'bun run typecheck',
-    test: 'bun run test',
+    test: { command: 'bun run test', affected: 'bun run test:affected' },
     'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
   },
   commands: {

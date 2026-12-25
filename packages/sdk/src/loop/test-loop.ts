@@ -67,6 +67,7 @@ import { capabilitiesOf, type LoopCapability, type LoopDefinition } from './defi
 import { LoopRunContext, partialRunContext, type PartialRunContext, type RunContext } from './run-context'
 import { agentRoundOf } from '@kitman/core/agent-round'
 import { needsDecisionCode, needsDecisionReason } from '@kitman/core/needs-decision'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
@@ -75,12 +76,14 @@ import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type Cla
 import { measureDeferred } from './measure'
 import { outsideVisits } from './step'
 import { resolveDeferred } from './resolve'
+import { type Train, trainDeferred } from './train'
 import { type DeployOutcome, deployDeferred } from './deploy'
 import { type TagVersions, versionsDeferred } from './versions'
 import { type Comparison, compareDeferred } from './compare'
 import { type CommandResult, commandDeferred } from './command'
 import { conversationDeferred, type ConversationSettled } from './converse'
 import {
+  inResourceClass,
   agentDeferredNamed,
   answerDeferred,
   structuredAnswerDeferred,
@@ -99,6 +102,7 @@ import {
   type CommandLaunch,
   type VersionsLaunch,
   type CompareLaunch,
+  type TrainLaunch,
   type ConversationLaunch,
   type EventWaitLaunch,
   type QuestionLaunch,
@@ -302,7 +306,7 @@ export type TestLoopScript = {
    * out names itself when it is a full SHA, and otherwise a commit made up from its name.
    */
   readonly commits?: { readonly [revision: string]: string | null }
-  /** What each `runDeploy` Step's deploy script did; one left out finds no `.kitman/deploy`. */
+  /** What each `runDeploy` Step's deploy command did; one left out finds no `deploy` command. */
   readonly deploys?: { readonly [step: string]: DeployOutcome | ScriptedFailure }
   /** What each `versions` Step read of the tags; one left out reads a repository with no tags. */
   readonly versions?: { readonly [step: string]: TagVersions | ScriptedFailure }
@@ -311,7 +315,9 @@ export type TestLoopScript = {
    * `commits` would resolve them and `base` as their merge base.
    */
   readonly comparisons?: { readonly [step: string]: Comparison | ScriptedFailure }
-  /** What each `command` Step came to; one left out is `missing`, as on a repository that approves no such command. */
+  /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
+  readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
+  /** What each `command` Step came to; one left out is `missing`, as on a repository with no such command. */
   readonly commands?: { readonly [step: string]: CommandResult | ScriptedFailure }
   /** What each `claim` Step came to; a claim left out is granted. */
   readonly claims?: { readonly [step: string]: ClaimResult }
@@ -326,6 +332,10 @@ export type TestLoopScript = {
     readonly changeRequestId?: string
     /** The claim Steps a let-go ends. */
     readonly claims?: readonly string[]
+    /** What a claim shows the Run holding the resource. */
+    readonly offer?: Schema.Json
+    /** What a let-go gives the Run granted the resource next. */
+    readonly hand?: Schema.Json
   }) => Effect.Effect<ClaimResult | undefined>
   /** What the control plane grants; the declared capabilities by default. */
   readonly grant?: readonly LoopCapability[]
@@ -380,6 +390,7 @@ export type TestLoopResult<Out, E> = {
   readonly versionsLaunches: readonly VersionsRecord[]
   /** Every `compare` started, in order. */
   readonly compareLaunches: readonly CompareRecord[]
+  readonly trainLaunches: readonly TrainRecord[]
   /** Every `command` started, in order. */
   readonly commandLaunches: readonly CommandRecord[]
   /** Every Question put, in order. */
@@ -407,7 +418,16 @@ type WaitRecord = Pick<EventWaitLaunch, 'step' | 'event' | 'filter' | 'since' | 
 
 type VerifyRecord = Pick<
   VerificationLaunch,
-  'step' | 'revision' | 'checks' | 'suggested' | 'extra' | 'rerunFailed' | 'isolated'
+  | 'step'
+  | 'revision'
+  | 'repoBindingId'
+  | 'checks'
+  | 'tier'
+  | 'suggested'
+  | 'extra'
+  | 'rerunFailed'
+  | 'reuseProof'
+  | 'resourceClass'
 >
 
 type DeployRecord = { readonly step: string } & DeployLaunch
@@ -415,6 +435,8 @@ type DeployRecord = { readonly step: string } & DeployLaunch
 type VersionsRecord = { readonly step: string } & VersionsLaunch
 
 type CompareRecord = { readonly step: string } & CompareLaunch
+
+type TrainRecord = { readonly step: string } & TrainLaunch
 
 type CommandRecord = { readonly step: string } & CommandLaunch
 
@@ -459,6 +481,7 @@ type AgentLaunchRecord = {
   readonly applyChange?: ChangeToApply
   readonly questions?: 'refuse'
   readonly domain?: WorkDomain
+  readonly resourceClass?: ResourceClass
 }
 
 type ChildLaunchRecord = {
@@ -586,6 +609,7 @@ const scriptedHost = (
   deployLaunches: DeployRecord[],
   versionsLaunches: VersionsRecord[],
   compareLaunches: CompareRecord[],
+  trainLaunches: TrainRecord[],
   commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
   answers: AnswerRecord[],
@@ -628,7 +652,8 @@ const scriptedHost = (
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
-            ...(launch.domain === undefined ? undefined : { domain: launch.domain })
+            ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
           })
         ),
         resolve(
@@ -785,7 +810,9 @@ const scriptedHost = (
           resource: launch.resource,
           action: launch.action,
           ...(launch.changeRequestId === undefined ? undefined : { changeRequestId: launch.changeRequestId }),
-          ...(launch.claims === undefined ? undefined : { claims: launch.claims })
+          ...(launch.claims === undefined ? undefined : { claims: launch.claims }),
+          ...(launch.offer === undefined ? undefined : { offer: launch.offer }),
+          ...(launch.hand === undefined ? undefined : { hand: launch.hand })
         }) ?? Effect.undefined,
         settled =>
           launch.action === 'let_go'
@@ -872,7 +899,31 @@ const scriptedHost = (
           launch.token,
           deployed instanceof ScriptedFailure
             ? Exit.fail(new StepFailed({ step: launch.step, reason: deployed.reason }))
-            : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no .kitman/deploy' })
+            : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no deploy command' })
+        )
+      }
+
+      if (launch.train !== undefined) {
+        const { target, heads } = launch.train
+        const built = script.trains?.[launch.step]
+
+        trainLaunches.push({ step: launch.step, ...launch.train })
+
+        const cars = heads.map((head, index) => ({
+          head,
+          revision: madeUpCommit(`${target}+${heads.slice(0, index + 1).join('+')}`)
+        }))
+
+        const targetHead = script.commits?.[`origin/${target}`] ?? madeUpCommit(`origin/${target}`)
+
+        return resolve(
+          trainDeferred(launch.step),
+          launch.token,
+          built instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: built.reason }))
+            : Exit.succeed(
+                built ?? { target: targetHead, revision: cars.at(-1)?.revision ?? targetHead, cars, left: [] }
+              )
         )
       }
 
@@ -898,11 +949,14 @@ const scriptedHost = (
         verifyLaunches.push({
           step: launch.step,
           ...(launch.revision === undefined ? undefined : { revision: launch.revision }),
+          ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+          ...(launch.tier === undefined ? undefined : { tier: launch.tier }),
           ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
           ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
           ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
-          ...(launch.isolated === undefined ? undefined : { isolated: launch.isolated })
+          ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
+          ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
         })
 
       if (launch.measure !== undefined) {
@@ -940,7 +994,7 @@ const scriptedHost = (
                 revision: launch.revision ?? 'head',
                 tree: launch.revision ?? 'head',
                 passed: true,
-                // Unscripted, the agent's suggested and extra checks pass, as on a repository with none approved.
+                // Unscripted, the agent's suggested and extra checks pass, as on a repository that resolves no checks.
                 checks: [...(launch.suggested ?? []), ...(launch.extra ?? [])].map(check => ({
                   name: check.name,
                   command: check.command,
@@ -1106,6 +1160,7 @@ export const executeLoop =
       const [layer, ...layers] = layersOf(loop.provide)
 
       return yield* (layer === undefined ? program : Effect.provide(program, Layer.mergeAll(layer, ...layers))).pipe(
+        inResourceClass(loop.resourceClass),
         holdingTheRun,
         // A replay starts at the Loop's top, even when a Step taken inside a visit woke it.
         outsideVisits,
@@ -1142,6 +1197,7 @@ export const testLoopTaking =
     const deployLaunches: DeployRecord[] = []
     const versionsLaunches: VersionsRecord[] = []
     const compareLaunches: CompareRecord[] = []
+    const trainLaunches: TrainRecord[] = []
     const commandLaunches: CommandRecord[] = []
     const questions: QuestionRecord[] = []
     const answers: AnswerRecord[] = []
@@ -1227,6 +1283,7 @@ export const testLoopTaking =
             deployLaunches,
             versionsLaunches,
             compareLaunches,
+            trainLaunches,
             commandLaunches,
             questions,
             answers,
@@ -1279,6 +1336,7 @@ export const testLoopTaking =
         deployLaunches,
         versionsLaunches,
         compareLaunches,
+        trainLaunches,
         commandLaunches,
         questions,
         answers,

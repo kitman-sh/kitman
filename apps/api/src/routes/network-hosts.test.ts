@@ -92,7 +92,7 @@ describe('Network host routes', () => {
     })
   )
 
-  it.effect('refuses `open`, a host srt refuses, and a change that names no scope or both', () =>
+  it.effect('refuses `open`, a host srt refuses, and a change that names no Team', () =>
     Effect.gen(function* () {
       const app = yield* appWith({ add: () => Effect.succeed(summary) })
 
@@ -107,25 +107,24 @@ describe('Network host routes', () => {
       expect((yield* put('a.com:080', { teamId: 'team-1' })).status).toBe(400)
       expect((yield* put('a.com:99999', { teamId: 'team-1' })).status).toBe(400)
       expect((yield* put('github.com', {})).status).toBe(400)
-      expect((yield* put('github.com', { teamId: 'team-1', repoBindingId: 'repo-1' })).status).toBe(400)
     })
   )
 
-  it.effect("removes a RepoBinding's host and lists a Team's", () =>
+  it.effect("removes a Team's host and lists a Team's", () =>
     Effect.gen(function* () {
       const removed: unknown[] = []
 
       const app = yield* appWith({
-        remove: input => Effect.sync(() => void removed.push({ host: input.host, scope: 'repoBindingId' in input })),
+        remove: input => Effect.sync(() => void removed.push({ host: input.host, teamId: input.teamId })),
         list: input => Effect.succeed(input.teamId === 'team-1' ? [summary] : [])
       })
 
       const deleted = yield* Effect.promise(() =>
-        app.handle(request('DELETE', 'network-hosts/*.rune.dev?repoBindingId=repo-1'))
+        app.handle(request('DELETE', 'network-hosts/*.rune.dev?teamId=team-1'))
       )
 
       expect(deleted.status).toBe(200)
-      expect(removed).toEqual([{ host: '*.rune.dev', scope: true }])
+      expect(removed).toEqual([{ host: '*.rune.dev', teamId: 'team-1' }])
 
       const listed = yield* Effect.promise(() => app.handle(request('GET', 'network-hosts?teamId=team-1')))
 

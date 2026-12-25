@@ -2,6 +2,7 @@ import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
+  agentStepCapabilities,
   claimantsOf,
   drainingForUpdate,
   pausedForDiskLow,
@@ -35,7 +36,7 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
   capabilities: capabilities(more),
   reach: personalReach,
   takesWork: true,
-  takesVerifications: true
+  takesCompute: true
 })
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
@@ -126,7 +127,7 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
-    isolated: false,
+    resourceClass: 'compute' as const,
     requestedByUserId: null
   }
 
@@ -138,32 +139,80 @@ describe('why no online Runner can run a Work Unit', () => {
 
     const inTeam = { ...teamless, teamId: 'team-1' }
 
-    expect(unrunnable([older], inTeam, command)?.why).toContain('does not run checks from kitman.config.ts')
-    expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run checks from kitman.config.ts')
+    expect(unrunnable([older], inTeam, command)?.why).toContain('does not run work that reads kitman.config.ts')
+    expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run work that reads kitman.config.ts')
     expect(unrunnable([current], inTeam, command)).toBeUndefined()
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
   })
 
-  test('an isolated verify waits for a Runner that runs it isolated', () => {
-    const isolated = verificationNeed({
+  test.each(['deploy', 'measure', 'command'] as const)(
+    'a %s waits for a Runner that also reads the Repository Profile',
+    capability => {
+      const need = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, [capability]: true })
+      const inTeam = { ...teamless, teamId: 'team-1' }
+
+      const lackOf = (more: Partial<RunnerCapabilities>) =>
+        unrunnable([personal('ada', more)], inTeam, need)?.lacking.map(({ lack }) => lack)
+
+      expect(lackOf({ profile: true })).toEqual([{ kind: 'capability', capability }])
+      expect(lackOf({ [capability]: true })).toEqual([{ kind: 'capability', capability: 'profile' }])
+      expect(lackOf({ [capability]: true, profile: true })).toBeUndefined()
+    }
+  )
+
+  test.each(['deploy', 'measure', 'command'] as const)(
+    'an exclusive %s waits for a Runner that runs it alone',
+    kind => {
+      const need = verificationNeed({
+        ...verification,
+        deploy: false,
+        deployScriptFound: false,
+        [kind]: true,
+        resourceClass: 'exclusive'
+      })
+
+      expect(
+        unrunnable([personal('ada', { [kind]: true, profile: true })], { ...teamless, teamId: 'team-1' }, need)?.why
+      ).toContain('does not run isolated checks')
+    }
+  )
+
+  test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
+    const need = (inRepository: boolean) => ({
+      ...codexStep,
+      capabilities: agentStepCapabilities({ appliesChange: false, inRepository })
+    })
+
+    const older = personal('ada', { harnesses: ['codex'] })
+
+    expect(unrunnable([older], teamless, need(true))?.why).toContain('does not run work that reads kitman.config.ts')
+    expect(unrunnable([older], teamless, need(false))).toBeUndefined()
+    expect(unrunnable([personal('ada', { harnesses: ['codex'], profile: true })], teamless, need(true))).toBeUndefined()
+  })
+
+  test('an exclusive verify waits for a Runner that runs it alone', () => {
+    const exclusive = verificationNeed({
       ...verification,
       deploy: false,
       deployScriptFound: false,
       profile: true,
-      isolated: true
+      resourceClass: 'exclusive'
     })
 
     const inTeam = { ...teamless, teamId: 'team-1' }
 
-    expect(unrunnable([personal('ada', { profile: true })], inTeam, isolated)?.why).toContain(
+    expect(unrunnable([personal('ada', { profile: true })], inTeam, exclusive)?.why).toContain(
       'does not run isolated checks'
     )
-    expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, isolated)).toBeUndefined()
+    expect(unrunnable([personal('ada', { isolate: true })], inTeam, exclusive)?.why).toContain(
+      'does not run work that reads kitman.config.ts'
+    )
+    expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, exclusive)).toBeUndefined()
   })
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+      "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
   })
 
@@ -175,7 +224,7 @@ describe('why no online Runner can run a Work Unit', () => {
       capabilities: capabilities(),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesVerifications: true
+      takesCompute: true
     }
 
     const open = { kind: 'orchestration', openNetwork: true } as const
@@ -200,7 +249,7 @@ describe('why no online Runner can run a Work Unit', () => {
       }),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesVerifications: true
+      takesCompute: true
     }
 
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
@@ -246,7 +295,7 @@ describe('which online Runners paused claiming because their disk is low', () =>
 
 describe('which online Runners hold work back under host pressure', () => {
   const step = { ...codexStep, harnesses: ['pi'] }
-  const check = { kind: 'verification' } as const
+  const check = { kind: 'verification', pool: 'compute' } as const
   const work = { ...teamless, heldIn: null }
   const cpu = [{ code: 'host_overloaded', reading: 'other processes use 62% of the host CPU' }] as const
   const overloaded = { ...personal('ada'), hostPressure: cpu }
@@ -267,20 +316,20 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([personal('ada')], { ...work, teamId: 'team-1' }, check, throttledIds)).toEqual([])
   })
 
-  test('a Runner of an earlier version that takes no checks under CPU pressure holds them back', () => {
-    const degraded = { ...overloaded, takesVerifications: false }
+  test('a Runner that takes no compute work under CPU pressure holds checks back', () => {
+    const degraded = { ...overloaded, takesCompute: false }
 
     expect(heldBackByHostPressure([degraded], { ...work, teamId: 'team-1' }, check)).toEqual([degraded])
   })
 
-  test('under pressure it holds back no resolveRevisions Step it claims beside its slots', () => {
-    const resolve = { kind: 'verification', capability: 'resolve' } as const
+  test('holding back only compute work, it holds back no resolveRevisions Step', () => {
+    const resolve = { kind: 'verification', capabilities: ['resolve'] } as const
     const inTeam = { ...work, teamId: 'team-1' }
 
     const runner = (capabilities: Parameters<typeof personal>[1]) => ({
       ...personal('ada', capabilities),
       hostPressure: cpu,
-      takesVerifications: false
+      takesCompute: false
     })
 
     const older = runner({ resolve: true })
@@ -288,7 +337,8 @@ describe('which online Runners hold work back under host pressure', () => {
 
     expect(heldBackByHostPressure([besideSlots], inTeam, resolve)).toEqual([])
     expect(heldBackByHostPressure([besideSlots], inTeam, check)).toEqual([besideSlots])
-    expect(heldBackByHostPressure([older], inTeam, resolve)).toEqual([older])
+    // Resolving revisions is io work, which pressure that stops only compute work leaves alone.
+    expect(heldBackByHostPressure([older], inTeam, resolve)).toEqual([])
   })
 
   test('draining under pressure it holds back every kind of work', () => {

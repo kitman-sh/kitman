@@ -1,3 +1,4 @@
+import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import { CalverFormat } from './calver'
@@ -7,6 +8,7 @@ import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { NetworkHost } from './network-host'
+import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
@@ -123,22 +125,22 @@ export const CheckName = Schema.String.check(
   Schema.isPattern(new RegExp('^[A-Za-z0-9][A-Za-z0-9._:-]*$', 'u'))
 )
 
-/** An approved verification as Kitman holds it for a RepoBinding; never read from the branch. */
+/** A check as a verification names it: the repository's, or one an agent suggested. */
 export const ApprovedCheck = Schema.Struct({
   name: CheckName,
   command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
   workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
-  /** An agent suggested it for a repository with none approved; a Run sets it, never an approval. */
+  /** An agent suggested it, to run besides or in place of the repository's checks; only a Run sets it. */
   suggested: Schema.optionalKey(Schema.Boolean)
 })
 
-/** The command every repository approves as `deploy` until it approves its own: its `.kitman/deploy` script. */
-export const defaultDeployCommand = { name: 'deploy', command: '.kitman/deploy' } as const
+/** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
+export const deployCommandName = 'deploy'
 
-/** The approval name of the command a base sync runs after a clean merge, with the target commit as its argument. */
+/** The Repository Command a base sync runs after a clean merge, with the target commit as its argument. */
 export const afterMergeCommandName = 'after-merge'
 
-/** The repository's approved `after-merge` command line and directory, as a base sync's Step launched. */
+/** The repository's `after-merge` command line and directory, as its Repository Profile gives them. */
 export const AfterMergeCommand = Schema.Struct({
   command: ApprovedCheck.fields.command,
   workingDirectory: ApprovedCheck.fields.workingDirectory
@@ -150,11 +152,14 @@ export type AfterMergeCommand = (typeof AfterMergeCommand)['Type']
 export const AgentStepWorkUnit = Schema.Struct({
   kind: Schema.Literal('agent_step'),
   id: Id,
+  /** The Workspace of its Run; its work shares a package cache on the Runner with no other Workspace's. */
+  workspaceId: Id,
   teamId: Schema.optionalKey(Id),
   runId: Id,
   stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   lease: WorkUnitLease,
+  resourceClass: ResourceClass,
   /** When the Step's `timeout` runs out, across its attempts; absent when it declares none. */
   deadlineAt: Schema.optionalKey(Timestamp),
   brief: StepBrief,
@@ -183,8 +188,6 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
-  /** Run after a clean merge of `mergeTarget`; the agent starts only when it fails or the merge conflicts. */
-  afterMerge: Schema.optionalKey(AfterMergeCommand),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -231,7 +234,10 @@ export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['pro
 
 export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 
-/** A check as a repository approves it and a verification runs it. */
+/** `inner` checks run in each round of a Loop's work, `gate` checks once before the change lands. */
+export const CheckTier = Schema.Literals(['inner', 'gate'])
+
+/** A check as a repository approves it. */
 export const RepositoryCheck = Schema.Struct({
   ...ApprovedCheck.fields,
   /** Command to run in changed-only mode (`kitman verify run --changed`). */
@@ -241,34 +247,81 @@ export const RepositoryCheck = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))).check(Schema.isMaxLength(100))
   ),
   /**
-   * The repository's pipeline, for a forge that runs none: Shepherd runs it on a ChangeRequest's head and reports the
-   * result. A `verify` that names no checks runs it too.
+   * The repository's pipeline, for a forge that runs none: Conductor runs it on a ChangeRequest's head and reports the
+   * result. A `verify` that names no checks and no tier runs it too.
    */
   pipeline: Schema.optionalKey(Schema.Boolean),
   /**
-   * It reads the target branch, as the migration history test does, so its evidence at a tree is never reused: it runs
-   * at every verify, against the target as it is then.
+   * It reads the target branch, as the migration history test does, so its pass at a tree is reused only while the
+   * target's head is the one it read: it runs again once the target moved.
    */
   readsTarget: Schema.optionalKey(Schema.Boolean),
+  /** When it runs; `gate` for a check that is the pipeline or reads its target, else `inner`, when left out. */
+  tier: Schema.optionalKey(CheckTier),
+  /** What an `inner` verify runs in place of `command`: only what the change affects since `KITMAN_BASE_REVISION`. */
+  affected: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
   /** The Secrets it gets in its environment, as references in a sandbox. */
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
 })
 
+/** The tier a check runs in. A pipeline check is always a `gate`, so no round of a Loop's work runs the pipeline. */
+export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'readsTarget'>): CheckTier =>
+  check.pipeline === true ? 'gate' : (check.tier ?? (check.readsTarget === true ? 'gate' : 'inner'))
+
+/** A check as a verification runs it. */
+export const SelectedCheck = Schema.Struct({
+  ...Struct.omit(RepositoryCheck.fields, ['tier', 'affected']),
+  /**
+   * The whole check, when `command` runs only what the change affects. The baseline runs this one: nothing is affected
+   * there, so `command` would pass without showing a failure the baseline already has.
+   */
+  fullCommand: Schema.optionalKey(RepositoryCheck.fields.command)
+})
+
+/** The check with its whole command, which it already has unless `command` runs only what the change affects. */
+export const wholeCheck = ({ fullCommand, ...check }: SelectedCheck): SelectedCheck =>
+  fullCommand === undefined ? check : { ...check, command: fullCommand }
+
+/** The checks a `verify` runs: those of one tier, or `all`. */
+export const VerifyTier = Schema.Literals(['inner', 'gate', 'all'])
+
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
+  /** The tier it runs when it names no checks; every check, each whole, when left out or `all`. */
+  tier: Schema.optionalKey(VerifyTier),
   checks: Schema.optionalKey(Schema.Array(CheckName)),
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-  /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
-  isolated: Schema.optionalKey(Schema.Literal(true))
+  /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
+  reuseProof: Schema.optionalKey(Schema.Boolean)
 })
+
+const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+
+/** How long a pass at a tree proves it to a gate: dependencies, services and images a check uses drift past that. */
+export const gateProofHours = 24
+
+/** The pipeline that proved a tree, so the `checks` it covers did not run again: the forge's at `revision`, or a Runner's. */
+export const GateProof = Schema.Struct({
+  source: Schema.Literals(['forge', 'runner']),
+  /** The commit the pipeline passed at, whose tree is the one verified. */
+  revision: Schema.String,
+  checks: Schema.Array(CheckName)
+})
+
+export type GateProof = (typeof GateProof)['Type']
 
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
 export const ProfileChecks = Schema.Struct({
-  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /** Left out when the repository declares no checks there: no kitman.config.ts, and no conventional check. */
+  file: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200)),
-  /** Read from the repository's task runners: they add to the checks approved in Kitman, which keep the names they share. */
-  conventional: Schema.optionalKey(Schema.Literal(true))
+  /** Read from the repository's task runners, as it has no kitman.config.ts. */
+  conventional: Schema.optionalKey(Schema.Literal(true)),
+  /** The branch whose head it was read at, which a ChangeRequest into that branch takes its checks from. */
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** The commit it was read at. */
+  revision: Schema.optionalKey(FullCommitSha)
 })
 
 /** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
@@ -285,7 +338,9 @@ export const HeldConstraints = Schema.Struct({ added: Schema.Array(Schema.String
 /** The checks Kitman selected for a verification with the values of their Secrets, or why it refused. */
 export const ResolvedChecks = Schema.Union([
   Schema.Struct({
-    checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(50)),
+    checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
+    /** Commits the forge's pipeline passed at lately: the Runner says which have the tree it verifies. */
+    greenCommits: Schema.optionalKey(Schema.Array(Schema.String)),
     /** Files the checks may keep beyond their logs, counted from the checks selected here. */
     checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -356,7 +411,7 @@ export const ResolvedRevisions = Schema.Struct({
 
 const ReleaseTag = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
-/** A release tag to deploy with the repository's own `.kitman/deploy <tag> [previousTag]`, running no checks. */
+/** A release tag to deploy with the repository's own `deploy` command, given `<tag> [previousTag]`, running no checks. */
 export const DeploySpec = Schema.Struct({
   tag: ReleaseTag,
   previousTag: Schema.optionalKey(ReleaseTag)
@@ -370,10 +425,10 @@ export const DeployWork = Schema.Struct({
 })
 
 /**
- * What `.kitman/deploy` did, by its exit code: 0 deployed, or published a release candidate without deploying it when
- * its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3 failed and the
- * rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any other exit, or
- * none, is failed. none: the base branch head and the tag both lack an executable `.kitman/deploy`.
+ * What the repository's `deploy` command did, by its exit code: 0 deployed, or published a release candidate without
+ * deploying it when its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3
+ * failed and the rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any
+ * other exit, or none, is failed. none: the base branch head's Repository Profile gives no `deploy` command.
  */
 export const DeployOutcome = Schema.Struct({
   status: Schema.Literals([
@@ -448,7 +503,41 @@ export const TagVersions = Schema.Struct({
 
 const CompareRevision = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 
-const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+/** Where a train may be pushed: only here does Kitman replace what a branch held. */
+export const trainBranchPrefix = 'kitman/train/'
+
+const TrainBranch = Schema.String.check(
+  Schema.isMaxLength(240),
+  Schema.isPattern(/^kitman\/train\/(?!.*(?:\.\.|\/\/|@\{|\.lock(?:\/|$)))[A-Za-z0-9][A-Za-z0-9._/-]*(?<![/.])$/u)
+)
+
+/** The most heads one train merges. */
+export const trainHeadMax = 20
+
+/** Heads to merge onto a target branch's head, in order, and push together as `branch`, running no checks. */
+export const TrainSpec = Schema.Struct({
+  branch: TrainBranch,
+  target: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  heads: Schema.Array(FullCommitSha).check(Schema.isMinLength(1), Schema.isMaxLength(trainHeadMax))
+})
+
+/**
+ * A train as built: `target` is the target's head it starts from and `revision` its last commit, the target's own when
+ * every head was `left`. Each car's `revision` is the train up to and with its head, so a shorter train needs no build.
+ */
+export const Train = Schema.Struct({
+  target: FullCommitSha,
+  revision: FullCommitSha,
+  cars: Schema.Array(Schema.Struct({ head: FullCommitSha, revision: FullCommitSha })),
+  /** Heads that did not merge onto those before them, or that no branch of the repository holds. */
+  left: Schema.Array(
+    Schema.Struct({
+      head: FullCommitSha,
+      reason: Schema.Literals(['conflicts', 'missing']),
+      files: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(100)))
+    })
+  )
+})
 
 /** Compares two revisions' histories, running no checks. */
 export const CompareSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
@@ -538,7 +627,7 @@ export const commandTimeoutMillisDefault = 30 * 60 * 1000
 
 const CommandEnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u))
 
-/** A `command` Step's request: the approved command `run` with `args` appended, each one argument, never through a shell. */
+/** A `command` Step's request: the repository's command `run` with `args` appended, each one argument, never through a shell. */
 export const CommandSpec = Schema.Struct({
   run: CheckName,
   args: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(100))),
@@ -562,14 +651,11 @@ export const CommandLaunched = Schema.Struct({
 })
 
 /**
- * A command as a Runner is given it: the approved command line and directory, its Secrets' values and, for each,
- * where its reference may be swapped for its value.
+ * A command as a Runner is given it: its request, its Secrets' values and, for each, where its reference may be swapped
+ * for its value. Its command line the Runner reads from the base branch's Repository Profile.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
-  /** The approved command line; left out when Kitman approves none of that name, which the Repository Profile may give. */
-  command: Schema.optionalKey(ApprovedCheck.fields.command),
-  workingDirectory: ApprovedCheck.fields.workingDirectory,
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
@@ -583,7 +669,7 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
- * its full log the Run File `logFileId`. missing: the repository approves no command of that name, or the file it runs
+ * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
  * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
@@ -600,15 +686,17 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs approved checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
+ * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
  * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * approved command at the revision.
+ * of the repository's commands at the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
   id: Id,
+  /** The Workspace of its Run; its work shares a package cache on the Runner with no other Workspace's. */
+  workspaceId: Id,
   teamId: Schema.optionalKey(Id),
   runId: Id,
   stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
@@ -616,15 +704,15 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
-  checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(50)),
+  checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
   measure: Schema.optionalKey(MeasureSpec),
   resolve: Schema.optionalKey(ResolveSpec),
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
-  /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
-  isolated: Schema.optionalKey(Schema.Literal(true)),
+  resourceClass: ResourceClass,
   /**
    * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
    * log for each check at the head, at the baseline and run again. All of them when left out.
@@ -653,10 +741,11 @@ export const WorkUnitClaimInput = Schema.Struct({
   leaseDurationSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
   ),
-  /** `false` while the Runner process runs as many Verifications as its verification concurrency allows: this claim is offered none. */
-  takesVerifications: Schema.optionalKey(Schema.Boolean),
-  /** `false` while the Runner's host CPU is overloaded: this claim is offered no agent Step, so checks keep moving. */
-  takesAgentSteps: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The pool of the slot that claims: it is offered work of that pool's resource classes alone. Only a Runner from
+   * before pools leaves it out, and its claim is refused for its protocol once decoded.
+   */
+  pool: ResourcePool.pipe(Schema.withDecodingDefaultKey(Effect.succeed('io' as const))),
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
@@ -672,8 +761,6 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ),
   /** An agent Step's Harness started under this lease. */
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
-  /** `false` while the Runner process runs as many Verifications as its verification concurrency allows. */
-  takesVerifications: Schema.optionalKey(Schema.Boolean),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
@@ -788,14 +875,20 @@ export const RunnerLoad = Schema.Struct({
   loadAverage: Schema.Array(Schema.Finite).check(Schema.isMaxLength(3)),
   freeMemoryMb: Count,
   /** The Work Units besides this one its Runner process ran, by kind, save `resolveRevisions` Steps. */
-  otherWork: Schema.Struct({ verifications: Count, agentSteps: Count, programs: Count })
+  otherWork: Schema.Struct({
+    verifications: Count,
+    agentSteps: Count,
+    programs: Count,
+    /** Those of them that are `compute` or `exclusive`; absent from older Runners. */
+    compute: Schema.optionalKey(Count)
+  })
 })
 
 /** The Runner a verification ran on, as it was when the verification started and finished. */
 export const VerificationEnvironment = Schema.Struct({
   cores: Count,
   totalMemoryMb: Count,
-  /** It ran with no other Verification but `resolveRevisions` beside it. */
+  /** Its resource class was `exclusive`, so no other compute ran beside it. */
   isolated: Schema.Boolean,
   started: RunnerLoad,
   finished: RunnerLoad
@@ -824,7 +917,8 @@ export const VerificationEvidence = Schema.Struct({
   pushed: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
   boundary: Schema.optionalKey(BoundaryChange),
-  history: Schema.optionalKey(CommitHistory)
+  history: Schema.optionalKey(CommitHistory),
+  train: Schema.optionalKey(Train)
 })
 
 export type BoundaryChange = (typeof BoundaryChange)['Type']
@@ -942,6 +1036,12 @@ export type ApprovedCheck = (typeof ApprovedCheck)['Type']
 
 export type RepositoryCheck = (typeof RepositoryCheck)['Type']
 
+export type CheckTier = (typeof CheckTier)['Type']
+
+export type VerifyTier = (typeof VerifyTier)['Type']
+
+export type SelectedCheck = (typeof SelectedCheck)['Type']
+
 export type VerifyRequest = (typeof VerifyRequest)['Type']
 
 export type ProfileChecks = (typeof ProfileChecks)['Type']
@@ -988,6 +1088,10 @@ export type VersionsSpec = (typeof VersionsSpec)['Type']
 
 export type TagVersions = (typeof TagVersions)['Type']
 
+export type TrainSpec = (typeof TrainSpec)['Type']
+
+export type Train = (typeof Train)['Type']
+
 export type CompareSpec = (typeof CompareSpec)['Type']
 
 export type HistorySide = (typeof HistorySide)['Type']
@@ -1007,19 +1111,6 @@ export type RunJournal = (typeof RunJournal)['Type']
 export type WorkUnitClaimResult = (typeof WorkUnitClaimResult)['Type']
 
 export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
-
-const agentStepKinds: ReadonlySet<string> = new Set(['agent_step', 'finished_judgement'])
-
-/** The kinds a claim tries, in the claim order, less Verifications or agent Steps for a claim that takes none. */
-export const claimedKinds = <Kind extends string>(
-  order: readonly Kind[],
-  input: Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps'>
-) =>
-  order.filter(
-    kind =>
-      !(input.takesVerifications === false && kind === 'verification') &&
-      !(input.takesAgentSteps === false && agentStepKinds.has(kind))
-  )
 
 export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
 

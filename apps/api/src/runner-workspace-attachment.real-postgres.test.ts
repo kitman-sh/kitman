@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { ResourcePool } from '@kitman/core'
 import { agentWorkClaimable, eligibleRunnerOnline, KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { createId } from '@kitman/core'
@@ -148,7 +149,7 @@ const runnerActor: ActorContext = {
 }
 
 /** A slot's claim; retried with the same `idempotencyKey`, it hands back the lease it already holds. */
-const claim = (capacitySlot: string, idempotencyKey: string = createId(), takesVerifications?: boolean) =>
+const claim = (capacitySlot: string, idempotencyKey: string = createId(), pool: ResourcePool = 'io') =>
   inApp(
     Effect.flatMap(RunnerService, service =>
       service.claimWorkUnit === undefined
@@ -156,8 +157,8 @@ const claim = (capacitySlot: string, idempotencyKey: string = createId(), takesV
         : service.claimWorkUnit(runnerActor, laptop, {
             runnerReplicaId: replica,
             capacitySlot,
-            idempotencyKey,
-            ...(takesVerifications === undefined ? undefined : { takesVerifications })
+            pool,
+            idempotencyKey
           })
     )
   ).pipe(Effect.map(claimed => claimed.workUnit))
@@ -329,6 +330,7 @@ const queueCheckAndStep = (verified: string, stepped: string, model: string) =>
         teamId: dookzTeam,
         runId: verified,
         kind: 'verification',
+        resourceClass: 'compute',
         createdAt: at,
         updatedAt: at
       })
@@ -459,7 +461,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { maxConcurrentRuns: 1 },
+      capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at
@@ -677,7 +679,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
           db.update(runners).set({ teamAccessMode: 'selected' }).where(eq(runners.id, laptop)),
           db
             .update(runnerReplicas)
-            .set({ capacityJson: { maxConcurrentRuns: 2 } })
+            .set({ capacityJson: { ioConcurrency: 2, computeConcurrency: 2 } })
             .where(eq(runnerReplicas.id, replica))
         )
       )
@@ -688,7 +690,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
 
       yield* queueCheckAndStep(verified, stepped, model)
 
-      expect(yield* claim('slot-1')).toMatchObject({ kind: 'verification', runId: verified })
+      expect(yield* claim('slot-1', createId(), 'compute')).toMatchObject({ kind: 'verification', runId: verified })
 
       const step = yield* withPrograms(store =>
         store.claimAgentStep({
@@ -699,6 +701,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
           runnerId: laptop,
           runnerReplicaId: replica,
           capacitySlot: 'slot-2',
+          pool: 'io',
           idempotencyKey: createId(),
           harnesses: ['claude'],
           defaultHarness: 'claude',
@@ -748,13 +751,13 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
     })
   )
 
-  it.effect('a claim that takes no Verifications is offered the Step behind a check, in the same reach', () =>
+  it.effect('a claim for an io slot is offered the Step behind a check, in the same reach', () =>
     Effect.gen(function* () {
       yield* settleDookz
       yield* write(db =>
         db
           .update(runnerReplicas)
-          .set({ capacityJson: { maxConcurrentRuns: 2 } })
+          .set({ capacityJson: { ioConcurrency: 2, computeConcurrency: 2 } })
           .where(eq(runnerReplicas.id, replica))
       )
 
@@ -762,8 +765,8 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       const stepped = yield* queuedDookzRun(dookzTeam, 'capped-stepped-run')
       yield* queueCheckAndStep(verified, stepped, `model-${createId()}`)
 
-      expect(yield* claim('slot-1', createId(), false)).toMatchObject({ kind: 'agent_step', runId: stepped })
-      expect(yield* claim('slot-2')).toMatchObject({ kind: 'verification', runId: verified })
+      expect(yield* claim('slot-1')).toMatchObject({ kind: 'agent_step', runId: stepped })
+      expect(yield* claim('slot-2', createId(), 'compute')).toMatchObject({ kind: 'verification', runId: verified })
     })
   )
 

@@ -4,18 +4,25 @@ import {
   journalFailure,
   type ApprovedCheck,
   type RepositoryCheck,
+  type SelectedCheck,
+  type VerifyTier,
+  tierOf,
+  wholeCheck,
   type ProfileChecks,
   type VerifyRequest,
+  type GateProof,
+  gateProofHours,
   type MeasureSpec,
   type ResolveSpec,
   type DeploySpec,
   type VersionsSpec,
   type CompareSpec,
+  type TrainSpec,
   type CommandSpec,
   type CommandResult,
   commandTextLimit,
   checkOutputTailLimit,
-  defaultDeployCommand,
+  deployCommandName,
   type Redact,
   type VerificationEvidence,
   type VerificationEnvironment,
@@ -29,20 +36,41 @@ import {
   type ProgramCrash,
   type WorkUnitFailureClass
 } from '@kitman/core'
+import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
+  changeRequests,
+  events,
   repoBindings,
   runFiles,
   runs,
   runVerifications,
-  approvedVerifications,
   verificationEvidence,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  max,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Struct from 'effect/Struct'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
@@ -67,6 +95,7 @@ import {
   reachedWorkUnit,
   requestedBy,
   heldByClaim,
+  inPool,
   lapsedLease,
   type TeamReach
 } from './shared'
@@ -93,8 +122,8 @@ export type VerificationClaim = LeasedVerification & {
 
 export interface VerificationsStore {
   /**
-   * Launches a program's `verify` Step as a verification Work Unit with the approved checks it names; a replay gets
-   * back the one it launched. Refused when the repository has none of them approved.
+   * Launches a program's `verify` Step as a verification Work Unit, whose Runner selects the checks it names from the
+   * base branch's Repository Profile; a replay gets back the one it launched.
    */
   readonly startVerification: (
     lease: ProgramLease,
@@ -103,8 +132,12 @@ export interface VerificationsStore {
       readonly deferredName: string
       /** The Run's head when left out. */
       readonly revision?: string
+      /** Another repository of the Workspace to check `revision` in; the Run's when left out. */
+      readonly repoBindingId?: string
       readonly checks?: readonly string[]
-      /** Run, labelled as suggested, in place of approved checks when the repository has none approved. */
+      /** The tier to run when no checks are named; every check when left out. */
+      readonly tier?: VerifyTier
+      /** Run, labelled as suggested, in place of the repository's checks when it declares none. */
       readonly suggested?: readonly ApprovedCheck[]
       /**
        * Run besides the named checks, labelled as suggested; one that matches a runnable check's name and command runs
@@ -113,21 +146,28 @@ export interface VerificationsStore {
       readonly extra?: readonly ApprovedCheck[]
       /** Runs a check again whose evidence at the tree failed, and records its new evidence over the failure. */
       readonly rerunFailed?: boolean
-      /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
-      readonly isolated?: boolean
+      /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
+      readonly reuseProof?: boolean
+      /**
+       * `compute` when left out. A resolve, versions, compare or train only does git work, so it is `io` whatever this says, and
+       * never waits behind checks.
+       */
+      readonly resourceClass?: ResourceClass
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
       /** Resolves these revisions to the commits they name now, in place of checks. */
       readonly resolve?: ResolveSpec
-      /** Deploys this tag with the repository's `.kitman/deploy` from its base branch head, in place of checks. */
+      /** Deploys this tag with the repository's `deploy` command from its base branch head, in place of checks. */
       readonly deploy?: DeploySpec
       /** Reads the repository's tags for the next version, in place of checks. */
       readonly versions?: VersionsSpec
       /** Compares two revisions' histories, in place of checks. */
       readonly compare?: CompareSpec
+      /** Merges these heads onto their target and pushes them as one train branch, in place of checks. */
+      readonly train?: TrainSpec
       /**
-       * Runs the repository's approved command of this name at the revision, in place of checks; settles at once as
-       * missing when the repository approves none.
+       * Runs the repository's command of this name at the revision, in place of checks; settles at once as missing
+       * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
     }
@@ -143,6 +183,8 @@ export interface VerificationsStore {
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
     readonly runnerReplicaId: string
+    /** The pool of the slot that claims. */
+    readonly pool: ResourcePool
     readonly capacitySlot: string
     readonly idempotencyKey: string
     readonly personalOwnerUserId?: string
@@ -158,11 +200,11 @@ export interface VerificationsStore {
     readonly readsVersions?: boolean
     /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
     readonly compares?: boolean
-    /** The Runner reports it runs approved commands; otherwise it is offered no command. */
+    /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
     readonly runsCommands?: boolean
     /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
     readonly readsProfiles?: boolean
-    /** The Runner reports it runs a verify isolated; otherwise it is offered no isolated verify. */
+    /** The Runner reports it runs `exclusive` work alone; otherwise it is offered none. */
     readonly isolates?: boolean
     /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
     readonly resolveOnly?: boolean
@@ -181,10 +223,16 @@ export interface VerificationsStore {
    * `maxProgramCrashes`th in a row, or one lost on too many Runners, fails saying why.
    */
   readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
-  /** Checks Kitman already holds evidence for at these trees of the verification's repository. */
+  /**
+   * Checks Kitman already holds evidence for at these trees of the verification's repository, the head's first. A pass
+   * at the head older than `gateProofHours` is left out, save in an `inner` verify. One that read the target counts only
+   * where that was `targetHead`. With `reuseProof` the checks a pipeline proved at the head are known too, and are in the
+   * result's `proof` in place of its checks; `green` is a commit of the head's tree the forge's pipeline passed at.
+   */
   readonly knownEvidence: (
     lease: ProgramLease,
-    trees: readonly string[]
+    trees: readonly string[],
+    at?: { readonly targetHead?: string | undefined; readonly green?: string | undefined }
   ) => Effect.Effect<
     readonly {
       readonly tree: string
@@ -195,14 +243,16 @@ export interface VerificationsStore {
     }[],
     Error
   >
+  /** For a verify with `reuseProof`, the commits its repository's pipeline passed at on the forge lately, newest first. */
+  readonly greenCommits: (lease: ProgramLease) => Effect.Effect<readonly string[], Error>
   /**
-   * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, or from the
-   * approved checks without one; refused, with why, when the `verify` names one the repository does not have.
+   * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, none without
+   * one; refused, with why, when the `verify` names one the repository does not have.
    */
   readonly resolveChecks: (
     lease: ProgramLease,
     profile: ProfileChecks | undefined
-  ) => Effect.Effect<{ readonly checks: readonly RepositoryCheck[] } | { readonly refused: string }, Error>
+  ) => Effect.Effect<{ readonly checks: readonly SelectedCheck[] } | { readonly refused: string }, Error>
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -217,27 +267,13 @@ export interface VerificationsStore {
   ) => Effect.Effect<void, Error>
 }
 
+const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
+
 const shownCheck = (check: ApprovedCheck) =>
   `${check.name}: \`${check.command}\`${check.workingDirectory === undefined ? '' : ` in ${check.workingDirectory}`}`
 
-/** Where a verification's checks come from: the checks Kitman approved, or the base branch's Repository Profile. */
-type CheckSource = { readonly profile?: string }
-
-const approvedSource: CheckSource = {}
-
-/** The approved checks, then the conventional checks of the names they lack. */
-const withConventionalChecks = (approved: readonly RepositoryCheck[], conventional: readonly RepositoryCheck[]) => [
-  ...approved,
-  ...conventional.filter(check => !approved.some(kept => kept.name === check.name))
-]
-
-const approvedCheck = (check: typeof approvedVerifications.$inferSelect): RepositoryCheck => ({
-  name: check.name,
-  command: check.command,
-  ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
-  ...(check.pipeline ? { pipeline: true } : undefined),
-  ...(check.readsTarget ? { readsTarget: true } : undefined)
-})
+/** Where a verification's checks come from: the base branch's `kitman.config.ts` or task runner files, or none. */
+type CheckSource = string | undefined
 
 const sameCommand = (one: ApprovedCheck, other: ApprovedCheck) =>
   one.command === other.command && one.workingDirectory === other.workingDirectory
@@ -263,23 +299,45 @@ const namedTwice = (request: VerifyRequest) => {
 /** As many checks as a verification's Work Unit carries. */
 const mostChecksPerVerify = 50
 
+/** The check as it runs in a verify of `tier`: whole, or only what the change affects in an `inner` one. */
+const selectedIn = (tier: VerifyTier, check: RepositoryCheck): SelectedCheck => {
+  const { affected } = check
+  const whole = Struct.omit(check, ['tier', 'affected'])
+
+  return tier === 'inner' && affected !== undefined
+    ? { ...whole, command: affected, fullCommand: check.command }
+    : whole
+}
+
 /**
- * The checks a `verify` runs of the repository's `checks`: those it names, or every one, its pipeline checks included,
- * so what a verify passes covers what a ChangeRequest's pipeline and its target run. Then its extra checks, each an
- * available check of its name or labelled as suggested. Its suggested checks run in place of them when the repository
- * has none to run. Refused, with why, when it names one the repository does not have.
+ * The checks a `verify` runs of the repository's `checks`: those it names, those of its tier, or every one, its
+ * pipeline checks included, so what a verify of every tier passes covers what a ChangeRequest's pipeline and its target
+ * run. Then its extra checks, each an available check of its name or labelled as suggested. Its suggested checks run in
+ * place of them when the repository has none to run. An `inner` verify never runs a pipeline check an agent gave it. It
+ * may have nothing to run, when every check is the other tier's. Refused, with why, when it names one the repository
+ * does not have.
  */
 export const selectChecks = (
   checks: readonly RepositoryCheck[],
   request: VerifyRequest,
   source: CheckSource
-): { readonly checks: readonly RepositoryCheck[] } | { readonly refused: string } => {
+): { readonly checks: readonly SelectedCheck[] } | { readonly refused: string } => {
+  const tier = request.tier ?? 'all'
+  const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
+
+  const isPipeline = (given: ApprovedCheck) =>
+    checks.some(check => check.pipeline === true && (check.name === given.name || sameCommand(check, given)))
+
   const suggested =
-    checks.length === 0 && request.checks === undefined
-      ? distinct(request.suggested ?? []).map(check => ({ ...check, suggested: true }))
+    ofTier.length === 0 && request.checks === undefined && tier !== 'gate'
+      ? distinct(request.suggested ?? [])
+          .filter(check => tier === 'all' || !isPipeline(check))
+          .map(check => ({ ...check, suggested: true }))
       : []
 
-  const runnable: readonly RepositoryCheck[] = suggested.length > 0 ? suggested : checks
+  const runnable: readonly RepositoryCheck[] =
+    suggested.length > 0 ? suggested : request.checks === undefined ? ofTier : checks
+
   const extraChecks = distinct(request.extra ?? [])
   const twice = namedTwice(request)
 
@@ -304,9 +362,9 @@ export const selectChecks = (
           ? []
           : [`Two checks named with different commands: ${twice.join(', ')}; give each check its own name`]),
         checks.length === 0
-          ? source.profile === undefined
-            ? 'The repository approves no checks'
-            : `${source.profile} declares no checks`
+          ? source === undefined
+            ? noChecks
+            : `${source} declares no checks`
           : `Its checks are ${checks.map(shownCheck).join('; ')}`
       ].join('. ')
     }
@@ -318,22 +376,27 @@ export const selectChecks = (
   const asChecked = extraChecks.flatMap(extra => {
     const found = checkAs(extra)
 
-    return found === undefined || runsAnyway(found.name) ? [] : [found]
+    return found === undefined || runsAnyway(found.name) || (tier === 'inner' && found.pipeline === true) ? [] : [found]
   })
 
-  const extras = extraChecks.filter(extra => checkAs(extra) === undefined && !runsAnyway(extra.name))
+  const extras = extraChecks.filter(
+    extra => checkAs(extra) === undefined && !runsAnyway(extra.name) && !(tier === 'inner' && isPipeline(extra))
+  )
+
   const missing = named.filter(name => !runnable.some(check => check.name === name))
 
-  if ((named.length === 0 && asChecked.length === 0 && extras.length === 0) || missing.length > 0)
+  const nothingToRun = named.length === 0 && asChecked.length === 0 && extras.length === 0
+
+  if (missing.length > 0 || (nothingToRun && (tier === 'all' || checks.length === 0)))
     return {
       refused:
         named.length > 0
-          ? source.profile === undefined
-            ? `Not approved for this repository: ${missing.join(', ')}`
-            : `Not a check of ${source.profile}: ${missing.join(', ')}`
-          : source.profile !== undefined
-            ? `${source.profile} declares no checks; add some to its checks`
-            : 'The repository has no approved verifications; approve some with kitman verify add'
+          ? source === undefined
+            ? `Not a check of this repository: ${missing.join(', ')}`
+            : `Not a check of ${source}: ${missing.join(', ')}`
+          : source === undefined
+            ? `${noChecks}; add them to its kitman.config.ts or as conventional tasks`
+            : `${source} declares no checks; add some to its checks`
     }
 
   const selected = [
@@ -346,10 +409,18 @@ export const selectChecks = (
     ? {
         refused: `A verify runs at most ${mostChecksPerVerify} checks, and this one would run ${selected.length}; name the ones to run`
       }
-    : { checks: selected }
+    : { checks: selected.map(check => selectedIn(tier, check)) }
 }
 
-const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${defaultDeployCommand.name}`
+/** The verifications a Runner takes from the Repository Profile at the Run's base branch head. */
+export const readsBaseProfile = or(
+  isNotNull(runVerifications.requestJson),
+  isNotNull(runVerifications.commandJson),
+  isNotNull(runVerifications.deployJson),
+  isNotNull(runVerifications.measureJson)
+)
+
+const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
 /** Leaves a cut-off Runner time to stop its deploy. */
 const deployLossGraceMillis = 30_000
@@ -357,13 +428,14 @@ const deployLossGraceMillis = 30_000
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, toDate(now.getTime() - deployLossGraceMillis))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
-  verification.commandJson?.run === defaultDeployCommand.name
+  verification.commandJson?.run === deployCommandName
 
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach & {
     readonly runnerId: string
     readonly personalOwnerUserId?: string | undefined
+    readonly pool?: ResourcePool | undefined
     readonly measures?: boolean | undefined
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
@@ -395,6 +467,7 @@ export const offeredVerification = (
   return and(
     sql`${workUnits.kind} = 'verification'`,
     sql`${workUnits.status} = 'active'`,
+    inPool(input.pool),
     reachedWorkUnit(q, input, false),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
@@ -439,32 +512,18 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
         ),
-    // A Runner from before Repository Profiles would run a command or verify without the base's Profile, and pass a
-    // verify that Kitman has yet to select checks for.
+    // A Runner from before Repository Profiles would run these without the base's Profile: it would pass a verify that
+    // Kitman has yet to select checks for, and deploy with an undeclared `.kitman/deploy`.
     input.readsProfiles === true
       ? undefined
       : notExists(
           q
             .select({ id: runVerifications.id })
             .from(runVerifications)
-            .where(
-              and(
-                eq(runVerifications.id, workUnits.id),
-                or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
-              )
-            )
+            .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
         ),
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
-    input.isolates === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(
-              and(eq(runVerifications.id, workUnits.id), sql`(${runVerifications.requestJson} ->> 'isolated') = 'true'`)
-            )
-        ),
+    input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
     input.deploys !== true
@@ -495,9 +554,11 @@ export const verificationsStore = ({
             ? 'run_command'
             : launch.deploy !== undefined
               ? 'publish_release'
-              : launch.measure === undefined
-                ? 'verify'
-                : 'measure'
+              : launch.train !== undefined
+                ? 'merge_change_request'
+                : launch.measure === undefined
+                  ? 'verify'
+                  : 'measure'
         )
 
         const [launched] = yield* tx
@@ -508,38 +569,34 @@ export const verificationsStore = ({
 
         if (launched !== undefined) return { verificationId: launched.id }
 
-        if (run.repoBindingId === null)
+        const repoBindingId = launch.repoBindingId ?? run.repoBindingId
+
+        if (repoBindingId === null)
           return yield* new ApplicationError('step_refused', 'The Run has no repository to verify')
 
-        const approved = yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, run.repoBindingId),
-              eq(approvedVerifications.kind, launch.command === undefined ? 'check' : 'command')
-            )
+        const elsewhere = repoBindingId !== run.repoBindingId
+
+        if (elsewhere && launch.revision === undefined)
+          return yield* new ApplicationError(
+            'step_refused',
+            `Step "${launch.step}" names another repository, where the Run has no head; name the revision to verify`
           )
-          .orderBy(asc(approvedVerifications.name))
 
         const [repository] = yield* tx
           .select({ defaultTargetBranch: repoBindings.defaultTargetBranch })
           .from(repoBindings)
-          .where(eq(repoBindings.id, run.repoBindingId))
+          .where(and(eq(repoBindings.id, repoBindingId), eq(repoBindings.workspaceId, run.workspaceId)))
           .limit(1)
 
-        const baseHead = `origin/${run.baseBranch ?? repository?.defaultTargetBranch ?? 'HEAD'}`
+        if (repository === undefined)
+          return yield* new ApplicationError('step_refused', `RepoBinding "${repoBindingId}" is not in the Workspace`)
+
+        const baseHead = `origin/${(elsewhere ? null : run.baseBranch) ?? repository.defaultTargetBranch ?? 'HEAD'}`
         const revision = launch.revision ?? run.headRevision ?? baseHead
 
         if (launch.command !== undefined) {
           const verificationId = createId()
           const { command } = launch
-
-          const known =
-            approved.find(entry => entry.name === command.run) ??
-            (command.run === defaultDeployCommand.name
-              ? { ...defaultDeployCommand, workingDirectory: null }
-              : undefined)
 
           const manifest = yield* runManifest(tx, run)
           const declared = declaredSecrets(manifest)
@@ -566,7 +623,7 @@ export const verificationsStore = ({
               : undefined
 
           const runBase =
-            branch === undefined ? undefined : yield* runBaseRevisionIn(tx, run, repository?.defaultTargetBranch)
+            branch === undefined ? undefined : yield* runBaseRevisionIn(tx, run, repository.defaultTargetBranch)
 
           yield* tx.insert(workUnits).values({
             id: verificationId,
@@ -574,6 +631,7 @@ export const verificationsStore = ({
             teamId: run.teamId,
             runId: run.id,
             kind: 'verification',
+            resourceClass: launch.resourceClass ?? 'compute',
             rootRunCreatedAt: rootRunCreatedAt(run.id)
           })
           yield* tx.insert(runVerifications).values({
@@ -581,21 +639,12 @@ export const verificationsStore = ({
             workspaceId: run.workspaceId,
             teamId: run.teamId,
             runId: run.id,
-            repoBindingId: run.repoBindingId,
+            repoBindingId,
             step: launch.step,
             deferredName: launch.deferredName,
             revision,
-            // The approved command as it was when the Step launched; its Runner reads the base's Repository Profile first.
-            checksJson:
-              known === undefined
-                ? []
-                : [
-                    {
-                      name: known.name,
-                      command: known.command,
-                      ...(known.workingDirectory === null ? undefined : { workingDirectory: known.workingDirectory })
-                    }
-                  ],
+            // Its Runner reads the command from the base branch's Repository Profile.
+            checksJson: [],
             commandJson:
               branch === undefined
                 ? command
@@ -609,7 +658,8 @@ export const verificationsStore = ({
           launch.resolve !== undefined ||
           launch.deploy !== undefined ||
           launch.versions !== undefined ||
-          launch.compare !== undefined
+          launch.compare !== undefined ||
+          launch.train !== undefined
         ) {
           const verificationId = createId()
 
@@ -619,6 +669,7 @@ export const verificationsStore = ({
             teamId: run.teamId,
             runId: run.id,
             kind: 'verification',
+            resourceClass: launch.deploy === undefined ? 'io' : (launch.resourceClass ?? 'compute'),
             rootRunCreatedAt: rootRunCreatedAt(run.id)
           })
           yield* tx.insert(runVerifications).values({
@@ -626,7 +677,7 @@ export const verificationsStore = ({
             workspaceId: run.workspaceId,
             teamId: run.teamId,
             runId: run.id,
-            repoBindingId: run.repoBindingId,
+            repoBindingId,
             step: launch.step,
             deferredName: launch.deferredName,
             revision: baseHead,
@@ -634,7 +685,8 @@ export const verificationsStore = ({
             ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
             ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
             ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
-            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare })
+            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
+            ...(launch.train === undefined ? undefined : { trainJson: launch.train })
           })
 
           return { verificationId }
@@ -649,6 +701,7 @@ export const verificationsStore = ({
             teamId: run.teamId,
             runId: run.id,
             kind: 'verification',
+            resourceClass: launch.resourceClass ?? 'compute',
             rootRunCreatedAt: rootRunCreatedAt(run.id)
           })
           yield* tx.insert(runVerifications).values({
@@ -656,7 +709,7 @@ export const verificationsStore = ({
             workspaceId: run.workspaceId,
             teamId: run.teamId,
             runId: run.id,
-            repoBindingId: run.repoBindingId,
+            repoBindingId,
             step: launch.step,
             deferredName: launch.deferredName,
             revision,
@@ -667,23 +720,25 @@ export const verificationsStore = ({
           return { verificationId }
         }
 
-        const approvedChecks = approved.map(approvedCheck)
-
         const request: VerifyRequest = {
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+          ...(launch.tier === undefined ? undefined : { tier: launch.tier }),
           ...(launch.suggested === undefined || launch.suggested.length === 0
             ? undefined
             : { suggested: launch.suggested }),
           ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra }),
-          ...(launch.isolated === true ? { isolated: true } : undefined)
+          ...(launch.reuseProof === true ? { reuseProof: true } : undefined)
         }
 
-        // The Runner selects again once it has read the base branch's Repository Profile, which may hold other checks.
-        const selected = selectChecks(approvedChecks, request, approvedSource)
+        // Two of the agent's checks under one name are refused whatever the Profile holds; its Runner selects the rest
+        // once it has read the base branch's Repository Profile.
+        const twice = namedTwice(request)
 
-        // Two of the agent's checks under one name are refused whatever the Profile holds.
-        if (namedTwice(request).length > 0 && 'refused' in selected)
-          return yield* new ApplicationError('step_refused', selected.refused)
+        if (twice.length > 0)
+          return yield* new ApplicationError(
+            'step_refused',
+            `Two checks named with different commands: ${twice.join(', ')}; give each check its own name`
+          )
 
         const verificationId = createId()
 
@@ -693,6 +748,7 @@ export const verificationsStore = ({
           teamId: run.teamId,
           runId: run.id,
           kind: 'verification',
+          resourceClass: launch.resourceClass ?? 'compute',
           rootRunCreatedAt: rootRunCreatedAt(run.id)
         })
         yield* tx.insert(runVerifications).values({
@@ -700,11 +756,11 @@ export const verificationsStore = ({
           workspaceId: run.workspaceId,
           teamId: run.teamId,
           runId: run.id,
-          repoBindingId: run.repoBindingId,
+          repoBindingId,
           step: launch.step,
           deferredName: launch.deferredName,
           revision,
-          checksJson: 'checks' in selected ? selected.checks : [],
+          checksJson: [],
           requestJson: request,
           rerunFailed: launch.rerunFailed === true
         })
@@ -855,59 +911,88 @@ export const verificationsStore = ({
       Effect.gen(function* () {
         const verification = yield* requireVerificationLease(tx, lease)
 
-        // Launched before Repository Profiles, it keeps the approved checks it launched with.
+        // Launched before Repository Profiles, it keeps the checks it launched with.
         if (verification.requestJson === null) return { checks: verification.checksJson }
 
-        const approved = () =>
-          Effect.gen(function* () {
-            const rows = yield* tx
-              .select()
-              .from(approvedVerifications)
-              .where(
-                and(
-                  eq(approvedVerifications.repoBindingId, verification.repoBindingId),
-                  eq(approvedVerifications.kind, 'check')
-                )
-              )
-              .orderBy(asc(approvedVerifications.name))
+        const available = profile?.checks ?? []
+        const selected = selectChecks(available, verification.requestJson, profile?.file)
 
-            return rows.map(approvedCheck)
+        yield* tx
+          .update(runVerifications)
+          .set({
+            ...('checks' in selected ? { checksJson: selected.checks } : undefined),
+            profileChecksJson: available,
+            profileBranch: profile?.branch ?? null,
+            profileRevision: profile?.revision ?? null,
+            updatedAt: yield* currentDate
           })
-
-        const available =
-          profile === undefined
-            ? yield* approved()
-            : profile.conventional === true
-              ? withConventionalChecks(yield* approved(), profile.checks)
-              : profile.checks
-
-        const selected = selectChecks(
-          available,
-          verification.requestJson,
-          profile === undefined || (profile.conventional === true && available.length === 0)
-            ? approvedSource
-            : { profile: profile.file }
-        )
-
-        if ('checks' in selected)
-          yield* tx
-            .update(runVerifications)
-            .set({ checksJson: selected.checks, updatedAt: yield* currentDate })
-            .where(eq(runVerifications.id, verification.id))
+          .where(eq(runVerifications.id, verification.id))
 
         return selected
       })
     ),
-  knownEvidence: (lease, trees) =>
+  greenCommits: lease =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const verification = yield* requireVerificationLease(tx, lease)
 
-        if (trees.length === 0) return []
+        if (verification.requestJson?.reuseProof !== true || verification.requestJson.checks !== undefined) return []
+
+        const head = sql<string>`lower(${events.payloadJson}->>'head')`
+
+        const passed = yield* tx
+          .select({ head })
+          .from(events)
+          .where(
+            and(
+              eq(events.workspaceId, verification.workspaceId),
+              gt(events.receivedAt, provesSince(yield* currentDate)),
+              sql`${events.payloadJson}->>'passed' = 'true'`,
+              or(
+                and(
+                  sql`${events.eventType} = 'branch.pipeline'`,
+                  sql`${events.payloadJson}->>'repository' = ${verification.repoBindingId}`
+                ),
+                and(
+                  sql`${events.eventType} = 'change_request.pipeline'`,
+                  // One a Loop reported is a Runner's, whose evidence Kitman holds.
+                  sql`${events.payloadJson}->>'source' = 'forge'`,
+                  exists(
+                    tx
+                      .select({ id: changeRequests.id })
+                      .from(changeRequests)
+                      .where(
+                        and(
+                          sql`${changeRequests.id} = ${events.payloadJson}->>'changeRequestId'`,
+                          eq(changeRequests.repoBindingId, verification.repoBindingId)
+                        )
+                      )
+                  )
+                )
+              )
+            )
+          )
+          .groupBy(head)
+          .orderBy(desc(max(events.receivedAt)))
+          .limit(mostGreenCommits)
+
+        return passed.map(row => row.head).filter(commit => /^[0-9a-f]{40,64}$/u.test(commit))
+      })
+    ),
+  knownEvidence: (lease, trees, { targetHead, green } = {}) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const verification = yield* requireVerificationLease(tx, lease)
+        const [headTree] = trees
+
+        if (headTree === undefined) return []
 
         const known = yield* tx
           .select({
             tree: verificationEvidence.treeFingerprint,
+            revision: verificationEvidence.revision,
+            readsTarget: verificationEvidence.readsTarget,
+            createdAt: verificationEvidence.createdAt,
             name: verificationEvidence.name,
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
@@ -923,17 +1008,32 @@ export const verificationsStore = ({
             and(
               eq(verificationEvidence.repoBindingId, verification.repoBindingId),
               inArray(verificationEvidence.treeFingerprint, [...trees]),
-              sql`${verificationEvidence.readsTarget} = false`
+              or(
+                sql`${verificationEvidence.readsTarget} = false`,
+                targetHead === undefined
+                  ? undefined
+                  : and(eq(verificationEvidence.targetHead, targetHead), eq(verificationEvidence.status, 'passed'))
+              )
             )
           )
+
+        const since = provesSince(yield* currentDate)
+
+        // An inner verify only has to find what a change broke; a gate's pass has to hold now.
+        const proves = (stored: (typeof known)[number]) =>
+          stored.tree !== headTree ||
+          stored.status === 'failed' ||
+          verification.requestJson?.tier === 'inner' ||
+          stored.createdAt > since
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
         // A check that could not start may start once the checkout is set up, so it runs again.
-        return known.flatMap(({ environmentJudged, ...stored }) => {
+        const held = known.flatMap(({ environmentJudged, ...stored }) => {
           const entry = { tree: stored.tree, name: stored.name, command: stored.command }
 
-          return readsTarget(verification, entry) ||
+          return readsTarget(verification, entry) !== stored.readsTarget ||
+            !proves({ ...stored, environmentJudged }) ||
             (stored.status === 'failed' && reruns(verification, entry)) ||
             couldNotStart(stored) ||
             stored.workingDirectory !== directoryOf(verification, entry)
@@ -946,6 +1046,38 @@ export const verificationsStore = ({
                 }
               ]
         })
+
+        const atHead = (status: 'passed' | 'failed') => (check: SelectedCheck) =>
+          known.find(
+            stored =>
+              stored.tree === headTree &&
+              stored.status === status &&
+              !stored.readsTarget &&
+              proves(stored) &&
+              isOfCheck(stored)(wholeCheck(check)) &&
+              stored.workingDirectory === (check.workingDirectory ?? '')
+          )
+
+        const proof = provedBy(verification, { green, passed: atHead('passed'), failed: atHead('failed') })
+        const covered = proof?.checks ?? []
+
+        yield* tx
+          .update(runVerifications)
+          .set({
+            targetHead: targetHead ?? null,
+            proofJson: proof ?? null,
+            updatedAt: yield* currentDate
+          })
+          .where(eq(runVerifications.id, verification.id))
+
+        // Known at the baseline too, which has nothing to say of a check that did not run at the head.
+        return [
+          ...held,
+          ...verification.checksJson
+            .filter(check => covered.includes(check.name))
+            .map(wholeCheck)
+            .flatMap(({ name, command }) => trees.map(tree => ({ tree, name, command })))
+        ]
       })
     ),
   completeVerification: (lease, reported) =>
@@ -1100,6 +1232,20 @@ export const verificationsStore = ({
           )
         }
 
+        if (verification.trainJson !== null) {
+          const { train } = outcome.evidence
+
+          if (train === undefined)
+            return yield* new ApplicationError('evidence_missing', 'A train came back without what was built')
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: train, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(train), now)
+        }
+
         if (verification.resolveJson !== null) {
           const { resolved } = outcome.evidence
 
@@ -1153,7 +1299,9 @@ export const verificationsStore = ({
         yield* recordEvidence(tx, verification, head)
 
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
-        const result = yield* verifyResult(tx, verification, head, baseline?.tree, outcome.evidence.environment)
+
+        const proved = withoutProved(verification, head)
+        const result = yield* verifyResult(tx, proved, head, baseline?.tree, outcome.evidence.environment)
 
         yield* tx
           .update(runVerifications)
@@ -1161,6 +1309,8 @@ export const verificationsStore = ({
             status: 'completed',
             treeFingerprint: head.tree,
             baselineTreeFingerprint: baseline?.tree ?? null,
+            checksJson: proved.checksJson,
+            proofJson: proved.proofJson,
             resultJson: result,
             completedAt: now,
             updatedAt: now
@@ -1219,7 +1369,7 @@ const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now
       cause: deployWaitCause(verification.id),
       shown: command
         ? 'no personal Runner online to run the deploy command'
-        : 'no personal Runner online to run .kitman/deploy'
+        : "no personal Runner online to run the repository's deploy command"
     })
   })
 
@@ -1422,30 +1572,81 @@ const requireCheckFiles = (tx: Transaction, verification: Verification, evidence
     if (kept.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
   })
 
+/** Whether the evidence is of this check, run whole or for what the change affects. */
+const isOfCheck = (evidence: { readonly name: string; readonly command: string }) => (check: SelectedCheck) =>
+  check.name === evidence.name && (check.command === evidence.command || check.fullCommand === evidence.command)
+
 const isPipelineCheck = (
   verification: Pick<Verification, 'checksJson'>,
   evidence: { readonly name: string; readonly command: string }
-) =>
-  verification.checksJson.some(
-    check => check.pipeline === true && check.name === evidence.name && check.command === evidence.command
-  )
+) => verification.checksJson.filter(isOfCheck(evidence)).some(check => check.pipeline === true)
 
 /** Where the verification ran the check of this name and command, as its evidence records it: empty at the root. */
 const directoryOf = (
   verification: Pick<Verification, 'checksJson'>,
   evidence: { readonly name: string; readonly command: string }
-) =>
-  verification.checksJson.find(check => check.name === evidence.name && check.command === evidence.command)
-    ?.workingDirectory ?? ''
+) => verification.checksJson.find(isOfCheck(evidence))?.workingDirectory ?? ''
 
 /** Whether this check reads the target branch, so its evidence belongs to the verification that ran it. */
 const readsTarget = (
   verification: Pick<Verification, 'checksJson'>,
   evidence: { readonly name: string; readonly command: string }
-) =>
-  verification.checksJson.some(
-    check => check.readsTarget === true && check.name === evidence.name && check.command === evidence.command
+) => verification.checksJson.filter(isOfCheck(evidence)).some(check => check.readsTarget === true)
+
+/** The most commits a Runner is asked to compare with the tree it verifies. */
+const mostGreenCommits = 20
+
+const provesSince = (now: Date) => toDate(now.getTime() - gateProofHours * 60 * 60 * 1000)
+
+/**
+ * The pipeline that proves a verify's checks at its head: the forge's at `green`, else the repository's pipeline checks
+ * once a Runner passed them all. It covers no check that reads the target, none an agent named, and none whose own
+ * failure at the tree still stands. A check with a pass of its own is known by that instead.
+ */
+const provedBy = (
+  verification: Pick<Verification, 'checksJson' | 'requestJson'>,
+  head: {
+    readonly green: string | undefined
+    readonly passed: (check: SelectedCheck) => { readonly revision: string } | undefined
+    readonly failed: (check: SelectedCheck) => { readonly revision: string } | undefined
+  }
+): GateProof | undefined => {
+  if (verification.requestJson?.reuseProof !== true || verification.requestJson.checks !== undefined) return undefined
+
+  const pipeline = verification.checksJson.filter(check => check.pipeline === true).map(head.passed)
+  const [ran] = pipeline
+
+  const by =
+    head.green !== undefined
+      ? ({ source: 'forge', revision: head.green } as const)
+      : ran !== undefined && pipeline.every(passed => passed !== undefined)
+        ? ({ source: 'runner', revision: ran.revision } as const)
+        : undefined
+
+  const checks = verification.checksJson.filter(
+    check =>
+      check.readsTarget !== true &&
+      check.suggested !== true &&
+      head.passed(check) === undefined &&
+      head.failed(check) === undefined
   )
+
+  return by === undefined || checks.length === 0 ? undefined : { ...by, checks: checks.map(check => check.name) }
+}
+
+/** The verification without the checks its proof covers, save any its Runner ran all the same. */
+const withoutProved = (verification: Verification, head: TreeEvidence): Verification => {
+  const { proofJson: proof } = verification
+
+  if (proof === null) return verification
+  const checks = proof.checks.filter(name => !head.checks.some(ran => ran.name === name))
+
+  return {
+    ...verification,
+    checksJson: verification.checksJson.filter(check => !checks.includes(check.name)),
+    proofJson: checks.length === 0 ? null : { ...proof, checks }
+  }
+}
 
 /** Whether a failure of this check at a tree is run again, and its new evidence recorded over the failure. */
 const reruns = (
@@ -1476,12 +1677,14 @@ const withStorableTestIds = (reported: Parameters<VerificationsStore['completeVe
       }
 
 /**
- * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again. A check that reads
- * the target gets a row of its own per verification.
+ * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again or a pass too old
+ * to prove the tree. A check that reads the target gets a row of its own per verification.
  */
 // ponytail: two verifications of one new tree may both run its checks; the first recorded wins. Lock per tree if that costs.
 const recordEvidence = (tx: Transaction, verification: Verification, evidence: TreeEvidence) =>
   Effect.gen(function* () {
+    const now = yield* currentDate
+
     const rows = evidence.checks.map(check => ({
       id: createId(),
       workspaceId: verification.workspaceId,
@@ -1499,7 +1702,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
       verificationId: verification.id,
       fileIds: [...(check.fileIds ?? [])],
       ...(check.tests === undefined ? undefined : { testsJson: check.tests }),
-      ...(evidence.setup === undefined ? undefined : { setupDigest: evidence.setup })
+      ...(evidence.setup === undefined ? undefined : { setupDigest: evidence.setup }),
+      createdAt: now
     }))
 
     if (rows.length === 0) return
@@ -1511,7 +1715,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
         exitCode: verificationEvidence.exitCode,
         outputTail: verificationEvidence.outputTail,
         testsJson: verificationEvidence.testsJson,
-        setupDigest: verificationEvidence.setupDigest
+        setupDigest: verificationEvidence.setupDigest,
+        createdAt: verificationEvidence.createdAt
       })
       .from(verificationEvidence)
       .where(
@@ -1526,19 +1731,25 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
         )
       )
 
-    // A check that could not start, or ran in a checkout set up another way, shows nothing that still holds of the tree.
+    const since = provesSince(now)
+
+    // A check that could not start, ran in a checkout set up another way, or passed too long ago for the gate that ran
+    // it again, shows nothing that still holds of the tree.
     const outdated = inArray(
       verificationEvidence.id,
       stored
         .filter(
           row =>
             couldNotStart(row) ||
+            (row.status === 'passed' && row.createdAt <= since) ||
             (row.setupDigest !== null && evidence.setup !== undefined && row.setupDigest !== evidence.setup)
         )
         .map(row => row.id)
     )
 
-    const ofTarget = rows.filter(row => readsTarget(verification, row)).map(row => ({ ...row, readsTarget: true }))
+    const ofTarget = rows
+      .filter(row => readsTarget(verification, row))
+      .map(row => ({ ...row, readsTarget: true, targetHead: verification.targetHead }))
 
     // A check runs over its stored failure only when that is to be rerun or no fresh service judged it.
     const replaces = (row: (typeof rows)[number]) =>
@@ -1569,7 +1780,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             verificationId: sql`excluded.verification_id`,
             fileIds: sql`excluded.file_ids`,
             testsJson: sql`excluded.tests_json`,
-            setupDigest: sql`excluded.setup_digest`
+            setupDigest: sql`excluded.setup_digest`,
+            createdAt: sql`excluded.created_at`
           },
           setWhere: storedWhere
         })
@@ -1604,7 +1816,12 @@ export type VerificationChecksOptions = {
   readonly includeTests?: 'full' | 'failedOnly' | 'none'
 }
 
-type VerificationCheckBatchEntry = Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'> & {
+type CheckedVerification = Pick<
+  typeof runVerifications.$inferSelect,
+  'id' | 'repoBindingId' | 'checksJson' | 'targetHead'
+>
+
+type VerificationCheckBatchEntry = CheckedVerification & {
   readonly headTree: string
   readonly baselineTree: string | undefined
 }
@@ -1645,38 +1862,46 @@ const verificationEvidenceSelection = (options?: VerificationChecksOptions) => {
     testsJson: testsJsonSelection(includeTests),
     setupDigest: verificationEvidence.setupDigest,
     readsTarget: verificationEvidence.readsTarget,
+    targetHead: verificationEvidence.targetHead,
     createdAt: verificationEvidence.createdAt
   }
 }
 
 const matchVerificationChecks = (
-  verification: Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'>,
+  verification: CheckedVerification,
   headTree: string,
   baselineTree: string | undefined,
   rowsByTree: ReadonlyMap<string, readonly (typeof verificationEvidence.$inferSelect)[]>,
   multiRepo: boolean
 ) => {
-  // A check that reads the target shows only what this verification found.
-  const at = (tree: string, check: ApprovedCheck) =>
-    rowsByTree
-      .get(multiRepo ? `${verification.repoBindingId}\u0000${tree}` : tree)
-      ?.find(
-        row =>
-          row.name === check.name &&
-          row.command === check.command &&
-          row.workingDirectory === (check.workingDirectory ?? '') &&
-          (readsTarget(verification, check)
-            ? row.readsTarget && row.verificationId === verification.id
-            : !row.readsTarget)
-      )
+  const at = (tree: string, check: SelectedCheck) => {
+    const ofCheck = (rowsByTree.get(multiRepo ? `${verification.repoBindingId}\u0000${tree}` : tree) ?? []).filter(
+      row =>
+        row.name === check.name &&
+        row.command === check.command &&
+        row.workingDirectory === (check.workingDirectory ?? '') &&
+        row.readsTarget === readsTarget(verification, check)
+    )
 
-  const heads = verification.checksJson.map(check => at(headTree, check))
+    if (!readsTarget(verification, check)) return ofCheck[0]
+
+    // A check that reads the target shows what this verification found, or the pass on the same target it reused.
+    return (
+      ofCheck.find(row => row.verificationId === verification.id) ??
+      ofCheck.find(
+        row => row.status === 'passed' && verification.targetHead !== null && row.targetHead === verification.targetHead
+      )
+    )
+  }
+
+  // What the whole check showed of a tree covers what the change affects there.
+  const heads = verification.checksJson.map(check => at(headTree, check) ?? at(headTree, wholeCheck(check)))
   // A test one check skipped ran at the head when another check ran it.
   const ranAtHead = new Set(heads.flatMap(head => head?.testsJson?.ranDigests ?? []))
 
   return verification.checksJson.map((check, index) => {
     const head = heads[index]
-    const baseline = baselineTree === undefined ? undefined : at(baselineTree, check)
+    const baseline = baselineTree === undefined ? undefined : at(baselineTree, wholeCheck(check))
 
     return {
       check,
@@ -1744,12 +1969,12 @@ export const verificationChecksBatch = (
   })
 
 /**
- * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
+ * Each check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
  * and `notRun` names the tests the head skipped that the baseline ran or did not have.
  */
 export const verificationChecks = (
   db: KitmanDbValue | Transaction,
-  verification: Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'>,
+  verification: CheckedVerification,
   headTree: string,
   baselineTree: string | undefined,
   options?: VerificationChecksOptions
@@ -1804,19 +2029,10 @@ const verifyResult = (
     )
 
     const runnable = recorded.some(check => check.notStarted === true)
-      ? (yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, verification.repoBindingId),
-              eq(approvedVerifications.kind, 'check')
-            )
-          )
-          .orderBy(asc(approvedVerifications.name))).map(check => ({
+      ? (verification.profileChecksJson ?? []).map(check => ({
           name: check.name,
           command: check.command,
-          ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory })
+          ...(check.workingDirectory === undefined ? undefined : { workingDirectory: check.workingDirectory })
         }))
       : undefined
 
@@ -1827,6 +2043,7 @@ const verifyResult = (
       passed: recorded.every(check => check.status === 'passed' || check.preExisting),
       ...(baselineTree === undefined ? { unchanged: true } : undefined),
       checks: recorded,
+      ...(verification.proofJson === null ? undefined : { proof: verification.proofJson }),
       ...(environment === undefined ? undefined : { environment }),
       ...(runnable === undefined ? undefined : { runnable })
     }

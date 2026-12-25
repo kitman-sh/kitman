@@ -1,6 +1,7 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import type { LoopRole } from '@kitman/core/kit-declarations'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import { sql } from 'drizzle-orm'
@@ -99,7 +100,6 @@ import type {
   StepAttemptStatus,
   TaskMemberCapability,
   TaskMemberRole,
-  ApprovedCheck,
   QuestionSplit,
   AgentSandboxNetwork,
   LoopLayer,
@@ -138,6 +138,8 @@ export type ProgramStepLaunch = {
   readonly role: string
   /** The Step may ask nobody: each Question it asks is refused with NeedsDecision before it is stored. */
   readonly questions?: 'refuse'
+  /** The class of each attempt's Work Unit; `io` on a Step launched before resource classes. */
+  readonly resourceClass?: ResourceClass
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string
@@ -207,8 +209,6 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
-  /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
-  readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
@@ -293,6 +293,8 @@ export const teamDeliverySettings = pgTable(
     agentsStateScope: boolean('agents_state_scope').default(false).notNull(),
     /** When Release runs for the Team; null inherits the Workspace's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Team's delivery lands; null inherits the Workspace's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     revision: integer('revision').default(1).notNull(),
@@ -310,9 +312,10 @@ export const teamDeliverySettings = pgTable(
       'team_delivery_settings_hours_per_priority_level_check',
       sql`${table.hoursPerPriorityLevel} BETWEEN 1 AND 168`
     ),
+    check('team_delivery_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'team_delivery_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check(
       'team_delivery_settings_delivery_target_check',
@@ -341,7 +344,7 @@ export const workspaceDeliverySettings = pgTable(
   ]
 )
 
-export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'manual'
+export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'drain' | 'manual'
 
 /** When Release runs in a Workspace whose Teams and Projects set no trigger of their own; on each merge without a row. */
 export const workspaceReleaseSettings = pgTable(
@@ -351,12 +354,15 @@ export const workspaceReleaseSettings = pgTable(
       .primaryKey()
       .references(() => organizations.id, { onDelete: 'cascade' }),
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>().notNull(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     ...timestamps
   },
   table => [
+    check('workspace_release_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'workspace_release_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     )
   ]
 )
@@ -699,6 +705,8 @@ export const missions = pgTable(
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When Release runs for the Project's Tasks; null inherits the Team's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Project's Tasks deliver; null inherits the Team's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     /** The branch the Project's work merges into, in each repository; null merges into the default branch. */
@@ -739,9 +747,10 @@ export const missions = pgTable(
       .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('missions_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'missions_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check('missions_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
   ]
@@ -1573,8 +1582,10 @@ export const runnerReplicas = pgTable(
     cacheHintsJson: jsonb('cache_hints_json').$type<readonly RunnerReplicaCacheHint[]>().default([]).notNull(),
     placementJson: jsonb('placement_json').$type<RunnerReplicaPlacement | null>().default(null),
     telemetryJson: jsonb('telemetry_json').$type<RunnerReplicaTelemetry>().default({}).notNull(),
-    /** What its next claim takes first, after shipping work. */
+    /** What the next claim of one of its io slots takes first, after shipping work. */
     claimTurn: text('claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
+    /** As `claimTurn`, for its compute slots: each pool's claims take turns of their own. */
+    computeClaimTurn: text('compute_claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     ...timestamps
   },
@@ -2534,8 +2545,6 @@ export const questions = pgTable(
     /** An agent's `ask` from its StepAttempt, which reads the answer back. */
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     options: text('options').array(),
-    /** Approving this Question approves the verification an agent suggested. */
-    suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
     /** Answering `Split` approves this split of the Task it was checked against. */
     splitJson: jsonb('split_json').$type<QuestionSplit>(),
     freeText: boolean('free_text').default(false).notNull(),
@@ -2878,6 +2887,26 @@ export const deploys = pgTable(
     check('deploys_source_check', sql`${table.source} IN ('run', 'event')`),
     check('deploys_status_check', sql`${table.status} IN ('deployed', 'failed', 'rolled_back', 'rollback_failed')`)
   ]
+)
+
+/**
+ * A merge into its repository's default branch that waits for a Release under the `drain` trigger. All of a
+ * repository's go at once: when nothing lands there any more, or when the first of them is due.
+ */
+export const releaseDrainMerges = pgTable(
+  'release_drain_merges',
+  {
+    changeRequestId: text('change_request_id')
+      .primaryKey()
+      .references(() => changeRequests.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** When it has waited its longest, as the trigger said when it merged. */
+    dueAt: timestamp('due_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [index('release_drain_merges_repository_idx').on(table.repoBindingId, table.dueAt)]
 )
 
 /** A commit a Release has that its previous full version lacks, as the forge listed them. */

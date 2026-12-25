@@ -1,8 +1,9 @@
+import type { ResourceClass } from '@kitman/core/resource-class'
 import { CommandResult, commandTimeoutMillisLimit } from '@kitman/core/work-unit'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
-import { CapabilityDenied, launch, LoopRun, StepFailed, takeStep, type CommandLaunch } from './steps'
+import { CapabilityDenied, launch, LoopRun, resourceClassSent, StepFailed, takeStep, type CommandLaunch } from './steps'
 
 export { CommandResult }
 
@@ -13,12 +14,12 @@ export const commandDeferred = (step: string) =>
   })
 
 /**
- * Runs the repository's approved command `run` at `revision` (the Run's head when left out) on a Runner, with no agent,
+ * Runs the repository's command `run` at `revision` (the Run's head when left out) on a Runner, with no agent,
  * in the sandbox and network the Run's agent Steps get. `args` are appended, each one argument, never through a shell;
  * `env` and the named `secrets`, which the Loop must declare, are in its environment, the Secrets under an agent Step's
  * rules. In a Loop that writes its checkout, what a command at the Run's head changed is pushed to the Run's branch
  * when it exits 0. It runs once for the Step name: a replay reads its result, and one whose Runner stopped while it ran
- * ends `interrupted` rather than running again. A name the repository has not approved as a command, or whose file is
+ * ends `interrupted` rather than running again. A name the repository has no command of, or whose file is
  * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
  * 3 hours at most) fails the Step.
  */
@@ -31,6 +32,8 @@ export const command = (
     readonly env?: { readonly [name: string]: string }
     readonly secrets?: readonly string[]
     readonly timeout?: Duration.Input
+    /** What the command mostly uses; `compute` when left out. */
+    readonly resourceClass?: ResourceClass
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -65,7 +68,9 @@ export const command = (
         ...(timeoutMillis === undefined ? undefined : { timeoutMillis })
       }
 
-      yield* launch(deferred, (host, token) => host.startVerification({ step: name, command, token }))
+      const inClass = yield* resourceClassSent(request.resourceClass)
+
+      yield* launch(deferred, (host, token) => host.startVerification({ step: name, command, ...inClass, token }))
 
       return yield* DurableDeferred.await(deferred)
     })

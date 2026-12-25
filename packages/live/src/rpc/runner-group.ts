@@ -19,7 +19,9 @@ import {
   RunFileUpload,
   UploadedRunFilePart,
   VersionsSpec,
+  VerifyTier,
   CompareSpec,
+  TrainSpec,
   CommandSpec,
   ProfileChecks,
   ProfileConstraints,
@@ -35,6 +37,7 @@ import {
   WorkUnitReleaseInput,
   WorkUnitRepoBinding
 } from '@kitman/core'
+import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
 import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 
@@ -42,16 +45,17 @@ import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
 
 /** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
-export const RunnerRpcProtocolVersion = 5
+export const RunnerRpcProtocolVersion = 6
 
 /**
  * The older client protocols whose Runner may still finish the Work it holds: this release reads every replica-group
  * call but Claim on them, which it refuses, and the HTTP runner heartbeat, replica heartbeat and replica stop
  * (`heldWorkRoute` in apps/api/src/plugins/actor.ts). Whoever raises the protocol sets it after checking the schemas
  * of all of those.
- * Not 4: protocol 5 changed WorkUnitHeartbeatInput's `secrets`.
+ * 5 reads all of them: protocol 6 split a Runner's slots into pools, which only Claim and a Runner's settings carry, and
+ * the heartbeat leaves those settings out for it. Not 4: protocol 5 changed WorkUnitHeartbeatInput's `secrets`.
  */
-export const HeldWorkProtocolVersions: readonly number[] = []
+export const HeldWorkProtocolVersions: readonly number[] = [5]
 
 /** A refused Runner call, with the HTTP status the same call would have returned. */
 export class RunnerRpcError extends Schema.TaggedError<RunnerRpcError>()('RunnerRpcError', {
@@ -159,6 +163,7 @@ export const ResumedCheckpoint = Schema.Struct({
   )
 })
 
+/** What a Loop built before ADR-0112 asked a person to approve; Kitman approves no verifications now. */
 export const SuggestedVerification = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
@@ -293,7 +298,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   /** Evidence Kitman already holds for these trees of a verification's repository; it need not run again. */
   Rpc.make('KnownEvidence', {
-    payload: { lease: ProgramLease, trees: Schema.Array(Schema.String) },
+    payload: {
+      lease: ProgramLease,
+      /** The head's first, then the baseline's when it differs. */
+      trees: Schema.Array(Schema.String),
+      /** The target branch's head, which the checks that read the target will read. */
+      targetHead: Schema.optionalKey(Schema.String),
+      /** Those of `ResolveChecks`' `greenCommits` that have the head's tree. */
+      sameTree: Schema.optionalKey(Schema.Array(Schema.String))
+    },
     success: Schema.Array(
       Schema.Struct({
         tree: Schema.String,
@@ -309,7 +322,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   /**
    * The checks a verification runs, which Kitman selects from the Repository Profile the Runner read at the Run's base
-   * branch head, or from its approved checks when `profile` is left out, with the values of the Secrets they name.
+   * branch head, or the Work Unit's own when `profile` is left out, with the values of the Secrets they name.
    */
   Rpc.make('ResolveChecks', {
     payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
@@ -370,7 +383,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       recommended: Schema.optional(Schema.String),
       recommendationReason: Schema.optional(Schema.String),
       informationOnly: Schema.optional(Schema.Boolean),
-      /** Approving the Question approves this verification for the Run's repository. */
+      /** Sent by a Loop built before ADR-0112; it makes the Question human-only, and its answer approves nothing. */
       verification: Schema.optional(SuggestedVerification),
       /** Only a person may answer it. */
       humanOnly: Schema.optionalKey(Schema.Literal(true)),
@@ -414,7 +427,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })
       ),
       /** Explicit work domain override for dynamic model routing. */
-      domain: Schema.optionalKey(WorkDomain)
+      domain: Schema.optionalKey(WorkDomain),
+      /** What the Step mostly uses; `io` when left out. */
+      resourceClass: Schema.optionalKey(ResourceClass)
     },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError
@@ -426,14 +441,22 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       deferredName: Schema.String,
       /** The Run's head when left out. */
       revision: Schema.optionalKey(Schema.String),
+      /** Another repository of the Workspace to check the revision in; the Run's when left out. */
+      repoBindingId: Schema.optionalKey(Schema.String),
       checks: Schema.optional(Schema.Array(Schema.String)),
-      /** Run, labelled as suggested, when the repository has no approved checks. */
+      /** The tier to run when no checks are named; every check when left out. */
+      tier: Schema.optionalKey(VerifyTier),
+      /** Run, labelled as suggested, when the repository has no checks. */
       suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-      /** Run besides the approved checks, labelled as suggested. */
+      /** Run besides the repository's checks, labelled as suggested. */
       extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
       /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
       rerunFailed: Schema.optionalKey(Schema.Boolean),
-      /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
+      /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
+      reuseProof: Schema.optionalKey(Schema.Boolean),
+      /** What the Step mostly uses; `compute` when left out, except work that only reads git, which is always `io`. */
+      resourceClass: Schema.optionalKey(ResourceClass),
+      /** How a bundle from before resource classes asks for `exclusive`. */
       isolated: Schema.optionalKey(Schema.Boolean),
       /** A benchmark against `base` (the Run's base branch head when left out) in place of checks. */
       measure: Schema.optionalKey(
@@ -446,13 +469,15 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       ),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
-      /** A release tag to deploy with the repository's `.kitman/deploy`, in place of checks. */
+      /** A release tag to deploy with the repository's `deploy` command, in place of checks. */
       deploy: Schema.optionalKey(DeploySpec),
       /** Reads the repository's tags for the next version, in place of checks. */
       versions: Schema.optionalKey(VersionsSpec),
       /** Compares two revisions' histories, in place of checks. */
       compare: Schema.optionalKey(CompareSpec),
-      /** One of the repository's approved commands to run, in place of checks. */
+      /** Heads to merge onto the target and push as one train branch, in place of checks. */
+      train: Schema.optionalKey(TrainSpec),
+      /** One of the repository's commands to run, in place of checks. */
       command: Schema.optionalKey(CommandSpec)
     },
     success: Schema.Struct({ verificationId: Schema.String }),
@@ -494,6 +519,10 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       resource: ResourceName,
       action: Schema.Literals(['claim', 'take_over', 'let_go']),
       changeRequestId: Schema.optionalKey(Schema.String),
+      /** What a claim shows the Run holding the resource. */
+      offer: Schema.optionalKey(Schema.Json),
+      /** What a let-go gives the Run granted the resource next. */
+      hand: Schema.optionalKey(Schema.Json),
       /** The claim deferreds a let-go ends. */
       claims: Schema.optionalKey(Schema.Array(Schema.String))
     },

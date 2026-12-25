@@ -26,7 +26,6 @@ import {
   Steer,
   UpdateAvailable,
   WorkAvailable,
-  type SuggestedVerification,
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
@@ -465,11 +464,6 @@ export const runnerRpcLayer = Effect.gen(function* () {
       return yield* call(checkpointFiles(runner.actor, runner.runnerId, lease))
     })
 
-  const approvedCheck = ({ workingDirectory, ...check }: typeof SuggestedVerification.Type) => ({
-    ...check,
-    ...(workingDirectory === undefined ? undefined : { workingDirectory })
-  })
-
   const settled = (clientId: number, workUnitId: string) =>
     Effect.flatMap(authenticated(clientId), settling =>
       Effect.sync(() => void ('held' in settling ? settling.held.delete(workUnitId) : undefined))
@@ -643,14 +637,12 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(settledRunStates(runner.actor, runner.runnerId, runIds))
       }),
-    KnownEvidence: ({ lease, trees }, { client }) =>
+    KnownEvidence: ({ lease, trees, targetHead, sameTree }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
-        const authorize = yield* required(runners.authorizeVerificationLease)
+        const known = yield* required(runners.knownVerificationEvidence)
 
-        return yield* call(
-          Effect.flatMap(authorize(runner.actor, runner.runnerId, lease), store => store.knownEvidence(lease, trees))
-        )
+        return yield* call(known(runner.actor, runner.runnerId, lease, { trees, targetHead, sameTree }))
       }),
     ResolveChecks: ({ lease, profile }, { client }) =>
       Effect.gen(function* () {
@@ -737,8 +729,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
-            ...(humanOnly === true ? { humanOnly: true } : undefined),
+            ...(humanOnly === true || verification !== undefined ? { humanOnly: true } : undefined),
             ...(policy === undefined ? undefined : { questions: policy }),
             ...(to === undefined ? undefined : { to })
           })
@@ -746,10 +737,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
       ),
     StartAgentStep: ({ lease, ...step }, { client }) =>
       journal(client.id, lease, store => store.startAgentStep(lease, step)),
-    StartVerification: ({ lease, checks, ...verification }, { client }) =>
-      journal(client.id, lease, store =>
-        store.startVerification(lease, { ...verification, ...(checks === undefined ? undefined : { checks }) })
-      ),
+    StartVerification: ({ lease, checks, isolated, resourceClass, ...verification }, { client }) => {
+      const askedClass = resourceClass ?? (isolated === true ? 'exclusive' : undefined)
+
+      return journal(client.id, lease, store =>
+        store.startVerification(lease, {
+          ...verification,
+          ...(checks === undefined ? undefined : { checks }),
+          ...(askedClass === undefined ? undefined : { resourceClass: askedClass })
+        })
+      )
+    },
     AwaitEvent: ({ lease, timeoutMillis, filter, since, or, ...wait }, { client }) =>
       journal(client.id, lease, store =>
         Effect.flatMap(currentDate, now => {
@@ -765,14 +763,19 @@ export const runnerRpcLayer = Effect.gen(function* () {
           })
         })
       ),
-    ClaimResource: ({ lease, action, changeRequestId, claims, ...claim }, { client }) =>
+    ClaimResource: ({ lease, action, changeRequestId, claims, offer, hand, ...claim }, { client }) =>
       journal(client.id, lease, store =>
         action === 'let_go'
-          ? store.releaseResource(lease, { ...claim, ...(claims === undefined ? undefined : { claims }) })
+          ? store.releaseResource(lease, {
+              ...claim,
+              ...(claims === undefined ? undefined : { claims }),
+              ...(hand === undefined ? undefined : { hand })
+            })
           : store.claimResource(lease, {
               ...claim,
               takeOver: action === 'take_over',
-              ...(changeRequestId === undefined ? undefined : { changeRequestId })
+              ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+              ...(offer === undefined ? undefined : { offer })
             })
       ),
     AdmitChild: ({ lease, constraints, ...child }, { client }) =>

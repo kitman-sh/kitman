@@ -27,7 +27,7 @@ const ReproducingTest = Schema.Struct({
 })
 
 const reproducingCheckGuidance =
-  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
+  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
 
 const reproducePrompt = (task: string) =>
   [
@@ -107,7 +107,8 @@ export const reproduced = step('reproduced', {
   success: Schema.Union([Reproduced, BaseVerified, NotNeeded]),
   run: ({ words, outcome, domain, continuing }) =>
     Effect.gen(function* () {
-      if (outcome === 'refactor') return new BaseVerified({ base: withoutOutput(yield* verify('verify', {})) })
+      if (outcome === 'refactor')
+        return new BaseVerified({ base: withoutOutput(yield* verify('verify', { tier: 'inner' })) })
 
       if (outcome !== 'bug') return new NotNeeded()
 
@@ -128,7 +129,11 @@ export const reproduced = step('reproduced', {
       const runAt = (revision: string | undefined) => (name: string, reproducing: typeof SuggestedCheck.Type) =>
         boundTest(reproducing) === undefined
           ? Effect.fail(unboundRefusal('reproduced', reproducing))
-          : verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] })
+          : verify(name, {
+              tier: 'inner',
+              ...(revision === undefined ? undefined : { revision }),
+              extra: [reproducing]
+            })
 
       // A reproducing check bound to no single test, or that did not start, has not shown the bug, so it is refused.
       const provenBy = (
@@ -143,7 +148,7 @@ export const reproduced = step('reproduced', {
             reproducing,
             'the tree before the fix',
             verified,
-            setUpWith(revision === undefined ? {} : { revision })
+            setUpWith({ tier: 'inner', ...(revision === undefined ? undefined : { revision }) })
           )
 
           const refusal = unstartedRefusal(name, base, [reproducing])

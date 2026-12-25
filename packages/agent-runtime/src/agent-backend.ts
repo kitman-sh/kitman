@@ -1,3 +1,4 @@
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { AgentSandboxPolicy, RunnerExecutionBackend, RunnerStepAttempt } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -11,6 +12,8 @@ export type AgentBackendRequest = {
   readonly runnerId: string
   /** A Runner other people's work can run on: its agents never run on `host`. */
   readonly sharedRunner: boolean
+  /** The class the Step runs in, whose share of a contended CPU its processes get; `io` when left out. */
+  readonly resourceClass?: ResourceClass
   /** Leased to `runnerId`. */
   readonly attempt: RunnerStepAttempt
   readonly workspace: AgentWorkspace

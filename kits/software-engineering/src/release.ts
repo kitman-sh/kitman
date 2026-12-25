@@ -603,19 +603,20 @@ const gateFailureData = (first: VerifyResult, retry: VerifyResult, failed: reado
       })
 })
 
-/** The verification ran with no other Verification or agent Step on its Runner process, from start to finish. */
+/** The verification ran with no other compute work on its Runner process, from start to finish. */
 const ranAlone = (result: VerifyResult) => {
   const environment = result.environment
 
   if (environment?.isolated !== true) return false
 
   return [environment.started, environment.finished].every(
-    load => load.otherWork.verifications === 0 && load.otherWork.agentSteps === 0
+    ({ otherWork }) => (otherWork.compute ?? otherWork.verifications + otherWork.agentSteps) === 0
   )
 }
 
 /**
- * Proves the revision to release before anyone is asked: the approved checks pass on it. A failed check runs once more
+ * Proves the revision to release before anyone is asked: the repository's checks pass on it, or its pipeline passed on the
+ * same tree in the last day, as it did when the work landed. A failed check runs once more
  * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
  * one that fails there too as the code's, each with how busy the Runner was on both runs.
  */
@@ -632,14 +633,15 @@ export const gate = step('gate', {
       // A failure an earlier Release recorded at this tree may be its checkout's, so it is run again.
       const first = yield* verify('verify', {
         ...(revision === undefined ? undefined : { revision }),
-        rerunFailed: true
+        rerunFailed: true,
+        reuseProof: true
       })
 
       if (first.passed) return new Gated({ revision: first.revision })
 
       const failed = first.checks.filter(check => check.status !== 'passed' && !check.preExisting)
 
-      // Once more in a fresh checkout of the same commit, with no other check or agent Step beside it: one that passes
+      // Once more in a fresh checkout of the same commit, with no other compute work beside it: one that passes
       // there failed on its environment, such as the load or shared services of other Runs' work.
       const retry = yield* verify('retry', {
         revision: first.revision,
@@ -917,12 +919,12 @@ export const approve = step('approve', {
     })
 })
 
-/** Land, by its schemas: its Shepherd calls this Loop, so its definition's type may not be ready yet. */
+/** Land, by its schemas: its Conductor calls this Loop, so its definition's type may not be ready yet. */
 const landBySchemas = () => ({ id: 'land', input: LandInput, output: LandOutput })
 
 /**
  * Delivers `source` into `target` with the Land Loop as a Child Run, which opens the ChangeRequest between them or
- * continues on the open one, and has Shepherd merge `gated`, or a catch-up of it, once it is level, green and approved,
+ * continues on the open one, and has Conductor merge `gated`, or a catch-up of it, once it is level, green and approved,
  * asking nothing more and starting no Release of its own. With nothing to land, it gives the head of `target`, once
  * that holds `gated`.
  */
@@ -1118,7 +1120,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.6.0',
+    version: '5.8.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
@@ -1149,6 +1151,14 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         filter: { closesMission: true, releaseSet: [false, null] },
         input: releaseDueInput,
         description: 'Releases a Mission once its Tasks are done, with the last Milestone that closes it.'
+      },
+      {
+        name: 'drain',
+        event: 'release.due',
+        filter: { drain: true },
+        input: { repoBindingId: 'repoBindingId' },
+        description:
+          'Releases the merges that waited under a drain release trigger, once no Run is landing work on the default branch or the first has waited its longest.'
       },
       {
         event: 'change_request.ready',
@@ -1357,10 +1367,10 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         const { releaseTrigger: when } = context
         const releases = releasesOn(when)
 
-        if (releases === 'manual' && input.readyHead !== undefined)
+        if ((releases === 'manual' || releases === 'drain') && input.readyHead !== undefined)
           return {
             status: 'not_due',
-            reason: `Release runs only when a person, a Schedule or a Loop starts it, as ${layerWords[when.layer]} says; a ready ChangeRequest does not`
+            reason: `Release runs ${releases === 'manual' ? 'only when a person, a Schedule or a Loop starts it' : 'once for the merges that wait, when no Run is landing work any more'}, as ${layerWords[when.layer]} says; a ready ChangeRequest does not`
           } satisfies Output
 
         // A Milestone's or Mission's completion starts the Release it waits for; a merge does not, unless this Run says so.

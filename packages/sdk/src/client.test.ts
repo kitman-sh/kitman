@@ -339,12 +339,20 @@ describe('KitmanClient', () => {
           method: 'GET'
         },
         {
+          name: 'listNetworkHosts for a repository, which the types refuse',
+          // @ts-expect-error A repository names its hosts in its kitman.config.ts.
+          call: client => client.listNetworkHosts('ws_1', { repoBindingId: 'repo-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts',
+          method: 'GET'
+        },
+        {
           name: 'addNetworkHost',
-          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { repoBindingId: 'repo-1' }),
+          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { teamId: 'team-1' }),
           response: { host: '*.rune.dev' },
           url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/*.rune.dev',
           method: 'PUT',
-          body: { repoBindingId: 'repo-1' }
+          body: { teamId: 'team-1' }
         },
         {
           name: 'removeNetworkHost',
@@ -738,12 +746,11 @@ describe('KitmanClient', () => {
         },
         {
           name: 'registerRunnerReplica',
-          call: client =>
-            client.registerRunnerReplica('runner-1', { name: 'local:1', capacity: { maxConcurrentRuns: 1 } }),
+          call: client => client.registerRunnerReplica('runner-1', { name: 'local:1', capacity: { ioConcurrency: 1 } }),
           response: runnerReplicaResponse(),
           url: 'https://api.kitman.test/v1/runners/runner-1/replicas',
           method: 'POST',
-          body: { name: 'local:1', capacity: { maxConcurrentRuns: 1 } }
+          body: { name: 'local:1', capacity: { ioConcurrency: 1 } }
         },
         {
           name: 'heartbeatRunnerReplica',
@@ -1150,35 +1157,6 @@ describe('KitmanClient', () => {
     })
   )
 
-  it.effect("approves a check under the check's name", () =>
-    Effect.gen(function* () {
-      const requests: RecordedRequest[] = []
-
-      const fetchImpl = testFetch(request =>
-        Effect.map(recordRequest(request), recorded => {
-          requests.push(recorded)
-
-          return Response.json({ name: 'deploy', command: 'bun run deploy', approvedBy: 'user-1' })
-        })
-      )
-
-      const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
-
-      yield* Effect.promise(() =>
-        client.approveVerification('workspace-1', 'binding-1', {
-          name: 'deploy',
-          command: 'bun run deploy',
-          workingDirectory: 'apps/api'
-        })
-      )
-
-      expect(requests.map(request => `${request.method} ${request.url}`)).toEqual([
-        'PUT https://api.kitman.test/v1/workspaces/workspace-1/repo-bindings/binding-1/verifications/deploy'
-      ])
-      expect(yield* jsonBody(requests[0]?.body)).toEqual({ command: 'bun run deploy', workingDirectory: 'apps/api' })
-    })
-  )
-
   it.effect('normalizes trailing-slash base URLs', () =>
     Effect.gen(function* () {
       const requests: RecordedRequest[] = []
@@ -1467,7 +1445,7 @@ function runnerCreateInput(): Omit<RunnerCreate, 'capabilities'> & { capabilitie
         sandboxBackends: [],
         providerActions: { comment: 'dry_run', requestChanges: 'disabled', approve: 'disabled', merge: 'disabled' }
       },
-      resourceLimits: { maxConcurrentRuns: 1 }
+      resourceLimits: { ioConcurrency: 1 }
     },
     labels: ['local']
   }
@@ -1515,7 +1493,7 @@ function runnerReplicaResponse(overrides: Partial<RunnerReplica> = {}): RunnerRe
     status: 'active',
     healthStatus: 'unknown',
     drainState: 'accepting',
-    capacity: { maxConcurrentRuns: 1 },
+    capacity: { ioConcurrency: 1 },
     cacheHints: [],
     telemetry: {},
     createdAt: '2026-01-01T00:00:00.000Z',

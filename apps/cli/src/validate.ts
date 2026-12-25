@@ -74,6 +74,8 @@ const commandLine = (command: RepositoryCommand | RepositoryStartCommand | Repos
     ...('url' in command ? [`at ${command.url}`] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
+    ...('tier' in command && command.tier !== undefined ? [`${command.tier} tier`] : []),
+    ...('affected' in command && command.affected !== undefined ? [`affected: ${command.affected}`] : []),
     ...('secrets' in command && command.secrets !== undefined && command.secrets.length > 0
       ? [`secrets ${command.secrets.join(', ')}`]
       : [])

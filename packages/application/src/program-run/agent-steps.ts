@@ -1,5 +1,4 @@
 import {
-  afterMergeCommandName,
   harnessesThatCanRun,
   JudgementNeeds,
   choiceLaunch,
@@ -25,10 +24,10 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequests,
   questions,
   repoBindings,
@@ -97,6 +96,7 @@ import {
   claimOrderBy,
   reachedWorkUnit,
   heldByClaim,
+  inPool,
   lapsedLease,
   type TeamReach
 } from './shared'
@@ -169,6 +169,8 @@ export interface AgentStepsStore {
       readonly questions?: 'refuse'
       /** Explicit work domain override for dynamic model routing. */
       readonly domain?: WorkDomain
+      /** `io` when left out, since an agent mostly waits on its model. */
+      readonly resourceClass?: ResourceClass
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
@@ -182,6 +184,8 @@ export interface AgentStepsStore {
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
     readonly runnerReplicaId: string
+    /** The pool of the slot that claims. */
+    readonly pool: ResourcePool
     readonly capacitySlot: string
     readonly idempotencyKey: string
     /** Harnesses the Runner has; a Step whose Agent needs another is left for a Runner that has it. */
@@ -194,6 +198,8 @@ export interface AgentStepsStore {
     readonly sandboxBackends: readonly string[]
     /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
     readonly appliesChanges?: boolean
+    /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+    readonly readsProfiles?: boolean
     readonly personalOwnerUserId?: string
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
@@ -292,6 +298,7 @@ export interface AgentStepsStore {
 }
 
 type StepClaimant = TeamReach & {
+  readonly pool?: ResourcePool | undefined
   readonly runnerId: string
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
@@ -300,6 +307,8 @@ type StepClaimant = TeamReach & {
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
   readonly appliesChanges?: boolean | undefined
+  /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+  readonly readsProfiles?: boolean | undefined
 }
 
 /**
@@ -308,10 +317,17 @@ type StepClaimant = TeamReach & {
  */
 export const baselineBranchIn = (tx: Transaction, work: { readonly runId: string; readonly repoBindingId: string }) =>
   Effect.gen(function* () {
-    const [run] = yield* tx.select({ baseBranch: runs.baseBranch }).from(runs).where(eq(runs.id, work.runId)).limit(1)
+    const [run] = yield* tx
+      .select({ baseBranch: runs.baseBranch, repoBindingId: runs.repoBindingId })
+      .from(runs)
+      .where(eq(runs.id, work.runId))
+      .limit(1)
+
+    // The Run's base branch is one of its own repository; another's baseline is that repository's default branch.
+    if (run?.repoBindingId !== work.repoBindingId) return null
 
     const seen = new Set<string>()
-    let branch = run?.baseBranch ?? null
+    let branch = run.baseBranch
 
     while (branch !== null && !seen.has(branch)) {
       seen.add(branch)
@@ -400,6 +416,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
+    inPool(input.pool),
     reachedWorkUnit(q, input, true),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     notExists(parkedOnQuestion(q)),
@@ -464,7 +481,9 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
-    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`
+    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
+    // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
+    input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId)
   )
 }
 
@@ -565,25 +584,6 @@ export const agentStepsStore = ({
 
         const stepAttemptId = createId()
 
-        // The approved command as it was when the Step launched.
-        const [afterMerge] =
-          launch.mergeTarget === undefined || run.repoBindingId === null
-            ? []
-            : yield* tx
-                .select({
-                  command: approvedVerifications.command,
-                  workingDirectory: approvedVerifications.workingDirectory
-                })
-                .from(approvedVerifications)
-                .where(
-                  and(
-                    eq(approvedVerifications.repoBindingId, run.repoBindingId),
-                    eq(approvedVerifications.kind, 'command'),
-                    eq(approvedVerifications.name, afterMergeCommandName)
-                  )
-                )
-                .limit(1)
-
         yield* tx.insert(stepAttempts).values({
           id: stepAttemptId,
           workspaceId: run.workspaceId,
@@ -612,6 +612,7 @@ export const agentStepsStore = ({
             role: launch.role,
             agentId: launch.agentId,
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
             ...(domain === undefined ? undefined : { domain }),
@@ -629,17 +630,7 @@ export const agentStepsStore = ({
             outputSchema: launch.outputSchema,
             ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(applyChange === undefined ? undefined : { applyChange }),
-            ...(afterMerge === undefined
-              ? undefined
-              : {
-                  afterMerge: {
-                    command: afterMerge.command,
-                    ...(afterMerge.workingDirectory === null
-                      ? undefined
-                      : { workingDirectory: afterMerge.workingDirectory })
-                  }
-                })
+            ...(applyChange === undefined ? undefined : { applyChange })
           },
           createdAt: now,
           updatedAt: now
@@ -649,6 +640,7 @@ export const agentStepsStore = ({
           workspaceId: run.workspaceId,
           teamId: run.teamId,
           runId: run.id,
+          launchJson: launch,
           createdAt: now
         })
 
@@ -714,6 +706,7 @@ export const agentStepsStore = ({
                   ownHolds,
                   disabledModels: input.disabledModels,
                   runId: candidateRow.attempt.runId,
+                  repoBindingId: candidateRow.attempt.repoBindingId,
                   launch: candidateLaunch,
                   now
                 })
@@ -1088,7 +1081,7 @@ export const agentStepsStore = ({
 
               const launchable = yield* launchableAt(
                 tx,
-                { runId: attempt.runId, launch: passed.launch },
+                { runId: attempt.runId, repoBindingId: attempt.repoBindingId, launch: passed.launch },
                 lease.leaseOwnerId,
                 now
               )
@@ -1187,15 +1180,20 @@ export const agentStepsStore = ({
 })
 
 /**
- * A base sync's Output with only the Runner's catch-up report and merged target, never ones the agent wrote. A merge
+ * A base sync's Output with only the Runner's catch-up report, merged target and head, never ones the agent wrote. A merge
  * the Runner made cleanly is already committed, so the Runner's account of it stands whatever the agent answered.
  */
 const withSyncReport = (
   output: JsonValue,
-  runner: { readonly catchUp?: CatchUp; readonly syncedTarget?: string; readonly cleanSync?: 'up_to_date' | 'merged' }
+  runner: {
+    readonly catchUp?: CatchUp
+    readonly syncedTarget?: string
+    readonly cleanSync?: 'up_to_date' | 'merged'
+    readonly revision?: string
+  }
 ): JsonValue => {
   if (!RuntimeType.isJsonObject(output)) return output
-  const { catchUp: _claimed, base: _claimedBase, ...answered } = output
+  const { catchUp: _claimed, base: _claimedBase, head: _claimedHead, ...answered } = output
 
   const clean =
     runner.cleanSync === undefined
@@ -1207,7 +1205,8 @@ const withSyncReport = (
   return {
     ...clean,
     ...(runner.catchUp === undefined ? undefined : { catchUp: runner.catchUp }),
-    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget })
+    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget }),
+    ...(runner.revision === undefined ? undefined : { head: runner.revision })
   }
 }
 

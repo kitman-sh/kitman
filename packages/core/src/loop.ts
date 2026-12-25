@@ -932,27 +932,6 @@ export const RunEvidence = Schema.Struct({
 
 export type RunEvidence = (typeof RunEvidence)['Type']
 
-/** An approved verification of a repository, as Kitman holds it. */
-export const ApprovedVerification = Schema.Struct({
-  id: Id,
-  repoBindingId: Id,
-  name: Schema.String,
-  command: Schema.String,
-  workingDirectory: Schema.optionalKey(Schema.String),
-  pipeline: Schema.optionalKey(Schema.Boolean),
-  readsTarget: Schema.optionalKey(Schema.Boolean),
-  /** A command a `command` Step runs by name, and `verify` never runs; a check when left out. */
-  kind: Schema.optionalKey(Schema.Literal('command')),
-  approvedByUserId: Schema.String,
-  createdAt: Timestamp
-})
-
-export type ApprovedVerification = (typeof ApprovedVerification)['Type']
-
-export const ApprovedVerificationList = Schema.Struct({ items: Schema.Array(ApprovedVerification) })
-
-export type ApprovedVerificationList = (typeof ApprovedVerificationList)['Type']
-
 const BundleDigest = Schema.String.check(
   Schema.isMinLength(64),
   Schema.isMaxLength(64),
@@ -1810,11 +1789,11 @@ export const RunHeader = Schema.Struct({
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),
-  /** When Release runs for a Shepherd or Release Run, and the layer that said so. */
+  /** When Release runs for a Conductor or Release Run, and the layer that said so. */
   releaseWhen: Schema.optionalKey(ResolvedReleaseTrigger),
   /** The Milestone or Project whose completion started a Release Run, and the Tasks it ships. */
   releaseScope: Schema.optionalKey(ReleaseScope),
-  /** Where a Build, Review, Shepherd, Release or Land epic Run's delivery lands, and the layer that said so. */
+  /** Where a Build, Review, Conductor, Release or Land epic Run's delivery lands, and the layer that said so. */
   deliversTo: Schema.optionalKey(ResolvedDeliveryTarget),
   /** The epic the Run's Task delivers through under epic delivery. */
   epic: Schema.optionalKey(EpicDelivery),

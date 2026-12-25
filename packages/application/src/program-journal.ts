@@ -9,7 +9,7 @@ import {
 } from '@kitman/core'
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -70,6 +70,7 @@ export const insertAgentStepUnit = (
     readonly workspaceId: string
     readonly teamId: string | null
     readonly runId: string
+    readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
     readonly createdAt: Date
   },
   { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
@@ -82,6 +83,7 @@ export const insertAgentStepUnit = (
       teamId: attempt.teamId,
       runId: attempt.runId,
       kind: 'agent_step',
+      resourceClass: attempt.launchJson?.resourceClass ?? 'io',
       fencingToken,
       ...(wakeAt === undefined ? undefined : { wakeAt }),
       rootRunCreatedAt: rootRunCreatedAt(attempt.runId),

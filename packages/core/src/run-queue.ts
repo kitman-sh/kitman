@@ -1,4 +1,5 @@
 import { toDate, toIso } from './time'
+import type { ResourcePool } from './resource-class'
 
 /**
  * What a Runner claims first: work of a Run shipping merged work, then work of a Run already in progress, then a Run
@@ -10,7 +11,7 @@ export type ClaimRank = (typeof ClaimRanks)[number]
 
 /**
  * The ranks a Work Unit stores, by their index in `claim_rank`. Shipping is read at the claim instead, as a Release, a
- * Shepherd holding its branch's merge turn, or a Child Run of either.
+ * Conductor holding its branch's merge turn, or a Child Run of either.
  */
 export const StoredClaimRanks = ['in_progress', 'finishing', 'new'] as const satisfies readonly ClaimRank[]
 
@@ -313,14 +314,16 @@ const capabilityWords: Record<RunnerCapability, string> = {
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',
-  profile: 'checks from kitman.config.ts',
+  profile: 'work that reads kitman.config.ts',
   isolate: 'isolated checks',
   applyChange: 'applyChange Steps'
 }
 
 const noRunnerWords: Record<NoRunner, string> = {
-  requester_runner_offline: "only its requester's personal Runner runs its .kitman/deploy, and none is online",
-  no_requester: "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+  requester_runner_offline:
+    "only its requester's personal Runner runs its repository's deploy command, and none is online",
+  no_requester:
+    "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
 }
 
 const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>
@@ -611,8 +614,8 @@ const pressureWords: Record<HostPressure, string> = {
   memory_pressure: 'its host is under memory pressure'
 }
 
-/** What a Runner under host pressure holds back: checks while it takes the rest, or all new work. */
-export type HeldUnderPressure = 'checks' | 'new work'
+/** What a Runner under host pressure holds back: `compute` work while it takes the rest, or all new work. */
+export type HeldUnderPressure = 'compute work' | 'new work'
 
 /** Why work waits on Runners that hold it back under host pressure, naming each pressure and its reading. */
 export const hostPressureWords = (
@@ -633,73 +636,69 @@ export const hostPressureWords = (
     )
     .join('; ')
 
-/** The Verifications a Runner runs at once while other processes contend for its host CPU. */
-export const verificationSlotsUnderCpuContention = (configured: number | undefined) => Math.min(1, configured ?? 1)
+/** How many `compute` Work Units a Runner runs at once while other processes contend for its host CPU. */
+export const computeSlotsUnderCpuContention = (configured: number) => Math.min(1, configured)
 
-/** A replica of a Runner that takes work, and the Runs whose Work Units hold a live lease on it. */
-export interface ReplicaHolding {
+/** One pool of a replica's slots, and the work that holds them. */
+export interface PoolHolding {
   /** Undefined when it sets no limit. */
   readonly slots: number | undefined
-  /** How many Verifications it runs at once now; undefined when it reports no limit. */
-  readonly verificationSlots: number | undefined
-  /** Its `verificationSlots` are lowered because other processes contend for its host CPU. */
-  readonly cpuThrottled?: true
-  /** The Run of each Work Unit it holds. */
+  /** The Run of each Work Unit that holds one. */
   readonly runs: readonly string[]
   /** What its next claim takes first. */
   readonly turn?: ClaimTurn
-  /** The Run of each Verification it holds. */
-  readonly verificationRuns: readonly string[]
+}
+
+/** A replica of a Runner that takes work, and the Runs whose Work Units hold a live lease on it. */
+export interface ReplicaHolding {
+  readonly pools: Readonly<Record<ResourcePool, PoolHolding>>
+  /** It holds `exclusive` work, which keeps its other compute slots empty. */
+  readonly exclusive?: true
+  /** Its compute slots are lowered because other processes contend for its host CPU. */
+  readonly cpuThrottled?: true
 }
 
 /** An online Runner able to run queued work, with every slot that work could take held by a live lease. */
 export interface FullRunner {
   readonly name: string
+  /** The pool whose slots are held. */
+  readonly pool: ResourcePool
   readonly slots: number
   /** The Runs whose Work Units hold its slots. */
   readonly runs: number
   /** Those of the `runs` the reader may see, named; the rest stay unnamed. */
   readonly heldBy?: readonly DrainWaitRun[]
-  /** Its Verification slots are what is held: the work is a Verification and it runs as many as it may. */
-  readonly verifications?: true
 }
 
 /** A full Runner's held slots, with the ids of the Runs that hold them. */
 export type HeldSlots = Omit<FullRunner, 'name' | 'heldBy'> & {
   readonly runIds: readonly string[]
-  /** Only its Verification slots are full, and they are lowered under CPU contention. */
+  /** The compute slots held are lowered under CPU contention. */
   readonly cpuThrottled?: true
 }
 
 /**
- * The slots work could take on a Runner's accepting `replicas` and how many Runs hold them, while every one of them is
- * full as its claim counts it, or undefined while one has room.
+ * The slots of `pool` on a Runner's accepting `replicas` and how many Runs hold them, while every replica's are full as
+ * its claim counts them, or undefined while one has room.
  */
-export const slotsHeld = (replicas: readonly ReplicaHolding[], verification: boolean): HeldSlots | undefined => {
-  const slotsFull = (replica: ReplicaHolding) => replica.slots !== undefined && replica.runs.length >= replica.slots
+export const slotsHeld = (replicas: readonly ReplicaHolding[], pool: ResourcePool): HeldSlots | undefined => {
+  const full = (replica: ReplicaHolding) => {
+    const { slots, runs } = replica.pools[pool]
 
-  const verificationsFull = (replica: ReplicaHolding) =>
-    verification &&
-    replica.verificationSlots !== undefined &&
-    replica.verificationRuns.length >= replica.verificationSlots
+    return (pool === 'compute' && replica.exclusive === true) || (slots !== undefined && runs.length >= slots)
+  }
 
-  if (replicas.length === 0 || !replicas.every(replica => slotsFull(replica) || verificationsFull(replica)))
-    return undefined
+  if (replicas.length === 0 || !replicas.every(full)) return undefined
 
-  const held = replicas.map(replica =>
-    slotsFull(replica)
-      ? { slots: replica.slots ?? 0, runs: replica.runs }
-      : { slots: replica.verificationSlots ?? 0, runs: replica.verificationRuns }
-  )
-
-  const runIds = [...new Set(held.flatMap(replica => replica.runs))]
+  const held = replicas.map(replica => replica.pools[pool])
+  const runIds = [...new Set(held.flatMap(({ runs }) => runs))]
 
   return {
-    slots: held.reduce((sum, replica) => sum + replica.slots, 0),
+    pool,
+    slots: held.reduce((sum, { slots }) => sum + (slots ?? 1), 0),
     runs: runIds.length,
     runIds,
-    ...(replicas.some(slotsFull) ? undefined : { verifications: true as const }),
-    ...(!replicas.some(slotsFull) && replicas.some(replica => replica.cpuThrottled === true)
+    ...(pool === 'compute' && replicas.some(replica => replica.cpuThrottled === true)
       ? { cpuThrottled: true as const }
       : undefined)
   }
@@ -717,8 +716,7 @@ const holdersWords = (runner: FullRunner) => {
   return `${runsWords(runner.runs)}: ${listed([...named.map(drainWaitRunLabel), ...(others > 0 ? [otherRunsWords(others)] : [])])}`
 }
 
-const slotWords = (runner: FullRunner) =>
-  `${runner.slots} ${runner.verifications === true ? 'Verification ' : ''}slot${runner.slots === 1 ? '' : 's'}`
+const slotWords = (runner: FullRunner) => `${runner.slots} ${runner.pool} slot${runner.slots === 1 ? '' : 's'}`
 
 /** The Runs that hold every slot of the Runners queued work waits for. */
 export const slotsHeldWords = (full: readonly FullRunner[]) =>

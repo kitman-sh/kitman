@@ -6,10 +6,8 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, test } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import ApprovedVerifications from './settings/ApprovedVerifications.vue'
 import DeployBindings from './settings/DeployBindings.vue'
 import Secrets from './settings/Secrets.vue'
-import StandingConstraints from './settings/StandingConstraints.vue'
 import TaskTypes from './settings/TaskTypes.vue'
 
 const repoBinding: RepoBinding = {
@@ -69,42 +67,6 @@ describe('a disabled button says why on hover', () => {
     await wrapper.get('input[type="password"]').setValue('secret')
 
     expect(reason(wrapper, 'Set')).toBeUndefined()
-  })
-
-  test('Add on a standing constraint asks for the constraint', async () => {
-    const wrapper = await mountSuspended(StandingConstraints, {
-      props: { workspaceId: 'ws-1', repoBinding },
-      global: emptyLists()
-    })
-
-    await flushPromises()
-
-    expect(reason(wrapper, 'Add')).toBe('Write the constraint first')
-
-    await wrapper
-      .get('input[placeholder="e.g. rule:protected_paths:db/migrations/released/**"]')
-      .setValue('Keep the API')
-
-    expect(reason(wrapper, 'Add')).toBeUndefined()
-  })
-
-  test('Approve on a verification asks for its name, then its command', async () => {
-    const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBinding },
-      global: emptyLists()
-    })
-
-    await flushPromises()
-
-    expect(reason(wrapper, 'Approve')).toBe('Name the check first')
-
-    await wrapper.get('input[placeholder="e.g. test"]').setValue('test')
-
-    expect(reason(wrapper, 'Approve')).toBe('Give the command it runs first')
-
-    await wrapper.get('input[placeholder="e.g. bun run test"]').setValue('bun run test')
-
-    expect(reason(wrapper, 'Approve')).toBeUndefined()
   })
 
   test('Bind on a Deploy Binding asks for a repository first', async () => {
