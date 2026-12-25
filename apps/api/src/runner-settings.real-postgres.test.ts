@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
-import { createId } from '@kitman/core'
+import { createId, RunnerExecutionBackendKinds } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents, members, organizations, runners, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
@@ -85,12 +86,17 @@ const client = (headers: Record<string, string>) =>
 
 const as = (userId: string) => client({ authorization: `Bearer ${userId}` })
 
+const runnerHeaders = (runnerId: string) => ({
+  authorization: `Bearer agent:${runnerId}-agent`,
+  [RunnerHeaders.runnerId]: runnerId,
+  [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
+})
+
 const asRunner = (runnerId: string) =>
-  client({
-    authorization: `Bearer agent:${runnerId}-agent`,
-    [RunnerHeaders.runnerId]: runnerId,
-    [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
-  })
+  client({ ...runnerHeaders(runnerId), [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(',') })
+
+/** A Runner from before `vm`, which names no sandboxes it reads. */
+const asRunnerBeforeVm = (runnerId: string) => client(runnerHeaders(runnerId))
 
 /** A Workspace whose owner and admin run it, a member who owns a personal Runner, and another who set up a shared one. */
 const seedWorkspace = Effect.gen(function* () {
@@ -190,6 +196,7 @@ contract('Runner settings on real PostgreSQL', () => {
           computeConcurrency: 'auto',
           priority: 'normal',
           sandbox: 'srt',
+          checkSandbox: null,
           dockerImage: null,
           checkHosts: [],
           checkDockerImage: null,
@@ -492,6 +499,96 @@ contract('Runner settings on real PostgreSQL', () => {
         (yield* as(admin).updateRunnerSettings(shared, { dockerImage: 'agents:latest' }).pipe(Effect.flip)).status
       ).toBe(400)
       expect((yield* as(admin).getRunner(shared)).settings?.sandbox).toBe('docker')
+    })
+  )
+
+  it.effect(
+    'an owner sets the checks alone to vm, a Workspace admin a shared Runner, and each change is recorded',
+    () =>
+      Effect.gen(function* () {
+        const { ada, admin, laptop, shared } = yield* seedWorkspace
+
+        for (const [person, runner, sandbox] of [
+          [ada, laptop, 'srt'],
+          [admin, shared, 'docker']
+        ] as const) {
+          const changed = yield* as(person).updateRunnerSettings(runner, { checkSandbox: 'vm' })
+
+          expect(changed.settings).toMatchObject({ sandbox, checkSandbox: 'vm' })
+          expect(changed.explicitSettings).toEqual(['checkSandbox'])
+          expect((yield* as(person).getRunner(runner)).settings).toMatchObject({ sandbox, checkSandbox: 'vm' })
+          expect((yield* asRunner(runner).heartbeatRunner(runner, {})).settings).toMatchObject({ checkSandbox: 'vm' })
+
+          yield* as(person).updateRunnerSettings(runner, { checkSandbox: null })
+          yield* as(person).updateRunnerSettings(runner, { sandbox: 'vm' })
+
+          expect((yield* as(person).getRunner(runner)).settings).toMatchObject({ sandbox: 'vm', checkSandbox: null })
+
+          const history = yield* as(person).listRunnerSettingsHistory(runner)
+
+          expect(history.items.map(({ setting, from, to, actorId }) => ({ setting, from, to, actorId }))).toEqual([
+            { setting: 'sandbox', from: sandbox, to: 'vm', actorId: person },
+            { setting: 'checkSandbox', from: 'vm', to: null, actorId: person },
+            { setting: 'checkSandbox', from: null, to: 'vm', actorId: person }
+          ])
+        }
+      })
+  )
+
+  it.effect('a shared Runner never runs its checks on the host either', () =>
+    Effect.gen(function* () {
+      const { admin, ada, laptop, shared } = yield* seedWorkspace
+
+      expect((yield* as(admin).updateRunnerSettings(shared, { checkSandbox: 'host' }).pipe(Effect.flip)).status).toBe(
+        400
+      )
+      expect((yield* as(ada).updateRunnerSettings(laptop, { checkSandbox: 'host' })).settings?.checkSandbox).toBe(
+        'host'
+      )
+    })
+  )
+
+  it.effect('a Runner from before vm is sent the default sandbox instead, and nothing else it cannot read', () =>
+    Effect.gen(function* () {
+      const { ada, admin, laptop, shared } = yield* seedWorkspace
+
+      for (const [person, runner, sandbox] of [
+        [ada, laptop, 'srt'],
+        [admin, shared, 'docker']
+      ] as const) {
+        yield* as(person).updateRunnerSettings(runner, { sandbox: 'vm', checkSandbox: 'vm', ioConcurrency: 3 })
+
+        // What it reported before it went back to an older kitman.
+        yield* asRunner(runner).heartbeatRunner(runner, {
+          capabilities: {
+            harnesses: [],
+            configWriters: [],
+            executionBackends: ['host', 'vm'],
+            sandboxBackends: ['srt', 'vm'],
+            sandboxUnavailable: [
+              { backend: 'docker', missing: ['no Docker image'] },
+              { backend: 'vm', missing: ['no KVM'] }
+            ],
+            deliveryTools: [],
+            bun: { available: true },
+            secretProviderTypes: []
+          },
+          appliedSettings: { ...applied, sandbox: 'vm', checkSandbox: 'vm' }
+        })
+
+        const answer = yield* asRunnerBeforeVm(runner).heartbeatRunner(runner, {})
+
+        expect(encodeUnknownJsonStringSync(answer)).not.toMatch(/"vm"|checkSandbox/u)
+        expect(answer.settings).toMatchObject({ sandbox, ioConcurrency: 3 })
+        expect(answer.capabilities).toMatchObject({
+          executionBackends: ['host'],
+          sandboxBackends: ['srt'],
+          sandboxUnavailable: [{ backend: 'docker', missing: ['no Docker image'] }]
+        })
+
+        // Its settings stay as its owner set them, for when it updates.
+        expect((yield* as(person).getRunner(runner)).settings).toMatchObject({ sandbox: 'vm', checkSandbox: 'vm' })
+      }
     })
   )
 

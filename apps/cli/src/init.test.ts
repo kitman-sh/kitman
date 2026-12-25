@@ -202,7 +202,7 @@ const setup = (root: string, platform: 'linux' | 'darwin' = 'linux') =>
 const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
 
 const showService =
-  'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
+  'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,DropInPaths,MainPID'
 
 describe('kitman init', () => {
   it.live('sets up each piece once in a fresh clone, and a second run changes nothing', () =>
