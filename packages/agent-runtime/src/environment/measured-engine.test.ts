@@ -15,6 +15,7 @@ import {
   Engine,
   EngineRefused,
   type EngineValue,
+  EnvironmentImage,
   type EnvironmentKind,
   type EnvironmentWork,
   GiB
@@ -32,6 +33,8 @@ const work = (workUnitId: string, kind: Exclude<EnvironmentKind, 'other'> = 'age
 })
 
 const file = '/data/sizes/runner-1.json'
+
+const image = EnvironmentImage.make(`registry.test/image@sha256:${'0'.repeat(64)}`)
 
 /** Files in memory, so that no test waits for a disk while the test clock moves. */
 const memoryFiles = Layer.suspend(() => {
@@ -105,7 +108,7 @@ const testMachine = Effect.gen(function* () {
       const { id } = yield* engine.create({
         runnerId: 'runner-1',
         work: made,
-        image: 'image',
+        image,
         cpus: 2,
         memory: GiB.make(4)
       })
@@ -538,7 +541,7 @@ describe('measuredEngine', () => {
     Effect.gen(function* () {
       const machine = yield* testMachine
       const { engine } = yield* machine.startRunner()
-      const spec = { image: 'image', cpus: 1, memory: GiB.make(1) }
+      const spec = { image, cpus: 1, memory: GiB.make(1) }
       const other = yield* machine.makeEnvironment({ kind: 'other' })
       const foreign = yield* engine.create({ ...spec, runnerId: 'runner-2', work: work('unit-1') })
       yield* engine.start(foreign.id)

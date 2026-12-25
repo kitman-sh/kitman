@@ -67,6 +67,17 @@ export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId
     )
   )
 
+/** Team `teamId` is none, or one `ownerUserId` can read. */
+const attachedTeamReadable = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM ${teams} AS attached_team
+      WHERE attached_team.id = ${teamId}
+        AND attached_team.visibility = 'private'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${teamMembers} AS attached_team_member
+          WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
+        )
+    ))`
+
 /**
  * Whether personal Runner `runnerId` of `ownerUserId` serves work of `work`'s Run in a Workspace the owner attached it
  * to: one they requested, in no Team or one they can read, while they are a member there. Read in the statement that
@@ -85,15 +96,7 @@ export const attachedWork = (
   WHERE attachment.runner_id = ${runnerId}
     AND attachment.workspace_id = ${work.workspaceId}
     AND attached_run.trigger_json->'metadata'->>'requestedByUserId' = ${ownerUserId}
-    AND (${work.teamId} IS NULL OR NOT EXISTS (
-      SELECT 1 FROM ${teams} AS attached_team
-      WHERE attached_team.id = ${work.teamId}
-        AND attached_team.visibility = 'private'
-        AND NOT EXISTS (
-          SELECT 1 FROM ${teamMembers} AS attached_team_member
-          WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
-        )
-    ))
+    AND ${attachedTeamReadable(work.teamId, ownerUserId)}
 )`
 
 /**
@@ -113,6 +116,65 @@ export const leaseHolderServes = (work: {
       OR (
         lease_holder.scope_kind = 'personal'
         AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
+      )
+    )
+)`
+
+/** `servesTeam` in SQL, for the Runner the alias `serving` names; without `teamId`, whether it serves any Team at all. */
+const servingTeam = (teamId?: AnyPgColumn) => sql`(
+  ${teamId === undefined ? sql`serving.scope_kind = 'team'` : sql`serving.scope_team_id = ${teamId}`}
+  OR serving.team_access_mode = 'all'
+  OR (serving.team_access_mode = 'selected' AND EXISTS (
+    SELECT 1 FROM ${runnerTeamGrants} AS team_grant
+    WHERE team_grant.runner_id = serving.id ${teamId === undefined ? sql`` : sql`AND team_grant.team_id = ${teamId}`}
+  ))
+)`
+
+/**
+ * Whether Runner `runnerId` serves the Team Run `work` names: in its own Workspace one of a Team it serves, elsewhere
+ * `attachedWork` of its owner. Never a Run in no Team.
+ */
+export const runnerServesTeamRun = (
+  runnerId: string,
+  work: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn; readonly runId: AnyPgColumn }
+) => sql`(${work.teamId} IS NOT NULL AND EXISTS (
+  SELECT 1 FROM ${runners} AS serving
+  WHERE serving.id = ${runnerId}
+    AND (
+      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)})
+      OR (
+        serving.scope_kind = 'personal'
+        AND ${attachedWork(sql`serving.id`, sql`serving.owner_user_id`, work)}
+      )
+    )
+))`
+
+/**
+ * Whether Runner `runnerId` may serve a Run in the RepoBinding: in its own Workspace one of a Team it serves, or of no
+ * Team while it serves any Run; elsewhere while it is attached there, one its owner can read.
+ */
+export const runnerServesRepository = (
+  runnerId: string,
+  repository: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn }
+) => sql`EXISTS (
+  SELECT 1 FROM ${runners} AS serving
+  WHERE serving.id = ${runnerId}
+    AND (
+      (serving.workspace_id = ${repository.workspaceId} AND CASE
+        WHEN ${repository.teamId} IS NOT NULL THEN ${servingTeam(repository.teamId)}
+        ELSE serving.scope_kind = 'personal' OR ${servingTeam()}
+      END)
+      OR (
+        serving.scope_kind = 'personal'
+        AND EXISTS (
+          SELECT 1
+          FROM ${runnerWorkspaceAttachments} AS attachment
+          JOIN ${members} AS attached_member
+            ON attached_member.organization_id = attachment.workspace_id
+            AND attached_member.user_id = serving.owner_user_id
+          WHERE attachment.runner_id = serving.id AND attachment.workspace_id = ${repository.workspaceId}
+        )
+        AND ${attachedTeamReadable(repository.teamId, sql`serving.owner_user_id`)}
       )
     )
 )`

@@ -247,8 +247,8 @@ export interface AgentStepsStore {
    * presigned GET; without object storage the session is left out.
    */
   readonly resumePoint: (lease: ProgramLease) => Effect.Effect<ResumedCheckpoint | undefined, Error>
-  /** Checkpoints of these Teams' settled Runs that are still to be deleted. */
-  readonly settledCheckpoints: (teamIds: readonly string[]) => Effect.Effect<
+  /** Checkpoints of the settled Team Runs the Runner serves that are still to be deleted. */
+  readonly settledCheckpoints: (runnerId: string) => Effect.Effect<
     readonly {
       readonly stepAttemptId: string
       readonly ref: string | null
@@ -256,11 +256,8 @@ export interface AgentStepsStore {
     }[],
     Error
   >
-  /** Deletes settled Runs' checkpoints whose refs the Runner deleted, and marks their sessions for disposal. */
-  readonly forgetCheckpoints: (
-    teamIds: readonly string[],
-    stepAttemptIds: readonly string[]
-  ) => Effect.Effect<void, Error>
+  /** Deletes the `settledCheckpoints` whose refs the Runner deleted, and marks their sessions for disposal. */
+  readonly forgetCheckpoints: (runnerId: string, stepAttemptIds: readonly string[]) => Effect.Effect<void, Error>
   /** The Runner's report: the pushed revision and the Run's change once the Output is in, or why the attempt failed. */
   readonly completeAgentStep: (
     lease: ProgramLease,
@@ -956,8 +953,8 @@ export const agentStepsStore = ({
 
       return { ...workspace, session: { ...session, url, ...(headers === undefined ? undefined : { headers }) } }
     }),
-  settledCheckpoints: teamIds => settledCheckpoints(db, teamIds, 100),
-  forgetCheckpoints: (teamIds, stepAttemptIds) => forgetCheckpoints(db, teamIds, stepAttemptIds),
+  settledCheckpoints: runnerId => settledCheckpoints(db, runnerId, 100),
+  forgetCheckpoints: (runnerId, stepAttemptIds) => forgetCheckpoints(db, runnerId, stepAttemptIds),
   pendingSteers: stepAttemptId => pendingSteers(db, stepAttemptId),
   recordSteerDelivery: input => recordSteerDelivery(db, input),
   completeAgentStep: (lease, reported) =>

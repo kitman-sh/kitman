@@ -73,6 +73,8 @@ export const kitmanErrorClasses = [
   'EngineRefused',
   'EngineUnavailable',
   'EnvironmentFileMissing',
+  'EnvironmentImageMissing',
+  'EnvironmentImageUnpinned',
   'EnvironmentLost',
   'ExampleValidationFailed',
   'ExternalEffectInvariantError',
