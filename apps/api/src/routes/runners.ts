@@ -804,13 +804,15 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
       const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
       const sent = request.headers.get(RunnerHeaders.protocolVersion)
+      const sandboxes = request.headers.get(RunnerHeaders.sandboxes)?.split(',') ?? []
 
       return run(
         Effect.gen(function* () {
           const service = yield* RunnerService
 
           return yield* service.heartbeat(actor, params.runnerId, body, {
-            protocolOutdated: outdatedClientProtocol(sent) !== undefined
+            protocolOutdated: outdatedClientProtocol(sent) !== undefined,
+            beforeVm: !sandboxes.includes('vm')
           })
         })
       )

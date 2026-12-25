@@ -29,6 +29,7 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   computeConcurrency: 'Compute concurrency',
   priority: 'Priority',
   sandbox: 'Sandbox',
+  checkSandbox: "Checks' sandbox",
   dockerImage: 'Docker image',
   checkHosts: 'Check hosts',
   checkDockerImage: "Checks' Docker image",
@@ -109,6 +110,7 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     computeConcurrency: concurrencyFromText(form.computeConcurrency) ?? settings.computeConcurrency,
     priority: form.priority,
     sandbox: form.sandbox,
+    checkSandbox: settings.checkSandbox,
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
     checkDockerImage: image(form.checkDockerImage),
@@ -137,15 +139,23 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
   return changed
 }
 
-/** Why a Runner runs its agents in another sandbox than its settings say. */
-function sandboxReason(settings: RunnerSettings, applied: RunnerAppliedSettings, runner: AppliedContext) {
-  if (settings.sandbox === 'host' && !applied.fullAccessAllowed)
-    return 'its machine does not allow agents on the host; set KITMAN_RUNNER_ALLOW_FULL_ACCESS=1 there'
+/** Why a Runner runs its agents or checks in another sandbox than the `wanted` one of its settings. */
+function sandboxReason(
+  work: 'agents' | 'checks',
+  wanted: RunnerSettings['checkSandbox'],
+  applied: RunnerAppliedSettings,
+  runner: AppliedContext
+) {
+  if (wanted === 'host' && !applied.fullAccessAllowed)
+    return `its machine does not allow ${work} on the host; set KITMAN_RUNNER_ALLOW_FULL_ACCESS=1 there`
 
   if (runner.problems.some(problem => problem.code === 'sandbox_missing'))
-    return `its machine cannot run ${settings.sandbox}; see the Runner's Problems`
+    return `its machine cannot run ${wanted}; see the Runner's Problems`
 
-  if (runner.shared) return 'a shared Runner runs its agents where its machine can, in docker or else srt'
+  if (wanted === 'vm') return 'it applies this at its next heartbeat, once its kitman is new enough to know vm'
+
+  if (runner.shared && work === 'agents')
+    return 'a shared Runner runs its agents where its machine can, in docker or else srt'
 
   return 'it applies this at its next heartbeat'
 }
@@ -202,10 +212,12 @@ export function runnerSettingsNotApplied(
       setting === 'priority' && applied.priorityNotApplied !== undefined
         ? applied.priorityNotApplied
         : setting === 'sandbox'
-          ? sandboxReason(settings, applied, runner)
-          : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
-            ? 'images apply when the Runner restarts'
-            : 'it applies this at its next heartbeat'
+          ? sandboxReason('agents', settings.sandbox, applied, runner)
+          : setting === 'checkSandbox'
+            ? sandboxReason('checks', settings.checkSandbox, applied, runner)
+            : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
+              ? 'images apply when the Runner restarts'
+              : 'it applies this at its next heartbeat'
 
     return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
   })

@@ -34,6 +34,7 @@ import {
   RunnerUpdate as RunnerUpdateSchema,
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
+  runnerBeforeVm,
   runnerSettingChanges,
   sameRunnerSetting,
   replicaSlots,
@@ -479,12 +480,15 @@ export interface RunnerServiceValue {
     workspaceId: string,
     input?: RunnerFlightDeckInput
   ) => Effect.Effect<RunnerFlightDeck, Error>
-  /** `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work. */
+  /**
+   * `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work.
+   * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out.
+   */
   readonly heartbeat: (
     actor: ActorContext,
     runnerId: string,
     input: RunnerHeartbeatInput,
-    options?: { readonly protocolOutdated?: boolean }
+    options?: { readonly protocolOutdated?: boolean; readonly beforeVm?: boolean }
   ) => Effect.Effect<Runner, Error>
   readonly updateCapabilities: (
     actor: ActorContext,
@@ -3536,9 +3540,9 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerManager(actor, runner, 'its settings')
 
-          if (input.sandbox === 'host' && runner.scopeKind !== 'personal')
+          if ((input.sandbox === 'host' || input.checkSandbox === 'host') && runner.scopeKind !== 'personal')
             return yield* new BadRequestError(
-              `${runner.name} is shared, and a shared Runner runs its agents only in srt or docker.`
+              `${runner.name} is shared, and a shared Runner runs its agents and checks only in srt, docker or vm.`
             )
 
           const updated = yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
@@ -4403,11 +4407,13 @@ export const RunnerServiceLive = Layer.effect(
               if (adopted !== undefined)
                 yield* recordSettingChanges(transactionDb, actor, updated, adopted.changes, 'environment')
 
-              const view = yield* runnerView(
+              const current = yield* runnerView(
                 transactionDb,
                 updated,
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
+
+              const view = options?.beforeVm === true ? runnerBeforeVm(current) : current
 
               // A Runner on an older protocol cannot read these settings, and keeps those it runs with until it updates.
               const { settings, explicitSettings, appliedSettings: applied, ...rest } = view

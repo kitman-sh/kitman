@@ -980,7 +980,7 @@ Team or a Team they can read there, while the owner is still a member; detaching
 or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-their-personal-runner-to-other-workspaces.md)).
 
 Kitman keeps a Runner's settings: its IO concurrency, compute concurrency (how
-much work of each [Resource Class](#resource-class) runs at once), sandbox, Docker image, check
+much work of each [Resource Class](#resource-class) runs at once), sandbox, a sandbox for checks alone, Docker image, check
 hosts, check images, and optional Harness or model opt-outs (`disabledHarnesses`,
 `disabledModels`). Its owner or a Workspace admin changes them, each change
 recorded, and the Runner applies them as it runs. Running agents on the host also

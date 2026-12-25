@@ -42,8 +42,15 @@ import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
 import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 
-/** The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`. */
-export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
+/**
+ * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
+ * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none.
+ */
+export const RunnerHeaders = {
+  runnerId: 'x-kitman-runner-id',
+  protocolVersion: 'x-kitman-rpc-protocol',
+  sandboxes: 'x-kitman-runner-sandboxes'
+} as const
 
 /** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
 export const RunnerRpcProtocolVersion = 6
