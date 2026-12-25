@@ -64,7 +64,7 @@ Kitman never copies, swaps or renews a Claude subscription login. To run Claude 
 
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team in **Settings → Agent boundaries → Network hosts**, or with the CLI, which also allows a host for the whole Workspace:
+A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
 
 ```sh
 kitman network-host add github.com --team <team>   # or --workspace
@@ -72,7 +72,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A Workspace or a Team can also block a host. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
+A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>
