@@ -10,8 +10,7 @@ CREATE TABLE "repo_tokens" (
 	"entered_by_user_id" text NOT NULL,
 	"entered_at" timestamp NOT NULL,
 	"ends_at" timestamp
-);
---> statement-breakpoint
+);--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "makes_runner_tokens" boolean;--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "runner_token_notice_due" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "runner_token_grace_ends_at" timestamp;--> statement-breakpoint

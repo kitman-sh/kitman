@@ -6,6 +6,7 @@ import { sandboxName } from '~~/shared/types/runner-access'
 import {
   runnerAppliesPriority,
   runnerPriorityNotes,
+  runnerSandboxChoices,
   runnerSettingChangeSentence,
   runnerSettingLabels,
   runnerSettingsForm,
@@ -13,6 +14,7 @@ import {
   runnerSettingsNotApplied,
   runnerSettingsSavedStatus,
   runnerSettingsUpdate,
+  sameAsAgents,
   shownConcurrency
 } from '~~/shared/types/runner-settings'
 
@@ -57,12 +59,16 @@ const priorityItems = [
   { label: 'background, only on CPU nothing else wants', value: 'background' as const }
 ]
 
-const sandboxItems = computed(() => [
-  { label: 'srt', value: 'srt' as const },
-  { label: sandboxName('docker'), value: 'docker' as const },
-  ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : []),
-  ...(props.settings.sandbox === 'vm' ? [{ label: sandboxName('vm'), value: 'vm' as const }] : [])
-])
+const sandboxItems = computed(() =>
+  runnerSandboxChoices({
+    personal: personal.value,
+    unavailable: props.runner.capabilities.sandboxUnavailable ?? []
+  })
+)
+
+const checkSandboxItems = computed(() => [{ label: 'Same as agents', value: sameAsAgents }, ...sandboxItems.value])
+
+const wrappedDescription = { itemDescription: 'whitespace-normal' }
 
 const runnerHarnesses = computed(() =>
   [
@@ -161,8 +167,23 @@ async function save() {
       >
         <USelect v-model="form.priority" :items="priorityItems" aria-label="Priority" class="w-full" />
       </UFormField>
-      <UFormField label="Sandbox" description="Where its agents and checks run.">
-        <USelect v-model="form.sandbox" :items="sandboxItems" aria-label="Sandbox" class="w-full" />
+      <UFormField label="Sandbox" description="Where its agents run, and its checks unless they have their own.">
+        <USelect
+          v-model="form.sandbox"
+          :items="sandboxItems"
+          :ui="wrappedDescription"
+          aria-label="Sandbox"
+          class="w-full"
+        />
+      </UFormField>
+      <UFormField :label="runnerSettingLabels.checkSandbox" description="Where its checks run.">
+        <USelect
+          v-model="form.checkSandbox"
+          :items="checkSandboxItems"
+          :ui="wrappedDescription"
+          :aria-label="runnerSettingLabels.checkSandbox"
+          class="w-full"
+        />
       </UFormField>
       <UFormField label="Docker image" description="Pinned by digest, name@sha256:…; applies when it restarts.">
         <UInput v-model="form.dockerImage" aria-label="Docker image" class="w-full" placeholder="None" />
@@ -230,6 +251,10 @@ async function save() {
       <div>
         <dt>Sandbox</dt>
         <dd>{{ sandboxName(settings.sandbox) }}</dd>
+      </div>
+      <div>
+        <dt>{{ runnerSettingLabels.checkSandbox }}</dt>
+        <dd>{{ settings.checkSandbox === null ? 'Same as agents' : sandboxName(settings.checkSandbox) }}</dd>
       </div>
       <div>
         <dt>Docker image</dt>
