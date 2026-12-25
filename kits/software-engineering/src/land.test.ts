@@ -419,6 +419,21 @@ describe('land', () => {
     expect([...nothing.childLaunches, ...elsewhere.childLaunches]).toEqual([])
   })
 
+  it('reads partial when it must deliver the branch and another Team holds the ChangeRequest', async () => {
+    const run = await Effect.runPromise(
+      testLoop(land, {
+        context,
+        input: { source: 'integration/drive-qa', waitForBranch: true },
+        ...forge(() => ({ status: 'elsewhere', team: 'a private Team' }))
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'elsewhere',
+      unsettled: ['a private Team holds the ChangeRequest from integration/drive-qa into master, so nothing merged']
+    })
+  })
+
   it('reads the merge revision when a person or another Run merged the ChangeRequest Conductor waited on', async () => {
     const run = await Effect.runPromise(
       testLoop(land, {

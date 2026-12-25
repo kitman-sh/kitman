@@ -1032,18 +1032,22 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 const finished = (mission: MissionWithPermissions) =>
   mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
 
+type BranchRepository = NonNullable<MissionWithPermissions['branchRepositories']>[number]
+
 /**
- * Waits for the branch, which a held Land may work, as no Event tells the PM when that one ends. It names the release
- * trigger, as the ChangeRequest that lands a Mission's branch delivers no Task whose Mission Conductor could read it from.
+ * Waits for the branch, which a held Land may work, as no Event tells the PM when that one ends. It names the open
+ * ChangeRequest, so Kitman starts the Land in the Team that holds it, and the release trigger, as that ChangeRequest
+ * delivers no Task whose Mission Conductor could read it from.
  */
 export const missionLandInput = (
   source: string,
-  repoBindingId: string,
+  { repoBindingId, changeRequestId }: Pick<BranchRepository, 'repoBindingId' | 'changeRequestId'>,
   releaseTrigger: MissionWithPermissions['releaseTrigger']
 ) => ({
   source,
   repoBindingId,
   waitForBranch: true,
+  ...(changeRequestId === undefined ? undefined : { changeRequestId }),
   ...(releaseTrigger === undefined ? undefined : { releaseTrigger })
 })
 
@@ -1079,10 +1083,11 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
       yield* record(
         name,
         'land_not_started',
-        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it`
+        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it and still has to be delivered`
       )
 
-    for (const { repoBindingId, openDelivery, releaseTrigger = mission.releaseTrigger } of repositories) {
+    for (const { openDelivery, ...repository } of repositories) {
+      const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
       const releases = releaseTrigger === 'manual' ? '; it starts no Release, as the release trigger is manual' : ''
 
@@ -1092,7 +1097,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
       }
 
       // No idempotency key: Kitman would return an earlier round's settled Land under it.
-      yield* startRun(`land:${key}`, land, missionLandInput(source, repoBindingId, releaseTrigger), {
+      yield* startRun(`land:${key}`, land, missionLandInput(source, repository, releaseTrigger), {
         purpose: 'pm:land',
         scope: { missionId: mission.id }
       }).pipe(

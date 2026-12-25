@@ -1,7 +1,6 @@
 import type { ReleaseTrigger } from '@kitman/core/release-trigger'
 import {
   changeRequests,
-  changeRequestTasks,
   eventSequences,
   members,
   missions,
@@ -19,14 +18,14 @@ import {
   readableVision,
   type TeamReaderValue
 } from '@kitman/db/team-reader'
-import { and, eq, gte, inArray, isNull, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
 import type { Transaction } from '../program-journal'
-import { resolveReleaseTriggerIn } from '../release-trigger'
+import { missionBranchTriggerIn, repositoriesMergedIn, resolveReleaseTriggerIn } from '../release-trigger'
 import { endPmTurnsHeldByIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
@@ -227,13 +226,16 @@ const landLoop = 'land'
 
 type BranchRepository = {
   readonly repoBindingId: string
-  /** When Release runs for the work there, as the Mission's, its repository's Team's or the Workspace's setting says. */
+  /** When Release runs for the work there, as the Mission's, its Tasks' Team's or the Workspace's setting says. */
   readonly releaseTrigger: ReleaseTrigger
   readonly openDelivery?: string
+  /** The open ChangeRequest that delivers the branch there, which a Land continues in that ChangeRequest's Team. */
+  readonly changeRequestId?: string
 }
 
 /**
- * The repositories `reader` may see where the Mission's Tasks merged into `branch`, each with the Land Run that will still merge it, if any.
+ * The repositories `reader` may see where the Mission's work reached `branch`, directly or through a Milestone's branch,
+ * and it is not the default branch; each with the Land Run that will still merge it, if any.
  * A held Land merges nothing, and one that already merged delivers no Task finished since.
  */
 const branchRepositoriesOf = (
@@ -243,27 +245,33 @@ const branchRepositoriesOf = (
 ) =>
   Effect.gen(function* () {
     const { workspaceId, missionId, branch } = scope
+    const worked = yield* repositoriesMergedIn(tx, workspaceId, missionId)
 
-    const merged = yield* tx
-      .selectDistinct({ repoBindingId: changeRequests.repoBindingId, teamId: repoBindings.teamId })
-      .from(changeRequests)
-      .innerJoin(
-        changeRequestTasks,
-        and(eq(changeRequestTasks.changeRequestId, changeRequests.id), isNull(changeRequestTasks.unlinkedAt))
-      )
-      .innerJoin(tasks, and(eq(tasks.id, changeRequestTasks.taskId), eq(tasks.missionId, missionId)))
-      .leftJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+    if (worked.length === 0) return []
+
+    const candidates = yield* tx
+      .select({ repoBindingId: repoBindings.id, defaultBranch: repoBindings.defaultTargetBranch })
+      .from(repoBindings)
       .where(
         and(
-          eq(changeRequests.workspaceId, workspaceId),
-          eq(changeRequests.targetBranch, branch),
-          eq(changeRequests.status, 'merged'),
-          readableTeam(tasks.teamId, reader),
-          readableTeam(changeRequests.teamId, reader),
+          eq(repoBindings.workspaceId, workspaceId),
+          inArray(repoBindings.id, worked),
+          ne(repoBindings.defaultTargetBranch, branch),
           readableTeam(repoBindings.teamId, reader)
         )
       )
-      .orderBy(changeRequests.repoBindingId)
+      .orderBy(repoBindings.id)
+
+    const merged = (yield* Effect.forEach(candidates, candidate =>
+      Effect.map(
+        missionBranchTriggerIn(
+          tx,
+          { workspaceId, projectId: missionId, repoBindingId: candidate.repoBindingId, branch },
+          reader
+        ),
+        resolved => (resolved === undefined ? [] : [{ ...candidate, releaseTrigger: resolved.trigger.trigger }])
+      )
+    )).flat()
 
     if (merged.length === 0) return []
 
@@ -301,23 +309,42 @@ const branchRepositoriesOf = (
       )
       .orderBy(runs.id)
 
-    return yield* Effect.forEach(merged, ({ repoBindingId, teamId }) =>
-      Effect.gen(function* () {
-        const { trigger } = yield* resolveReleaseTriggerIn(tx, {
-          workspaceId,
-          teamId: teamId ?? undefined,
-          projectId: missionId
-        })
-
-        const land = openLands.find(run => run.repoBindingId === repoBindingId)
-
-        return {
-          repoBindingId,
-          releaseTrigger: trigger,
-          ...(land === undefined ? undefined : { openDelivery: `Land Run ${land.id}` })
-        } satisfies BranchRepository
+    const openDeliveries = yield* tx
+      .select({
+        id: changeRequests.id,
+        repoBindingId: changeRequests.repoBindingId,
+        targetBranch: changeRequests.targetBranch
       })
-    )
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.workspaceId, workspaceId),
+          inArray(
+            changeRequests.repoBindingId,
+            merged.map(row => row.repoBindingId)
+          ),
+          eq(changeRequests.sourceBranch, branch),
+          eq(changeRequests.status, 'open'),
+          sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`,
+          readableTeam(changeRequests.teamId, reader)
+        )
+      )
+      .orderBy(desc(changeRequests.createdAt), desc(changeRequests.id))
+
+    return merged.map(({ repoBindingId, defaultBranch, releaseTrigger }): BranchRepository => {
+      const land = openLands.find(run => run.repoBindingId === repoBindingId)
+
+      const delivering = openDeliveries.find(
+        change => change.repoBindingId === repoBindingId && change.targetBranch === defaultBranch
+      )
+
+      return {
+        repoBindingId,
+        releaseTrigger,
+        ...(land === undefined ? undefined : { openDelivery: `Land Run ${land.id}` }),
+        ...(delivering === undefined ? undefined : { changeRequestId: delivering.id })
+      }
+    })
   })
 
 /** Locks the Mission and checks the leased Run is its current PM Run. */

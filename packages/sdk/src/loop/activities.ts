@@ -1611,15 +1611,16 @@ export const MissionWithPermissions = Schema.Struct({
   releaseTrigger: Schema.optionalKey(ReleaseTrigger),
   /**
    * Once every Task is done, the repositories the Run's Delivery Owner may see where its Tasks' work merged into its own
-   * branch, each with when Release runs there, as its Team's setting adds, and what already delivers that branch there: a
-   * Land Run of it that has not settled.
+   * branch, directly or through a Milestone's, each with when Release runs there, as those Tasks' Team's setting adds,
+   * what already delivers that branch there, a Land Run of it that has not settled, and the open ChangeRequest from it.
    */
   branchRepositories: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         repoBindingId: Schema.String,
         releaseTrigger: Schema.optionalKey(ReleaseTrigger),
-        openDelivery: Schema.optionalKey(Schema.String)
+        openDelivery: Schema.optionalKey(Schema.String),
+        changeRequestId: Schema.optionalKey(Schema.String)
       })
     )
   ),

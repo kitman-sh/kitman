@@ -1671,7 +1671,7 @@ describe('pm-mission and a finished Mission on its own branch', () => {
       }
     })
 
-    expect(missionLandInput(missionBranch, missionRepository, 'manual')).toEqual({
+    expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, 'manual')).toEqual({
       source: missionBranch,
       repoBindingId: missionRepository,
       waitForBranch: true,
@@ -1687,9 +1687,22 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
     "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
     releaseTrigger => {
-      expect(missionLandInput(missionBranch, missionRepository, releaseTrigger)).toMatchObject({ releaseTrigger })
+      expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, releaseTrigger)).toMatchObject({
+        releaseTrigger
+      })
     }
   )
+
+  it('gives its Land the open ChangeRequest of the branch, so it works in the Team that holds it', () => {
+    expect(
+      missionLandInput(missionBranch, { repoBindingId: missionRepository, changeRequestId: 'cr-held' }, undefined)
+    ).toEqual({
+      source: missionBranch,
+      repoBindingId: missionRepository,
+      waitForBranch: true,
+      changeRequestId: 'cr-held'
+    })
+  })
 
   it('lands a Mission already finished when its PM starts, as after a restart', async () => {
     const after = taskDone('doo-12')

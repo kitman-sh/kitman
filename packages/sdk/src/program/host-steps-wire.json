@@ -3553,6 +3553,9 @@
                 },
                 "openDelivery": {
                   "type": "string"
+                },
+                "changeRequestId": {
+                  "type": "string"
                 }
               },
               "required": ["repoBindingId"],

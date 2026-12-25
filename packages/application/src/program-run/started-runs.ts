@@ -136,7 +136,7 @@ const readableChangeRequest = (tx: Transaction, workspaceId: string, person: str
     return found ?? (yield* changeRequestNotFound(changeRequestId))
   })
 
-/** The repository the Input names, refused as not found unless `person` may see it. */
+/** A repository the Input names, refused as not found unless `person` may see it. */
 const readableRepository = (tx: Transaction, workspaceId: string, person: string, repoBindingId: string) =>
   Effect.gen(function* () {
     const [found] = yield* tx
@@ -155,10 +155,22 @@ const readableRepository = (tx: Transaction, workspaceId: string, person: string
     return found ?? (yield* repoBindingNotFound(repoBindingId))
   })
 
+/** The repositories an Input names: its own `repoBindingId`, then each of its `repositories`, as a Release Set's does. */
+const namedRepositories = (input: JsonValue) => {
+  if (!RuntimeType.isJsonObject(input)) return []
+
+  const listed = Array.isArray(input.repositories) ? input.repositories : []
+
+  return [input, ...listed].flatMap(named =>
+    RuntimeType.isJsonObject(named) && RuntimeType.isString(named.repoBindingId) ? [named.repoBindingId] : []
+  )
+}
+
 /**
- * The Team a started Run works in: `ownTeamId`, its Task's or its starter's, else that of the ChangeRequest or
- * repository its Input names. Refuses work `person` may not see, another Team's ChangeRequest, whose Steps Kitman
- * would refuse the Run, and a private Team's repository, which the Run would show to readers outside that Team.
+ * The Team a started Run works in: `ownTeamId`, its Task's or its starter's, else that of the ChangeRequest its Input
+ * names, else the one Team of every repository it names. Refuses work `person` may not see, another Team's
+ * ChangeRequest, whose Steps Kitman would refuse the Run, and a private Team's repository, named or a named
+ * ChangeRequest's, which the Run would show to readers outside that Team.
  */
 const teamForInput = (
   tx: Transaction,
@@ -183,14 +195,14 @@ const teamForInput = (
       readableChangeRequest(tx, workspaceId, person, changeRequestId)
     )
 
-    const repoBindingId = RuntimeType.isJsonObject(input) ? input.repoBindingId : undefined
-
-    const repository = RuntimeType.isString(repoBindingId)
-      ? yield* readableRepository(tx, workspaceId, person, repoBindingId)
-      : undefined
+    const repositories = yield* Effect.forEach(new Set(namedRepositories(input)), repoBindingId =>
+      readableRepository(tx, workspaceId, person, repoBindingId)
+    )
 
     const [work] = works
-    const teamId = ownTeamId ?? (work === undefined ? repository?.teamId : work.teamId) ?? null
+    const [owner, ...otherOwners] = new Set(repositories.map(repository => repository.teamId))
+    const repositoryTeamId = otherOwners.length === 0 ? owner : null
+    const teamId = ownTeamId ?? (work === undefined ? repositoryTeamId : work.teamId) ?? null
     const elsewhere = works.find(changeRequest => changeRequest.teamId !== null && changeRequest.teamId !== teamId)
 
     if (elsewhere !== undefined)
@@ -199,10 +211,12 @@ const teamForInput = (
         `ChangeRequest ${elsewhere.id} is another Team's than the Run would work in`
       )
 
-    // A ChangeRequest of the Run's own Team already shows its repository to that Team.
-    const worksIn = repository ?? (work?.teamId === null ? work.repository : undefined)
+    // A repository can move to a private Team after its ChangeRequests were recorded in another.
+    const outside = [...repositories, ...works.map(changeRequest => changeRequest.repository)].some(
+      repository => repository?.visibility === 'private' && repository.teamId !== teamId
+    )
 
-    if (worksIn?.visibility === 'private' && worksIn.teamId !== teamId)
+    if (outside)
       return yield* new ApplicationError(
         'step_refused',
         'The repository belongs to a private Team, and the Run would work outside that Team'
