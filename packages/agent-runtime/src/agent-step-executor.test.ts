@@ -82,6 +82,36 @@ const forge = Effect.gen(function* () {
   return origin
 })
 
+const repositoryConfig = (body: string) =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+/** Commits `files` to `branch` of `origin`, from `main`. */
+const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+    const git = (...args: string[]) =>
+      runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+    yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+
+    if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
+
+    for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+    yield* git('add', '--all')
+    yield* git('commit', '--quiet', '-m', `${branch} config`)
+    yield* git('push', '--quiet', 'origin', branch)
+  })
+
+/** The `Signed-off-by` lines of a commit's message. */
+const signOffs = (origin: string, revision: string) =>
+  Effect.map(
+    runCommand('git', ['-C', origin, 'log', '-1', '--format=%(trailers:key=Signed-off-by,valueonly)', revision]),
+    lines => lines.split('\n').filter(Boolean)
+  )
+
 /**
  * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
  * forge's proxy does in an outage: its first upload-pack request, or each request `down` picks by the ref
@@ -238,6 +268,7 @@ describe('agentStepExecutor', () => {
       const pushed = yield* runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1'])
 
       expect(pushed.trim()).toBe(first.revision)
+      expect(yield* signOffs(origin, first.revision)).toEqual([])
 
       const second = yield* agentStepExecutor({
         rootDir: secondRoot,
@@ -386,6 +417,37 @@ describe('agentStepExecutor', () => {
       expect(saves).toBeGreaterThan(0)
       expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
     }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
+    "signs off a Step's commit when the base branch's file asks for it, not when only the Run's branch does",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const signedOff = (branch: string) =>
+          Effect.gen(function* () {
+            const origin = yield* forge
+            const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+            yield* committed(origin, branch, { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+            const outcome = yield* agentStepExecutor({
+              rootDir,
+              heartbeat: () => Effect.succeed(submitted),
+              runAgent: (_work, worktree) =>
+                fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+            })(work(origin, { baseRevision: `origin/${branch}`, baseline: 'origin/main' }))
+
+            if (outcome.status !== 'completed' || outcome.revision === undefined)
+              return yield* Effect.die('no revision')
+
+            return yield* signOffs(origin, outcome.revision)
+          })
+
+        expect(yield* signedOff('main')).toEqual(['Kitman <runner@kitman.invalid>'])
+        expect(yield* signedOff('feature')).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('leaves out the empty files srt leaves at the worktree root for its masks', () =>
@@ -1446,9 +1508,6 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const repositoryConfig = (body: string) =>
-      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
     const afterMerge = 'bun run db:rebase -- --target'
 
     /** A target whose `kitman.config.ts` declares `afterMerge`. */
@@ -2021,7 +2080,34 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%an <%ae>', applied.revision])).toBe(
             'Else <else@example.test>\n'
           )
+          expect(yield* signOffs(origin, applied.revision)).toEqual([])
         }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live.each([
+      ['applies cleanly', undefined],
+      ['an agent settles', 'release\n']
+    ] as const)("signs off a change that %s when the base branch's file asks for it", ([, releaseFeature]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash', releaseFeature)
+
+        yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+        const applied = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed({ ...submitted, outputMerged: true }),
+          runAgent: (_work, worktree) =>
+            fs
+              .writeFileString(`${worktree}/FEATURE.md`, 'release\none\ntwo\n')
+              .pipe(Effect.as({ status: 'finished' as const }))
+        })(applyStep(origin, { revision, head }))
+
+        if (applied.status !== 'completed' || applied.revision === undefined) return yield* Effect.die('not applied')
+
+        expect(applied.appliedChange).toMatchObject({ status: 'applied', clean: releaseFeature === undefined })
+        expect(yield* signOffs(origin, applied.revision)).toEqual(['Kitman <runner@kitman.invalid>'])
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('names each commit a rebase replayed in the one commit that applies them', () =>
@@ -6676,29 +6762,6 @@ describe('gitRemote', () => {
 })
 
 describe("an agent Step's network from the base branch's Repository Profile", () => {
-  const repositoryConfig = (body: string) =>
-    `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-  /** Commits `files` to `branch` of `origin`, from `main`. */
-  const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
-
-      const git = (...args: string[]) =>
-        runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
-
-      yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
-
-      if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
-
-      for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
-
-      yield* git('add', '--all')
-      yield* git('commit', '--quiet', '-m', `${branch} config`)
-      yield* git('push', '--quiet', 'origin', branch)
-    })
-
   /** Runs one Step and returns the hosts its agent was started with. */
   const hostsOfStep = (rootDir: string, unit: AgentStepWorkUnit) =>
     Effect.gen(function* () {

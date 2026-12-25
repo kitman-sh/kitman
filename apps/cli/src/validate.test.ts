@@ -84,6 +84,7 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
+            settings: {},
             services: {},
             sandbox: {}
           }
@@ -141,7 +142,7 @@ describe('kitman validate', () => {
         yield* files(root, {
           'kitman.config.ts': repositoryConfig("{ checks: { lint: 'make lint' } }"),
           'packages/api/kitman.config.ts': repositoryConfig(
-            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' } }"
+            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' }, signOff: true }"
           )
         })
         yield* validate([`${root}/packages/api`], root)
@@ -151,6 +152,7 @@ describe('kitman validate', () => {
         expect(output).toContain('packages/api/kitman.config.ts is a valid repository config')
         expect(output).toContain('test  go test ./...  from packages/api/kitman.config.ts')
         expect(output).toContain('lint  make lint  from kitman.config.ts')
+        expect(output).toContain("Signs off Kitman's commits: yes  from packages/api/kitman.config.ts")
       })
     )
   )
