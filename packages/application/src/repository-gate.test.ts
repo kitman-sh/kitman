@@ -46,6 +46,28 @@ describe('gateChangeAt', () => {
     })
   )
 
+  it.effect('leaves a change of sandbox.image to a person, in the config itself or in one it extends', () =>
+    Effect.gen(function* () {
+      const inImage = (digit: string) =>
+        `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ sandbox: { image: 'ghcr.io/acme/dev@sha256:${digit.repeat(64)}' } })\n`
+
+      const own = yield* gateOf(['kitman.config.ts'], {
+        'kitman.config.ts': inImage('a'),
+        [`${head}:kitman.config.ts`]: inImage('b')
+      })
+
+      const inherited = yield* gateOf(['presets/image.ts'], {
+        'kitman.config.ts': repositoryConfig("'./presets/image.ts'"),
+        'presets/image.ts': inImage('a'),
+        [`${head}:presets/image.ts`]: inImage('b')
+      })
+
+      expect(own).toContain('only a person approves')
+      expect(inherited).toContain('presets/image.ts')
+      expect(inherited).toContain('only a person approves')
+    })
+  )
+
   it.effect("names a nested repository config, but not a Kit's kitman.config.ts", () =>
     Effect.gen(function* () {
       expect(

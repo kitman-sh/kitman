@@ -386,6 +386,19 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `NotDeployed` | error | `reason` |
 | `DeployFailed` | error | `status`, `reason`, `leftUndeployed?` |
 
+### `runnerStopped`
+
+`steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | yes |  |
+| `logs` | `({ name, log })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ stopped: string[]; summary: string }` |
+
 ### `trainWatched`
 
 `steps.trainWatched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/train.ts`](../../kits/software-engineering/src/train.ts). Called by Conductor.
@@ -466,6 +479,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ red: string[]; readAt?: string \| null }` |
+| `TrainOff` | result | `reason`, `single?` |
 
 ### `prefixChecked`
 
@@ -602,7 +616,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ failed: string[]; passed: string[] }` |
+| (untagged) | result | `{ failed: string[]; passed: string[]; stopped?: { stopped, summary } \| null }` |
 
 ### `targetReread`
 
@@ -632,7 +646,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `({ name, status })[]` |
+| (untagged) | result | `({ name, status, why? })[]` |
 
 ### `redTargetTraced`
 
@@ -645,7 +659,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ checks: string[]; unconfirmed?: string[] \| null; targetHead?: string \| null; introduced?: { commit, subject?, changeRequest? } \| null; failingBelow: number; onForge?: boolean \| null }` |
+| (untagged) | result | `{ checks: string[]; unconfirmed?: string[] \| null; stoppedBy?: string \| null; targetHead?: string \| null; introduced?: { commit, subject?, changeRequest? } \| null; failingBelow: number; onForge?: boolean \| null }` |
 
 ### `redTargetRaised`
 
@@ -692,7 +706,8 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Onward` | result | `at` |
-| `FailedAgain` | result | `checks` |
+| `FailedAgain` | result | `checks`, `stopped?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 
 ### `ciFixAimed`
 
@@ -732,12 +747,13 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
-| `onTarget` | `{ failed, passed }` | yes |  |
+| `onTarget` | `{ failed, passed, stopped? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
+| `stoppedAgain` | `{ stopped, summary }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky'; summary: string; reran?: { revision, passed } }` |
+| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky' \| 'infrastructure'; summary: string; reran?: { revision, passed } }` |
 
 ### `reran`
 

@@ -49,9 +49,10 @@ smoke_env=(
   -e BETTER_AUTH_URL=http://localhost:3000
   -e KITMAN_ASSET_LOCAL_DIR=/tmp/kitman-assets
 )
+postgres="$(scripts/pull-postgres.sh)" || fail "no Postgres image"
 docker run -d --name "${network}-postgres" --network "$network" \
   -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
-  pgvector/pgvector:0.8.7-pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 >/dev/null
+  "$postgres" >/dev/null
 # Over TCP: the server the image runs while it initialises listens only on its socket.
 wait_for postgres docker exec "${network}-postgres" pg_isready -h 127.0.0.1 -U kitman -d kitman
 docker run --rm "${smoke_env[@]}" "$migrate" || fail "migrate failed"

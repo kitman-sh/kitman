@@ -10,6 +10,7 @@ import {
 } from './agent-environment'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
+import { PinnedImage } from './pinned-image'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -484,12 +485,6 @@ export const poolConcurrency = (
       ? autoComputeConcurrency(cores, totalMemoryBytes)
       : settings.computeConcurrency
 })
-
-/** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
-export const PinnedImage = Schema.String.check(
-  Schema.isMaxLength(500),
-  Schema.isPattern(new RegExp('^[^\\s@]+@sha256:[a-f0-9]{64}$', 'u'))
-)
 
 export const RunnerPriorities = ['normal', 'background'] as const
 

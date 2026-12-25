@@ -579,6 +579,23 @@ describe('kitman runner status, logs, restart and remove', () => {
     )
   )
 
+  it.live('remove says how to remove the Engine it leaves running', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-1'])
+        yield* writeText(unitPath(home, 'runner-1'), unit(managedCommand(home, 'runner-1')))
+        const engineUnit = `${home}/.config/systemd/user/kitman-engine-runner-1.service`
+        yield* writeText(engineUnit, '[Unit]\nDescription=Kitman Engine\n')
+        const { kitman } = setup([runner('runner-1', 'laptop')])
+
+        yield* kitman(['runner', 'remove'])
+
+        expect(yield* logged).toContain('kitman runner engine remove --runner runner-1')
+        expect(yield* readText(engineUnit)).toContain('Kitman Engine')
+      })
+    )
+  )
+
   it.live("remove removes the Runner on the control plane its service runs against, with that one's sign-in", () =>
     cliTest(home =>
       Effect.gen(function* () {

@@ -308,6 +308,9 @@ export const profileConstraints = (profile: RepositoryProfile) => [
   ...new Set((profile.constraints ?? []).map(constraint => constraint.trim()).filter(constraint => constraint !== ''))
 ]
 
+/** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
+export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
+
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
   ...new Set((profile.sandbox?.services ?? []).flatMap(service => (service.kind === 'postgres' ? service.checks : [])))

@@ -13,6 +13,8 @@ import { evaluateRepositoryConfig, RepositoryConfigInvalid, resolveRepositoryCon
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
+const pinnedImage = `ghcr.io/acme/dev@sha256:${'a'.repeat(64)}`
+
 const config = (value: string) => `${sdkImport}export default defineRepository(${value})\n`
 
 /** Writes `files` under a new directory in `base` and returns it. */
@@ -153,14 +155,37 @@ describe('extends', () => {
           "{ extends: ['./shared/kitman.config.ts'], checks: { test: 'go test ./...', lint: false }, constraints: ['own'] }"
         ),
         'shared/kitman.config.ts': config(
-          "{ checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' }, constraints: ['shared', 'own'] }"
+          "{ checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' }, constraints: ['shared', 'own'], signOff: true }"
         )
       })
 
       expect(yield* evaluate(root, { cache })).toEqual({
         checks: { test: 'go test ./...', vet: 'go vet ./...' },
         commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' },
-        constraints: ['own', 'shared']
+        constraints: ['own', 'shared'],
+        signOff: true
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, unknown]>([
+    ["{ command: 'make own', platforms: ['linux/arm64'] }", { command: 'make own', platforms: ['linux/arm64'] }],
+    ["'make own'", 'make own']
+  ])('replaces an inherited build whole with %s', ([own, expected]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(`{ extends: ['./inherited'], commands: { build: ${own} } }`),
+        'inherited/kitman.config.ts': config("{ extends: ['../shared'] }"),
+        'shared/kitman.config.ts': config(
+          "{ commands: { build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64'], emulate: true } } }"
+        )
+      })
+
+      expect((yield* evaluate(root, { cache })).commands).toEqual({ build: expected })
+      expect((yield* evaluateRepositoryConfig(root, 'inherited/kitman.config.ts')).commands).toEqual({
+        build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64'], emulate: true }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -198,10 +223,10 @@ describe('extends', () => {
 
       const root = yield* tree(base, 'checkout', {
         'kitman.config.ts': config(
-          "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
+          "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }, signOff: false }"
         ),
         'shared/kitman.config.ts': config(
-          "{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' }, sandbox: { registry: 'images' } }"
+          "{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' }, signOff: true, sandbox: { registry: 'images' } }"
         )
       })
 
@@ -225,6 +250,7 @@ describe('extends', () => {
         services: [{ kind: 'postgres', checks: ['test'] }],
         registry: 'images'
       })
+      expect(resolved.profile.signOff).toBe(false)
       expect(resolved.sources).toEqual({
         checks: {
           test: 'kitman.config.ts',
@@ -243,22 +269,62 @@ describe('extends', () => {
           'From git.': 'github:acme/presets/go#v2.1.0'
         },
         network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
+        settings: { signOff: 'kitman.config.ts' },
         services: { postgres: 'kitman.config.ts' },
-        registry: { images: 'shared/kitman.config.ts' }
+        sandbox: { registry: 'shared/kitman.config.ts' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('takes its own Registry Connection over one it extends', () =>
+  it.live.each<readonly [string, string, string, string, object, object]>([
+    [
+      "the config's own image in place of an inherited Dockerfile",
+      `{ image: '${pinnedImage}' }`,
+      "{ dockerfile: 'Dockerfile', platform: 'macos' }",
+      '{}',
+      { image: pinnedImage, platform: 'macos' },
+      { image: 'kitman.config.ts', platform: 'first/kitman.config.ts' }
+    ],
+    [
+      "the config's own Dockerfile in place of an inherited image",
+      "{ dockerfile: 'Dockerfile', platform: 'linux' }",
+      `{ image: '${pinnedImage}', platform: 'macos' }`,
+      '{}',
+      { dockerfile: 'Dockerfile', platform: 'linux' },
+      { dockerfile: 'kitman.config.ts', platform: 'kitman.config.ts' }
+    ],
+    [
+      "an earlier entry's Dockerfile in place of a later one's image",
+      "{ services: [{ kind: 'postgres', checks: ['test'] }] }",
+      "{ dockerfile: 'Dockerfile' }",
+      `{ image: '${pinnedImage}', platform: 'windows' }`,
+      { services: [{ kind: 'postgres', checks: ['test'] }], dockerfile: 'Dockerfile', platform: 'windows' },
+      { dockerfile: 'first/kitman.config.ts', platform: 'second/kitman.config.ts' }
+    ],
+    [
+      "the config's own registry in place of an inherited one",
+      "{ registry: 'own' }",
+      "{ registry: 'shared', platform: 'macos' }",
+      '{}',
+      { registry: 'own', platform: 'macos' },
+      { registry: 'kitman.config.ts', platform: 'first/kitman.config.ts' }
+    ]
+  ])('finds %s, and names where each comes from', ([, own, first, second, sandbox, sources]) =>
     Effect.gen(function* () {
       const { base, cache } = yield* scratch
 
       const root = yield* tree(base, 'checkout', {
-        'kitman.config.ts': config("{ extends: ['./shared'], sandbox: { registry: 'own' } }"),
-        'shared/kitman.config.ts': config("{ sandbox: { registry: 'shared' } }")
+        'kitman.config.ts': config(`{ extends: ['./first', './second'], sandbox: ${own} }`),
+        'first/kitman.config.ts': config(`{ sandbox: ${first} }`),
+        'second/kitman.config.ts': config(`{ sandbox: ${second} }`)
       })
 
-      expect(yield* evaluate(root, { cache })).toEqual({ sandbox: { registry: 'own' } })
+      const resolved = yield* resolveRepositoryConfig(root, 'kitman.config.ts').pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ XDG_CACHE_HOME: cache }))
+      )
+
+      expect(resolved.profile.sandbox).toEqual(sandbox)
+      expect(resolved.sources.sandbox).toEqual(sources)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

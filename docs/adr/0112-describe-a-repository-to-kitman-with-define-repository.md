@@ -19,6 +19,7 @@ What a repository does declare is spread over five places: checks and named comm
    - `commands`, with `setup`, `start` (with a `url` that answers once it is ready), `after-merge` and `deploy` reserved, and any other name a command for a Loop's `command` Step;
    - `constraints`, the repository's standing constraints;
    - `network`, the hosts its Steps and checks may reach beyond the default;
+   - `signOff`, whether Kitman adds a `Signed-off-by` line to the commits it makes, off unless the repository asks, since the line certifies something only the repository can want;
    - `sandbox`, which holds only `services: [{ kind: 'postgres', checks }]`, as `.kitman/checks.json` did, and `registry`, the name of the Registry Connection its pushes use, until the Sandboxing Mission defines the rest;
    - `extends`, a list of configs it builds on.
 
