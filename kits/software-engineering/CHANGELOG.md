@@ -16,6 +16,8 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Changed
 
+- **Build asks once for checks where the base branch declares none**, as Build 4.8.0. When the implementer named no `checks`, `implemented` runs `implemented/declared`, a `verify` that runs no check, and when that fails with code `NoChecks` asks the implementer for them in `implemented/checks`, so a change that adds a repository's first checks is verified with them. A Loop that calls `steps.implemented` now needs `verify` whatever its Outcome. A `testLoop` script that lists every Step of a Build gains `implemented/declared`.
+
 - **Release's gate reuses the proof the work landed on**, as Release 5.7.0. Its `verify` passes `reuseProof: true`: where the forge's pipeline, or the repository's `pipeline` checks on a Runner, passed on the same tree in the last 24 hours, only the checks that read the target run, and those only when its head has moved since. `verify`'s result then has `proof`, and its `checks` leaves out the ones `proof` covers. A fork that wants every check at each Release drops `reuseProof` from its gate. A check that reads the target now reuses its pass while the target's head stands, and no gate reuses a pass older than 24 hours.
 
 - **Plan verifies its integration branch once for each batch of merges**, as Plan 5.7.0. When two or more tickets of a wave merge without being checked together, the new Step `branchVerified` runs the repository's `inner` checks at the branch's head and has a Build repair what they broke, before anything else builds on it. `Merged` takes `caughtUp: true` for a ticket checked on top of what merged before it. A `testLoop` script answers the checks as `branchVerified[<repository>]/branchChecked/verify`.
