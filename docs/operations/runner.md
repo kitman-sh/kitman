@@ -45,10 +45,31 @@ that serves no Runner binaries (a dev API) gets no service.
 
 `kitman pair` and `kitman runner status` also adopt this user's older Runner
 services. A service that runs anything but the managed `kitman` is rewritten to
-it and restarted, if this machine holds its Runner's credential. A service whose
-Runner is in none of its owner's Workspaces is stopped and removed with its
-stored credential. Nothing is removed unless every Workspace's Runners could be
-listed.
+it and restarted, if this machine holds its Runner's credential and no drop-in of
+its unit sets `ExecStart=`. A service whose Runner is in none of its owner's
+Workspaces is stopped and removed with its stored credential. Nothing is removed
+unless every Workspace's Runners could be listed.
+
+A unit or plist only named like a Runner's service is not one: unless its command
+is `kitman runner start` with the id in its name, Kitman never stops, changes or
+deletes it, and `kitman runner status` does not show it. The same holds for one that
+systemd or launchd loaded under that name from another directory, and for one whose
+file or drop-in Kitman cannot read. Kitman also recognises
+that command in a shell, such as `bash -lc '… kitman runner start <id>'`, and
+behind `env`, `exec`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`,
+`systemd-inhibit`, `systemd-cat`, `caffeinate`, `command`, `timeout`, `taskset`,
+`chrt`, `dbus-run-session`, `sudo` and `mise exec … --`. It reads a unit's own
+drop-ins (`<unit>.d/*.conf`) with it. It does not look inside a script file, and
+leaves a service with a credential file alone. `kitman pair` and
+`kitman runner remove` say when they leave such a file as it is, and
+`kitman runner doctor` shows it as `not a Kitman Runner service`. One exception:
+a Runner that systemd runs from such a unit restarts it to update itself.
+
+`kitman pair` and `kitman runner status` also leave a service as it is when it
+sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
+control plane that names, so cannot tell whether its Runner still exists. So too
+when a drop-in from outside `<unit>.d` sets `EnvironmentFile=` and the command
+gives no `--api-url`.
 
 On a machine:
 

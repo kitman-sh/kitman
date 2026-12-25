@@ -48,6 +48,7 @@ import {
   unconnectable,
   readText,
   withFetch,
+  makeDir,
   writeText
 } from './test-support'
 
@@ -2573,33 +2574,45 @@ describe('CLI commands', () => {
       )
   )
 
-  it.live('runner doctor on macOS reports the launchd agent of each Runner on this machine', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        const services = fakeServiceManager('darwin')
+  it.live(
+    'runner doctor on macOS reports the launchd agent of each Runner on this machine, not one only named like it',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const services = fakeServiceManager('darwin')
 
-        const fetch = fakeFetch(input =>
-          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
-            ? Response.json({ items: [runner(), runner({ id: 'runner-2' })] })
-            : new Response(null, { status: 404 })
-        )
+          const fetch = fakeFetch(input =>
+            new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+              ? Response.json({ items: [runner(), runner({ id: 'runner-2' }), runner({ id: 'runner-3' })] })
+              : new Response(null, { status: 404 })
+          )
 
-        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
-        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
-        yield* services.manager.run('launchctl', ['bootstrap', 'gui/501', '/x/dev.kitman.kitman-runner-runner-1.plist'])
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+          yield* makeDir(`${home}/Library/LaunchAgents`, { recursive: true })
+          yield* writeText(
+            `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-3.plist`,
+            '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+          )
+          yield* services.manager.run('launchctl', [
+            'bootstrap',
+            'gui/501',
+            '/x/dev.kitman.kitman-runner-runner-1.plist'
+          ])
 
-        yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch).pipe(
-          Effect.provideService(ServiceManager, services.manager)
-        )
+          yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch).pipe(
+            Effect.provideService(ServiceManager, services.manager)
+          )
 
-        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
-          items: [
-            { id: 'runner-1', service: 'launchd: running' },
-            { id: 'runner-2', service: 'launchd: not installed' }
-          ]
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              { id: 'runner-1', service: 'launchd: running' },
+              { id: 'runner-2', service: 'launchd: not installed' },
+              { id: 'runner-3', service: 'not a Kitman Runner service' }
+            ]
+          })
         })
-      })
-    )
+      )
   )
 
   describe('runner doctor on a Linux machine that runs runner-1', () => {

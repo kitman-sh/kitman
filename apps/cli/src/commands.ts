@@ -232,9 +232,10 @@ import {
   valueLines
 } from './question-prompt'
 import {
+  foreignRunnerServiceFile,
   initCommand,
   pairCommand,
-  restartRunnerService,
+  restartOwnRunnerService,
   runnerServiceFile,
   runnerServiceIntoSlice,
   runnerServiceStopTimeout,
@@ -3012,7 +3013,7 @@ const moveRunnerServiceIntoSlice = (runnerId: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return runnerServiceOutsideSlice(runnerId)
 
-    return yield* runnerServiceIntoSlice(runnerServiceName(runnerId), runnerSliceName(runnerId), {
+    return yield* runnerServiceIntoSlice(runnerId, runnerSliceName(runnerId), {
       enable: false,
       managedOnly: true
     }).pipe(
@@ -3042,7 +3043,7 @@ const giveRunnerServiceStopTimeout = (runnerId: string, ownPid: number | undefin
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return
 
-    yield* runnerServiceStopTimeout(runnerServiceName(runnerId), ownPid === undefined ? {} : { ownPid }).pipe(
+    yield* runnerServiceStopTimeout(runnerId, ownPid === undefined ? {} : { ownPid }).pipe(
       Effect.timeout('1 minute'),
       Effect.flatMap(outcome => Effect.logInfo('runner_service_stop_timeout', { outcome })),
       Effect.catch(error => Effect.logWarning('runner_service_stop_timeout_failed', { error: String(error) }))
@@ -3091,8 +3092,8 @@ const restartOntoUpdate = (runnerId: string) =>
   Effect.gen(function* () {
     const invocation = yield* Config.option(Config.String('INVOCATION_ID'))
 
-    if (process.platform === 'linux' && Option.isSome(invocation))
-      yield* Effect.ignore(restartRunnerService(runnerServiceName(runnerId)))
+    if ((yield* ServiceManager).platform === 'linux' && Option.isSome(invocation))
+      yield* Effect.ignore(restartOwnRunnerService(runnerId))
   })
 
 /** The channel the Runner's Workspace followed at its last heartbeat: one refused as it starts gets none of its own. */
@@ -8297,10 +8298,14 @@ const runnerDelivery = (client: KitmanEffectClient, runner: Runner, askedTeamId:
 
 /** A doctor row with the state of the Runner's user service on this machine, where it has a service manager. */
 const runnerDoctorRowOnThisMachine = (runner: Runner) =>
-  Effect.map(runnerServiceState(runnerServiceName(runner.id)), service => ({
-    ...runnerDoctorRow(runner),
-    ...(service === undefined ? undefined : { service })
-  }))
+  Effect.gen(function* () {
+    const service =
+      (yield* foreignRunnerServiceFile(runner.id).pipe(Effect.orElseSucceed(() => undefined))) === undefined
+        ? yield* runnerServiceState(runnerServiceName(runner.id))
+        : 'not a Kitman Runner service'
+
+    return { ...runnerDoctorRow(runner), ...(service === undefined ? undefined : { service }) }
+  })
 
 type RunnerVms = { readonly status: string; readonly problem?: RunnerProblemReport }
 
