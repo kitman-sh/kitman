@@ -4,7 +4,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
@@ -590,7 +590,7 @@ describe('the Vision routes', () => {
       wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
       await flushPromises()
 
-      expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
+      await vi.waitFor(() => expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false))
       expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
       expect(wrapper.text()).toContain('The measures could not be read')
     }
