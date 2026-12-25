@@ -1,13 +1,19 @@
 import type {
   RunnerAppliedSettings,
   RunnerProblem,
+  RunnerSandboxUnavailable,
   RunnerSettingChange,
   RunnerSettingName,
+  RunnerSettingValue,
   RunnerSettings,
   RunnerSettingsDraft,
   RunnerSettingsUpdate
 } from '@kitman/core'
 import { copyRunnerSetting, RunnerSettingNames, sameRunnerSetting, shownRunnerSetting } from '@kitman/core/browser'
+import { sandboxName } from './runner-access'
+
+/** The form's choice for a null `checkSandbox`, which a select cannot hold as a value. */
+export const sameAsAgents = 'same-as-agents'
 
 /** The Runner settings form: numbers, images and hosts as the text a person types. */
 export type RunnerSettingsForm = {
@@ -16,6 +22,7 @@ export type RunnerSettingsForm = {
   computeConcurrency: string
   priority: RunnerSettings['priority']
   sandbox: RunnerSettings['sandbox']
+  checkSandbox: RunnerSettings['sandbox'] | typeof sameAsAgents
   dockerImage: string
   checkHosts: string
   checkDockerImage: string
@@ -29,7 +36,7 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   computeConcurrency: 'Compute concurrency',
   priority: 'Priority',
   sandbox: 'Sandbox',
-  checkSandbox: "Checks' sandbox",
+  checkSandbox: 'Checks run in',
   dockerImage: 'Docker image',
   checkHosts: 'Check hosts',
   checkDockerImage: "Checks' Docker image",
@@ -41,7 +48,49 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
 
 /** A setting's label inside a sentence, which keeps IO in capitals. */
 const settingInSentence = (setting: RunnerSettingName) =>
-  setting === 'ioConcurrency' ? runnerSettingLabels[setting] : runnerSettingLabels[setting].toLowerCase()
+  setting === 'ioConcurrency'
+    ? runnerSettingLabels[setting]
+    : setting === 'checkSandbox'
+      ? 'where checks run'
+      : runnerSettingLabels[setting].toLowerCase()
+
+/** A setting's value inside a sentence, a sandbox by the name its choice has. */
+const valueInSentence = (setting: RunnerSettingName, value: RunnerSettingValue) => {
+  if (setting === 'checkSandbox' && value === null) return 'same as agents'
+
+  const shown = shownRunnerSetting(value)
+
+  return setting === 'sandbox' || setting === 'checkSandbox' ? sandboxName(shown) : shown
+}
+
+/** The sandboxes a Runner's owner can choose from, each its machine cannot run disabled with what is missing. */
+export function runnerSandboxChoices(runner: {
+  readonly personal: boolean
+  readonly unavailable: readonly RunnerSandboxUnavailable[]
+}) {
+  const choice = (value: RunnerSettings['sandbox'], label = sandboxName(value), about?: string) => {
+    const unavailable = runner.unavailable.find(({ backend }) => backend === value)
+
+    const description = [
+      ...(about === undefined ? [] : [about]),
+      ...(unavailable === undefined ? [] : [`Unavailable: ${unavailable.missing.join('; ')}.`])
+    ].join(' ')
+
+    return {
+      label,
+      value,
+      disabled: unavailable !== undefined,
+      ...(description === '' ? undefined : { description })
+    }
+  }
+
+  return [
+    choice('srt'),
+    choice('docker'),
+    choice('vm', sandboxName('vm'), 'New, and off by default.'),
+    ...(runner.personal ? [choice('host', `${sandboxName('host')}, no sandbox`)] : [])
+  ]
+}
 
 export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm {
   return {
@@ -49,6 +98,7 @@ export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm
     computeConcurrency: String(settings.computeConcurrency),
     priority: settings.priority,
     sandbox: settings.sandbox,
+    checkSandbox: settings.checkSandbox ?? sameAsAgents,
     dockerImage: settings.dockerImage ?? '',
     checkHosts: settings.checkHosts.join(', '),
     checkDockerImage: settings.checkDockerImage ?? '',
@@ -110,7 +160,7 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     computeConcurrency: concurrencyFromText(form.computeConcurrency) ?? settings.computeConcurrency,
     priority: form.priority,
     sandbox: form.sandbox,
-    checkSandbox: settings.checkSandbox,
+    checkSandbox: form.checkSandbox === sameAsAgents ? null : form.checkSandbox,
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
     checkDockerImage: image(form.checkDockerImage),
@@ -146,6 +196,8 @@ function sandboxReason(
   applied: RunnerAppliedSettings,
   runner: AppliedContext
 ) {
+  if (wanted === null) return 'it applies this at its next heartbeat'
+
   if (wanted === 'host' && !applied.fullAccessAllowed)
     return `its machine does not allow ${work} on the host; set KITMAN_RUNNER_ALLOW_FULL_ACCESS=1 there`
 
@@ -197,6 +249,14 @@ export function runnerSettingsNotApplied(
   return RunnerSettingNames.flatMap(setting => {
     const appliedValue = applied[setting]
 
+    // It reports where checks run only once it applies a choice for them; until then they run with its agents.
+    if (setting === 'checkSandbox' && (appliedValue === undefined || appliedValue === null))
+      return settings.checkSandbox === null || settings.checkSandbox === applied.sandbox
+        ? []
+        : [
+            `${runnerSettingLabels[setting]}: ${valueInSentence(setting, applied.sandbox)} now, because it applies this at its next heartbeat, once its kitman is new enough to know it.`
+          ]
+
     if (setting === 'priority' && appliedValue === undefined && settings.priority === 'background')
       return [`Priority: not applied, because ${applied.priorityNotApplied ?? priorityBeforeItsKitman}.`]
 
@@ -219,7 +279,7 @@ export function runnerSettingsNotApplied(
               ? 'images apply when the Runner restarts'
               : 'it applies this at its next heartbeat'
 
-    return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
+    return [`${runnerSettingLabels[setting]}: ${valueInSentence(setting, appliedValue)} now, because ${reason}.`]
   })
 }
 
@@ -261,5 +321,5 @@ export function runnerSettingChangeSentence(change: RunnerSettingChange, me: str
           ? `Workspace member ${change.actorId}`
           : `Agent ${change.actorId}`
 
-  return `${who} set ${settingInSentence(change.setting)} from ${shownRunnerSetting(change.from)} to ${shownRunnerSetting(change.to)}.`
+  return `${who} set ${settingInSentence(change.setting)} from ${valueInSentence(change.setting, change.from)} to ${valueInSentence(change.setting, change.to)}.`
 }
