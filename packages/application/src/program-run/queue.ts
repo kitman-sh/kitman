@@ -62,6 +62,8 @@ import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  agentStepCapabilities,
+  agentStepNeedColumns,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -132,7 +134,8 @@ const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
-    readonly appliesChange: boolean | null
+    readonly appliesChange: boolean
+    readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
@@ -155,7 +158,7 @@ const workNeed = (
         pool: resourcePool(row.resourceClass),
         harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
         sandbox: row.sandbox,
-        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
+        capabilities: agentStepCapabilities(row)
       }
     case 'verification':
       return verificationNeed(row)
@@ -242,7 +245,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
             ProgramStepLaunch['cannotServe']
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          ...agentStepNeedColumns,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,

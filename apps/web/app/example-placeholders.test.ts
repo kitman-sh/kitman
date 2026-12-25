@@ -9,8 +9,6 @@ const placeholders = (path: string) =>
 describe('example placeholders', () => {
   test.each([
     ['components/settings/Secrets.vue', ['e.g. GRAFANA_TOKEN', 'e.g. api.example.com, *.example.net']],
-    ['components/settings/ApprovedVerifications.vue', ['e.g. test', 'e.g. bun run test']],
-    ['components/settings/StandingConstraints.vue', ['e.g. rule:protected_paths:db/migrations/released/**']],
     ['components/settings/DeployBindings.vue', ['e.g. @acme/loops']],
     ['components/settings/NetworkHosts.vue', ['e.g. github.com, example.com:8443 or *.example.com']],
     ['pages/runners.vue', ['e.g. Platform build runner', 'e.g. linux, build']],

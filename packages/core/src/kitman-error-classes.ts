@@ -214,7 +214,6 @@ export const kitmanErrorClasses = [
   'SkillMaterializationRefused',
   'SourceFetchFailed',
   'SourceResolutionFailed',
-  'StandingConstraintNotFound',
   'StateNotInTeam',
   'StepDefinedTwice',
   'StepFailed',

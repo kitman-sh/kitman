@@ -15,11 +15,12 @@
     "./memory-reviewer": "./src/memory-reviewer.ts",
     "./mission-cutover": "./src/mission-cutover.ts",
     "./mission-cutover-fixture": "./src/mission-cutover-fixture.ts",
+    "./repository-config-cutover": "./src/repository-config-cutover.ts",
     "./test-postgres": "./src/test-postgres.ts",
     "./test-tasks": "./src/test-tasks.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "bun ../../scripts/with-threads.ts bun check --no-script",
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run",
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",

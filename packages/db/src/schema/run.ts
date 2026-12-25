@@ -20,6 +20,7 @@ import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
   CheckTests,
+  RepositoryCheck,
   SelectedCheck,
   GateProof,
   VerifyRequest,
@@ -806,53 +807,7 @@ export const runJudgements = pgTable(
   ]
 )
 
-/** A check a human approved for a repository. Kitman holds the set; nothing in a branch changes it. */
-export const approvedVerifications = pgTable(
-  'approved_verifications',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    name: text('name').notNull(),
-    command: text('command').notNull(),
-    workingDirectory: text('working_directory'),
-    pipeline: boolean('pipeline').notNull().default(false),
-    readsTarget: boolean('reads_target').notNull().default(false),
-    /** A check runs in `verify`; a command runs only in a `command` Step that names it, or `after-merge` in a base sync. */
-    kind: text('kind').$type<'check' | 'command'>().notNull().default('check'),
-    approvedByUserId: text('approved_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('approved_verifications_repo_name_uidx').on(table.repoBindingId, table.name),
-    index('approved_verifications_team_name_idx').on(table.teamId, table.name)
-  ]
-)
-
-/** A constraint every Run on a repository starts with, spelled as a person gave it. Only people change them. */
-export const standingConstraints = pgTable(
-  'standing_constraints',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    text: text('text').notNull(),
-    addedByUserId: text('added_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('standing_constraints_repo_text_uidx').on(table.repoBindingId, table.text),
-    check('standing_constraints_text_check', sql`char_length(${table.text}) BETWEEN 1 AND 1000`)
-  ]
-)
-
-/** A program's `verify` Step: the approved checks to run at a revision, leased as the Work Unit of the same id. */
+/** A program's `verify` Step: the checks to run at a revision, leased as the Work Unit of the same id. */
 export const runVerifications = pgTable(
   'run_verifications',
   {
@@ -868,15 +823,20 @@ export const runVerifications = pgTable(
     step: text('step').notNull(),
     deferredName: text('deferred_name').notNull(),
     revision: text('revision').notNull(),
-    /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
+    /** The checks to run, selected from the base's Repository Profile once its Runner has read it. */
     checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
+    /** Every check of the Repository Profile its Runner read at the base, which pipeline and target reads go by. */
+    profileChecksJson: jsonb('profile_checks_json').$type<readonly RepositoryCheck[]>(),
+    /** The branch and commit its Runner read that Repository Profile at; null before Runners reported them. */
+    profileBranch: text('profile_branch'),
+    profileRevision: text('profile_revision'),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
     measureJson: jsonb('measure_json').$type<MeasureSpec>(),
     /** A `resolveRevisions` Step's revisions, which it resolves to commits in place of checks. */
     resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
-    /** A `deploy` Step's tag, which it deploys with the repository's `.kitman/deploy` in place of checks. */
+    /** A `deploy` Step's tag, which it deploys with the repository's `deploy` command in place of checks. */
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
     /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
@@ -886,7 +846,7 @@ export const runVerifications = pgTable(
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
-    /** A `command` Step's request, which runs one approved command in place of checks. */
+    /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
@@ -910,6 +870,9 @@ export const runVerifications = pgTable(
     index('run_verifications_workspace_claim_idx')
       .on(table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.status} = 'waiting'`),
+    index('run_verifications_repo_profile_idx')
+      .on(table.repoBindingId, table.createdAt)
+      .where(sql`${table.profileChecksJson} IS NOT NULL`),
     check('run_verifications_status_check', sql`${table.status} IN ('waiting', 'completed', 'failed', 'canceled')`)
   ]
 )
