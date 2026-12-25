@@ -587,6 +587,64 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('task list and show give each projected status whole in JSON, and leave it out of the table', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const projectedStatus = {
+          entity: 'task',
+          kind: 'needs-you',
+          role: 'attention',
+          word: 'Needs you',
+          reason: 'Ship it?',
+          since: '2026-10-09T11:00:00.000Z',
+          action: { kind: 'answer' },
+          facts: { openQuestions: 1 }
+        }
+
+        const asking = task('asking-task', 'Ship', 'In Progress', { projectedStatus })
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input).pathname
+
+          if (pathname === '/v1/teams/team-1/tasks') return Response.json({ items: [asking] })
+
+          if (pathname === '/v1/tasks/asking-task') return Response.json(asking)
+
+          return pathname === '/v1/workspaces/ws-2/tasks/asking-task'
+            ? Response.json({ waitingOn: { keys: ['KIT-158'], hidden: 0 } })
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['task', 'list', '--json'], fetch)
+        yield* run(['task', 'show', 'asking-task', '--json'], fetch)
+        yield* run(['task', 'list'], fetch)
+        yield* run(['task', 'show', 'asking-task'], fetch)
+
+        const [listed = '', shown = '', ...tables] = yield* loggedLines
+
+        expect(decodeJsonStringSync(listed)).toMatchObject({ items: [{ id: 'asking-task', projectedStatus }] })
+        expect(decodeJsonStringSync(shown)).toMatchObject({
+          items: [{ id: 'asking-task', waitingOn: 'KIT-158', projectedStatus }]
+        })
+        expect(tables).toHaveLength(2)
+
+        for (const table of tables) {
+          expect(table).toContain('asking-task')
+          expect(table).not.toContain('projectedStatus')
+        }
+
+        expect(tables[1]).toContain('KIT-158')
+      })
+    )
+  )
+
   it.live('workspace and team use --local writes active selection to local config only', () =>
     cliTest(root =>
       Effect.gen(function* () {
