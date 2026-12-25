@@ -9,9 +9,13 @@ const apiUrl = 'https://api.kitman.test'
 
 const policies = `${apiUrl}/v1/workspaces/workspace-1/policies`
 
-const block = (level: 'workspace' | 'team' | 'run') => ({
+const block = (
+  level: 'workspace' | 'team' | 'run',
+  named: { readonly teamId?: string; readonly runId?: string } = {}
+) => ({
   policy: 'webSearch',
   level,
+  ...named,
   blockedByActorType: 'human',
   blockedByActorId: 'user-1',
   blockedAt: '2026-12-25T00:00:00.000Z'
@@ -94,12 +98,18 @@ describe('kitman policy', () => {
 
         yield* kitman(
           ['policy', 'show', '--run', 'run-1'],
-          fakeApi([block('workspace'), block('team'), block('run')]).fetch
+          fakeApi([
+            block('workspace'),
+            block('team'),
+            block('team', { teamId: 'team-1' }),
+            block('run', { runId: 'run-0' }),
+            block('run', { runId: 'run-1' })
+          ]).fetch
         )
 
         const blocked = yield* logged
 
-        for (const level of ['the Workspace', 'the Team', 'the Run'])
+        for (const level of ['the Workspace', 'the Team', 'the Team team-1', 'the Run run-0', 'the Run run-1'])
           expect(blocked).toContain(`webSearch  blocked by ${level}  set by user-1 at 2026-12-25T00:00:00.000Z`)
 
         yield* kitman(['policy', 'show', '--workspace'], fakeApi().fetch)

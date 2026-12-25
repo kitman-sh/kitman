@@ -32,6 +32,11 @@ const siblingRunId = `${id}-sibling-run`
 
 const otherTeamRunId = `${id}-other-team-run`
 
+/** In the other Team, started by the Child Run's program. */
+const startedRunId = `${id}-started-run`
+
+const startedChildRunId = `${id}-started-child-run`
+
 const person = (name: string, workspaceRole: string) => {
   const userId = `${id}-${name}`
 
@@ -78,7 +83,9 @@ const seed = Effect.gen(function* () {
     { id: parentRunId, teamId },
     { id: childRunId, teamId, parentRunId },
     { id: siblingRunId, teamId },
-    { id: otherTeamRunId, teamId: otherTeamId }
+    { id: otherTeamRunId, teamId: otherTeamId },
+    { id: startedRunId, teamId: otherTeamId, startedByRunId: childRunId },
+    { id: startedChildRunId, teamId: otherTeamId, parentRunId: startedRunId }
   ])
     yield* db.insert(runs).values({
       ...run,
@@ -194,7 +201,9 @@ contract('Policies against Postgres', () => {
           parent: parentRunId,
           child: childRunId,
           sibling: siblingRunId,
-          otherTeam: otherTeamRunId
+          otherTeam: otherTeamRunId,
+          started: startedRunId,
+          startedChild: startedChildRunId
         })) {
           const { webSearch } = yield* blockedFor(runId)
 
@@ -208,10 +217,28 @@ contract('Policies against Postgres', () => {
         parent: 'workspace',
         child: 'workspace',
         sibling: 'workspace',
-        otherTeam: 'workspace'
+        otherTeam: 'workspace',
+        started: 'workspace',
+        startedChild: 'workspace'
       })
-      expect(yield* whileBlocked(ofTeam, blockedRuns)).toEqual({ parent: 'team', child: 'team', sibling: 'team' })
-      expect(yield* whileBlocked(ofRun, blockedRuns)).toEqual({ parent: 'run', child: 'run' })
+      expect(yield* whileBlocked(ofTeam, blockedRuns)).toEqual({
+        parent: 'team',
+        child: 'team',
+        sibling: 'team',
+        started: 'team',
+        startedChild: 'team'
+      })
+      expect(yield* whileBlocked(ofRun, blockedRuns)).toEqual({
+        parent: 'run',
+        child: 'run',
+        started: 'run',
+        startedChild: 'run'
+      })
+      expect(yield* whileBlocked({ teamId: otherTeamId }, blockedRuns)).toEqual({
+        otherTeam: 'team',
+        started: 'team',
+        startedChild: 'team'
+      })
       expect(yield* blockedRuns).toEqual({})
     })
   )
@@ -235,6 +262,58 @@ contract('Policies against Postgres', () => {
               expect(yield* levelsShown(ofWorkspace)).toEqual(['workspace'])
             })
           )
+        })
+      )
+    )
+  )
+
+  it.live('shows the blocks of one level from the highest Run down, whichever was set first', () =>
+    whileBlocked(
+      { runId: startedChildRunId },
+      whileBlocked(
+        { runId: startedRunId },
+        whileBlocked(
+          ofRun,
+          whileBlocked(
+            { teamId: otherTeamId },
+            whileBlocked(
+              ofTeam,
+              Effect.gen(function* () {
+                const shown = yield* run(
+                  PolicyStore.use(store => store.list({ workspaceId, scope: { runId: startedChildRunId } }))
+                )
+
+                expect(shown.map(item => item.runId ?? item.teamId)).toEqual([
+                  teamId,
+                  otherTeamId,
+                  parentRunId,
+                  startedRunId,
+                  startedChildRunId
+                ])
+              })
+            )
+          )
+        )
+      )
+    )
+  )
+
+  it.live('shows that a Team hidden from who asks blocks a Run it started, without naming the Team or its Run', () =>
+    whileBlocked(
+      ofRun,
+      whileBlocked(
+        ofTeam,
+        Effect.gen(function* () {
+          const shown = yield* run(
+            PolicyStore.use(store =>
+              store.list({ workspaceId, scope: { runId: startedRunId }, hiddenTeamIds: new Set([teamId]) })
+            )
+          )
+
+          expect(shown.map(({ level, teamId: team, runId }) => ({ level, team, runId }))).toEqual([
+            { level: 'team', team: undefined, runId: undefined },
+            { level: 'run', team: undefined, runId: undefined }
+          ])
         })
       )
     )

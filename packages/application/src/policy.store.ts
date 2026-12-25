@@ -15,7 +15,6 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
-import { ancestryOf } from './program-run/admission'
 import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type PolicyChange = {
@@ -34,7 +33,10 @@ export interface PolicyStoreValue {
   readonly block: (input: PolicyChange) => Effect.Effect<PolicyBlockSummary, Error>
   /** Lifts that level's own block and no other's, by the same rule as `block`. Audited. */
   readonly unblock: (input: PolicyChange) => Effect.Effect<void, Error>
-  /** Every block that holds at the scope, its own and those above it, highest first. */
+  /**
+   * Every block that holds at the scope, its own and those above it, highest first. A Run's include those of the Runs
+   * above it and their Teams; one of a hidden Team names only its level.
+   */
   readonly list: (input: {
     readonly workspaceId: string
     readonly scope: PolicyScope
@@ -50,9 +52,9 @@ type PolicyBlockRow = typeof policyBlocks.$inferSelect
 const levelOf = (row: Pick<PolicyBlockRow, 'teamId' | 'runId'>) =>
   row.runId !== null ? ('run' as const) : row.teamId !== null ? ('team' as const) : ('workspace' as const)
 
-const summary = (row: PolicyBlockRow): PolicyBlockSummary => ({
+const summary = (row: PolicyBlockRow, level = levelOf(row)): PolicyBlockSummary => ({
   policy: row.policy,
-  level: levelOf(row),
+  level,
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
   ...(row.runId === null ? undefined : { runId: row.runId }),
   blockedByActorType: row.blockedByActorType,
@@ -74,12 +76,15 @@ const changedRow = ({ workspaceId, scope, policy }: PolicyChange) =>
 
 const levelOrder = ['workspace', 'team', 'run'] as const
 
-/** The blocks of the Workspace, of the Team and of the Runs, highest first. */
+/** The blocks of the Workspace, of the Teams and of the Runs, highest first, given the Teams and the Runs so. */
 const blocksOf = (
   db: Transaction,
-  input: { readonly workspaceId: string; readonly teamId: string | null; readonly runIds: readonly string[] }
-) =>
-  db
+  input: { readonly workspaceId: string; readonly teamIds: readonly string[]; readonly runIds: readonly string[] }
+) => {
+  const rankOf = (row: PolicyBlockRow) =>
+    row.runId !== null ? input.runIds.indexOf(row.runId) : row.teamId !== null ? input.teamIds.indexOf(row.teamId) : 0
+
+  return db
     .select()
     .from(policyBlocks)
     .where(
@@ -87,16 +92,20 @@ const blocksOf = (
         eq(policyBlocks.workspaceId, input.workspaceId),
         or(
           ofWorkspace,
-          input.teamId === null ? undefined : eq(policyBlocks.teamId, input.teamId),
+          input.teamIds.length === 0 ? undefined : inArray(policyBlocks.teamId, [...input.teamIds]),
           input.runIds.length === 0 ? undefined : inArray(policyBlocks.runId, [...input.runIds])
         )
       )
     )
     .pipe(
       Effect.map(rows =>
-        rows.toSorted((left, right) => levelOrder.indexOf(levelOf(left)) - levelOrder.indexOf(levelOf(right)))
+        rows.toSorted(
+          (left, right) =>
+            levelOrder.indexOf(levelOf(left)) - levelOrder.indexOf(levelOf(right)) || rankOf(left) - rankOf(right)
+        )
       )
     )
+}
 
 const findRun = (db: KitmanDbValue, runId: string) =>
   Effect.gen(function* () {
@@ -118,23 +127,66 @@ const visibleRun = (
     return run
   })
 
-const blocksOfRun = (
-  db: Transaction,
-  run: Pick<typeof runs.$inferSelect, 'id' | 'parentRunId' | 'workspaceId' | 'teamId'>
-) =>
-  Effect.flatMap(ancestryOf(db, run), runIds =>
-    blocksOf(db, { workspaceId: run.workspaceId, teamId: run.teamId, runIds })
-  )
+type LineageRun = Pick<typeof runs.$inferSelect, 'id' | 'parentRunId' | 'startedByRunId' | 'teamId'>
 
-/** What the Run, a Run above it, its Team or its Workspace blocks, each with the highest level that does. */
-export const blockedPoliciesOf = (
+/** The Run and every Run above it, its parent or the Run that started it, highest first. */
+const lineageOf = (db: Transaction, run: LineageRun) =>
+  Effect.gen(function* () {
+    const lineage = [run]
+
+    for (let aboveId = run.parentRunId ?? run.startedByRunId; aboveId !== null;) {
+      const [above] = yield* db
+        .select({
+          id: runs.id,
+          parentRunId: runs.parentRunId,
+          startedByRunId: runs.startedByRunId,
+          teamId: runs.teamId
+        })
+        .from(runs)
+        .where(eq(runs.id, aboveId))
+        .limit(1)
+
+      if (above === undefined) break
+      lineage.unshift(above)
+      aboveId = above.parentRunId ?? above.startedByRunId
+    }
+
+    return lineage
+  })
+
+const blocksOfLineage = (db: Transaction, workspaceId: string, lineage: readonly LineageRun[]) =>
+  blocksOf(db, {
+    workspaceId,
+    teamIds: [...new Set(lineage.flatMap(run => run.teamId ?? []))],
+    runIds: lineage.map(run => run.id)
+  })
+
+/** The blocks that hold for the Run; one of a hidden Team, or of its Run, does not say which. */
+const shownBlocksOfRun = (
   db: Transaction,
-  run: Pick<typeof runs.$inferSelect, 'id' | 'parentRunId' | 'workspaceId' | 'teamId'>
+  run: LineageRun & { readonly workspaceId: string },
+  hiddenTeamIds: ReadonlySet<string> = new Set()
 ) =>
-  Effect.map(blocksOfRun(db, run), (blocks): BlockedPolicies => {
+  Effect.gen(function* () {
+    const lineage = yield* lineageOf(db, run)
+    const blocks = yield* blocksOfLineage(db, run.workspaceId, lineage)
+    const teamOfRun = new Map(lineage.map(({ id, teamId }) => [id, teamId]))
+
+    return blocks.map(block => {
+      const teamId = (block.runId === null ? block.teamId : teamOfRun.get(block.runId)) ?? null
+      const hidden = teamId !== null && hiddenTeamIds.has(teamId)
+
+      return summary(hidden ? { ...block, teamId: null, runId: null } : block, levelOf(block))
+    })
+  })
+
+/** What the Run, a Run above it, a Team of either or the Workspace blocks, each with the highest level that does. */
+export const blockedPoliciesOf = (db: Transaction, run: LineageRun & { readonly workspaceId: string }) =>
+  Effect.gen(function* () {
+    const blocks = yield* blocksOfLineage(db, run.workspaceId, yield* lineageOf(db, run))
     const webSearch = highestBlock(blocks.filter(block => block.policy === 'webSearch').map(levelOf))
 
-    return webSearch === undefined ? {} : { webSearch }
+    return (webSearch === undefined ? {} : { webSearch }) satisfies BlockedPolicies
   })
 
 /** Whether the person may answer a Question of the Run: who started it, one it addressed, or an owner or admin. */
@@ -275,10 +327,11 @@ export const PolicyStoreLive = Layer.effect(
               ...(hiddenTeamIds === undefined ? undefined : { hiddenTeamIds })
             })
 
-            return (yield* blocksOfRun(db, run)).map(summary)
+            return yield* shownBlocksOfRun(db, run, hiddenTeamIds)
           }
 
-          if (!('teamId' in scope)) return (yield* blocksOf(db, { workspaceId, teamId: null, runIds: [] })).map(summary)
+          if (!('teamId' in scope))
+            return (yield* blocksOf(db, { workspaceId, teamIds: [], runIds: [] })).map(row => summary(row))
 
           const [team] = yield* db
             .select({ id: teams.id })
@@ -288,7 +341,7 @@ export const PolicyStoreLive = Layer.effect(
           if (team === undefined || hiddenTeamIds?.has(team.id) === true)
             return yield* new ApplicationNotFoundError('Team not found')
 
-          return (yield* blocksOf(db, { workspaceId, teamId: team.id, runIds: [] })).map(summary)
+          return (yield* blocksOf(db, { workspaceId, teamIds: [team.id], runIds: [] })).map(row => summary(row))
         }),
       blockedForRun: runId => Effect.flatMap(findRun(db, runId), run => blockedPoliciesOf(db, run))
     })

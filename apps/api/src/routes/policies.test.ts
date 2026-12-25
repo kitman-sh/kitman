@@ -7,6 +7,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
+import { ForbiddenError, NotFoundError } from '../http-error'
 import { RunService } from '../services/run.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 
@@ -30,7 +31,7 @@ const summary: PolicyBlockSummary = {
   blockedAt: '2026-12-25T00:00:00.000Z'
 }
 
-const appWith = (store: Partial<PolicyStoreValue>, hiddenTeamId?: string) =>
+const appWith = (store: Partial<PolicyStoreValue>, hiddenTeamId?: string, runWorkspaceId = 'ws_1') =>
   createApp({
     context: Context.empty().pipe(
       Context.add(
@@ -46,16 +47,23 @@ const appWith = (store: Partial<PolicyStoreValue>, hiddenTeamId?: string) =>
       Context.add(
         RunService,
         // SAFETY: test double; only the members this test exercises are provided.
-        RunService.of({ get: (id: string) => Effect.succeed({ id, workspaceId: 'ws_1', teamId: 'team-1' }) } as never)
+        RunService.of({
+          get: (id: string) =>
+            id === 'unknown'
+              ? Effect.fail(new NotFoundError('Run not found'))
+              : Effect.succeed({ id, workspaceId: runWorkspaceId, teamId: 'team-1' })
+        } as never)
       ),
       Context.add(
         WorkspaceAccessService,
         WorkspaceAccessService.of({
-          requireWorkspaceMember: () =>
-            Effect.succeed({
-              workspaceRole: 'member',
-              ...(hiddenTeamId === undefined ? undefined : { hiddenTeamIds: new Set([hiddenTeamId]) })
-            })
+          requireWorkspaceMember: (_actor, workspaceId) =>
+            workspaceId === 'ws_1'
+              ? Effect.succeed({
+                  workspaceRole: 'member',
+                  ...(hiddenTeamId === undefined ? undefined : { hiddenTeamIds: new Set([hiddenTeamId]) })
+                })
+              : Effect.fail(new ForbiddenError('Not a member of this Workspace'))
         })
       )
     ),
@@ -138,6 +146,31 @@ describe('Policy routes', () => {
       expect(yield* status('PUT', 'policies/webSearch', { level: 'workspace', runId: 'run-1' })).toBe(400)
       expect(yield* status('GET', 'policies')).toBe(400)
       expect(yield* status('DELETE', 'policies/webSearch')).toBe(400)
+    })
+  )
+
+  it.effect("answers for a Run of a Workspace the actor is not in as for one that doesn't exist", () =>
+    Effect.gen(function* () {
+      const app = yield* appWith({}, undefined, 'ws_2')
+
+      const answer = (method: string, path: string, body?: Body) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() => app.handle(request(method, path, body)))
+          const { error } = yield* Effect.promise(() => response.json())
+
+          return { status: response.status, code: error?.code, message: error?.message }
+        })
+
+      for (const ask of [
+        (runId: string) => answer('GET', `policies?runId=${runId}`),
+        (runId: string) => answer('PUT', 'policies/webSearch', { runId }),
+        (runId: string) => answer('DELETE', `policies/webSearch?runId=${runId}`)
+      ]) {
+        const foreign = yield* ask('run-1')
+
+        expect(foreign).toMatchObject({ status: 404, message: 'Run not found' })
+        expect(foreign).toEqual(yield* ask('unknown'))
+      }
     })
   )
 

@@ -109,6 +109,7 @@ import {
   inputSourceWords,
   loopInputFields,
   noWebSearchLine,
+  type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
   type PolicyScope,
@@ -6949,6 +6950,9 @@ function networkHostCommand(args: readonly string[]): CliEffect {
   })
 }
 
+const blockingLevel = ({ level, teamId, runId }: PolicyBlockSummary) =>
+  [policyLevelNames[level], runId ?? teamId].filter(part => part !== undefined).join(' ')
+
 const policyActions: ReadonlySet<string> = new Set(['show', 'block', 'unblock'])
 
 function policyCommand(args: readonly string[]): CliEffect {
@@ -7007,7 +7011,7 @@ function policyCommand(args: readonly string[]): CliEffect {
             ? [`${name}  allowed for ${where}; a repository may block it in its kitman.config.ts`]
             : blocks.map(
                 item =>
-                  `${name}  blocked by ${policyLevelNames[item.level]}  set by ${item.blockedByActorId} at ${item.blockedAt}`
+                  `${name}  blocked by ${blockingLevel(item)}  set by ${item.blockedByActorId} at ${item.blockedAt}`
               )
         })
       )

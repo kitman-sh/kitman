@@ -12,7 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError } from '../http-error'
+import { BadRequestError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { RunService } from '../services/run.service'
@@ -48,7 +48,12 @@ const requested = (actor: ActorContext, workspaceId: string, query: PolicyQueryV
     const asker = yield* teamResourceActor(actor, workspaceId)
     const scope = yield* oneScope(query)
 
-    if ('runId' in scope) yield* requireRunAccess(actor, yield* RunService.use(runs => runs.get(scope.runId)))
+    if ('runId' in scope) {
+      const run = yield* RunService.use(runs => runs.get(scope.runId))
+
+      if (run.workspaceId !== workspaceId) return yield* new NotFoundError('Run not found')
+      yield* requireRunAccess(actor, run)
+    }
 
     return { workspaceId, scope, asker }
   })
