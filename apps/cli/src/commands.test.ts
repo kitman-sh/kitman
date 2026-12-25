@@ -3,7 +3,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
 import { KitmanAgentCapabilityNames, feedbackPayloadText, type RepoBinding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
-import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
+import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
   agentStepRunOutcome,
@@ -12,17 +12,24 @@ import {
   loopRunnerCapabilities,
   parseCommand,
   runEffect,
+  RunnerKvmDevice,
   TuiLauncher
 } from './commands'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Layer from 'effect/Layer'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime'
+import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
+import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
+import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { CliError } from './errors'
+import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore } from './runner-startup'
 import { ServiceManager } from './init'
 import { McpServerStarter } from './mcp'
+import { generateAgentKeyPair } from './mcp-auth'
 import { Git } from './repo-binding-setup'
 import type { LoadedMcpConfig } from '@kitman/mcp'
 import * as Stdio from 'effect/Stdio'
@@ -2629,6 +2636,174 @@ describe('CLI commands', () => {
       })
     )
   )
+
+  describe('runner doctor on a Linux machine that runs runner-1', () => {
+    const doctor = (options: {
+      readonly json: boolean
+      /** Whether access disappears once a VM stopped. */
+      readonly losesAccess?: boolean
+      readonly engine?: boolean | 'unreadable' | 'broken'
+      readonly backend?: 'herdr'
+      readonly env?: Readonly<Record<string, string>>
+    }) =>
+      Effect.gen(function* () {
+        const cliConfig = yield* ConfigProvider.ConfigProvider
+        let access: KvmAccess = { kind: 'open' }
+        const inMemory = yield* Effect.provide(Effect.service(Engine), makeInMemoryEngine().layer)
+        const asked: string[] = []
+
+        const engine: EngineValue = {
+          ...inMemory,
+          ...(options.engine === 'broken'
+            ? { start: () => Effect.fail(new EngineRefused({ operation: 'start an Environment', reason: 'no' })) }
+            : undefined),
+          remove: id =>
+            Effect.tap(inMemory.remove(id), () =>
+              Effect.sync(() => {
+                if (options.losesAccess === true)
+                  access = { kind: 'refused', holder: { owner: 'root', group: 'root', mode: '0600' } }
+              })
+            )
+        }
+
+        const fetch = fakeFetch(input =>
+          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+            ? Response.json({ items: [runner({ id: 'runner-2' }), runner()] })
+            : new Response(null, { status: 404 })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* storeAgentCredential('https://api.kitman.test', 'herdr-runner:runner-1', {
+          agentId: 'agent-1',
+          hostId: 'host-1',
+          ...(yield* generateAgentKeyPair)
+        })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'runner',
+            'doctor',
+            ...(options.backend === undefined ? [] : ['runner-1', '--backend', options.backend]),
+            ...(options.json ? ['--json'] : []),
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        ).pipe(
+          Effect.provideService(OpenHerdrCore, () =>
+            Effect.provide(Effect.service(HerdrCore), makeFakeHerdrCore().layer)
+          ),
+          Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
+          Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) })),
+          Effect.provideService(OpenRunnerEngine, runnerId => {
+            asked.push(runnerId)
+
+            if (options.engine === 'unreadable')
+              return Effect.fail(new CliError({ message: 'its files are unreadable' }))
+
+            return Effect.succeed(options.engine === false ? undefined : engine)
+          }),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            options.env === undefined ? cliConfig : ConfigProvider.fromEnvRecord(options.env)
+          )
+        )
+
+        // Another machine's Runner says nothing of this one.
+        expect(asked).toEqual(['runner-1'])
+
+        return yield* logged
+      })
+
+    it.live('prints no_kvm and its fix when access is lost after a VM started', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const printed = yield* doctor({ json: false, losesAccess: true })
+
+          expect(printed).toMatch(/runner-1\): no_kvm: This user could open \/dev\/kvm and no longer can/u)
+          expect(printed).toMatch(/fix: Add a udev rule: `echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"'/u)
+        })
+      )
+    )
+
+    it.live('gives no_kvm and its fix in JSON', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          expect(decodeJsonStringSync(yield* doctor({ json: true, losesAccess: true }))).toMatchObject({
+            items: [
+              { id: 'runner-2', vms: '' },
+              {
+                id: 'runner-1',
+                vms: 'no_kvm',
+                vmsMessage: expect.stringContaining('no longer'),
+                vmsFix: expect.stringContaining('KERNEL=="kvm", GROUP="kvm", MODE="0660"')
+              }
+            ]
+          })
+        })
+      )
+    )
+
+    it.live('gives no_kvm and its fix beside the readiness of one backend', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          expect(
+            decodeJsonStringSync(yield* doctor({ json: true, losesAccess: true, backend: 'herdr' }))
+          ).toMatchObject({
+            items: [
+              { backend: 'herdr', status: 'ready', vms: 'no_kvm', vmsFix: expect.stringContaining('KERNEL=="kvm"') }
+            ]
+          })
+        })
+      )
+    )
+
+    it.live('still checks its own Runner when HOME is unset', () =>
+      cliTest(root =>
+        Effect.gen(function* () {
+          expect(
+            decodeJsonStringSync(yield* doctor({ json: true, engine: true, env: { XDG_CONFIG_HOME: root } }))
+          ).toMatchObject({
+            items: [
+              { id: 'runner-2', vms: '' },
+              { id: 'runner-1', vms: 'ready' }
+            ]
+          })
+        })
+      )
+    )
+
+    it.live("points at the Runner's Engine when that did not start a VM", () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const printed = yield* doctor({ json: false, engine: 'broken' })
+
+          expect(printed).toContain('kitman runner engine status --runner runner-1')
+          expect(printed).toContain('journalctl --user --unit kitman-engine-runner-1.service')
+        })
+      )
+    )
+
+    for (const { machine, engine, vms } of [
+      {
+        machine: 'could not look up the Engine',
+        engine: 'unreadable',
+        vms: 'not tried: its files are unreadable'
+      },
+      { machine: 'started and stopped a VM', engine: true, vms: 'ready' },
+      { machine: 'opened the device but has no Engine to start a VM with', engine: false, vms: 'not tried: no Engine' }
+    ] as const)
+      it.live(`says so when it ${machine}`, () =>
+        cliTest(() =>
+          Effect.gen(function* () {
+            expect(decodeJsonStringSync(yield* doctor({ json: true, engine }))).toMatchObject({
+              items: [{ id: 'runner-2' }, { id: 'runner-1', vms }]
+            })
+          })
+        )
+      )
+  })
 
   it.live('runner list shows the version each Runner reported beside the one this control plane serves', () =>
     cliTest(() =>

@@ -64,7 +64,8 @@ export const RunnerProblemCodes = [
   'service_outside_slice',
   'host_overloaded',
   'memory_pressure',
-  'claims_stalled'
+  'claims_stalled',
+  'no_kvm'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))

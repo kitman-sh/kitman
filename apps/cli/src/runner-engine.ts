@@ -5,6 +5,7 @@ import {
   engineProgram
 } from '@kitman/agent-runtime/environment/engine-files'
 import { askEngine, engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
+import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
@@ -13,6 +14,7 @@ import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engin
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -127,28 +129,58 @@ const present = (engine: Engine) =>
     return engine.definition !== undefined || (yield* (yield* FileSystem.FileSystem).exists(engine.files.directory))
   })
 
-const isUnitNamePart = (runnerId: string) => /^[\w-]+$/u.test(runnerId)
+/** Runner `runnerId`'s Engine on this machine, or part of one; undefined when it has none. */
+const installedEngine = (runnerId: string) =>
+  Effect.gen(function* () {
+    if (!/^[\w-]+$/u.test(runnerId)) return undefined
+    const engine = yield* engineOf(runnerId)
+
+    return (yield* present(engine)) ? engine : undefined
+  })
 
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
-  isUnitNamePart(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+  Effect.map(installedEngine(runnerId), engine => engine !== undefined)
+
+/** What to do when Runner `runnerId`'s own Engine starts no VM. */
+export const runnerEngineFix = (runnerId: string) =>
+  `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit ${engineServiceName(runnerId)}.service\`. Once it is fixed, restart the Runner.`
+
+/** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
+export const OpenRunnerEngine = Context.Reference<
+  (runnerId: string) => Effect.Effect<EngineValue | undefined, Error, FileSystem.FileSystem | Path.Path>
+>('kitman/cli/OpenRunnerEngine', {
+  defaultValue: () => runnerId =>
+    Effect.gen(function* () {
+      const engine = yield* installedEngine(runnerId)
+
+      return engine === undefined
+        ? undefined
+        : yield* Effect.provide(Effect.service(EngineService), engineLayer(engine.files.socket))
+    })
+})
 
 /**
- * Runner `runnerId`'s installed Engine, which measures its Environments while it is open; undefined without one, or
- * when it cannot be found, which never keeps the Runner from starting.
+ * Runner `runnerId`'s Engine, which measures its Environments while it is open; undefined without one, or when it
+ * cannot be found, which never keeps the Runner from starting.
  */
-export const openRunnerEngine = (runnerId: string) =>
+export const openMeasuredEngine = (runnerId: string) =>
   Effect.gen(function* () {
-    if ((yield* ServiceManager).platform !== 'linux' || !isUnitNamePart(runnerId)) return undefined
-    const { definition, dataDir, files } = yield* engineOf(runnerId)
+    if ((yield* ServiceManager).platform !== 'linux') return undefined
+    const engine = yield* (yield* OpenRunnerEngine)(runnerId)
 
-    if (definition === undefined) return undefined
+    if (engine === undefined) return undefined
+    const { definition, dataDir } = yield* engineOf(runnerId)
 
-    return yield* Layer.build(
+    if (definition === undefined) return engine
+
+    const measured = yield* Layer.build(
       measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
-        Layer.provide(engineLayer(files.socket))
+        Layer.provide(Layer.succeed(EngineService, engine))
       )
     )
+
+    return Context.get(measured, EngineService)
   }).pipe(
     Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
   )
