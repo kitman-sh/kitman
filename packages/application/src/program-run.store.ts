@@ -75,6 +75,8 @@ export type { TaskParked } from './program-run/park-task'
 export type {
   DiagnosisGrounds,
   IdleRunStop,
+  LessonRequest,
+  PmLesson,
   NarrowTaskRequest,
   PurposedRun,
   TaskNarrowed

@@ -1,9 +1,9 @@
-import type { CitedSubject, ProgramRunStoreValue, Readable, TranscriptCitation } from '@kitman/application'
+import type { CitedSubject, PmLesson, ProgramRunStoreValue, Readable, TranscriptCitation } from '@kitman/application'
 import { ProposalSafeString } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError } from '../http-error'
+import { BadRequestError, ConflictError } from '../http-error'
 import type { ForgeContentAccessValue } from './forge-content-access.service'
 import type { MemoryService } from './memory.service'
 import type { ProposalService } from './proposal.service'
@@ -56,6 +56,22 @@ export const programProposals = (services: {
     (userId: string, workspaceId: string): Readable =>
     scope =>
       services.forgeContent.readable(human(userId), { workspaceId, ...scope }),
+  /** Proposes a PM's lesson as an agent, whose Memory its subject's reviewers always decide. */
+  proposeLesson: ({ runId, workspaceId, actsFor, subject, text }: PmLesson) =>
+    services.memories
+      .propose(loopActor({ id: runId, actsFor }), workspaceId, {
+        ...subject,
+        content: text,
+        sourceType: 'run',
+        sourceId: runId
+      })
+      .pipe(
+        Effect.map(memory =>
+          memory.status === 'already_proposed'
+            ? { status: memory.status }
+            : { status: 'proposed' as const, memoryId: memory.id }
+        )
+      ),
   make:
     (proposal: ProposeInput): Make =>
     (run, cite) =>
@@ -75,6 +91,9 @@ export const programProposals = (services: {
             },
             (tx, memory) => cite(tx, { kind: 'memory', id: memory.id })
           )
+
+          if (memory.status === 'already_proposed')
+            return yield* new ConflictError('The same Memory is already proposed')
 
           return { kind: 'memory', id: memory.id } satisfies CitedSubject
         }

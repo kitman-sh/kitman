@@ -471,6 +471,13 @@
           "outcome": "stopped"
         }
       },
+      "propose_lesson/lesson/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "proposed",
+          "memoryId": "memory-lesson-1"
+        }
+      },
       "release_backlog/backlog-released/1": {
         "_tag": "Success",
         "value": {
@@ -900,6 +907,10 @@
     },
     "idleStopped": {
       "outcome": "stopped"
+    },
+    "lesson": {
+      "status": "proposed",
+      "memoryId": "memory-lesson-1"
     },
     "backlogReleased": {
       "released": []
@@ -1663,6 +1674,15 @@
       "status": "succeeded",
       "result": {
         "outcome": "stopped"
+      }
+    },
+    {
+      "name": "lesson",
+      "kind": "propose_lesson",
+      "status": "succeeded",
+      "result": {
+        "status": "proposed",
+        "memoryId": "memory-lesson-1"
       }
     },
     {

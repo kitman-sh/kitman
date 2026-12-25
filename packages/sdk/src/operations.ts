@@ -3068,7 +3068,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'create'],
     tags: ['memories'],
     summary:
-      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed.'
+      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed, or `already_proposed` with nothing stored when an open proposal about that Vision or Mission says the same.'
   },
   {
     name: 'proposeMemory',

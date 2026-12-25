@@ -145,7 +145,7 @@ import { questionFromRow } from './run.service'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
-import type { EventRead, MissionScope, NarrowTaskRequest, ProgramOutcome } from './program-run.store'
+import type { EventRead, MissionScope, NarrowTaskRequest, PmLesson, ProgramOutcome } from './program-run.store'
 import { activatePlannedMissionIn } from './mission-events'
 import { pmPlanPurpose } from './program-run/missions'
 import { runSettledEventIn } from './run-events'
@@ -18575,6 +18575,50 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               ).toEqual([{ kind: 'related', relatedTaskId: narrowed.splitOff?.taskId }])
             })
+          )
+
+          it.live(
+            "gives its PM's lesson to propose about the Mission or its Vision, and any other Run's to nobody",
+            () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(drivenMission)
+                const stranger = yield* run(admit())
+                const strangerLease = leaseOf(yield* run(claimRun(stranger.id)))
+                const [mission] = yield* run(withDb(db => db.select().from(missions).where(eq(missions.id, missionId))))
+                const given: PmLesson[] = []
+
+                const propose = (about: 'mission' | 'vision', by = lease) =>
+                  withStore(store =>
+                    store.proposeLesson(by, { missionId, about, text: 'Build one export at a time.' }, lesson =>
+                      Effect.sync(() => given.push(lesson))
+                    )
+                  )
+
+                yield* run(propose('mission'))
+                yield* run(propose('vision'))
+
+                const lesson = {
+                  runId: pm.id,
+                  workspaceId,
+                  actsFor: 'user-1',
+                  text: 'Build one export at a time.'
+                }
+
+                expect(given).toEqual([
+                  { ...lesson, subject: { missionId } },
+                  { ...lesson, subject: { visionId: mission?.visionId } }
+                ])
+                expect(yield* failure(propose('mission', strangerLease))).toBe('not_the_pm')
+
+                yield* run(
+                  withDb(db =>
+                    db.update(missions).set({ visionId: null, pmRunId: pm.id }).where(eq(missions.id, missionId))
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('mission_without_vision')
+                expect(given).toHaveLength(2)
+              })
           )
 
           it.live("drops a criterion only on a person's answer to a human-only Question of the PM", () =>

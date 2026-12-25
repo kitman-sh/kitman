@@ -15,6 +15,7 @@ import {
 } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { actsForOf } from '../cited-proposals'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { planOutOfScopeOf } from '../oversight'
 import type { Transaction } from '../program-journal'
@@ -24,7 +25,7 @@ import { narrowedKind } from '../split-offs'
 import { steersOf } from '../steering'
 import { lockRunAfterItsSteps, stopIn } from './lifecycle'
 import { anyPmRunOfIn, requireReadableRun } from './missions'
-import { backlogStateOf, isClosedTask, requireMissionPm, requirePmTask } from './park-task'
+import { backlogStateOf, isClosedTask, requireMissionPm, requirePmMission, requirePmTask } from './park-task'
 import { followUpDigest } from './plan-tasks'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
@@ -98,6 +99,21 @@ export type TaskNarrowed = {
 
 export type IdleRunStop = { readonly outcome: 'stopped' | 'settled' | 'moving' }
 
+export type LessonRequest = {
+  readonly missionId: string
+  readonly about: 'mission' | 'vision'
+  readonly text: string
+}
+
+/** A lesson of the Run `runId`, ready to propose as Memory about its subject. */
+export type PmLesson = {
+  readonly runId: string
+  readonly workspaceId: string
+  readonly actsFor: string
+  readonly subject: { readonly missionId: string } | { readonly visionId: string }
+  readonly text: string
+}
+
 export interface PmNonconvergenceStore {
   /**
    * What the Mission's PM diagnoses a Task from: the Task, the Mission's Promise and out-of-scope list, the Task's latest
@@ -122,6 +138,15 @@ export interface PmNonconvergenceStore {
     lease: ProgramLease,
     stop: { readonly missionId: string; readonly runId: string; readonly reason: string }
   ) => Effect.Effect<IdleRunStop, Error>
+  /**
+   * `make` proposes the lesson, with the Run's Secrets redacted, as Memory about the Mission or its Vision. The same
+   * authority as `parkTask`; refused with mission_without_vision when it is about the Vision of a Mission serving none.
+   */
+  readonly proposeLesson: <A>(
+    lease: ProgramLease,
+    request: LessonRequest,
+    make: (lesson: PmLesson) => Effect.Effect<A, Error>
+  ) => Effect.Effect<A, Error>
 }
 
 const failureOf = (failure: string | null) =>
@@ -241,7 +266,17 @@ const requireApproval = (tx: Transaction, runId: string, questionId: string | un
       )
   })
 
-export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContext): PmNonconvergenceStore => ({
+const visionServedBy = (mission: { readonly id: string; readonly visionId: string | null }) =>
+  mission.visionId === null
+    ? Effect.fail(new ApplicationError('mission_without_vision', `Mission ${mission.id} serves no Vision`))
+    : Effect.succeed(mission.visionId)
+
+export const pmNonconvergenceStore = ({
+  db,
+  taskCommands,
+  noticed,
+  redactorFor
+}: StoreContext): PmNonconvergenceStore => ({
   diagnosisGrounds: (lease, of) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -479,5 +514,25 @@ export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContex
           return { outcome: 'stopped' as const }
         })
       )
-      .pipe(noticed)
+      .pipe(noticed),
+  proposeLesson: (lease, { missionId, about, text }, make) =>
+    Effect.gen(function* () {
+      const lesson = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const { run, mission } = yield* requirePmMission(tx, lease, missionId, 'proposes its lessons')
+
+          const redact = yield* redactorFor(run.id)
+
+          return {
+            runId: run.id,
+            workspaceId: run.workspaceId,
+            actsFor: yield* actsForOf(run),
+            subject: about === 'mission' ? { missionId } : { visionId: yield* visionServedBy(mission) },
+            text: redact(text)
+          }
+        })
+      )
+
+      return yield* make(lesson)
+    })
 })

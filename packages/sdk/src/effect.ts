@@ -175,6 +175,7 @@ import type {
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   Proposal,
   ProposalCheck,
   ProposalComment,
@@ -4590,7 +4591,7 @@ export class KitmanEffectClient {
     return this.request('getMemory', `/memories/${segment(memoryId)}`, { headers: this.headers() })
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('createMemory', `/workspaces/${segment(workspaceId)}/memories`, {
       method: 'POST',
       headers: this.headers(true),
@@ -4598,7 +4599,7 @@ export class KitmanEffectClient {
     })
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('proposeMemory', `/workspaces/${segment(workspaceId)}/memories/propose`, {
       method: 'POST',
       headers: this.headers(true),

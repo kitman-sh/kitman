@@ -31,6 +31,7 @@ import {
   WithdrawMissionProposalStep,
   RecordProposalRoundStep,
   NarrowTaskStep,
+  ProposeLessonStep,
   OpenQuestionStep,
   StartChildStep,
   StartRunStep,
@@ -469,6 +470,14 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     stopIdleRun: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
+    proposeLesson: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const lesson = yield* checked(ProposeLessonStep.request, request)
+        const program = yield* programCaller(options.clientId)
+        const proposeLesson = yield* required(runners.proposeLesson)
+
+        return yield* call(proposeLesson(program.as, program.runnerId, lease, lesson))
+      }),
     releaseBacklog: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseBacklog(lease, request)),
     openQuestion: (request, { lease, step, options }) =>

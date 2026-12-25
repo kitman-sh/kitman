@@ -1306,7 +1306,7 @@ describe('KitmanClient', () => {
         scopeId: 'team-1',
         content: 'Use team vocabulary.'
       })
-    ).toEqualTypeOf<Promise<Memory>>()
+    ).toEqualTypeOf<Promise<Memory | { readonly status: 'already_proposed' }>>()
     expectTypeOf(client.approveMemory('memory-1')).toEqualTypeOf<Promise<{ readonly memory: Memory }>>()
   })
 

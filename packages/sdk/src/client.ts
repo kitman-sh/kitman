@@ -232,6 +232,7 @@ import type {
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   OwnerChange,
   OwnerMoved,
   Proposal,
@@ -2247,11 +2248,11 @@ export class KitmanClient {
     return this.run(this.effectClient.getMemory(memoryId))
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  createMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.createMemory(workspaceId, input))
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.proposeMemory(workspaceId, input))
   }
 

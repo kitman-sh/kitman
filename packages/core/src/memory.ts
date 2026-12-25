@@ -45,12 +45,15 @@ export const DefaultMemoryListLimit = 50
 
 export const MaxMemoryListLimit = 100
 
+/** What Memory says. */
+export const MemoryContent = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength))
+
 export const Memory = Schema.Struct({
   id: Id,
   workspaceId: Id,
   scopeType: MemoryScope,
   scopeId: Id,
-  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength)),
+  content: MemoryContent,
   status: MemoryStatus,
   confidence: MemoryConfidence,
   sourceType: Schema.optionalKey(MemorySourceType),
@@ -68,16 +71,28 @@ export const MemoryPropose = Schema.Struct({
   scopeId: Schema.optionalKey(Id),
   visionId: Schema.optionalKey(Id),
   missionId: Schema.optionalKey(Id),
-  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength)),
+  content: MemoryContent,
   confidence: Schema.optionalKey(MemoryConfidence),
   sourceType: Schema.optionalKey(MemorySourceType),
   sourceId: Schema.optionalKey(Id)
 })
 
 /** New words for proposed Memory, or for accepted Memory about a Vision or Mission. */
-export const MemoryEdit = Schema.Struct({
-  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength))
-})
+export const MemoryEdit = Schema.Struct({ content: MemoryContent })
+
+/**
+ * An open proposal about the same Vision or Mission already says this, so nothing was stored. It tells nothing of that
+ * proposal, which only its reviewers see.
+ */
+export const MemoryAlreadyProposed = Schema.Struct({ status: Schema.Literal('already_proposed') })
+
+/** The Memory a write stored, or `already_proposed` when it stored none. */
+export const MemoryWritten = Schema.Union([Memory, MemoryAlreadyProposed])
+
+/** The text two proposals share when they say the same: trimmed, its whitespace collapsed and its case folded. */
+export const normalizedMemoryText = (text: string) =>
+  // Upper case first, as it folds letters lower case alone keeps apart, such as ß and ss.
+  text.trim().replace(/\s+/gu, ' ').toUpperCase().toLowerCase()
 
 export const MemoryListQuery = Schema.Struct({
   status: Schema.optionalKey(MemoryStatus),
@@ -144,6 +159,10 @@ export type MemorySourceType = (typeof MemorySourceType)['Type']
 export type Memory = (typeof Memory)['Type']
 
 export type MemoryPropose = (typeof MemoryPropose)['Type']
+
+export type MemoryAlreadyProposed = (typeof MemoryAlreadyProposed)['Type']
+
+export type MemoryWritten = (typeof MemoryWritten)['Type']
 
 export type MemoryListQuery = (typeof MemoryListQuery)['Type']
 

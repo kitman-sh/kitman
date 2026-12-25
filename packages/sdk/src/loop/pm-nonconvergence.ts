@@ -1,4 +1,5 @@
 import { RunStatuses } from '@kitman/core/loop'
+import { MemoryContent, normalizedMemoryText } from '@kitman/core/memory'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { defineStep } from './host-step'
@@ -142,6 +143,45 @@ export const StopIdleRunStep = defineStep({
   double: () => Effect.succeed({ outcome: 'stopped' as const })
 })
 
+/** What a PM learned, in the words of the Memory it becomes, and whether it is about the Mission or its Vision. */
+export const Lesson = Schema.Struct({ text: MemoryContent, about: Schema.Literals(['mission', 'vision']) })
+
+export type Lesson = typeof Lesson.Type
+
+export const ProposeLessonRequest = Schema.Struct({ missionId: Schema.String, ...Lesson.fields })
+
+export type ProposeLessonRequest = typeof ProposeLessonRequest.Type
+
+/** `already_proposed`: an open proposal says the same, so nothing was stored; it tells nothing of that proposal. */
+export const LessonProposed = Schema.Union([
+  Schema.Struct({ status: Schema.Literal('proposed'), memoryId: Schema.String }),
+  Schema.Struct({ status: Schema.Literal('already_proposed') })
+])
+
+export type LessonProposed = typeof LessonProposed.Type
+
+export const ProposeLessonStep = defineStep({
+  id: 'proposeLesson',
+  kind: 'propose_lesson',
+  capability: undefined,
+  request: ProposeLessonRequest,
+  result: LessonProposed,
+  doubleEachRun: () => {
+    const open = new Set<string>()
+
+    return ({ missionId, about, text }) =>
+      Effect.sync(() => {
+        const proposal = [missionId, about, normalizedMemoryText(text)].join('\n')
+
+        if (open.has(proposal)) return { status: 'already_proposed' as const }
+
+        open.add(proposal)
+
+        return { status: 'proposed' as const, memoryId: `memory-lesson-${open.size}` }
+      })
+  }
+})
+
 /**
  * What the Mission's PM diagnoses one of its Tasks from: the Task, the Mission's Promise and out-of-scope list, and the
  * Task's Runs with their Steps and failures. What someone who may read the calling Run may not read is left out, and the
@@ -166,3 +206,11 @@ export const narrowTask = (name: string, request: NarrowTaskRequest) => NarrowTa
  */
 export const stopIdleRun = (name: string, request: typeof StopIdleRunStep.request.Type) =>
   StopIdleRunStep.step(name, request)
+
+/**
+ * Proposes a lesson as Memory about the Mission, or its Vision, for the people who review that Memory; it is never
+ * accepted here. While an open proposal about the same subject says the same, nothing is stored and it answers
+ * `already_proposed`. The same authority as `stopIdleRun`; a lesson about the Vision of a Mission that serves none
+ * fails with `mission_without_vision`, and a subject the Run's Delivery Owner cannot see with `not_found`.
+ */
+export const proposeLesson = (name: string, request: ProposeLessonRequest) => ProposeLessonStep.step(name, request)

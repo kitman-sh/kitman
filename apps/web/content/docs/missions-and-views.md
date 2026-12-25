@@ -73,6 +73,8 @@ It parks a Task at once when nothing it can build would help, or when Kitman its
 
 It asks the Mission's lead instead when the decision is theirs, with a recommendation and why. Dropping an acceptance criterion, or splitting off work the Mission leaves out of scope, changes the Mission's scope, so only a person answers that. The Task waits until the Question settles, and is parked when it is canceled or settles with nobody answering. A standing order such as "never park Tasks labelled release-blocker" makes a diagnosis ask, or narrow a Task it has not narrowed before, instead of parking. It does not hold back step 3, which diagnoses nothing.
 
+A diagnosis may also return a lesson: one thing later work on the Mission, or its Vision, should know. The PM proposes it as Memory, records `lesson_proposed` with the Memory's id, and whoever reviews that Memory accepts or rejects it, as with any [standing order](#standing-orders) an agent proposes. While the same lesson still waits for review it proposes nothing and records `lesson_already_proposed`; when Kitman refuses it, as for a Vision the Mission does not serve, it records `lesson_not_proposed`.
+
 When a Task's Team is private and someone who can read the PM's Run is not in it, the PM shows nothing of the Task and does not diagnose it: it asks the lead whether to rebuild it, take it over or park it.
 
 #### Standing orders
@@ -93,7 +95,7 @@ A person who reviews that Vision's or Mission's Memory, and can see it, has thei
 - for a Mission, its lead, its Vision's owner, or a Workspace admin when the Mission has a lead;
 - for a Mission with no lead, a Workspace admin only when its Vision's owner cannot review it, because the Mission serves no Vision, or its Vision's owner has left the Workspace or cannot see the Mission. Otherwise the Vision's owner reviews it, and an admin's standing order is proposed.
 
-Anyone else's, and every agent's, the PM's own included, is proposed, and waits for one of those people to accept it with `kitman memory approve <memory>`. Code Mode's `memories.create` does the same.
+Anyone else's, and every agent's, the PM's own included, is proposed, and waits for one of those people to accept it with `kitman memory approve <memory>`. Code Mode's `memories.create` does the same. A proposal that says what an open one about the same Vision or Mission says, letter case and whitespace aside, stores nothing: it answers `already_proposed`, and tells nothing of the open one.
 
 A Run in a Mission or Vision gets its accepted standing orders in its brief, under **Standing orders for** the Mission's name and then the Vision's, newest first. A proposed one is left out. So is one about a private Vision or Mission, unless everyone who may read the Run, and each Run above it, can see that Vision or Mission: a Run for a Task in a Team the whole Workspace sees gets none of a private Mission's standing orders, even when the person who started it is a member.
 

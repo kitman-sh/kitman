@@ -2347,6 +2347,28 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('memory add says when the same Memory is already proposed', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input =>
+          input.toString().endsWith('/v1/workspaces/ws-2/memories')
+            ? Response.json({ status: 'already_proposed' })
+            : Response.json({ items: [{ id: 'mission-1', name: 'Launch' }] })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['memory', 'add', 'Ship it.', '--mission', 'mission-1', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(yield* logged).toContain('Already proposed')
+      })
+    )
+  )
+
   it.live('repo commands list the Workspace repositories with their owners and bind one, to a Team if named', () =>
     cliTest(() =>
       Effect.gen(function* () {
