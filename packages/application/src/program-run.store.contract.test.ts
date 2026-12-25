@@ -15154,6 +15154,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               loop: loopSlug,
               status: 'running',
               startedByRunId: first.id,
+              teamId: `${id}-team`,
               input: { name: 'plan' },
               repoBindingId: `${id}-repo`
             })
@@ -15186,11 +15187,60 @@ contract('ProgramRunStore journal against Postgres', () => {
               loop: loopSlug,
               status: 'completed',
               startedByRunId: first.id,
+              teamId: `${id}-team`,
               input: { name: 'plan' },
               repoBindingId: `${id}-repo`,
               output: { planned: true }
             })
           })
+      )
+
+      it.live('puts the Run in the Team it names, which its Delivery Owner must see', () =>
+        Effect.gen(function* () {
+          const privateTeam = `${id}-start-private-${createId()}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* seedTeam(db, { workspaceId, teamId: privateTeam, key: 'SPT' })
+                yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+              })
+            )
+          )
+
+          const starter = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+          const start = withStore(store =>
+            store.startRun(lease, { step: 'private', loop: loopSlug, input: { name: 'private' }, teamId: privateTeam })
+          )
+
+          expect((yield* run(Effect.flip(start))).message).toBe('Team not found')
+
+          yield* run(
+            withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: privateTeam, userId: 'user-1' }))
+          )
+
+          const { runId } = yield* run(start)
+
+          expect(yield* run(withStore(store => store.runResult(lease, { runId })))).toMatchObject({
+            teamId: privateTeam
+          })
+
+          const seenByOther = yield* run(
+            withDb(db =>
+              Effect.map(
+                db
+                  .select({ seen: sql<boolean>`${readableRun({ person: 'user-2' })}` })
+                  .from(runs)
+                  .where(eq(runs.id, runId)),
+                ([row]) => row?.seen
+              )
+            )
+          )
+
+          expect(seenByOther).toBe(false)
+        })
       )
 
       it.live('refuses a Loop that needs a capability the starting Run was not granted', () =>
@@ -17970,10 +18020,16 @@ contract('ProgramRunStore journal against Postgres', () => {
         let started = Date.parse('2026-12-10T08:00:00.000Z')
 
         /** A Release Run started an hour after the one seeded before it, ended 30 minutes later unless it runs. */
-        const releaseRun = (fields: Partial<typeof runs.$inferInsert> & { readonly publishes?: string } = {}) =>
+        const releaseRun = (
+          fields: Partial<typeof runs.$inferInsert> & {
+            readonly publishes?: string
+            /** The Team of the Release it publishes, when not the Run's. */
+            readonly publishesIn?: string
+          } = {}
+        ) =>
           withDb(db =>
             Effect.gen(function* () {
-              const { publishes, ...row } = fields
+              const { publishes, publishesIn, ...row } = fields
               const runId = `${id}-standing-release-${createId()}`
               const createdAt = toDate((started += 3_600_000))
               const endedAt = toDate(started + 1_800_000)
@@ -18007,7 +18063,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 yield* db.insert(releases).values({
                   id: `${runId}-published`,
                   workspaceId,
-                  teamId,
+                  teamId: publishesIn ?? teamId,
                   repoBindingId: `${id}-repo`,
                   tag: publishes,
                   version: publishes,
@@ -18084,6 +18140,115 @@ contract('ProgramRunStore journal against Postgres', () => {
             const later = yield* run(releaseRun({ inputJson, outputJson: { status: 'deployed' } }))
 
             expect(yield* run(standing(lease, failed))).toMatchObject({ why: 'superseded', byRunId: later.id })
+          })
+        )
+
+        it.live('with no scope is superseded by a Release continuing the tag it published or continued', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const tag = `${id}-3.0.0`
+
+            const failed = yield* run(
+              releaseRun({
+                inputJson: { branch: `feature/${createId()}`, land: 'master', prefix: 'web-v' },
+                publishes: tag
+              })
+            )
+
+            const continuing = { branch: 'master', continues: { runId: failed.id, tag, revision: 'f'.repeat(40) } }
+            const retried = yield* run(releaseRun({ inputJson: continuing }))
+
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            const again = yield* run(
+              releaseRun({ inputJson: { ...continuing, branch: 'main' }, status: 'running', outputJson: null })
+            )
+
+            const superseded = { needed: false, why: 'superseded', byRunId: again.id }
+
+            expect(yield* run(standing(lease, failed))).toEqual(superseded)
+            expect(yield* run(standing(lease, retried))).toEqual(superseded)
+          })
+        )
+
+        it.live('tells Release Sets with no scope apart by the repositories they release', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const own = createId()
+
+            const releaseSet = (repositories: readonly string[], status = 'released') =>
+              releaseRun({
+                loopId: 'release-set',
+                role: null,
+                repoBindingId: null,
+                inputJson: { repositories: repositories.map(name => ({ repoBindingId: `${own}-${name}` })) },
+                outputJson: { status }
+              })
+
+            const failed = yield* run(releaseSet(['web', 'api'], 'gate_failed'))
+
+            yield* run(releaseSet(['docs']))
+            yield* run(releaseSet(['web']))
+
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            const later = yield* run(releaseSet(['api', 'web']))
+
+            expect(yield* run(standing(lease, failed))).toMatchObject({ why: 'superseded', byRunId: later.id })
+          })
+        )
+
+        it.live("says a private Team's Release is hidden, and shows nothing of it, to a PM outside that Team", () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const hiddenTeam = `${id}-release-hidden-${createId()}`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'RHT' })
+                  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                })
+              )
+            )
+
+            const inputJson = { branch: `hidden/${createId()}` }
+            const failed = yield* run(releaseRun({ inputJson }))
+            const tag = `${id}-4.0.0`
+            const hidden = yield* run(releaseRun({ teamId: hiddenTeam, publishes: tag, publishesIn: hiddenTeam }))
+
+            const naming = yield* run(
+              releaseRun({ inputJson: { continues: { runId: hidden.id, tag: 'guessed', revision: 'f'.repeat(40) } } })
+            )
+
+            const publishing = yield* run(
+              releaseRun({
+                inputJson,
+                teamId: null,
+                status: 'failed',
+                outputJson: null,
+                publishes: `${id}-4.0.1`,
+                publishesIn: hiddenTeam
+              })
+            )
+
+            for (const { id: runId } of [naming, publishing]) {
+              const read = yield* run(withStore(store => store.runResult(lease, { runId })))
+
+              expect(read.published).toBeUndefined()
+              expect(read.publishedHidden).toBe(true)
+            }
+
+            expect(yield* run(standing(lease, failed))).toEqual({ needed: true })
+
+            yield* run(
+              withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' }))
+            )
+
+            expect((yield* run(withStore(store => store.runResult(lease, { runId: naming.id })))).published?.tag).toBe(
+              tag
+            )
+            expect(yield* run(standing(lease, failed))).toMatchObject({ byRunId: publishing.id })
           })
         )
 
@@ -18224,9 +18389,16 @@ contract('ProgramRunStore journal against Postgres', () => {
             const pm = yield* admitWith({ visionId: ownVision })
 
             yield* withDb(db =>
-              db
-                .insert(pmRuns)
-                .values({ runId: pm.id, workspaceId, visionId: ownVision, startedBy: 'user-1', idempotencyKey: pm.id })
+              Effect.gen(function* () {
+                yield* db.insert(pmRuns).values({
+                  runId: pm.id,
+                  workspaceId,
+                  visionId: ownVision,
+                  startedBy: 'user-1',
+                  idempotencyKey: pm.id
+                })
+                yield* db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, ownVision))
+              })
             )
 
             return { pm, visionId: ownVision, missionId: ownMission }
@@ -18384,12 +18556,42 @@ contract('ProgramRunStore journal against Postgres', () => {
             })
         )
 
+        it.live("refuses a PM's Question about a Mission it does not drive, or its Delivery Owner cannot see", () =>
+          Effect.gen(function* () {
+            yield* run(seedPeople)
+            const own = yield* run(pmOfOwn())
+            const other = yield* run(pmOfOwn())
+            const lease = leaseOf(yield* run(claimRun(own.pm.id)))
+            const refusal = (missionId: string) => run(Effect.flip(openPm(lease, missionId)))
+
+            expect(yield* failure(openPm(lease, other.missionId))).toBe('not_the_pm')
+            expect((yield* refusal('mission-nowhere')).message).toBe('Mission mission-nowhere not found')
+
+            yield* run(
+              withDb(db => db.update(missions).set({ visibility: 'private' }).where(eq(missions.id, own.missionId)))
+            )
+
+            expect((yield* refusal(own.missionId)).message).toBe(`Mission ${own.missionId} not found`)
+            expect(
+              yield* run(
+                withDb(db => db.select({ id: questions.id }).from(questions).where(eq(questions.runId, own.pm.id)))
+              )
+            ).toEqual([])
+          })
+        )
+
         it.live("skips a lead who cannot see the private PM Run for the Vision's owner, then the Delivery Owner", () =>
           Effect.gen(function* () {
             yield* run(seedPeople)
             const own = yield* run(pmOfOwn('private'))
 
-            yield* run(withDb(db => db.insert(visionMembers).values({ visionId: own.visionId, userId: visionOwner })))
+            yield* run(
+              withDb(db =>
+                db
+                  .insert(visionMembers)
+                  .values([visionOwner, 'user-1'].map(userId => ({ visionId: own.visionId, userId })))
+              )
+            )
 
             const reads = (person: string) =>
               withDb(db =>
@@ -18483,9 +18685,15 @@ contract('ProgramRunStore journal against Postgres', () => {
               const { pm, child } = yield* run(earlierPm)
               const childLease = leaseOf(yield* run(claimRun(child.id)))
 
+              const drivenBy = (pmChildRunId: string | null) =>
+                run(withDb(db => db.update(missions).set({ pmChildRunId }).where(eq(missions.id, missionId))))
+
+              yield* drivenBy(child.id)
+
               // Its Mission has no lead and its Vision no owner, so the PM's Delivery Owner, user-1, is asked.
               const asked = yield* run(withStore(store => store.openQuestion(childLease, 'scope', scope(missionId))))
 
+              yield* drivenBy(null)
               yield* run(withStore(store => store.suspend(childLease)))
 
               const started = yield* run(admitWith({}))

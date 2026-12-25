@@ -46,6 +46,8 @@ import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-eve
 import { teamDelivery } from '../team-delivery'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
+import { readerOf, visibleMissions } from './missions'
+import { requireMissionPm } from './park-task'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
@@ -198,13 +200,27 @@ export type PmHandOff = {
   readonly reason: string
 }
 
-/** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
+/** What a PM's Question declares: its kind, recommendation and reason, and the Mission of that PM's it is about. */
 export type PmQuestionInput = {
   readonly kind: NonNullable<Question['pm']>['kind']
   readonly recommendation: string
   readonly reason: string
   readonly missionId?: string
 }
+
+/** Refuses a Mission the Run's Delivery Owner cannot see, or that the Run is not the PM of. */
+const requireOwnMission = (tx: Transaction, run: typeof runs.$inferSelect, missionId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, missionId, 'asks a Question about it')
+  })
 
 /** Who a Question goes to and may answer it: its `to`, or a PM's recipient; undefined for the Run's requester. */
 const addresseeOf = (
@@ -238,6 +254,8 @@ const addresseeOf = (
     }
 
     if (question.pm === undefined) return undefined
+
+    if (question.pm.missionId !== undefined) yield* requireOwnMission(tx, run, question.pm.missionId)
 
     return yield* pmQuestionRecipientIn(
       tx,

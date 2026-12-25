@@ -105,8 +105,16 @@ const readableMissionRow = (db: Transaction, workspaceId: string, projectId: str
     return project
   })
 
-/** Per repository and scope, newest first, with what it or the Release it continued published. */
-const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: string, reader?: ReleaseReader) =>
+/**
+ * Per repository and scope, newest first, with what it or the Release it continued published, when the reader may see
+ * that. `every` also returns Runs of Teams the reader may not see, for a caller that keeps them hidden itself.
+ */
+const latestReleaseRuns = (
+  db: Transaction,
+  reader: ReleaseReader,
+  projectId: string,
+  which: 'readable' | 'every' = 'readable'
+) =>
   Effect.gen(function* () {
     const rows = yield* db
       .selectDistinctOn([runs.repoBindingId, releaseScopeKey], {
@@ -125,17 +133,17 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
       .from(runs)
       .where(
         and(
-          eq(runs.workspaceId, workspaceId),
+          eq(runs.workspaceId, reader.workspaceId),
           eq(runs.role, releaseRole),
           isNull(runs.parentRunId),
           isNotNull(runs.repoBindingId),
           eq(releaseScopeMissionId, projectId),
-          reader === undefined ? undefined : readableBy(reader, runs.teamId)
+          which === 'every' ? undefined : readableBy(reader, runs.teamId)
         )
       )
       .orderBy(runs.repoBindingId, releaseScopeKey, desc(runs.createdAt), desc(runs.id))
 
-    const publicationOf = yield* publicationsOf(db, workspaceId, rows)
+    const publicationOf = yield* publicationsOf(db, reader.workspaceId, rows, readableBy(reader, releases.teamId))
 
     return rows
       .flatMap(row => {
@@ -143,7 +151,7 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
 
         if (repoBindingId === null) return []
 
-        const release = publicationOf(row)
+        const { published: release, hidden: publicationHidden } = publicationOf(row)
 
         const publication: (PublishedRelease & { readonly previousTag?: string; readonly url?: string }) | undefined =
           release?.revision === undefined ? undefined : { ...release, revision: release.revision }
@@ -172,7 +180,8 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
             settled,
             input: RuntimeType.isJsonObject(row.input) ? row.input : {},
             when: row.inputSources?.find(source => source.when !== undefined)?.when,
-            publication
+            publication,
+            publicationHidden
           }
         ]
       })
@@ -445,7 +454,7 @@ export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectI
       visibleTeam(reader, entry.teamId)
     )
 
-    const releaseRuns = yield* latestReleaseRuns(db, reader.workspaceId, projectId, reader)
+    const releaseRuns = yield* latestReleaseRuns(db, reader, projectId)
 
     const delivered = yield* db
       .selectDistinct({ repoBindingId: changeRequests.repoBindingId })
@@ -630,7 +639,7 @@ export const releaseMission = (
     })
 
     const kind = request.milestoneId === undefined ? ReleaseScopeProjectKind.literal : 'milestone'
-    const latestRuns = yield* latestReleaseRuns(db, workspaceId, request.projectId)
+    const latestRuns = yield* latestReleaseRuns(db, reader, request.projectId, 'every')
 
     const ofScope = (entry: LatestReleaseRun) =>
       entry.run.kind === kind &&
@@ -683,6 +692,9 @@ export const releaseMission = (
 
         const continuing = latest?.run.failed === true ? latest : undefined
         const publication = continuing?.publication
+
+        // Else it would be cut again as though nothing were published.
+        if (continuing?.publicationHidden === true) return blocked('It releases in a Team you may not see')
 
         const start =
           continuing !== undefined && publication !== undefined && continuing.teamId !== null
