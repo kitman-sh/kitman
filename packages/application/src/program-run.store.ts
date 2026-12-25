@@ -9,6 +9,7 @@ import { questionsStore, type QuestionsStore } from './program-run/questions'
 import { agentStepsStore, type AgentStepsStore } from './program-run/agent-steps'
 import { verificationsStore, type VerificationsStore } from './program-run/verifications'
 import { artifactsStore, type ArtifactsStore } from './program-run/artifacts'
+import { forgeAccessStore, type ForgeAccessStore } from './program-run/forge-access'
 import { forgeEffectsStore, type ForgeEffectsStore } from './program-run/forge-effects'
 import { planTasksStore, type PlanTasksStore } from './program-run/plan-tasks'
 import { transcriptReadsStore, type TranscriptReadsStore } from './program-run/transcript-reads'
@@ -106,6 +107,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   AgentStepsStore &
   VerificationsStore &
   ArtifactsStore &
+  ForgeAccessStore &
   ForgeEffectsStore &
   PlanTasksStore &
   TranscriptReadsStore &
@@ -144,6 +146,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...agentStepsStore(context),
       ...verificationsStore(context),
       ...artifactsStore(context),
+      ...forgeAccessStore(context),
       ...forgeEffectsStore(context),
       ...planTasksStore(context),
       ...transcriptReadsStore(context),

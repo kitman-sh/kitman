@@ -142,7 +142,9 @@ export const networkHostsAtom = Atom.family((workspaceId: string) =>
 
     return kitmanRuntime
       .atom(
-        scope === undefined ? Effect.succeed({ items: [] }) : withApi(api => api.listNetworkHosts(workspaceId, scope))
+        scope === undefined
+          ? Effect.succeed({ items: [] })
+          : withApi(api => api.listNetworkHosts(workspaceId, { ...scope, effect: 'allow' }))
       )
       .pipe(Atom.withReactivity(scope === undefined ? [] : [networkHostsKey(scope)]))
   })
