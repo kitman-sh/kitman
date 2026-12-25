@@ -242,6 +242,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { openRunnerEngine } from './runner-engine'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -382,6 +383,12 @@ type CommandFlags = {
   expectedCommitSha?: string
   credentialRefs?: RepoBindingCredentialRef[]
   fromCurrentRepo?: boolean
+  /** `--workspace` without a value, as `network-host` takes it: the Workspace's own level. */
+  workspaceLevel?: boolean
+  /** `registry add`: the user name the credential logs in with. */
+  username?: string
+  /** `registry add`: the repositories the connection pushes to are this path and those below it. */
+  pathPrefix?: string
   apply?: boolean
   yes?: boolean
   me?: boolean
@@ -547,6 +554,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'secret') return yield* secretCommand(args)
 
+    if (command === 'registry') return yield* registryCommand(args)
+
     if (command === 'network-host') return yield* networkHostCommand(args)
 
     if (command === 'claim') return yield* claimCommand(args)
@@ -624,6 +633,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
     else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
+    else if (arg === '--workspace' && group === 'network-host') flags.workspaceLevel = true
     else if (arg === '--apply') flags.apply = true
     else if (arg === '--await') flags.awaitResult = true
     else if (arg === '--detach') flags.detach = true
@@ -686,6 +696,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--milestone') flags.milestone = value
       else if (arg === '--when') flags.when = value
+      else flags.repository = value
+    } else if (
+      group === 'registry' &&
+      action === 'add' &&
+      (arg === '--username' || arg === '--path-prefix' || arg === '--repository')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--username') flags.username = value
+      else if (arg === '--path-prefix') flags.pathPrefix = value
       else flags.repository = value
     } else if (group === missionNoun.command && action === 'update' && arg === '--planned-version') {
       const value = args[++index]
@@ -3428,6 +3450,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const path = yield* Path.Path
     const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
+    yield* openRunnerEngine(input.runnerId)
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
@@ -6785,51 +6808,155 @@ function secretCommand(args: readonly string[]): CliEffect {
   })
 }
 
+function registryCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const teamId =
+      command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+    const scope = teamId === undefined ? {} : { teamId }
+    const where = teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    const registryPath = (connection: { readonly host: string; readonly pathPrefix?: string }) =>
+      connection.pathPrefix === undefined ? connection.host : `${connection.host}/${connection.pathPrefix}`
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listRegistryConnections(workspaceId, scope), listed =>
+          listed.items.length === 0
+            ? [`No Registry Connections in ${where}`]
+            : listed.items.map(
+                connection =>
+                  `${connection.name}  ${connection.scope === 'workspace' ? 'workspace' : `team ${connection.teamId}`}  ${registryPath(connection)} as ${connection.username}  set by ${connection.setByActorId} at ${connection.setAt}`
+              )
+        )
+      case 'add': {
+        const name = requiredArg(command, 'a Registry Connection name')
+
+        if (command.args.length > 1)
+          return yield* new CliError({
+            message:
+              'registry add reads the credential from stdin, never from an argument: <command> | kitman registry add <name> --host <host> --username <user>'
+          })
+
+        const { host, username, pathPrefix, repository } = command.flags
+
+        if (host === undefined || username === undefined)
+          return yield* new CliError({ message: 'registry add needs --host <host> and --username <user>' })
+
+        if (pathPrefix === undefined && repository === undefined)
+          return yield* new CliError({
+            message:
+              'registry add needs --path-prefix <path>, or --repository <path> to check that the credential can push'
+          })
+
+        const credential = yield* secretValueFromStdin
+
+        if (credential === '') return yield* new CliError({ message: 'registry add read no credential from stdin' })
+
+        return yield* print(
+          yield* client.addRegistryConnection(workspaceId, name, {
+            host,
+            username,
+            credential,
+            ...(pathPrefix === undefined ? undefined : { pathPrefix }),
+            ...(repository === undefined ? undefined : { repository }),
+            ...scope
+          }),
+          connection => [
+            `Added ${connection.name} for ${where}: it pushes to ${registryPath(connection)} as ${connection.username}`
+          ]
+        )
+      }
+
+      case 'remove':
+        return yield* print(
+          yield* client.removeRegistryConnection(
+            workspaceId,
+            requiredArg(command, 'a Registry Connection name'),
+            scope
+          ),
+          removed => [`Removed ${removed.removed} from ${where}`]
+        )
+      default:
+        return yield* new CliError({ message: `Unknown registry command: ${command.action}` })
+    }
+  })
+}
+
 function networkHostCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 
-    const team =
-      command.flags.team === undefined ? undefined : yield* teamNamed(client, workspaceId, command.flags.team)
+    const { team: teamFlag, workspaceLevel } = command.flags
 
-    const where = team === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+    if (teamFlag !== undefined && workspaceLevel === true)
+      return yield* new CliError({ message: 'Name one of --workspace or --team' })
 
-    const scoped = Effect.fromNullishOr(team).pipe(
-      Effect.map(named => ({ teamId: named.id })),
+    if (command.args.length > (command.action === 'list' ? 0 : 1))
+      return yield* new CliError({
+        message: `network-host ${command.action} does not take ${command.args.at(-1)}; --workspace takes no value`
+      })
+
+    const team = teamFlag === undefined ? undefined : yield* teamNamed(client, workspaceId, teamFlag)
+    const where = team === undefined ? 'the Workspace' : `Team ${teamFlag}`
+
+    const scope =
+      team !== undefined ? { teamId: team.id } : workspaceLevel === true ? { level: 'workspace' as const } : undefined
+
+    const scoped = Effect.fromNullishOr(scope).pipe(
       Effect.mapError(
         () =>
           new CliError({
-            message: `network-host ${command.action} needs --team <team>; a repository names its hosts in its kitman.config.ts`
+            message: `network-host ${command.action} needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one`
           })
       )
     )
+
+    const blockScoped = scoped.pipe(Effect.map(level => ({ ...level, effect: 'block' as const })))
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
       command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
 
     switch (command.action) {
       case 'list':
-        return yield* print(
-          yield* client.listNetworkHosts(workspaceId, team === undefined ? {} : { teamId: team.id }),
-          listed =>
-            listed.items.length === 0
-              ? [`No network hosts in ${where}`]
-              : listed.items.map(
-                  allowed =>
-                    `${allowed.host}  team ${allowed.teamId}  added by ${allowed.addedByActorId} at ${allowed.addedAt}`
-                )
+        return yield* print(yield* client.listNetworkHosts(workspaceId, scope ?? {}), listed =>
+          listed.items.length === 0
+            ? [`No network hosts in ${where}`]
+            : listed.items.map(
+                item =>
+                  `${item.host}  ${item.teamId === undefined ? 'workspace' : `team ${item.teamId}`}  ${item.effect === 'block' ? 'blocked' : 'added'} by ${item.addedByActorId} at ${item.addedAt}`
+              )
         )
       case 'add':
         return yield* print(
           yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
-          added => [`${where}'s agent Steps and checks may now reach ${added.host}`]
+          added => [
+            `${where === 'the Workspace' ? 'The Workspace' : where}'s agent Steps and checks may now reach ${added.host}, unless it is blocked`
+          ]
         )
       case 'remove':
         return yield* print(
           yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
           removed => [`Removed ${removed.removed} from ${where}`]
+        )
+      case 'block':
+        return yield* print(
+          yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          blocked => [`Blocked ${blocked.host} for ${where}, whatever allows it`]
+        )
+      case 'unblock':
+        return yield* print(
+          yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          unblocked => [`Unblocked ${unblocked.removed} for ${where}; it is reached only where it is allowed`]
         )
       default:
         return yield* new CliError({ message: `Unknown network-host command: ${command.action}` })

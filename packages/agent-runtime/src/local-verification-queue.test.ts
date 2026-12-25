@@ -382,13 +382,17 @@ describe('a StepAttempt’s access to the local verification queue', () => {
       const ownWorkspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-own-' }))
       const otherWorkspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-other-' }))
       const submitted: LocalVerificationSubmitInput[] = []
+      const blocked: (readonly string[])[] = []
 
       const server = yield* startLocalVerificationQueueServer({
         permits: computePermits(Effect.succeed(1)),
         scope: yield* Effect.scope,
-        execute: ({ input }) =>
+        execute: ({ input, blockedHosts }) =>
           Effect.andThen(
-            Effect.sync(() => void submitted.push(input)),
+            Effect.sync(() => {
+              submitted.push(input)
+              blocked.push(blockedHosts)
+            }),
             Effect.never
           )
       })
@@ -398,13 +402,24 @@ describe('a StepAttempt’s access to the local verification queue', () => {
       const own = localVerificationQueueClient(
         server.url,
         yield* server
-          .grant({ attemptId: 'attempt-own', workspace: ownWorkspace, sandboxed: true, projectPlatform: 'macos' })
+          .grant({
+            attemptId: 'attempt-own',
+            workspace: ownWorkspace,
+            sandboxed: true,
+            blockedHosts: ['evil.example'],
+            projectPlatform: 'macos'
+          })
           .pipe(Scope.provide(attemptScope))
       )
 
       const other = localVerificationQueueClient(
         server.url,
-        yield* server.grant({ attemptId: 'attempt-other', workspace: otherWorkspace, sandboxed: false })
+        yield* server.grant({
+          attemptId: 'attempt-other',
+          workspace: otherWorkspace,
+          sandboxed: false,
+          blockedHosts: []
+        })
       )
 
       const runner = localVerificationQueueClient(server.url, server.token)
@@ -420,6 +435,7 @@ describe('a StepAttempt’s access to the local verification queue', () => {
       expect(submitted).toEqual([
         { checkout: ownWorkspace, attemptId: 'attempt-own', sandbox: true, projectPlatform: 'macos' }
       ])
+      expect(blocked).toEqual([['evil.example']])
       expect(yield* statusOf(own.submit({ checkout: otherWorkspace }))).toBe(403)
       expect(yield* statusOf(own.submit({ checkout: `${ownWorkspace}/..` }))).toBe(403)
       yield* fs.symlink(otherWorkspace, `${ownWorkspace}/escape`)
@@ -461,7 +477,7 @@ describe('a StepAttempt’s access to the local verification queue', () => {
 
       const client = localVerificationQueueClient(
         server.url,
-        yield* server.grant({ attemptId: 'attempt-srt', workspace, sandboxed: true }),
+        yield* server.grant({ attemptId: 'attempt-srt', workspace, sandboxed: true, blockedHosts: [] }),
         { proxy: `http://127.0.0.1:${yield* portOf(proxy)}` }
       )
 
@@ -487,7 +503,7 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
 
       const client = localVerificationQueueClient(
         'http://localhost',
-        yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true }),
+        yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true, blockedHosts: [] }),
         { socket: `${socketDir}/queue.sock` }
       )
 
@@ -540,6 +556,7 @@ describe('where the checks of a sandboxed agent run', () => {
         attemptId: 'attempt-1',
         workspace,
         sandboxed: true,
+        blockedHosts: [],
         projectPlatform: 'macos'
       })
 
@@ -603,7 +620,9 @@ describe('kitman verify run on a check that needs a Postgres', () => {
         postgres: dockerCheckPostgres('runner-test', 'replica-test', {
           cgroupParent: Effect.succeed('kitman-runner.slice')
         })
-      })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void }).pipe(Effect.exit)
+      })({ input: { checkout }, blockedHosts: [], onCheck: () => Effect.void, onOutput: () => Effect.void }).pipe(
+        Effect.exit
+      )
 
       expect(dockerRuns).toEqual([expect.arrayContaining(['--cgroup-parent', 'kitman-runner.slice'])])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

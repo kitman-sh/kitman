@@ -3209,7 +3209,12 @@ describe('verificationExecutor', () => {
               runner,
               hosts: ['deb.debian.org']
             }
-          })({ ...work(host.origin, host.revision), checks: [pipelineCheck] })
+          })({
+            ...work(host.origin, host.revision),
+            checks: [pipelineCheck],
+            hosts: ['evil.example'],
+            blockedHosts: [{ host: 'evil.example', level: 'workspace' }]
+          })
 
           expect(outcome.evidence?.head.checks).toMatchObject([
             { status: 'passed', outputTail: 'tcp://127.0.0.1:2375' }
@@ -3225,7 +3230,10 @@ describe('verificationExecutor', () => {
           const settings = yield* Effect.flatMap(fs.readFileString(`${dir}/settings.json`), decodeJsonString)
 
           expect(settings).toMatchObject({
-            network: { allowedDomains: expect.arrayContaining([`127.0.0.1:${relayPort}`]) },
+            network: {
+              allowedDomains: expect.arrayContaining([`127.0.0.1:${relayPort}`]),
+              deniedDomains: ['evil.example']
+            },
             filesystem: { denyRead: expect.arrayContaining(['~', rootDir, runner.kitmanConfigDir]) }
           })
           expect(settings).not.toMatchObject({
@@ -3235,7 +3243,10 @@ describe('verificationExecutor', () => {
           expect(fake.started).toEqual([
             {
               id: 'verification-1',
-              network: { hosts: ['kitman.test', ...PackageRegistryHosts, 'github.com', 'deb.debian.org'] }
+              network: {
+                hosts: ['kitman.test', ...PackageRegistryHosts, 'github.com', 'deb.debian.org'],
+                blockedHosts: ['evil.example']
+              }
             }
           ])
           expect(fake.stopped).toEqual(['verification-1'])

@@ -2474,7 +2474,9 @@ describe('herdr-core Agent Backend in docker', () => {
         [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
         [verifyQueueTokenVariable]: 'attempt-token-1'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2522,7 +2524,13 @@ describe('herdr-core Agent Backend in docker', () => {
 
         expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
         expect(queue.grants).toEqual([
-          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, projectPlatform: 'macos' }
+          {
+            attemptId: 'attempt-1',
+            workspace: '/runner/worktree/task-1',
+            sandboxed: true,
+            blockedHosts: [],
+            projectPlatform: 'macos'
+          }
         ])
 
         yield* core.report('t1', 'done')
@@ -2572,7 +2580,9 @@ describe('herdr-core Agent Backend in docker', () => {
         source: socket?.slice(0, -'/queue.sock'.length),
         target: '/kitman/verify'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2803,6 +2813,32 @@ describe('herdr-core Agent Backend in docker', () => {
       expect(runs(docker.calls)).toHaveLength(1)
       expect(runs(docker.calls)[0]?.network).toBeUndefined()
       expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+    })
+  )
+
+  it.live('sends an Agent with an open network through a proxy that refuses what is blocked', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: {
+            backend: 'docker',
+            policy: { ...srtPolicy('open'), blockedHosts: ['evil.example', '*.wide.example'] }
+          }
+        }),
+        docker.containers
+      )
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(-2)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 
