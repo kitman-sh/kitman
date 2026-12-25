@@ -3464,6 +3464,14 @@
                 },
                 "proposalId": {
                   "type": "string"
+                },
+                "proposalRevision": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "planRunId": {
+                  "type": "string"
                 }
               },
               "required": ["id", "name", "status", "gateReady"],
@@ -3531,6 +3539,61 @@
           },
           "proposalId": {
             "type": "string"
+          },
+          "proposalRevision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "planRunId": {
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "completed": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["completed", "total"],
+            "additionalProperties": true
+          },
+          "releaseTrigger": {
+            "type": "string",
+            "enum": ["merge", "milestone", "mission", "drain", "manual"]
+          },
+          "branchRepositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repoBindingId": {
+                  "type": "string"
+                },
+                "releaseTrigger": {
+                  "type": "string",
+                  "enum": ["merge", "milestone", "mission", "drain", "manual"]
+                },
+                "openDelivery": {
+                  "type": "string"
+                },
+                "changeRequestId": {
+                  "type": "string"
+                }
+              },
+              "required": ["repoBindingId"],
+              "additionalProperties": true
+            }
           },
           "may": {
             "type": "object",
@@ -3783,11 +3846,17 @@
           "taskId": {
             "type": "string"
           },
+          "teamId": {
+            "type": "string"
+          },
           "missionId": {
             "type": "string"
           },
           "visionId": {
             "type": "string"
+          },
+          "defaultRepository": {
+            "type": "boolean"
           }
         },
         "required": ["loop", "input"],
@@ -3852,6 +3921,42 @@
           },
           "startedByRunId": {
             "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "input": {},
+          "repoBindingId": {
+            "type": "string"
+          },
+          "published": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "previousTag": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": ["runId", "tag"],
+            "additionalProperties": true
+          },
+          "publishedHidden": {
+            "type": "boolean",
+            "enum": [true]
           },
           "output": {},
           "outputTooLarge": {
@@ -3965,6 +4070,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": ["runId", "reason"],
@@ -5231,6 +5341,39 @@
       "definitions": {}
     }
   },
+  "activateMission": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "activated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["missionId", "activated"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "pmAnswer": {
     "request": {
       "dialect": "draft-2020-12",
@@ -5572,6 +5715,19 @@
                 },
                 "occurredAt": {
                   "type": "string"
+                },
+                "hostCause": {
+                  "type": "string"
+                },
+                "restricted": {
+                  "type": "boolean",
+                  "enum": [true]
+                },
+                "runnerId": {
+                  "type": "string"
+                },
+                "runnerName": {
+                  "type": "string"
                 }
               },
               "required": ["runId", "loop", "attempt", "stepKind", "errorClass", "occurredAt"],
@@ -5640,7 +5796,7 @@
             "type": "string"
           }
         },
-        "required": ["runId", "attempt", "failedAt", "missionId"],
+        "required": ["runId", "failedAt", "missionId"],
         "additionalProperties": true
       },
       "definitions": {}

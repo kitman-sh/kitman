@@ -217,6 +217,7 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'RegistryConnection',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -598,7 +599,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'pairingId'],
     namespacePath: ['workspaces', 'pairingCodes', 'status'],
     tags: ['workspaces'],
-    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+    summary:
+      'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired, and how far the machine says it is.'
   },
   {
     name: 'redeemPairingCode',
@@ -607,6 +609,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'reportPairingProgress',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'report'],
+    tags: ['workspaces'],
+    summary:
+      'Report the step a joining machine has reached, or why it stopped, with its Pairing Code: while the code is unexpired, and for 30 minutes after it was redeemed.'
   },
   {
     name: 'startGithubConnection',
@@ -1639,7 +1649,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's. A repository names its own in its kitman.config.ts."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1647,14 +1657,38 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. Audited."
+      "Lets the Workspace's (scope.level 'workspace') or a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId). Audited.'
+    summary:
+      "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listRegistryConnections',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['registryConnections', 'list'],
+    tags: ['registry-connections'],
+    summary:
+      "The Workspace's Registry Connections, or one Team's with options.teamId: name, host, path prefix, user name, who set each and when. Credentials are never returned."
+  },
+  {
+    name: 'addRegistryConnection',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['registryConnections', 'add'],
+    tags: ['registry-connections'],
+    summary:
+      "Adds or replaces a push credential for one container registry, for a Team (input.teamId) or the Workspace, once the registry lets it push to input.repository, or else to input.pathPrefix. A Team's takes a member of the Team or an owner or admin; the Workspace's an owner or admin. Audited without the credential."
+  },
+  {
+    name: 'removeRegistryConnection',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['registryConnections', 'remove'],
+    tags: ['registry-connections'],
+    summary: "Removes a Team's Registry Connection (options.teamId) or the Workspace's. Audited."
   },
   {
     name: 'listClaims',
@@ -2699,7 +2733,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',
@@ -2712,6 +2746,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'settingsHistory'],
     tags: ['runners'],
     summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
+  },
+  {
+    name: 'listRunnerSizes',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'sizes'],
+    tags: ['runners'],
+    summary:
+      'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
   },
   {
     name: 'setRunnerDefaultHarness',

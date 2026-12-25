@@ -8,6 +8,7 @@ import {
   GateLeft,
   GateStarted,
   nextEvents,
+  type MissionWithPermissions,
   type PmMission,
   type PmQuestionGrounds,
   RetryRunRequest,
@@ -27,9 +28,13 @@ import pmMission, {
   DiagnosisNeeded,
   diagnosisNeededOf,
   missionEventTypes,
+  missionLandInput,
   recoveryReason,
   retryRunReason
 } from './pm-mission'
+import land from './land'
+import { handleIt } from './pm-release-failure'
+import release from './release'
 import conductor from './conductor'
 
 const missionId = 'mission-1'
@@ -101,7 +106,7 @@ const actions = (journal: Parameters<typeof actionsOfJournal>[0]) =>
     .map(({ entry: { kind, subject, fact, reason } }) => ({
       kind,
       subject,
-      fact,
+      ...(fact === undefined ? undefined : { fact }),
       ...(reason === '' ? undefined : { reason })
     }))
 
@@ -673,6 +678,135 @@ describe('pm-mission and its gate Task', () => {
   })
 })
 
+describe('pm-mission and a Run that failed on its Runner host', () => {
+  /** As `run.failed` reports a Step whose Runner found its disk full: a generic StepFailed, with that host cause. */
+  const diskFull = { errorClass: 'StepFailed', hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+
+  it('retries no Build that failed on its Runner host, and records the host cause instead', async () => {
+    const ran = await run({ recordedEvents: [buildFailed(diskFull), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Not retried: it failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+  })
+
+  it('records the host cause of a Conductor that failed on its Runner host', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ ...diskFull, runId: 'conductor-1', loop: 'conductor', hostCause: 'docker' }),
+        completed()
+      ]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
+      'Not retried: it failed on Runner mk-desktop, whose docker daemon is unavailable, until a person fixes it'
+    ])
+  })
+
+  it('records a Build that failed again on its host after the PM retried it, rather than handing its Task on', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ ...diskFull, attempt: 2, retriedByRunId: 'pm-run' }), completed()]
+    })
+
+    expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['not_retried'])
+  })
+
+  it('starts no Conductor after a Run its Runner host left partial, and records the host cause instead', async () => {
+    const partial = event('run.partial', {
+      runId: 'land-1',
+      loop: 'build',
+      taskId: 'task-1',
+      changeRequestId: 'cr-1',
+      attempt: 1,
+      reason: 'pipeline failed',
+      missionId,
+      ...diskFull
+    })
+
+    const ran = await run({ recordedEvents: [partial, completed()] })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run')).toEqual([])
+    expect(ran.openedQuestions).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
+      'Not retried: it ended partial on Runner mk-desktop, whose disk is full, until a person fixes it'
+    ])
+  })
+
+  it('leaves a Child Run that failed on its Runner host to its parent', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ ...diskFull, runId: 'review-1', parentRunId: 'build-1' }), completed()]
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['left_to_parent'])
+  })
+
+  it('retries no Build it caught up on that failed on its Runner host, and records a restricted one unnamed', async () => {
+    const failed = {
+      runId: 'build-1',
+      loop: 'build',
+      taskId: 'task-1',
+      attempt: 1,
+      stepKind: 'agent',
+      occurredAt: '2026-12-13T00:01:00.000Z',
+      ...diskFull
+    }
+
+    const ran = await run({
+      recordedEvents: [buildFailed(diskFull), completed()],
+      hostSteps: {
+        catch_up: { failedRuns: [{ ...failed, runId: 'build-2', restricted: true }, failed], openQuestions: [] }
+      }
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(entry => [entry.kind, entry.subject.id])).toEqual([
+      ['not_retried', missionId],
+      ['not_retried', 'build-1']
+    ])
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-2')
+  })
+
+  it('records, and does not retry, a Run some reader of its own may not read, and does not name it', async () => {
+    const ran = await run({ recordedEvents: [buildFailed({ ...diskFull, restricted: true }), completed()] })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'mission', id: missionId },
+        reason:
+          'Not retried: a Run that not every reader here may open failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-1')
+  })
+})
+
+describe('pm-mission and the Events it only reads', () => {
+  it('journals no action for an Event it reads and does not act on', async () => {
+    const ran = await run({
+      recordedEvents: [event('task.state_changed', { missionId, taskId: 'task-1', to: 'todo' }), completed()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actionsOfJournal(ran.journal.activities)).toEqual([])
+  })
+
+  it('still journals an action it takes, with its reason', async () => {
+    const ran = await run({ recordedEvents: [buildFailed(), completed()] })
+
+    expect(
+      actionsOfJournal(ran.journal.activities).map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
+    ).toEqual([{ kind: 'retried', reason: 'Retried once after AgentBackendRefusal in implement' }])
+  })
+})
+
 const idle = (runId: string) => event('run.idle', { runId, taskId: `task-of-${runId}`, missionId })
 
 const recoveries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
@@ -694,7 +828,7 @@ describe('pm-mission and an idle Run', () => {
     expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
     expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${second.sequence}`])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, fact: undefined, reason: recoveryReason }
+      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason }
     ])
     expect(agentSteps(ran)).toEqual([])
   })
@@ -715,7 +849,7 @@ describe('pm-mission and an idle Run', () => {
 
     expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${again.sequence}`])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, fact: undefined, reason: recoveryReason },
+      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason },
       {
         kind: 'handed_on',
         subject: { type: 'task', id: diagnosisNeededOf({ taskId: 'task-of-run-1', runId: 'run-1' }).taskId },
@@ -770,7 +904,6 @@ describe('pm-mission and an idle Run', () => {
       {
         kind: 'not_recovered',
         subject: { type: 'run', id: 'run-1' },
-        fact: undefined,
         reason: 'Not recovered: Kitman refused its recovery: Run run-1 of Mission mission-1 not found'
       }
     ])
@@ -1712,6 +1845,271 @@ describe('pm-mission turned on mid-Mission', () => {
   })
 })
 
+const missionBranch = 'integration/drive-qa'
+
+const taskDone = (taskId: string) =>
+  event('task.state_changed', {
+    taskId,
+    key: taskId.toUpperCase(),
+    stateCategory: 'completed',
+    fromStateId: 'in-review',
+    toStateId: 'done'
+  })
+
+const missionRepository = 'repo-1'
+
+/** The Mission as the PM reads it, with its own branch, how many of its Tasks are done and, once all are, where they merged. */
+const onBranch = (
+  completed: number,
+  branchRepositories: MissionWithPermissions['branchRepositories'] = [{ repoBindingId: missionRepository }]
+) => ({
+  ...mission(),
+  targetBranch: missionBranch,
+  progress: { completed, total: 37 },
+  ...(completed === 37 ? { branchRepositories } : undefined)
+})
+
+const startedRunId = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }))
+
+const landsStarted = (ran: { readonly steps: readonly { readonly kind: string; readonly result?: unknown }[] }) => [
+  ...new Set(
+    ran.steps.flatMap(step => {
+      const started = step.kind === 'start_run' ? startedRunId(step.result) : undefined
+      const runId = started?._tag === 'Some' ? started.value.runId : undefined
+
+      return runId?.startsWith('test-started/land/') === true ? [runId] : []
+    })
+  )
+]
+
+describe('pm-mission and a finished Mission on its own branch', () => {
+  it('starts exactly one Land of the Mission branch when its last Task finishes, and journals it', async () => {
+    const last = taskDone('doo-67')
+    const after = taskDone('doo-12')
+
+    const script = {
+      recordedEvents: [last, after, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${after.sequence}`]: onBranch(37)
+      }
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(landsStarted(ran)).toHaveLength(1)
+    expect(actions(ran.journal.activities).some(action => action.reason?.includes(missionBranch) === true)).toBe(true)
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(landsStarted(replayed)).toEqual(landsStarted(ran))
+  })
+  it('is granted all a Land it starts needs, so Kitman admits it', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(land).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+
+  it('lands the Mission branch under a manual release trigger, starting no Release, and says so', async () => {
+    const last = taskDone('doo-67')
+
+    const ran = await run({
+      recordedEvents: [last, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: { ...onBranch(37), releaseTrigger: 'manual' }
+      }
+    })
+
+    expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, 'manual')).toEqual({
+      source: missionBranch,
+      repoBindingId: missionRepository,
+      waitForBranch: true,
+      releaseTrigger: 'manual'
+    })
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'land_started',
+      subject: { type: 'mission', id: missionId },
+      reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; it starts no Release, as the release trigger is manual`
+    })
+  })
+
+  it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
+    "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
+    releaseTrigger => {
+      expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, releaseTrigger)).toMatchObject({
+        releaseTrigger
+      })
+    }
+  )
+
+  it('gives its Land the open ChangeRequest of the branch, so it works in the Team that holds it', () => {
+    expect(
+      missionLandInput(missionBranch, { repoBindingId: missionRepository, changeRequestId: 'cr-held' }, undefined)
+    ).toEqual({
+      source: missionBranch,
+      repoBindingId: missionRepository,
+      waitForBranch: true,
+      changeRequestId: 'cr-held'
+    })
+  })
+
+  it('lands a Mission already finished when its PM starts, as after a restart', async () => {
+    const after = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [after, completed()],
+      hostSteps: { mission: onBranch(37), [`mission:${after.sequence}`]: onBranch(37) }
+    })
+
+    expect(landsStarted(ran)).toHaveLength(1)
+  })
+
+  it('lands again after a restart once an earlier Land of the branch settled', async () => {
+    const script = { recordedEvents: [completed()], hostSteps: { mission: onBranch(37) } }
+    const first = await run(script)
+    const restarted = await run(script)
+
+    expect(landsStarted(first)).toHaveLength(1)
+    // Started under no key that outlives its Land, Kitman returns no earlier, settled Land to a later PM.
+    expect(landsStarted(restarted)).toEqual([`test-started/land/land:start:${missionRepository}`])
+  })
+
+  it('lands the branch again when Tasks added after its Land are done', async () => {
+    const last = taskDone('doo-67')
+    const added = taskDone('doo-68')
+    const reopened = taskDone('doo-12')
+    const doneAgain = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [last, added, reopened, doneAgain, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${added.sequence}`]: { ...onBranch(37), progress: { completed: 38, total: 38 } },
+        [`mission:${reopened.sequence}`]: { ...onBranch(37), progress: { completed: 37, total: 38 } },
+        [`mission:${doneAgain.sequence}`]: { ...onBranch(37), progress: { completed: 38, total: 38 } }
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:${last.sequence}:${missionRepository}`,
+      `land:${added.sequence}:${missionRepository}`,
+      `land:${doneAgain.sequence}:${missionRepository}`
+    ])
+  })
+
+  it('starts no Land while a Task of the Mission is not done, nor for a Mission with no branch of its own', async () => {
+    const one = taskDone('doo-1')
+    const two = taskDone('doo-2')
+
+    const ran = await run({
+      recordedEvents: [one, two, completed()],
+      hostSteps: {
+        mission: onBranch(35),
+        [`mission:${one.sequence}`]: onBranch(36),
+        [`mission:${two.sequence}`]: { ...mission(), progress: { completed: 37, total: 37 } }
+      }
+    })
+
+    expect(landsStarted(ran)).toEqual([])
+  })
+
+  it('journals a Land Kitman refuses, with why, and starts no other', async () => {
+    const last = taskDone('doo-67')
+    const after = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [last, after, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${after.sequence}`]: onBranch(37),
+        [`land:${last.sequence}:${missionRepository}`]: scriptedFailure('loop_capability_missing: refused')
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run')).toHaveLength(1)
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'land_not_started')).toHaveLength(1)
+  })
+
+  it('starts no Land where an unsettled Land already delivers the branch, and says which', async () => {
+    const last = taskDone('doo-67')
+    const openDelivery = 'Land Run run-by-hand'
+
+    const ran = await run({
+      recordedEvents: [last, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37, [
+          { repoBindingId: missionRepository, openDelivery },
+          { repoBindingId: 'repo-2' }
+        ])
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:${last.sequence}:repo-2`
+    ])
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'land_not_started',
+      subject: { type: 'mission', id: missionId },
+      reason: `Not started a Land of ${missionBranch}: ${openDelivery} already delivers it`
+    })
+  })
+
+  it("lands under the release trigger of each repository's Team, starting no Release where it is manual", async () => {
+    const ran = await run({
+      recordedEvents: [completed()],
+      hostSteps: {
+        mission: onBranch(37, [
+          { repoBindingId: missionRepository, releaseTrigger: 'manual' },
+          { repoBindingId: 'repo-2', releaseTrigger: 'mission' }
+        ])
+      }
+    })
+
+    expect(
+      actions(ran.journal.activities)
+        .filter(action => action.kind === 'land_started')
+        .map(action => action.reason?.endsWith('as the release trigger is manual'))
+    ).toEqual([true, false])
+  })
+
+  it('starts each Land in the repository its Tasks merged into the branch', async () => {
+    const ran = await run({ recordedEvents: [completed()], hostSteps: { mission: onBranch(37) } })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:start:${missionRepository}`
+    ])
+  })
+
+  it('hands on why it starts no Land when no repository holds the work merged into the branch', async () => {
+    const ran = await run({ recordedEvents: [completed()], hostSteps: { mission: onBranch(37, []) } })
+
+    expect(landsStarted(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toContain('land_not_started')
+  })
+
+  it('lands a branch its Mission was given only after the PM started', async () => {
+    const early = taskDone('doo-1')
+    const last = taskDone('doo-67')
+
+    const ran = await run({
+      recordedEvents: [early, last, completed()],
+      hostSteps: {
+        mission: mission(),
+        [`mission:${early.sequence}`]: mission(),
+        [`mission:${last.sequence}`]: onBranch(37)
+      }
+    })
+
+    expect(landsStarted(ran)).toHaveLength(1)
+  })
+})
+
 describe("pm-mission and a person's answer to its own Question", () => {
   it("parks the Task on the answer 'park it' at its next turn: moves it to Backlog and journals a finding", async () => {
     const stalled = buildPartial({
@@ -2122,5 +2520,383 @@ describe('pm-mission steered while it waits on Events', () => {
       "A person's steer"
     )
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['steered', 'answered'])
+  })
+})
+
+describe('pm-mission and a failed Release', () => {
+  const released = (data: RecordedEvent['data']) => event('release.finished', { missionId, ...data })
+
+  const releaseFailed = () => released({ runId: 'r-1', outcome: 'failed', failure: 'gate_failed', deploys: [] })
+
+  const deployFailed = () =>
+    released({
+      runId: 'r-1',
+      outcome: 'published',
+      tag: '1.2.3',
+      failure: 'deploy_failed',
+      deploys: [{ runId: 'd-1', deployIds: ['dep-1'], status: 'failed' }]
+    })
+
+  const judged = {
+    summary: 'The deploy timed out on a flaky host.',
+    recommendation: 'retry',
+    reason: 'It was transient.'
+  }
+
+  const scope = {
+    kind: 'mission',
+    missionId,
+    tasks: [{ id: 'task-1', key: 'KIT-1', title: 'One', outcome: 'feature' }]
+  }
+
+  const failedRun = {
+    runId: 'r-1',
+    loop: 'release',
+    status: 'failed',
+    input: { releaseScope: scope, closesMission: true, repoBindingId: 'repo-1', readyHead: 'abc' },
+    output: { status: 'deploy_failed', reason: 'Deploy failed', tag: '1.2.3', revision: 'rev-1' }
+  }
+
+  /** The read after the one that reads the lead's answer: the Mission completes. */
+  const completesAfterAnswer = { 'events:3': { events: [{ ...completed(), sequence: 10_000 }], cursor: 10_000 } }
+
+  const failing = async (recorded: RecordedEvent, answer?: string, releaseRun: Schema.Json = failedRun) => {
+    const key = String(recorded.sequence)
+    const started: unknown[] = []
+
+    const ran = await run({
+      recordedEvents: answer === undefined ? [recorded, completed()] : [recorded],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: {
+        [`release_result:${key}`]: releaseRun,
+        ...(answer === undefined ? undefined : completesAfterAnswer)
+      },
+      ...(answer === undefined ? undefined : { answers: { [`ask_release:${key}`]: answer } }),
+      activities: {
+        startRun: {
+          run: request =>
+            Effect.sync(() => {
+              started.push(request)
+
+              return { runId: 'retry-1', status: 'running' as const }
+            })
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    return { ran, key, started }
+  }
+
+  const releaseStarts = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)
+
+  it.each([
+    ['a DeployFailed', deployFailed, 'Deploy 1.2.3 again'],
+    ['a ReleaseFailed with no Deploys', releaseFailed, 'Retry the Release']
+  ])('asks the lead about %s, irreversible, with a recommendation and reason', async (_, failure, retry) => {
+    const { ran, key } = await failing(failure())
+
+    expect(ran.agentLaunches.map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
+    expect(ran.agentLaunches[0]?.prompt).toContain('r-1')
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request).toMatchObject({
+      options: [retry, handleIt],
+      recommended: retry,
+      recommendationReason: 'It was transient.',
+      pm: { kind: 'irreversible', recommendation: retry, reason: 'It was transient.', missionId }
+    })
+    expect(releaseStarts(ran)).toEqual([])
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
+      {
+        kind: 'asked',
+        subject: { type: 'release', id: 'r-1' },
+        reason: 'Asked the lead, recommending "' + retry + '": It was transient.'
+      }
+    ])
+  })
+
+  it('recommends leaving it to the lead when the PM cannot judge it', async () => {
+    const recorded = releaseFailed()
+
+    const ran = await run({ recordedEvents: [recorded, completed()] })
+
+    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: handleIt })
+  })
+
+  it('asks once about a failed Release whose own run.failed or run.partial follows it', async () => {
+    const ended = { runId: 'r-1', loop: 'release', missionId, attempt: 1 }
+
+    const ran = await run({
+      recordedEvents: [
+        releaseFailed(),
+        event('run.failed', { ...ended, step: 'cut', stepKind: 'agent', errorClass: 'RunnerStopped' }),
+        deployFailed(),
+        event('run.partial', { ...ended, reason: 'deploy failed' }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(retries(ran)).toEqual([])
+    expect(ran.openedQuestions.map(question => question.request.pm?.kind)).toEqual(['irreversible', 'irreversible'])
+  })
+
+  it.each(['release', 'release-set'])(
+    'never retries or asks about a failed %s Run as stalled work, caught up on or read with no release.finished',
+    async loop => {
+      const failure = { loop, taskId: 'task-1', attempt: 1, step: 'cut', stepKind: 'agent' }
+
+      const ran = await run({
+        recordedEvents: [
+          event('run.failed', { ...failure, runId: 'r-2', errorClass: 'RunnerStopped', missionId }),
+          event('run.failed', { ...failure, runId: 'r-3', errorClass: 'Unknown', missionId }),
+          completed()
+        ],
+        hostSteps: {
+          catch_up: {
+            failedRuns: [
+              { ...failure, runId: 'r-1', errorClass: 'RunnerStopped', occurredAt: '2026-12-13T00:01:00.000Z' }
+            ],
+            openQuestions: []
+          }
+        }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(retries(ran)).toEqual([])
+      expect(ran.openedQuestions).toEqual([])
+      expect(
+        actions(ran.journal.activities)
+          .filter(action => action.kind === 'not_followed')
+          .map(action => action.subject)
+      ).toEqual(['r-1', 'r-2', 'r-3'].map(id => ({ type: 'release', id })))
+    }
+  )
+
+  it('is granted all a Release it starts needs, so Kitman admits its retry', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(release).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+
+  it("handles the Mission's other Events while the lead has not answered", async () => {
+    const recorded = deployFailed()
+    const key = String(recorded.sequence)
+    const ready = gateReady()
+
+    const ran = await run({
+      recordedEvents: [recorded, buildFailed(), ready, completed()],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: { [`release_result:${key}`]: failedRun, [`gate:${ready.sequence}`]: started }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.openedQuestions.map(question => question.settled)).toEqual([false])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(
+      expect.arrayContaining(['handed_on', 'asked', 'retried', 'gate_started'])
+    )
+  })
+
+  it('starts one Release Run for the same scope with no continues on "Retry the Release"', async () => {
+    const { ran, key, started } = await failing(releaseFailed(), 'Retry the Release')
+
+    expect(releaseStarts(ran)).toEqual([`release_retry:${key}`])
+    expect(started).toEqual([
+      {
+        loop: 'release',
+        byId: true,
+        input: { releaseScope: scope, closesMission: true, repoBindingId: 'repo-1' },
+        purpose: 'pm:release-retry',
+        idempotencyKey: 'pm:release-retry:r-1',
+        missionId
+      }
+    ])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual([
+      'handed_on',
+      'asked',
+      'release_retried'
+    ])
+  })
+
+  it.each([
+    ['Retry the Release', releaseFailed],
+    ['Deploy 1.2.3 again', deployFailed]
+  ])('keeps the Release in its own Team and Task on "%s"', async (answer, failure) => {
+    const ofTeam = await failing(failure(), answer, { ...failedRun, teamId: 'team-private' })
+
+    expect(ofTeam.started).toEqual([expect.objectContaining({ teamId: 'team-private', missionId })])
+
+    const ofTask = await failing(failure(), answer, { ...failedRun, teamId: 'team-private', taskId: 'task-1' })
+
+    expect(ofTask.started).toEqual([expect.objectContaining({ teamId: 'team-private', taskId: 'task-1' })])
+    expect(ofTask.started[0]).not.toHaveProperty('missionId')
+  })
+
+  it('starts one Release Run continuing the published tag on "Deploy <tag> again"', async () => {
+    const { ran, key, started } = await failing(deployFailed(), 'Deploy 1.2.3 again')
+
+    expect(releaseStarts(ran)).toEqual([`release_retry:${key}`])
+    expect(started).toHaveLength(1)
+    expect(started[0]).toMatchObject({
+      loop: 'release',
+      input: {
+        releaseScope: scope,
+        continues: { runId: 'r-1', tag: '1.2.3', revision: 'rev-1' }
+      },
+      purpose: 'pm:release-retry'
+    })
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'asked', 'deploy_retried'])
+  })
+
+  it('deploys without promoting after an export failed, as Release now does', async () => {
+    const { started } = await failing(deployFailed(), 'Deploy 1.2.3 again', {
+      ...failedRun,
+      input: { ...failedRun.input, deployPromote: true, deployEvent: 'push' },
+      output: { ...failedRun.output, status: 'export_failed' }
+    })
+
+    expect(started[0]).toMatchObject({ input: { deployPromote: false, deployEvent: 'push' } })
+  })
+
+  it('deploys the tag again, cutting nothing, when a failed Release had continued a published tag', async () => {
+    const continues = { runId: 'r-0', tag: '1.2.3', revision: 'rev-0', previousTag: '1.2.2' }
+
+    const { output: _, ...unfinished } = failedRun
+
+    const { ran, started } = await failing(releaseFailed(), 'Deploy 1.2.3 again', {
+      ...unfinished,
+      input: { ...failedRun.input, continues }
+    })
+
+    expect(ran.openedQuestions[0]?.request).toMatchObject({ options: ['Deploy 1.2.3 again', handleIt] })
+    expect(started[0]).toMatchObject({ input: { releaseScope: scope, continues } })
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'asked', 'deploy_retried'])
+  })
+
+  it('journals not_asked when Kitman refuses the Question, and goes on with its Mission', async () => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, buildFailed(), completed()],
+      hostSteps: { [`ask_release:${key}`]: scriptedFailure('No one may answer it', 'not_the_pm') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'not_asked', 'retried'])
+  })
+
+  it('asks, leaving it to the lead, when the PM gives a blank reason', async () => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      outputs: { [`judgeRelease:${key}`]: { ...judged, reason: ' ' } },
+      hostSteps: { [`release_result:${key}`]: failedRun }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.openedQuestions[0]?.request).toMatchObject({
+      recommended: handleIt,
+      recommendationReason: 'The PM could not judge it: its agent gave no reason'
+    })
+  })
+
+  it('journals not_retried when Kitman refuses the retry, and goes on with its Mission', async () => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      answers: { [`ask_release:${key}`]: 'Retry the Release' },
+      hostSteps: {
+        [`release_result:${key}`]: failedRun,
+        [`release_retry:${key}`]: scriptedFailure('Admissions are held', 'admissions_held'),
+        'events:3': {
+          events: [
+            { ...buildFailed(), sequence: 9_999 },
+            { ...completed(), sequence: 10_000 }
+          ],
+          cursor: 10_000
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releaseStarts(ran)).toEqual([`release_retry:${key}`])
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'not_retried',
+      subject: { type: 'release', id: 'r-1' },
+      reason: 'Not retried: Kitman refused to start it: Admissions are held'
+    })
+    expect(retries(ran)).toEqual(['retry:build-1:1'])
+  })
+
+  it.each([
+    [{ needed: false, why: 'before_version' }, 'it failed before this PM moved'],
+    [{ needed: false, why: 'superseded', byRunId: 'r-2' }, 'a later Run r-2 took its work on']
+  ])('asks nobody about a failed Release that needs nothing now: %j', async (standing, words) => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      hostSteps: { [`release_standing:${key}`]: standing }
+    })
+
+    expect(ran.agentLaunches).toEqual([])
+    expect(ran.openedQuestions).toEqual([])
+    expect(actions(ran.journal.activities).at(-1)).toMatchObject({
+      kind: 'not_needed',
+      reason: expect.stringContaining(words)
+    })
+  })
+
+  it.each([
+    [{ needed: false, why: 'superseded', byRunId: 'r-2' }, [], 'not_retried'],
+    [{ needed: false, why: 'before_version' }, ['release_retry'], 'release_retried']
+  ])('on the retry answer, when the failure stands as %j, starts %j', async (standing, starts, kind) => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      answers: { [`ask_release:${key}`]: 'Retry the Release' },
+      hostSteps: {
+        [`release_result:${key}`]: failedRun,
+        [`retry_standing:${key}`]: standing,
+        ...completesAfterAnswer
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releaseStarts(ran)).toEqual(starts.map(name => `${name}:${key}`))
+    expect(actions(ran.journal.activities).at(-1)?.kind).toBe(kind)
+  })
+
+  it('deploys the tag of a Release Run that published it and then failed, cutting nothing', async () => {
+    const { output: _, ...unfinished } = failedRun
+    const published = { runId: 'r-1', tag: '1.2.3', revision: 'rev-1', previousTag: '1.2.2' }
+
+    const { ran, started } = await failing(releaseFailed(), 'Deploy 1.2.3 again', { ...unfinished, published })
+
+    expect(ran.openedQuestions[0]?.request).toMatchObject({ options: ['Deploy 1.2.3 again', handleIt] })
+    expect(started[0]).toMatchObject({ input: { continues: published } })
+  })
+
+  it('journals handed_to_lead on "I will handle it", and starts nothing', async () => {
+    const { ran } = await failing(deployFailed(), handleIt)
+
+    expect(releaseStarts(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'handed_to_lead',
+      subject: { type: 'release', id: 'r-1' },
+      reason: 'The lead answered "I will handle it"'
+    })
   })
 })

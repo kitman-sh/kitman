@@ -6,7 +6,7 @@ import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = await Effect.runPromise(migrationNamed('capture_step'))
+const migration = await Effect.runPromise(migrationNamed('task_category_since'))
 
 contract('the resolve_pressure_notifications migration', () => {
   layer(databaseBefore(migration), { timeout: 120_000 })(it => {

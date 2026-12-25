@@ -463,6 +463,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
+          ['implemented/declared', [], undefined],
           ['implemented/proofs', [], [npmRelease]],
           ['rallied/reviewed/verify', undefined, [npmRelease]]
         ])
@@ -507,6 +508,7 @@ describe('build', () => {
           run.steps.map(step => step.name).indexOf('rallied/reviewed/sync')
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/declared', undefined],
           ['implemented/proofs', [narrower]],
           ['implemented/proofs-renamed', [renamed]],
           ['rallied/reviewed/verify', [renamed]]
@@ -742,6 +744,7 @@ describe('build', () => {
           'write-back:started',
           'criteria:start',
           'implemented/implement',
+          'implemented/declared',
           'rallied/reviewed/sync',
           'rallied/reviewed/verify',
           'rallied/reviewed/review',
@@ -1457,6 +1460,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]],
           ['rallied/fixed/reproducing', [regression]],
           ['rallied/reviewed#2/verify', [regression]]
@@ -1531,6 +1535,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/declared',
           'implemented/proofs',
           'implemented/proofs-renamed'
         ])
@@ -1585,6 +1590,7 @@ describe('build', () => {
         expect(prompt).toContain('Could not start: example: `bunx kitman-example` printed "kitman-example: not found"')
         expect(prompt).toContain('Its checks are test: `bun run test`')
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/declared', undefined],
           ['implemented/proofs', [example]],
           ['implemented/proofs-renamed', [fixed]],
           ['rallied/reviewed/verify', [fixed]]
@@ -1618,6 +1624,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/declared',
           'implemented/proofs',
           'implemented/proofs-renamed'
         ])
@@ -1708,6 +1715,7 @@ describe('build', () => {
           ['reproduced/verify', [narrower]],
           ['reproduced/verify-renamed', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -1749,6 +1757,7 @@ describe('build', () => {
           ['reproduced/verify', [missing]],
           ['reproduced/verify-renamed', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -1842,6 +1851,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, [bound]],
           ['implemented/reproducing', [], [bound]],
+          ['implemented/declared', [], undefined],
           ['rallied/reviewed/verify', undefined, [bound]],
           ['rallied/fixed/reproducing', [], [bound]],
           ['rallied/fixed/reproducing-rebound', [], [renamed]],
@@ -1929,6 +1939,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
           ['implemented/reproducing', [bound]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],
           ['rallied/reviewed#2/verify', [renamed]]
@@ -1971,6 +1982,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.revision, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, undefined, [bound]],
           ['implemented/reproducing', undefined, [], [bound]],
+          ['implemented/declared', undefined, [], undefined],
           ['rallied/reviewed/verify', undefined, undefined, [bound]],
           ['rallied/reviewed/verify-rebound', 'r1', [], [moved]]
         ])
@@ -2081,6 +2093,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2168,6 +2181,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [renamed]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [renamed]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2208,6 +2222,7 @@ describe('build', () => {
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
           ['implemented/reproducing-rebound', [moved]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [moved]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2405,6 +2420,7 @@ describe('build', () => {
           'reproduced/verify',
           'reproduced/setUp/verify',
           'implemented/reproducing',
+          'implemented/declared',
           'rallied/reviewed/verify'
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
@@ -2473,6 +2489,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [renamed]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [renamed]]
         ])
       })
@@ -2510,6 +2527,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
           ['implemented/reproducing', [bound]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],
           ['rallied/reviewed#2/verify', [renamed]]
@@ -2676,7 +2694,7 @@ describe('build', () => {
           'criteria:start',
           'implemented/implement',
           'implemented/criteria',
-          'rallied/reviewed/sync'
+          'implemented/declared'
         ])
         expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain(
           'You did not answer the Task'
@@ -2986,6 +3004,102 @@ describe('build', () => {
         expect(opened[0]?.body).toContain("these are the agent's suggestions")
       })
     ))
+
+  describe('on a base branch without checks, where the implementer named none (KIT-1486)', () => {
+    const added = [
+      { name: 'lint', command: 'mise run lint' },
+      { name: 'test', command: 'mise run test' }
+    ]
+
+    const buildOn = (
+      declared: ReturnType<typeof scriptedFailure> | VerifyResult,
+      outputs: { readonly [step: string]: Schema.Json },
+      verifications: { readonly [step: string]: ReturnType<typeof scriptedFailure> | VerifyResult } = {}
+    ) =>
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented, ...outputs },
+          verifications: { 'implemented/declared': declared, ...verifications },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        return { run, opened, asked: run.agentLaunches.filter(launch => launch.step === 'implemented/checks') }
+      })
+
+    const noChecks = scriptedFailure('Any words', 'NoChecks')
+
+    it('asks it for them once before the verify, which runs them as suggested checks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened, asked } = yield* buildOn(noChecks, { 'implemented/checks': { checks: added } })
+
+          expect(asked).toHaveLength(1)
+          expect(run.verifyLaunches).toEqual([
+            { step: 'implemented/declared', tier: 'inner', checks: [], resourceClass: 'io' },
+            { step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }
+          ])
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+          expect(opened[0]?.body).toContain('| test (suggested by the agent) | `mise run test` | passed |')
+        })
+      ))
+
+    it('asks it again after an empty list, and only once when it still names none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, asked } = yield* buildOn(
+            noChecks,
+            { 'implemented/implement': { ...implemented, checks: [] }, 'implemented/checks': { checks: [] } },
+            { 'rallied/reviewed/verify': noChecks }
+          )
+
+          expect(asked).toHaveLength(1)
+          expect(Exit.isFailure(run.result)).toBe(true)
+        })
+      ))
+
+    it('does not ask when the base branch has checks, or when only the words of a failure say it has none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const worded = scriptedFailure('The repository has no kitman.config.ts and no conventional checks')
+
+          for (const declared of [verified('head', []), worded]) {
+            const { run, asked } = yield* buildOn(declared, {}, { 'rallied/reviewed/verify': passing('r1') })
+
+            expect(asked).toEqual([])
+            expect(run.verifyLaunches.at(-1)).toEqual({ step: 'rallied/reviewed/verify', tier: 'inner' })
+            expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+          }
+        })
+      ))
+
+    it('neither reads the base branch nor asks when the implementer named its checks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, asked } = yield* buildOn(noChecks, {
+            'implemented/implement': { ...implemented, checks: added }
+          })
+
+          expect(asked).toEqual([])
+          expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }])
+        })
+      ))
+
+    it('tells the implementer that the checks its own change adds are not on the base branch yet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* buildOn(noChecks, { 'implemented/checks': { checks: added } })
+          const prompt = run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.prompt
+
+          expect(prompt).toContain('before your change')
+          expect(prompt).toContain('the checks your change adds')
+        })
+      ))
+  })
 
   it('implements a plan-reviewed Task as the planned-implementer, and runs every other Step as the implementer', () =>
     Effect.runPromise(

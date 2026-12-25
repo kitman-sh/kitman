@@ -430,6 +430,13 @@
           "stateId": "pickup"
         }
       },
+      "activate_mission/activate/1": {
+        "_tag": "Success",
+        "value": {
+          "missionId": "mission",
+          "activated": true
+        }
+      },
       "park_task/parked/1": {
         "_tag": "Success",
         "value": {
@@ -837,6 +844,10 @@
       "_tag": "Started",
       "taskId": "gate:mission",
       "stateId": "pickup"
+    },
+    "activated": {
+      "missionId": "mission",
+      "activated": true
     },
     "parked": {
       "taskId": "task",
@@ -1555,6 +1566,15 @@
         "_tag": "Started",
         "taskId": "gate:mission",
         "stateId": "pickup"
+      }
+    },
+    {
+      "name": "activate",
+      "kind": "activate_mission",
+      "status": "succeeded",
+      "result": {
+        "missionId": "mission",
+        "activated": true
       }
     },
     {

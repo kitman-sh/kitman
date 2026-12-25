@@ -3687,6 +3687,61 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live('answers the same claims whatever memory and processor the Runner may use', () =>
+    Effect.gen(function* () {
+      const applied = {
+        ioConcurrency: 3,
+        computeConcurrency: 1,
+        sandbox: 'host',
+        dockerImage: null,
+        checkHosts: [],
+        checkDockerImage: null,
+        checkRegistryImage: null,
+        fullAccessAllowed: true
+      } as const
+
+      /** What each claim of the same queue is given, by its Run's place in it. */
+      const answers = (values: Partial<typeof runners.$inferInsert>) =>
+        Effect.gen(function* () {
+          const space = yield* run(workspace)
+          yield* run(limitReplica(space, 3, 1))
+          yield* updateRunner(space, values)
+
+          const queue = [
+            yield* run(verifying(space, hoursAgo(4), { resourceClass: 'compute' })),
+            yield* run(verifying(space, hoursAgo(3), { resourceClass: 'compute' })),
+            yield* run(verifying(space, hoursAgo(2))),
+            yield* run(openRun(space, hoursAgo(1)))
+          ]
+
+          yield* run(orchestrate(space, queue[3] ?? ''))
+
+          return yield* Effect.forEach(['compute', 'compute', 'io', 'io', 'io'] as const, pool =>
+            Effect.map(run(runner(space).claim(createId(), undefined, { pool })), work =>
+              work === undefined ? undefined : { kind: work.kind, run: queue.indexOf(work.runId) }
+            )
+          )
+        })
+
+      const without = yield* answers({ appliedSettingsJson: applied })
+
+      expect(without).toEqual([
+        { kind: 'verification', run: 0 },
+        undefined,
+        { kind: 'verification', run: 2 },
+        { kind: 'orchestration', run: 3 },
+        undefined
+      ])
+
+      for (const { settingsJson, room } of [
+        { settingsJson: { memoryGib: 'auto', cpuCores: 'auto' }, room: { memoryGib: 0, cpuCores: 0 } },
+        { settingsJson: { memoryGib: 1, cpuCores: 1 }, room: { memoryGib: 1, cpuCores: 1 } },
+        { settingsJson: { memoryGib: 4096, cpuCores: 512 }, room: { memoryGib: 512, cpuCores: 128 } }
+      ] as const)
+        expect(yield* answers({ settingsJson, appliedSettingsJson: { ...applied, ...room } })).toEqual(without)
+    })
+  )
+
   it.live('names the Runs holding the compute slots queued compute work waits for', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)

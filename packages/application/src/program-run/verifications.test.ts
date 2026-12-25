@@ -94,6 +94,20 @@ describe('the checks a verify that names none runs (KIT-942)', () => {
   })
 })
 
+describe('a verify where the base branch has no checks (KIT-1486)', () => {
+  it('is refused as NoChecks, whether it has no file or one that declares none', () => {
+    for (const request of [{}, { tier: 'inner' as const }, { tier: 'inner' as const, checks: [] }])
+      for (const source of [undefined, 'kitman.config.ts'])
+        expect(selectChecks([], request, source)).toMatchObject({ failureClass: 'NoChecks' })
+  })
+
+  it('is not refused as NoChecks for any other reason, or where the base branch has a check', () => {
+    expect(selectChecks([], { checks: ['e2e'] }, undefined)).not.toHaveProperty('failureClass')
+    expect(selectChecks([check], { checks: ['e2e'] }, undefined)).not.toHaveProperty('failureClass')
+    expect(selectChecks([check], { tier: 'inner', checks: [] }, 'kitman.config.ts')).toEqual({ checks: [] })
+  })
+})
+
 describe('the tier a verify runs', () => {
   const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
   const lint = { name: 'lint', command: 'bun run lint' }

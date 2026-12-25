@@ -76,7 +76,13 @@ RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-lin
   && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
+# The release's Environment image, by the digest scripts/platform-images.sh pushed it with.
+ARG KITMAN_ENVIRONMENT_IMAGE
 RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VERSION" > /app/apps/cli/src/kitman-version.ts \
+  && if [ -n "$KITMAN_ENVIRONMENT_IMAGE" ]; then \
+    printf 'export const releasedEnvironmentImage: string | undefined = "%s"\n' "$KITMAN_ENVIRONMENT_IMAGE" \
+      > /app/packages/agent-runtime/src/environment/released-environment-image.ts; \
+  fi \
   && cd /tmp && for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
     bun /app/scripts/compile-kitman.ts /app/apps/cli/src/index.ts "bun-$(echo "$platform" | sed 's/amd64/x64/')" \
       "/out/runner/kitman-${platform}" --helper-scripts || exit 1; \

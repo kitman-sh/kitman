@@ -40,6 +40,7 @@ import type {
   RunMessage,
   RunMessagePayload
 } from '@kitman/core'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -175,6 +176,10 @@ export const workUnits = pgTable(
     /** Releases in a row whose program crashed; a release without a crash resets it. */
     consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
     settledAt: timestamp('settled_at'),
+    /** The cause on its own host its Runner reported failing it for: a retry fails the same way until a person fixes it. */
+    hostCause: text('host_cause').$type<RunnerHostCause>(),
+    /** The Runner that held it when it failed for `host_cause`. */
+    hostRunnerId: text('host_runner_id'),
     /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */

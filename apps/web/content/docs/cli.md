@@ -63,7 +63,7 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
-Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands and Surfaces it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, Surfaces, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from and a `build` command with its platforms, and exits 1 naming the key path of each error. `--json` prints the resolved value:
 
 ```sh
 kitman validate
@@ -150,7 +150,29 @@ export default defineRepository({
 })
 ```
 
+If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
+
 `kitman validate` checks the file and lists what it gives.
+
+Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
+
+```sh
+printf %s "$TOKEN" | kitman registry add images --host registry.gitlab.com --username <deploy token user name> --path-prefix acme/app --team platform
+kitman registry list --team platform
+kitman registry remove images --team platform
+```
+
+On GitLab, use a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) with `write_registry` and `read_registry`, as GitLab needs both for a push. `--path-prefix` limits the connection to that path and the repositories below it. Before Kitman keeps the credential it logs in at the registry's token endpoint once, asking to push to `--repository`, or else to the path prefix, and refuses a credential that cannot, with the registry's status. Name with `--repository` one you push to when the prefix is a group or an account: GitLab lists a repository from the first time a push to it is allowed.
+
+The registry must issue tokens that say which repository they are for, as GitLab, Docker Hub and Harbor do. Kitman refuses one that does not, such as GitHub's, whose token holds the credential itself.
+
+A repository names the connection its pushes use in its `kitman.config.ts`. Kitman takes the Team's connection of that name, else the Workspace's:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({ sandbox: { registry: 'images' } })
+```
 
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 
@@ -167,7 +189,7 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
-Each `run`, `loop`, `agent`, `verify`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs
 

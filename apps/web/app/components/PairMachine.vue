@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { PairingCode, PairingTarget } from '@kitman/core'
+import { LiveEventTypes } from '@kitman/core/browser'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import { harnessName, sandboxName } from '~~/shared/types/runner-access'
 import { kitmanRequest } from '~/utils/browser-request'
@@ -79,6 +80,14 @@ useRunScopeLive({
   workspaceId,
   teamId: computed(() => undefined),
   changed: isRunnerEligibilityChange,
+  refresh
+})
+
+useScopeLive({
+  workspaceId,
+  scope: () =>
+    me.value === undefined ? undefined : { kind: 'user', workspaceId: workspaceId.value, userId: me.value },
+  changed: event => event.type === LiveEventTypes.PairingReported,
   refresh
 })
 

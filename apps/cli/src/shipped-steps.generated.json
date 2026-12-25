@@ -474,6 +474,11 @@
       "exported": "level"
     },
     {
+      "name": "runnerStopped",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.runnerStopped"
+    },
+    {
       "name": "targetChecked",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.targetChecked"

@@ -1,4 +1,6 @@
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
+import { PinnedImage } from '@kitman/core/pinned-image'
+import { RegistryConnectionName, registryConnectionNameRefused } from '@kitman/core/registry-connection'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -6,6 +8,20 @@ const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
 const isNetworkHost = Schema.is(NetworkHost)
 
 const RepositoryNetworkHost = Schema.String.check(Schema.makeFilter(host => isNetworkHost(host) || networkHostRefused))
+
+const isPinnedImage = Schema.is(PinnedImage)
+
+const RepositoryImage = Schema.String.check(
+  Schema.makeFilter(
+    image => isPinnedImage(image) || 'Expected an image pinned by digest, name@sha256: and 64 lowercase hex digits'
+  )
+)
+
+const isRegistryConnectionName = Schema.is(RegistryConnectionName)
+
+const RepositoryRegistry = Schema.String.check(
+  Schema.makeFilter(name => isRegistryConnectionName(name) || registryConnectionNameRefused)
+)
 
 /** A path from the config's directory, where the command runs. */
 const Directory = NonEmptyString
@@ -59,11 +75,53 @@ export type RepositoryCommand = typeof RepositoryCommand.Type
 
 export const reservedCommandNames = ['setup', 'after-merge', 'deploy'] as const
 
-export const RepositoryCommands = Schema.Record(NonEmptyString, RepositoryCommand)
+const Names = Schema.Array(NonEmptyString)
+
+export const RepositoryBuildPlatform = Schema.Literals(['linux/amd64', 'linux/arm64'])
+
+export type RepositoryBuildPlatform = typeof RepositoryBuildPlatform.Type
+
+/** The `build` command. `platforms` makes it the one that builds and pushes the repository's images, for each of them. */
+export const RepositoryBuildCommand = Schema.Union([
+  NonEmptyString,
+  Schema.Struct({
+    command: NonEmptyString,
+    directory: Schema.optionalKey(Directory),
+    platforms: Schema.optionalKey(Schema.Array(RepositoryBuildPlatform).check(Schema.isMinLength(1))),
+    /** Lets a Runner of another architecture build a platform under emulation; false when left out. */
+    emulate: Schema.optionalKey(Schema.Boolean)
+  }).check(
+    Schema.makeFilter(
+      build =>
+        build.emulate === undefined ||
+        build.platforms !== undefined || { path: ['emulate'], issue: 'Expected platforms beside it' }
+    )
+  )
+])
+
+export type RepositoryBuildCommand = typeof RepositoryBuildCommand.Type
+
+/** A `build` that builds and pushes images, as its author types it. */
+export type RepositoryImageBuild = Exclude<RepositoryCommand, string> & {
+  readonly platforms: readonly [RepositoryBuildPlatform, ...RepositoryBuildPlatform[]]
+  readonly emulate?: boolean
+}
+
+const namesWithOwnForm: ReadonlySet<string> = new Set([...reservedCommandNames, 'build'])
+
+const CommandName = NonEmptyString.check(Schema.makeFilter(name => !namesWithOwnForm.has(name)))
+
+export const RepositoryCommands = Schema.StructWithRest(
+  Schema.Struct({
+    setup: Schema.optionalKey(RepositoryCommand),
+    'after-merge': Schema.optionalKey(RepositoryCommand),
+    deploy: Schema.optionalKey(RepositoryCommand),
+    build: Schema.optionalKey(RepositoryBuildCommand)
+  }),
+  [Schema.Record(CommandName, RepositoryCommand)]
+)
 
 export type RepositoryCommands = typeof RepositoryCommands.Type
-
-const Names = Schema.Array(NonEmptyString)
 
 const Port = Schema.String.check(Schema.isPattern(/^[A-Z_][A-Z0-9_]*$/u))
 
@@ -130,7 +188,32 @@ export const RepositoryService = Schema.Struct({
   )
 )
 
-export const RepositorySandbox = Schema.Struct({ services: Schema.optionalKey(Schema.Array(RepositoryService)) })
+const RepositoryPlatform = Schema.Literals(['linux', 'macos', 'windows'])
+
+export type RepositoryPlatform = typeof RepositoryPlatform.Type
+
+export const RepositorySandbox = Schema.Struct({
+  /** The OCI image the repository runs in, pinned by digest. */
+  image: Schema.optionalKey(RepositoryImage),
+  /** The Dockerfile of the image it runs in, in place of `image`: a path from the config's directory. */
+  dockerfile: Schema.optionalKey(
+    NonEmptyString.check(
+      Schema.makeFilter(file => !file.startsWith('/') || "Expected a path from the config's directory")
+    )
+  ),
+  /** The system the project needs; `linux` when left out. */
+  platform: Schema.optionalKey(RepositoryPlatform),
+  services: Schema.optionalKey(Schema.Array(RepositoryService)),
+  /** The name of the Registry Connection its pushes use. */
+  registry: Schema.optionalKey(RepositoryRegistry)
+}).check(
+  Schema.makeFilter(
+    ({ image, dockerfile }) =>
+      image === undefined || dockerfile === undefined || 'names both image and dockerfile; keep one'
+  )
+)
+
+export type RepositorySandbox = typeof RepositorySandbox.Type
 
 const profileFields = {
   surfaces: Schema.optionalKey(Schema.Record(NonEmptyString, RepositorySurface)),
@@ -142,6 +225,11 @@ const profileFields = {
   ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /**
+   * Whether Kitman signs off the commits it makes here with a `Signed-off-by` line, for a repository that asks for a
+   * Developer Certificate of Origin; it does not when left out.
+   */
+  signOff: Schema.optionalKey(Schema.Boolean),
   sandbox: Schema.optionalKey(RepositorySandbox)
 }
 
@@ -168,6 +256,9 @@ export const RepositoryProfile = Schema.Struct(profileFields).check(
 
 export type RepositoryProfile = typeof RepositoryProfile.Type
 
+/** The system a repository's project needs. */
+export const profilePlatform = (profile: RepositoryProfile): RepositoryPlatform => profile.sandbox?.platform ?? 'linux'
+
 /** One `kitman.config.ts` as it is written, before what it extends is merged in. */
 export const RepositoryConfigFile = Schema.Struct({
   ...profileFields,
@@ -179,3 +270,17 @@ export const RepositoryConfigFile = Schema.Struct({
 })
 
 export type RepositoryConfigFile = typeof RepositoryConfigFile.Type
+
+/**
+ * The commands a config declares, as its author types them. The schema's rest record would also hold `build` to an
+ * ordinary command, which TypeScript cannot express, so only the schema refuses `platforms` on another command.
+ */
+export interface RepositoryCommandsConfig {
+  readonly setup?: RepositoryCommand
+  readonly 'after-merge'?: RepositoryCommand
+  readonly deploy?: RepositoryCommand
+  readonly build?: RepositoryCommand | RepositoryImageBuild
+  readonly [name: string]: RepositoryCommand | RepositoryImageBuild | undefined
+}
+
+export type RepositoryConfig = Omit<RepositoryConfigFile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }

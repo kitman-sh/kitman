@@ -33,13 +33,15 @@ const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
 const eventSequence = '20261208120000_event_sequence'
 
 /** The StepAttempt column the resume reads that a migration after the rename adds. */
-const captureStep = await Effect.runPromise(migrationNamed('capture_step'))
+const captureStep = await Effect.runPromise(migrationNamed('task_category_since'))
 
 const verifyRequest = '20261209164702_verify_request'
 
 const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
 
 const resourceClasses = '20261224093630_resource_classes'
+
+const workUnitHostCause = '20261225175131_work_unit_host_cause'
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
@@ -194,7 +196,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 verifyRequest,
                 runnerReplicaClaimTurn,
                 resourceClasses,
-                captureStep
+                captureStep,
+                workUnitHostCause
               ],
               name => migrations.apply(name)
             )

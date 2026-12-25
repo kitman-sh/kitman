@@ -194,6 +194,24 @@ describe('stepSandboxConfig', () => {
   })
 })
 
+describe('srtSettings', () => {
+  it("denies a blocked host in srt's proxy, ahead of a wildcard that allows it", () => {
+    const settings = srtSettings({
+      ...runnerAgentSandboxPolicy(),
+      network: { hosts: ['*.example.com'] },
+      blockedHosts: ['evil.example.com', '*.wide.example:22']
+    })
+
+    expect(settings?.network).toMatchObject({
+      allowedDomains: ['*.example.com'],
+      deniedDomains: ['evil.example.com', '*.wide.example:22']
+    })
+    expect(
+      stepSandboxConfig(settings ?? assert.fail('a network of hosts has settings'), '/runner/registry.json').success
+    ).toBe(true)
+  })
+})
+
 describe('refusedTunnelHost', () => {
   it('reads the host of a tunnel srt refused for being opaque, and nothing else', () => {
     expect(refusedTunnelHost('deny socks-tunnel git.example.com:22 (refuseOpaqueTunnels)')).toBe('git.example.com:22')
@@ -403,7 +421,7 @@ describe.runIf(srtRuns)('srt-step on a real srt', () => {
   )
 
   it.live(
-    "passes Anthropic's TLS on unopened where the Step asks, still opens the rest, and refuses a host off the allowlist",
+    "passes Anthropic's TLS on unopened where the Step asks, still opens the rest, and refuses a blocked host or one off the allowlist",
     () =>
       Effect.gen(function* () {
         const root = temporaryDirectory('kitman-srt-unopened-')
@@ -424,8 +442,8 @@ describe.runIf(srtRuns)('srt-step on a real srt', () => {
           settingsFile,
           encodeUnknownJsonStringSync({
             network: {
-              allowedDomains: ['api.anthropic.com', `localhost:${upstream.port}`],
-              deniedDomains: [],
+              allowedDomains: ['api.anthropic.com', '*.blocks.example', `localhost:${upstream.port}`],
+              deniedDomains: ['evil.blocks.example'],
               strictAllowlist: true
             },
             filesystem: { denyRead: [secrets], allowRead: [], allowWrite: [work], denyWrite: [] }
@@ -437,6 +455,8 @@ describe.runIf(srtRuns)('srt-step on a real srt', () => {
           `curl --noproxy "" -s -o /dev/null -w "anthropic %{http_code}\\n" --cacert "$WORK/upstream.pem" -H "Authorization: Bearer $LOGIN" https://api.anthropic.com/v1/messages`,
           `curl --noproxy "" -s -o /dev/null -w "pinned %{http_code}\\n" --cacert "$WORK/upstream.pem" https://localhost:$PORT/pinned`,
           `curl --noproxy "" -s -o /dev/null -w "opened %{http_code}\\n" -H "Authorization: Bearer $PLANTED_TOKEN" https://localhost:$PORT/opened`,
+          `curl --noproxy "" -s -o /dev/null -w "beside %{http_connect}\\n" https://fine.blocks.example/beside`,
+          `curl --noproxy "" -s -o /dev/null -w "blocked %{http_connect}\\n" https://evil.blocks.example/blocked`,
           `curl --noproxy "" -s -o /dev/null -w "outside %{http_connect}\\n" --cacert "$WORK/upstream.pem" https://outside.example/outside`,
           'true'
         ].join('; ')
@@ -473,6 +493,8 @@ describe.runIf(srtRuns)('srt-step on a real srt', () => {
         expect(output).toContain('anthropic 200')
         expect(output).toContain('pinned 000')
         expect(output).toContain('opened 200')
+        expect(output).toContain('beside 200')
+        expect(output).toContain('blocked 403')
         expect(output).toContain('outside 403')
         expect(upstream.received).toEqual([
           { path: '/v1/messages', authorization: `Bearer ${loginToken}` },

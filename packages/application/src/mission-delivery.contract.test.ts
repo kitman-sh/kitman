@@ -917,6 +917,26 @@ contract('A Project page says where its work is, what waits and what it released
       })
       expect(delivery?.repositories[0]?.releases.map(entry => entry.tag)).toEqual(['0.15.0', '0.14.0'])
 
+      const inTeam = (teamId: string) =>
+        run(
+          KitmanDb.use(db =>
+            db
+              .update(releases)
+              .set({ teamId })
+              .where(eq(releases.id, `${id}-r015`))
+          )
+        )
+
+      // Published in a Team Ada may not see, its tag is not shown, nor is the version cut again.
+      yield* inTeam(secret)
+      expect((yield* read(project))?.repositories[0]?.latestRun?.published).toBeUndefined()
+
+      const [hidden] = (yield* releaseNow({ preview: true })).repositories
+
+      expect(hidden).toMatchObject({ blocked: 'It releases in a Team you may not see' })
+      expect(hidden?.continues).toBeUndefined()
+      yield* inTeam(team)
+
       const shown = yield* releaseNow({ preview: true })
 
       expect(shown.repositories[0]?.continues).toEqual({ runId: second, tag: '0.15.0', revision: sha('head') })
