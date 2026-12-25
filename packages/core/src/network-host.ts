@@ -60,21 +60,19 @@ export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
 
 const WorkspaceLevel = Schema.Literal('workspace')
 
-/** Whose agent Steps and checks a host applies to: the whole Workspace's, one Team's, or one RepoBinding's Runs'. */
-export const NetworkHostScope = Schema.Union([
-  Schema.Struct({ level: WorkspaceLevel }),
-  Schema.Struct({ teamId: Id }),
-  Schema.Struct({ repoBindingId: Id })
-])
+/**
+ * Whose agent Steps and checks a host applies to: the whole Workspace's or one Team's. A repository names its own in
+ * kitman.config.ts.
+ */
+export const NetworkHostScope = Schema.Union([Schema.Struct({ level: WorkspaceLevel }), Schema.Struct({ teamId: Id })])
 
 export type NetworkHostScope = (typeof NetworkHostScope)['Type']
 
-/** Without `teamId` and `repoBindingId` it is the Workspace's. */
+/** Without `teamId` it is the Workspace's. */
 export const NetworkHostSummary = Schema.Struct({
   host: NetworkHost,
   effect: NetworkHostEffect,
   teamId: Schema.optionalKey(Id),
-  repoBindingId: Schema.optionalKey(Id),
   addedByActorType: ActorType,
   addedByActorId: Schema.String,
   addedAt: Timestamp
@@ -90,7 +88,6 @@ export type NetworkHostList = (typeof NetworkHostList)['Type']
 export const NetworkHostQuery = Schema.Struct({
   level: Schema.optionalKey(WorkspaceLevel),
   teamId: Schema.optionalKey(Id),
-  repoBindingId: Schema.optionalKey(Id),
   effect: Schema.optionalKey(NetworkHostEffect)
 })
 

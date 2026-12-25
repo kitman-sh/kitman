@@ -219,8 +219,6 @@ import type {
   RunFileUrlsRequest,
   RunFileView,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -257,9 +255,6 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -694,13 +689,11 @@ export type SecretScopeOptions = { readonly teamId?: string }
 export type NetworkHostScopeOptions =
   | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
   | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
-  | { readonly repoBindingId: string; readonly effect?: 'allow' }
 
 /** Narrows a listing of network hosts to one level and one effect. */
 export type NetworkHostListOptions = {
   readonly level?: 'workspace'
   readonly teamId?: string
-  readonly repoBindingId?: string
   readonly effect?: 'allow' | 'block'
 }
 
@@ -2816,79 +2809,6 @@ export class KitmanEffectClient {
     return this.request(
       'deleteDeployBinding',
       `/workspaces/${segment(workspaceId)}/deploy-bindings/${segment(bindingId)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
-  listApprovedVerifications(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<ApprovedVerificationList, KitmanClientError> {
-    return this.request(
-      'listApprovedVerifications',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications`,
-      { headers: this.headers() }
-    )
-  }
-
-  /** A `command` kind is run only by a `command` Step that names it, never by `verify`. */
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Effect.Effect<ApprovedVerification, KitmanClientError> {
-    const { name, ...body } = check
-
-    return this.request(
-      'approveVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(body) }
-    )
-  }
-
-  removeVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    name: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
-  listStandingConstraints(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<StandingConstraintList, KitmanClientError> {
-    return this.request(
-      'listStandingConstraints',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { headers: this.headers() }
-    )
-  }
-
-  addStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    text: string
-  ): Effect.Effect<StandingConstraint, KitmanClientError> {
-    return this.request(
-      'addStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { method: 'POST', headers: this.headers(true), body: JSON.stringify({ text }) }
-    )
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints/${segment(constraintId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -5296,8 +5216,6 @@ function networkHostQuery(options: NetworkHostListOptions): string {
   if (options.level !== undefined) search.set('level', options.level)
 
   if (options.teamId !== undefined) search.set('teamId', options.teamId)
-
-  if (options.repoBindingId !== undefined) search.set('repoBindingId', options.repoBindingId)
 
   if (options.effect !== undefined) search.set('effect', options.effect)
 

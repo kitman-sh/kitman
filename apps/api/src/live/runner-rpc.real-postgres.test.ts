@@ -37,7 +37,6 @@ import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
-  approvedVerifications,
   controlCommands,
   integrations,
   organizations,
@@ -2209,15 +2208,6 @@ contract('Runner RPC group against Postgres', () => {
             createdAt: now,
             updatedAt: now
           })
-          yield* db.insert(approvedVerifications).values({
-            id: `${repo}-test`,
-            workspaceId: runner.workspaceId,
-            teamId: team,
-            repoBindingId: repo,
-            name: 'test',
-            command: 'bun run test',
-            approvedByUserId: 'user-1'
-          })
           yield* Effect.provide(
             deployedLoop({
               workspaceId: runner.workspaceId,
@@ -2543,15 +2533,6 @@ contract('Runner RPC group against Postgres', () => {
               defaultTargetBranch: 'main',
               createdAt: now,
               updatedAt: now
-            })
-            yield* (yield* Db).insert(approvedVerifications).values({
-              id: `${team}-e2e`,
-              workspaceId: runner.workspaceId,
-              teamId: team,
-              repoBindingId: `${team}-repo`,
-              name: 'e2e',
-              command: 'bun run e2e',
-              approvedByUserId: runner.ownerId
             })
           }
 
@@ -3104,12 +3085,10 @@ contract('Runner RPC group against Postgres', () => {
               (
                 [
                   [checked.runner.workspaceId, { teamId: checkedTeam }, 'check-team.example'],
-                  [checked.runner.workspaceId, { repoBindingId: `${checkedTeam}-repo` }, 'check-repo.example'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'step-team.example'],
-                  [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'step-repo.example'],
                   [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example'],
                   [stepped.runner.workspaceId, {}, 'step-workspace.example'],
-                  [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'both.example'],
+                  [stepped.runner.workspaceId, { teamId: steppedTeam }, 'both.example'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'both.example', 'block'],
                   [stepped.runner.workspaceId, {}, 'both.example', 'block'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'team-only.example', 'block'],
@@ -3172,14 +3151,14 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(yield* claimOf(checked, 'hosts-check-claim', 'compute')).toMatchObject({
           kind: 'verification',
-          hosts: ['check-repo.example', 'check-team.example'],
+          hosts: ['check-team.example'],
           blockedHosts: [{ host: 'check-blocked.example', level: 'workspace' }],
           resourceClass: 'exclusive'
         })
         expect(yield* claimOf(stepped, 'hosts-step-claim', 'io')).toMatchObject({
           kind: 'agent_step',
           id: stepAttemptId,
-          hosts: ['step-repo.example', 'step-team.example', 'step-workspace.example'],
+          hosts: ['step-team.example', 'step-workspace.example'],
           blockedHosts: [
             { host: 'both.example', level: 'workspace' },
             { host: 'team-only.example', level: 'team' }

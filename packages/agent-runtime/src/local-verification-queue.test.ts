@@ -540,8 +540,10 @@ describe('kitman verify run on a check that needs a Postgres', () => {
         `${checkout}/bun.lock`,
         '{ "lockfileVersion": 2, "configVersion": 1, "workspaces": { "": { "name": "verify-fixture" }, "fixture": { "name": "fixture" } }, "packages": { "fixture": ["fixture@workspace:fixture"] } }'
       )
-      yield* fs.makeDirectory(`${checkout}/.kitman`)
-      yield* fs.writeFileString(`${checkout}/.kitman/checks.json`, '{ "services": ["postgres"], "checks": ["test"] }')
+      yield* fs.writeFileString(
+        `${checkout}/kitman.config.ts`,
+        "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ checks: { test: 'bun run test' }, sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } })\n"
+      )
       yield* runCommand('git', ['-C', checkout, 'init', '--initial-branch', 'main'])
 
       // Every docker command fails, so the Postgres stops at its `docker run`.

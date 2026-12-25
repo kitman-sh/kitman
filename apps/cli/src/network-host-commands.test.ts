@@ -127,7 +127,7 @@ describe('kitman network-host', () => {
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['network-host', 'block', 'evil.example'], api.fetch))).toBe(
-          'network-host block needs --workspace or --team <team>; a repository cannot block a host'
+          'network-host block needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one'
         )
         expect(
           yield* failureMessage(kitman(['network-host', 'block', 'evil.example', '--workspace', 'acme'], api.fetch))
@@ -144,13 +144,13 @@ describe('kitman network-host', () => {
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['network-host', 'add', 'github.com'], api.fetch))).toBe(
-          'network-host add needs --workspace, --team <team> or --repo'
+          'network-host add needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one'
         )
         expect(
           yield* failureMessage(
-            kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--repo'], api.fetch)
+            kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--workspace'], api.fetch)
           )
-        ).toBe('Name one of --workspace, --team or --repo')
+        ).toBe('Name one of --workspace or --team')
         expect(api.requests).toEqual([])
       })
     )

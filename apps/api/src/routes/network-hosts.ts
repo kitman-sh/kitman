@@ -46,19 +46,14 @@ const hostActor = (actor: ActorContext, workspaceId: string) =>
   })
 
 /** The one level a change names; it never falls back to the Workspace, whose hosts reach every Team. */
-const oneScope = ({
-  level,
-  teamId,
-  repoBindingId
-}: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> => {
+const oneScope = ({ level, teamId }: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> => {
   const [scope, ...others]: NetworkHostScope[] = [
     ...(level === undefined ? [] : [{ level }]),
-    ...(teamId === undefined ? [] : [{ teamId }]),
-    ...(repoBindingId === undefined ? [] : [{ repoBindingId }])
+    ...(teamId === undefined ? [] : [{ teamId }])
   ]
 
   return scope === undefined || others.length > 0
-    ? Effect.fail(new BadRequestError('Name one of level=workspace, teamId or repoBindingId'))
+    ? Effect.fail(new BadRequestError('Name one of level=workspace or teamId'))
     : Effect.succeed(scope)
 }
 
@@ -79,7 +74,7 @@ const runIn = <A, E, HandlerContext extends object>(
 }
 
 const rule =
-  "Name one level: `level: workspace`, `teamId` or `repoBindingId`. A member of the Team, or a Workspace owner or admin, may change a Team's, or those of a repository the Team owns; the Workspace's, and those of a repository the Workspace owns, take an owner or admin. Only a person may, never an agent. A host never opens the network: only an Agent declaring `open` does."
+  "Name one level: `level: workspace` or `teamId`. A member of the Team, or a Workspace owner or admin, may change a Team's; the Workspace's take an owner or admin. Only a person may, never an agent. A repository names its own hosts in its kitman.config.ts. A host never opens the network: only an Agent declaring `open` does."
 
 export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
   .get(
@@ -109,7 +104,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       response: { 200: standardResponse(NetworkHostList) },
       detail: {
         description:
-          "The hosts the Workspace, its Teams and its repositories let their agent Steps and checks reach besides Kitman's defaults (`effect: allow`), and those the Workspace and its Teams block (`effect: block`); or one level's, and one effect's."
+          "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (`effect: allow`), and those they block (`effect: block`); or one level's, and one effect's."
       }
     }
   )
@@ -131,7 +126,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       body: standard(NetworkHostQuery),
       response: { 200: standardResponse(NetworkHostSummary) },
       detail: {
-        description: `Lets the agent Steps and checks of the Workspace, a Team or a repository's Runs reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. With \`effect: block\` it blocks the host for the Workspace or a Team instead, whatever allows it below or beside. ${rule} Audited.`
+        description: `Lets the agent Steps and checks of the Workspace or a Team reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. With \`effect: block\` it blocks the host for them instead, whatever allows it below or beside. ${rule} Audited.`
       }
     }
   )
@@ -162,7 +157,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       query: standard(NetworkHostQuery),
       response: { 200: standardResponse(Schema.Struct({ removed: Schema.String })) },
       detail: {
-        description: `Takes an allowed host away from the Workspace, a Team or a repository, or with \`effect: block\` lifts its block. ${rule} Audited.`
+        description: `Takes an allowed host away from the Workspace or a Team, or with \`effect: block\` lifts its block. ${rule} Audited.`
       }
     }
   )

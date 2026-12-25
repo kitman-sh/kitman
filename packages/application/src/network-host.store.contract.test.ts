@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type NetworkHostScope } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, networkHosts, organizations, repoBindings, teamMembers, teams, users } from '@kitman/db'
+import { auditEvents, organizations, teamMembers, teams, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, asc, eq, inArray, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
@@ -23,10 +22,6 @@ const workspaceId = `${id}-workspace`
 const teamId = `${id}-team`
 
 const otherTeamId = `${id}-other-team`
-
-const teamRepository = `${id}-team-repo`
-
-const workspaceRepository = `${id}-workspace-repo`
 
 const person = (name: string, workspaceRole: string) => {
   const userId = `${id}-${name}`
@@ -58,23 +53,6 @@ const seed = Effect.gen(function* () {
     yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.com` })
 
   yield* db.insert(teamMembers).values({ id: `${id}-membership`, teamId, userId: member.userId, createdAt: now })
-
-  for (const [repository, owner] of [
-    [teamRepository, teamId],
-    [workspaceRepository, null]
-  ] as const)
-    yield* db.insert(repoBindings).values({
-      id: repository,
-      workspaceId,
-      teamId: owner,
-      provider: 'github',
-      host: 'github.com',
-      owner: 'acme',
-      name: repository,
-      defaultTargetBranch: 'main',
-      createdAt: now,
-      updatedAt: now
-    })
 })
 
 contract('Network hosts against Postgres', () => {
@@ -93,8 +71,7 @@ contract('Network hosts against Postgres', () => {
   const change = (kind: 'add' | 'remove', input: Omit<NetworkHostChange, 'workspaceId'> & NetworkHostScope) =>
     NetworkHostStore.use((store): Effect.Effect<unknown, Error> => store[kind]({ ...input, workspaceId }))
 
-  const effective = (team: string, repoBindingId: string | null = null) =>
-    run(NetworkHostStore.use(store => store.allowed({ workspaceId, teamId: team, repoBindingId })))
+  const effective = (team: string) => run(NetworkHostStore.use(store => store.allowed({ workspaceId, teamId: team })))
 
   const audited = (host: string) =>
     run(
@@ -137,39 +114,8 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
-  it.live("adds a RepoBinding's hosts to its Runs, whichever Team runs them", () =>
+  it.live("hides a Team the actor can't see", () =>
     Effect.gen(function* () {
-      yield* run(
-        NetworkHostStore.use(store =>
-          store.add({ workspaceId, repoBindingId: teamRepository, host: '*.rune.dev', actor: member })
-        )
-      )
-
-      expect((yield* effective(otherTeamId, teamRepository)).allowed).toEqual(['*.rune.dev'])
-      expect(
-        (yield* run(NetworkHostStore.use(store => store.list({ workspaceId, repoBindingId: teamRepository })))).map(
-          listed => listed.host
-        )
-      ).toEqual(['*.rune.dev'])
-    })
-  )
-
-  it.live("takes an owner or admin for a repository the Workspace owns, and hides a Team the actor can't see", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* refusal(
-          NetworkHostStore.use(store =>
-            store.add({ workspaceId, repoBindingId: workspaceRepository, host: 'crates.example', actor: member })
-          )
-        )
-      ).toBe('forbidden')
-
-      yield* run(
-        NetworkHostStore.use(store =>
-          store.add({ workspaceId, repoBindingId: workspaceRepository, host: 'crates.example', actor: admin })
-        )
-      )
-
       expect(
         yield* refusal(
           NetworkHostStore.use(store =>
@@ -185,18 +131,11 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
-  it.live("takes a member of the Team, or an owner or admin, for a Team's hosts and its repositories", () =>
+  it.live("takes a member of the Team, or an owner or admin, for a Team's hosts", () =>
     Effect.gen(function* () {
       expect(
         yield* refusal(
           NetworkHostStore.use(store => store.add({ workspaceId, teamId, host: 'collector.example', actor: outsider }))
-        )
-      ).toBe('forbidden')
-      expect(
-        yield* refusal(
-          NetworkHostStore.use(store =>
-            store.add({ workspaceId, repoBindingId: teamRepository, host: 'collector.example', actor: outsider })
-          )
         )
       ).toBe('forbidden')
       expect(
@@ -255,19 +194,19 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
-  it.live("refuses a host the Workspace blocks though the Team and the repository allow it, until it's unblocked", () =>
+  it.live("refuses a host the Workspace blocks though the Team and the Workspace allow it, until it's unblocked", () =>
     Effect.gen(function* () {
       const block = { level: 'workspace', host: '*.leak.example', effect: 'block', actor: admin } as const
 
       yield* run(change('add', { teamId, host: 'team.leak.example', actor: member }))
-      yield* run(change('add', { repoBindingId: teamRepository, host: 'repo.leak.example:8443', actor: member }))
-      expect((yield* effective(teamId, teamRepository)).allowed).toEqual(
-        expect.arrayContaining(['team.leak.example', 'repo.leak.example:8443'])
+      yield* run(change('add', { level: 'workspace', host: 'shared.leak.example:8443', actor: admin }))
+      expect((yield* effective(teamId)).allowed).toEqual(
+        expect.arrayContaining(['team.leak.example', 'shared.leak.example:8443'])
       )
 
       yield* run(change('add', block))
 
-      const held = yield* effective(teamId, teamRepository)
+      const held = yield* effective(teamId)
 
       expect(held.allowed.filter(host => host.includes('leak.example'))).toEqual([])
       expect(held.blocked).toEqual([{ host: '*.leak.example', level: 'workspace' }])
@@ -277,8 +216,8 @@ contract('Network hosts against Postgres', () => {
 
       yield* run(change('remove', block))
 
-      expect(yield* effective(teamId, teamRepository)).toMatchObject({
-        allowed: expect.arrayContaining(['team.leak.example', 'repo.leak.example:8443']),
+      expect(yield* effective(teamId)).toMatchObject({
+        allowed: expect.arrayContaining(['team.leak.example', 'shared.leak.example:8443']),
         blocked: []
       })
       expect((yield* audited('*.leak.example')).map(row => row.action)).toEqual([
@@ -344,8 +283,7 @@ contract('Network hosts against Postgres', () => {
         { level: 'workspace', effect: 'allow' },
         { level: 'workspace', effect: 'block' },
         { teamId, effect: 'allow' },
-        { teamId, effect: 'block' },
-        { repoBindingId: teamRepository, effect: 'allow' }
+        { teamId, effect: 'block' }
       ] as const
 
       for (const input of changes) {
@@ -361,39 +299,9 @@ contract('Network hosts against Postgres', () => {
       expect((yield* audited('person.example')).map(row => row.action).toSorted()).toEqual([
         'network_host.added',
         'network_host.added',
-        'network_host.added',
         'network_host.blocked',
         'network_host.blocked'
       ])
-    })
-  )
-
-  it.live('refuses a block for a repository, in the store and in the database', () =>
-    Effect.gen(function* () {
-      const host = 'repository-block.example'
-
-      expect(
-        yield* refusal(change('add', { repoBindingId: teamRepository, host, effect: 'block', actor: admin }))
-      ).toBe('invalid_input')
-
-      const inserted = yield* run(
-        Effect.exit(
-          KitmanDb.use(db =>
-            db.insert(networkHosts).values({
-              id: createId(),
-              workspaceId,
-              repoBindingId: teamRepository,
-              host,
-              effect: 'block',
-              addedByActorType: 'human',
-              addedByActorId: admin.actorId,
-              addedAt: toDate(wallClockMillis())
-            })
-          )
-        )
-      )
-
-      expect(Exit.isFailure(inserted)).toBe(true)
     })
   )
 })

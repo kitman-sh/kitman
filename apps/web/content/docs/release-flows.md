@@ -299,7 +299,7 @@ Name it in the Input, `kitman loop input release --team KIT scheme=zerover`. A s
 
 ### A fork that replaces one Step
 
-Each of Release's Steps, `gate`, `cut`, `notes`, `approve`, `land`, `publish` and `deploy`, is replaced by a Layer of the same payload, result and error. This fork's `cut` asks the repository's own approved `next-version` command for the tag, and keeps every other Step:
+Each of Release's Steps, `gate`, `cut`, `notes`, `approve`, `land`, `publish` and `deploy`, is replaced by a Layer of the same payload, result and error. This fork's `cut` asks the repository's own `next-version` command for the tag, and keeps every other Step:
 
 ```ts
 import * as Effect from 'effect/Effect'
@@ -332,7 +332,7 @@ export const release = defineLoop({
 })
 ```
 
-The fork adds `run_command`, since its `cut` runs a command the shipped one does not, and the repository approves `next-version` as a command. Release still holds the repository's release claim around `cut`, so two Releases never pick a version at once.
+The fork adds `run_command`, since its `cut` runs a command the shipped one does not, and the repository declares `next-version` as a command in its `kitman.config.ts`. Release still holds the repository's release claim around `cut`, so two Releases never pick a version at once.
 
 ### A Loop of your own
 

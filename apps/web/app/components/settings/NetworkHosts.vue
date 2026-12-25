@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { useAtomValue } from '@effect/atom-vue'
-import type { RepoBinding } from '@kitman/core'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { networkHostChangeAtom, networkHostsAtom, type NetworkHostScope } from '~/utils/settings-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
@@ -8,7 +7,6 @@ import { teamsAtom } from '~/utils/team-atoms'
 const props = defineProps<{
   readonly workspaceId: string
   readonly teamId?: string
-  readonly repoBinding?: RepoBinding
   /** Whether the actor is a Workspace owner or admin, who may change any host. */
   readonly workspaceAdmin: boolean
 }>()
@@ -19,17 +17,14 @@ const memberOf = computed(
   () => new Set((readValue(readView(teams.value))?.items ?? []).filter(team => team.isMember).map(team => team.id))
 )
 
-const canChangeFor = (teamId: string | undefined) =>
-  props.workspaceAdmin || (teamId !== undefined && memberOf.value.has(teamId))
+const canChangeFor = (teamId: string) => props.workspaceAdmin || memberOf.value.has(teamId)
 
 const actorName = useActorName(() => props.workspaceId)
 
 const teamHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(props.teamId ? `team:${props.teamId}` : ''))
 
-const repositoryHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(`repo-binding:${props.repoBinding?.id ?? ''}`))
-
-const lists = computed(() => [
-  ...(props.teamId
+const lists = computed(() =>
+  props.teamId
     ? [
         {
           id: 'team',
@@ -40,22 +35,10 @@ const lists = computed(() => [
           items: readValue(readView(teamHosts.value))?.items ?? []
         }
       ]
-    : []),
-  ...(props.repoBinding
-    ? [
-        {
-          id: 'repository',
-          title: `${props.repoBinding.owner}/${props.repoBinding.name}`,
-          inSentence: `${props.repoBinding.owner}/${props.repoBinding.name}`,
-          scope: { repoBindingId: props.repoBinding.id } satisfies NetworkHostScope,
-          canChange: canChangeFor(props.repoBinding.teamId),
-          items: readValue(readView(repositoryHosts.value))?.items ?? []
-        }
-      ]
-    : [])
-])
+    : []
+)
 
-const drafts = reactive<Record<string, string>>({ team: '', repository: '' })
+const drafts = reactive<Record<string, string>>({ team: '' })
 
 const { run, pending, failure } = useAtomAction(networkHostChangeAtom)
 
@@ -76,13 +59,13 @@ function remove(scope: NetworkHostScope, host: string) {
       <div>
         <h2 id="network-hosts-heading">Network hosts</h2>
         <p class="text-sm text-muted">
-          Hosts a Team's agent Steps and checks, or a repository's, may reach besides Kitman, model providers, package
-          registries and the repository's git host. A host never opens the network: only an Agent that declares
-          <code>open</code> does. Every change is in the audit log.
+          Hosts a Team's agent Steps and checks may reach besides Kitman, model providers, package registries, the
+          repository's git host and the hosts its <code>kitman.config.ts</code> names. A host never opens the network:
+          only an Agent that declares <code>open</code> does. Every change is in the audit log.
         </p>
       </div>
     </div>
-    <p v-if="lists.length === 0" class="text-sm text-muted">Choose a Team or bind a repository to allow it hosts.</p>
+    <p v-if="lists.length === 0" class="text-sm text-muted">Choose a Team to allow it hosts.</p>
     <div v-for="list in lists" :key="list.id" class="mt-4">
       <h3 class="text-sm font-semibold">{{ list.title }}</h3>
       <ul class="kitman-settings-list" :aria-label="`Network hosts of ${list.title}`">
@@ -109,7 +92,7 @@ function remove(scope: NetworkHostScope, host: string) {
         </UFormField>
         <UButton type="submit" label="Allow" variant="soft" :loading="pending" :disabled="!drafts[list.id]?.trim()" :title="!drafts[list.id]?.trim() ? 'Enter a host first' : undefined" />
       </form>
-      <p v-else class="text-sm text-muted">Only Workspace owners and admins change a Workspace repository's hosts.</p>
+      <p v-else class="text-sm text-muted">Only the Team's members and Workspace owners and admins change its hosts.</p>
     </div>
     <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />
   </section>

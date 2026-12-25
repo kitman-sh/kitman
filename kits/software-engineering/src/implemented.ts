@@ -36,7 +36,7 @@ const Change = Schema.Struct({
   rollback: Schema.optional(SuggestedCheck),
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
-  /** Checks to run when the repository has none approved, from its package scripts or CI config. */
+  /** Checks to run when the repository resolves none, from its package scripts or CI config. */
   checks: Schema.optional(Schema.Array(SuggestedCheck)),
   /** The command that runs only a bug's reproducing test, when it was renamed or moved. */
   reproducing: Schema.optional(Rebinding),
@@ -58,12 +58,12 @@ type SuggestedCheckType = typeof SuggestedCheck.Type
 const Criteria = Schema.Struct({ criteria: Schema.Array(CriterionAnswer), reproducing: Schema.optional(Rebinding) })
 
 const proofGuidance =
-  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly an approved check's name, command and directory. Kitman runs them on every head; a narrower command than an approved check is its own check."
+  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check's name, command and directory. Kitman runs them on every head; a narrower command than a repository check is its own check."
 
 const outcomeGuidance = {
   feature: 'Deliver the whole scope; review checks it was met.',
   bug: 'Your failing test is already in place: make it pass.',
-  refactor: 'Keep behaviour exactly as it is; the approved verifications must pass before and after.',
+  refactor: "Keep behaviour exactly as it is; the repository's checks must pass before and after.",
   investigation: 'Investigate and report what you found, with its sources.',
   docs: `Name, in \`documented\`, a check for each command you documented that runs exactly it. ${proofGuidance}`,
   migration: `Name, in \`rollback\`, the check that rolls the migration back. ${proofGuidance}`,
@@ -85,7 +85,7 @@ const outOfScopeGuidance = (cases: readonly string[]) =>
       ]
 
 const checksGuidance =
-  'If your brief lists no approved verifications for this repository, name in `checks` the commands from its package scripts or CI config that test, lint and typecheck it, each with a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
+  'If this repository declares no checks, in a kitman.config.ts or as conventional tasks, name in `checks` the commands from its package scripts or CI config that test, lint and typecheck it, each with a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
 
 /** How Build and Errand adapt the implement skill to a Step. */
 export const implementAdaptation =
