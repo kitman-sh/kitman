@@ -55,6 +55,7 @@ import {
   runnerReplicas,
   runners,
   runs,
+  runnerWorkspaceAttachments,
   runVerifications,
   stepAttemptCheckpoints,
   stepAttempts,
@@ -3215,6 +3216,157 @@ contract('Runner RPC group against Postgres', () => {
 
           yield* mine.as(mine.rpc.ForgetCheckpoints({ stepAttemptIds: [mine.lease.workUnitId] }))
           expect(yield* refusalOf(ask)).toMatchObject({ code: 'capability_denied' })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    const changeRepository = (repoBindingId: string, change: Partial<typeof repoBindings.$inferInsert>) =>
+      inRuntime(Effect.flatMap(Db, db => db.update(repoBindings).set(change).where(eq(repoBindings.id, repoBindingId))))
+
+    it.live(
+      "refuses a Workspace's own repository to a shared Runner of selected Teams until it is granted one",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('fetch-ungranted', 'write')
+          const { runnerId, workspaceId } = mine.runner
+          const repoBindingId = `${workspaceId}-repo`
+          const probe = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId }))
+
+          yield* changeRepository(repoBindingId, { teamId: null })
+          expect(yield* probe).toBeDefined()
+
+          yield* settledCheckpoint(mine, 'refs/kitman/checkpoints/run-1/attempt-1')
+          yield* withoutTeams(runnerId)
+          const before = tokensAsked.length
+
+          expect(yield* refusalOf(probe)).toMatchObject({ code: 'not_found' })
+          expect(yield* refusalOf(mine.as(mine.rpc.CheckpointCleanupAccess({ repoBindingId })))).toMatchObject({
+            code: 'not_found'
+          })
+          expect(yield* mine.as(mine.rpc.SettledCheckpoints())).toEqual([])
+          expect(tokensAsked).toHaveLength(before)
+
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .insert(runnerTeamGrants)
+                .values({ id: createId(), runnerId, workspaceId, teamId: `${workspaceId}-team` })
+            )
+          )
+
+          expect(yield* probe).toBeDefined()
+          expect(yield* mine.as(mine.rpc.SettledCheckpoints())).toHaveLength(1)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses a removed repository, except to delete the checkpoints settled Runs left there',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('fetch-removed', 'write')
+          const { runnerId, workspaceId } = mine.runner
+          const repoBindingId = `${workspaceId}-repo`
+          const fetch = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId }))
+          const cleanup = mine.as(mine.rpc.CheckpointCleanupAccess({ repoBindingId }))
+
+          yield* changeRepository(repoBindingId, { status: 'disabled' })
+          const before = tokensAsked.length
+
+          expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found', message: 'RepoBinding not found' })
+          expect(tokensAsked).toHaveLength(before)
+          expect(yield* auditedRefusals(runnerId)).toEqual([
+            {
+              workspaceId,
+              actorId: mine.runner.agentId,
+              metadata: { runnerId, repoBindingId, purpose: 'fetch', reason: 'not_found' }
+            }
+          ])
+
+          yield* settledCheckpoint(mine, 'refs/kitman/checkpoints/run-1/attempt-1')
+          expect(yield* fetch).toBeDefined()
+          expect(yield* cleanup).toBeDefined()
+
+          yield* mine.as(mine.rpc.ForgetCheckpoints({ stepAttemptIds: [mine.lease.workUnitId] }))
+          expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found' })
+          expect(yield* refusalOf(cleanup)).toMatchObject({ code: 'capability_denied' })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "gives an attached personal Runner only its owner's settled checkpoints, while the owner can read the Team there",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('cleanup-attached', 'write')
+          const host = yield* heldStep('cleanup-host', 'write')
+          const { runnerId } = mine.runner
+          const { workspaceId } = host.runner
+          const repoBindingId = `${workspaceId}-repo`
+          const owner = `${runnerId}-owner`
+          const fetch = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId }))
+          const cleanup = mine.as(mine.rpc.CheckpointCleanupAccess({ repoBindingId }))
+          const listed = mine.as(mine.rpc.SettledCheckpoints())
+
+          const change = <A, E>(write: (db: Db['Service']) => Effect.Effect<A, E>) =>
+            inRuntime(Effect.flatMap(Db, write))
+
+          const inHost = and(eq(members.organizationId, workspaceId), eq(members.userId, owner))
+
+          yield* settledCheckpoint(host, 'refs/kitman/checkpoints/run-1/attempt-1')
+          yield* change(db =>
+            Effect.gen(function* () {
+              yield* db.insert(users).values({ id: owner, name: 'Owner', email: `${owner}@example.com` })
+              yield* db.insert(members).values(
+                [mine.runner.workspaceId, workspaceId].map(organizationId => ({
+                  id: `${owner}-${organizationId}`,
+                  organizationId,
+                  userId: owner,
+                  createdAt: toDate(wallClockMillis())
+                }))
+              )
+              yield* db
+                .update(runners)
+                .set({ scopeKind: 'personal', ownerUserId: owner, teamAccessMode: 'all' })
+                .where(eq(runners.id, runnerId))
+            })
+          )
+
+          expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found' })
+          yield* change(db => db.insert(runnerWorkspaceAttachments).values({ runnerId, workspaceId }))
+
+          // Another member requested the Run.
+          expect(yield* fetch).toBeDefined()
+          expect(yield* refusalOf(cleanup)).toMatchObject({ code: 'capability_denied' })
+          expect(yield* listed).toEqual([])
+          yield* mine.as(mine.rpc.ForgetCheckpoints({ stepAttemptIds: [host.lease.workUnitId] }))
+          expect(yield* host.as(host.rpc.SettledCheckpoints())).toHaveLength(1)
+
+          yield* change(db =>
+            db
+              .update(runs)
+              .set({
+                triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${owner}::text))`
+              })
+              .where(eq(runs.id, host.run.id))
+          )
+          expect(yield* cleanup).toBeDefined()
+          expect(yield* listed).toHaveLength(1)
+
+          const team = eq(teams.id, `${workspaceId}-team`)
+
+          yield* change(db => db.update(teams).set({ visibility: 'private' }).where(team))
+          expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found' })
+          expect(yield* refusalOf(cleanup)).toMatchObject({ code: 'not_found' })
+          expect(yield* listed).toEqual([])
+
+          yield* change(db => db.update(teams).set({ visibility: 'workspace' }).where(team))
+          expect(yield* cleanup).toBeDefined()
+
+          yield* change(db => db.delete(members).where(inHost))
+          expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found' })
+          expect(yield* refusalOf(cleanup)).toMatchObject({ code: 'not_found' })
+          expect(yield* listed).toEqual([])
         }).pipe(Effect.scoped),
       30_000
     )

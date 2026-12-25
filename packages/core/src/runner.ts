@@ -2132,6 +2132,12 @@ export const servesTeam = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, t
     ? runner.ownership.teamId === teamId
     : !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.includes(teamId)
 
+/** Whether the Runner may work in a repository of its own Workspace: one of Team `teamId`, or of no Team without it. */
+export const servesRepository = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, teamId: string | undefined) =>
+  teamId === undefined
+    ? runner.ownership.kind !== 'workspace' || !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.length > 0
+    : servesTeam(runner, teamId)
+
 export function runnerOwnershipFromStorage(input: {
   readonly scopeKind?: string | null
   readonly scopeTeamId?: string | null

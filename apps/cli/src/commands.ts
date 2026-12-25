@@ -97,7 +97,7 @@ import {
   changeRequestReference,
   releaseDeployState,
   releaseTasks,
-  servesTeam
+  servesRepository
 } from '@kitman/core'
 import {
   alignCheckLogColumns,
@@ -3753,8 +3753,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   binding =>
                     binding.status === 'active' &&
                     (teamId === undefined || binding.teamId === teamId) &&
-                    // Kitman refuses, and audits, a probe of a repository of a Team the Runner does not serve.
-                    (binding.teamId === undefined || servesTeam(teamReach, binding.teamId))
+                    // Kitman refuses, and audits, a probe of a repository the Runner does not serve.
+                    servesRepository(teamReach, binding.teamId)
                 ),
                 repoBinding => Effect.map(checkouts.reaches(repoBinding), reachable => ({ repoBinding, reachable })),
                 { concurrency: 4 }

@@ -97,6 +97,8 @@ export * from './run-displays'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
 
+export { servedRepository } from './step-checkpoints'
+
 export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 
 export { notifyRunnerPeople } from './runner-people'

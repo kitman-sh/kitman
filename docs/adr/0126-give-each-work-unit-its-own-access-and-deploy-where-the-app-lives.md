@@ -13,7 +13,7 @@ A deploy runs on the personal Runner of whoever started it, with that machine's 
 ## Decision
 
 - **Access is asked for by Work Unit and purpose**: `fetch`, `push` or `agent`. Kitman answers only for the repository and purpose the Work Unit holds, with a token for that one repository. Merging, approving, opening, tagging and releasing stay in the control plane.
-- **A transfer outside a Work Unit names one RepoBinding the Runner may serve.** `RepositoryFetchAccess` reads it, for the probe of whether the Runner reaches it and the clone it deletes checkpoint refs from. `CheckpointCleanupAccess` pushes to it, only while Kitman lists a settled checkpoint there for that Runner. `GitCredential` stays for older Runners alone.
+- **A transfer outside a Work Unit names one RepoBinding the Runner may serve.** `RepositoryFetchAccess` reads it, for the probe of whether the Runner reaches it and the clone it deletes checkpoint refs from. `CheckpointCleanupAccess` pushes to it, only while Kitman lists a settled checkpoint there for that Runner. A removed RepoBinding is read only while it has such a checkpoint. `GitCredential` stays for older Runners alone.
 - **A Deploy Target names its Runners.** A deploy Runner stands where the target already trusts it, on the node, in its network or in its cloud, and dials out. It runs no agents. Kitman builds no SSH, SigV4 or metadata feature.
 - **Consent has two sides.** The machine itself records which repository and Deploy Target it accepts, and refuses all else, whatever the control plane says.
 - **Released code only.** The script runs at the released tag, never at the base branch's head.

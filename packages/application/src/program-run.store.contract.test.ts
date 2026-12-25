@@ -6095,7 +6095,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         session: { harness: 'claude', id: 'session-1', name: 'session-1.jsonl' }
       })
 
-      const settledOf = withStore(store => store.settledCheckpoints([teamId])).pipe(
+      const settledOf = withStore(store => store.settledCheckpoints(runnerId)).pipe(
         Effect.map(rows => rows.filter(row => row.ref?.includes(first.run.id)).map(row => row.stepAttemptId))
       )
 
@@ -6105,7 +6105,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       yield* run(withStore(store => store.stop(first.run.id)))
       // A canceled Run can still be resumed, so its checkpoints stay until it has been left that way for a while.
       expect(yield* run(settledOf)).toEqual([])
-      yield* run(withStore(store => store.forgetCheckpoints([teamId], [first.attempt.id])))
+      yield* run(withStore(store => store.forgetCheckpoints(runnerId, [first.attempt.id])))
       expect((yield* run(fileRow(last.id)))?.status).not.toBe('removing')
 
       yield* run(
@@ -6118,7 +6118,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
       expect(yield* run(settledOf)).toEqual([first.attempt.id])
 
-      yield* run(withStore(store => store.forgetCheckpoints([teamId], [first.attempt.id])))
+      yield* run(withStore(store => store.forgetCheckpoints(runnerId, [first.attempt.id])))
 
       expect(yield* run(disposalOf(lastKey))).toEqual([{ bytes: last.byteSize, purpose: 'checkpoint' }])
       expect((yield* run(fileRow(last.id)))?.status).toBe('removing')
@@ -6350,11 +6350,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
         yield* run(withDb(db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, judge.run.id))))
 
-        const settledOf = withStore(store => store.settledCheckpoints([teamId])).pipe(
+        const settledOf = withStore(store => store.settledCheckpoints(runnerId)).pipe(
           Effect.map(rows => rows.filter(row => row.stepAttemptId === judge.attempt.id).map(row => row.stepAttemptId))
         )
 
-        const forget = withStore(store => store.forgetCheckpoints([teamId], [judge.attempt.id]))
+        const forget = withStore(store => store.forgetCheckpoints(runnerId, [judge.attempt.id]))
 
         expect(yield* run(settledOf)).toEqual([])
         yield* run(forget)
