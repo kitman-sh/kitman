@@ -1469,7 +1469,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    'Drives one Mission for its PM: retries a failed Build once unless its Runner host failed it, recovers an idle Run once, lands stalled ChangeRequests, lands its done branch or asks a person.',
+    'Drives one Mission for its PM: retries or recovers failed and idle Runs once, lands stalled ChangeRequests and its done branch, or asks a person.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
