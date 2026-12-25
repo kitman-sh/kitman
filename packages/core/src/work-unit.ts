@@ -365,7 +365,11 @@ export const ResolvedChecks = Schema.Union([
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
-  Schema.Struct({ refused: Schema.String })
+  Schema.Struct({
+    refused: Schema.String,
+    /** The base branch declares no checks and the verification was given none, so its Step fails with this as its code. */
+    failureClass: Schema.optionalKey(Schema.Literal('NoChecks'))
+  })
 ])
 
 const MetricName = Schema.String.check(
@@ -811,9 +815,10 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a verify with
+ * nothing to run as the base branch declares no checks.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled', 'NoChecks'])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 

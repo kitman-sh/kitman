@@ -4037,6 +4037,14 @@ describe("the base branch's Repository Profile", () => {
       })(work(host.origin, host.revision))
 
       expect(outcome).toEqual({ status: 'failed', failureSummary: 'Not a check of this repository: lint' })
+
+      const withoutChecks = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no check runs'),
+        resolveChecks: () => Effect.succeed({ refused: 'No checks', failureClass: 'NoChecks' })
+      })(work(host.origin, host.revision))
+
+      expect(withoutChecks).toEqual({ status: 'failed', failureSummary: 'No checks', failureClass: 'NoChecks' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
