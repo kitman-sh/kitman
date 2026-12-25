@@ -45,7 +45,10 @@ export interface KitmanSdkNamespaces {
     }
     readonly use: ClientMethod<'useWorkspace'>
   }
-  readonly pairingCodes: { readonly redeem: ClientMethod<'redeemPairingCode'> }
+  readonly pairingCodes: {
+    readonly redeem: ClientMethod<'redeemPairingCode'>
+    readonly report: ClientMethod<'reportPairingProgress'>
+  }
   readonly forgeConnections: {
     readonly completeGithub: ClientMethod<'completeGithubConnection'>
     readonly completeGitlab: ClientMethod<'completeGitlabConnection'>

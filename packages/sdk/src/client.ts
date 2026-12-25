@@ -367,8 +367,10 @@ import type {
   TaskThreadReactionSet,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   GithubConnectComplete,
@@ -710,6 +712,10 @@ export class KitmanClient {
 
   redeemPairingCode(input: PairingRedeem): Promise<PairingRedemption> {
     return this.run(this.effectClient.redeemPairingCode(input))
+  }
+
+  reportPairingProgress(input: PairingReport): Promise<PairingProgress> {
+    return this.run(this.effectClient.reportPairingProgress(input))
   }
 
   startGithubConnection(workspaceId: string): Promise<GithubConnectStart> {

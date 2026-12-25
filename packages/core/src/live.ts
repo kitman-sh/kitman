@@ -174,7 +174,8 @@ export const LivePayloadKinds = [
   'notification',
   'task_types',
   'task_delivery',
-  'task_settings'
+  'task_settings',
+  'pairing'
 ] as const
 
 const LivePayloadKind = Schema.Literals(LivePayloadKinds)
@@ -437,6 +438,9 @@ const TaskSettingsLiveEventPayload = Schema.Struct({
   resource: Schema.Literals(TaskSettingsResources)
 })
 
+/** A joining machine reported how far it is; the report stays in the Pairing Code's status. */
+const PairingLiveEventPayload = Schema.Struct({ kind: Schema.Literal('pairing'), ...LivePayloadBase, pairingId: Id })
+
 export const LiveEventPayload = Schema.Union([
   TaskLiveEventPayload,
   TaskDependencyLiveEventPayload,
@@ -459,7 +463,8 @@ export const LiveEventPayload = Schema.Union([
   NotificationLiveEventPayload,
   TaskTypesLiveEventPayload,
   TaskDeliveryLiveEventPayload,
-  TaskSettingsLiveEventPayload
+  TaskSettingsLiveEventPayload,
+  PairingLiveEventPayload
 ])
 
 /**
@@ -564,7 +569,8 @@ export const LiveEventTypes = {
   NotificationUpdated: 'dev.kitman.notification.updated.v1',
   TaskTypesChanged: 'dev.kitman.task_types.changed.v1',
   TaskDeliveryChanged: 'dev.kitman.task_delivery.changed.v1',
-  TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1'
+  TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1',
+  PairingReported: 'dev.kitman.pairing.reported.v1'
 } as const
 
 const LiveWebEventCommon = {
@@ -690,7 +696,8 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.NotificationUpdated, NotificationLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskTypesChanged, TaskTypesLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskDeliveryChanged, TaskDeliveryLiveEventPayload),
-  liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload)
+  liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload),
+  liveWebEvent(LiveEventTypes.PairingReported, PairingLiveEventPayload)
 ])
 
 export const LiveMutationOutcome = Schema.Union([

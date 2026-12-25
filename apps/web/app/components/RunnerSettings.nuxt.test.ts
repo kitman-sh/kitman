@@ -3,6 +3,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { nextTick } from 'vue'
 import RunnerSettings from './RunnerSettings.vue'
 
 mockNuxtImport('useSelectedWorkspaceId', () => () => ref('ws-1'))
@@ -58,7 +59,26 @@ const mountSettings = async (shown: Runner = runner, kept: Settings = settings) 
   return { wrapper, sent }
 }
 
-const save = (wrapper: Awaited<ReturnType<typeof mountSettings>>['wrapper']) => wrapper.get('button[type="submit"]')
+type Mounted = Awaited<ReturnType<typeof mountSettings>>['wrapper']
+
+const save = (wrapper: Mounted) => wrapper.get('button[type="submit"]')
+
+/** Opens the select labelled `label` from the keyboard, and finds its choices. */
+const openChoices = async (wrapper: Mounted, label: string) => {
+  await wrapper.get(`button[aria-label="${label}"]`).trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  await nextTick()
+
+  return [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+}
+
+const choice = (choices: readonly HTMLElement[], label: string) => {
+  const found = choices.find(option => option.textContent?.includes(label))
+
+  if (found === undefined) throw new Error(`No choice ${label}`)
+
+  return found
+}
 
 describe('Runner settings form', () => {
   test('refuses a concurrency that is neither auto nor a whole number from 1 up, rather than saving another', async () => {
@@ -136,5 +156,70 @@ describe('Runner settings form', () => {
     await flushPromises()
 
     expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ computeConcurrency: 32 }])
+  })
+
+  test('chooses a virtual machine for checks alone, sending only that', async () => {
+    const { wrapper, sent } = await mountSettings()
+    const choices = await openChoices(wrapper, 'Checks run in')
+
+    expect(choices[0]?.textContent).toContain('Same as agents')
+
+    const vm = choice(choices, 'Virtual machine')
+
+    expect(vm.textContent).toContain('New, and off by default.')
+    vm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ checkSandbox: 'vm' }])
+  })
+
+  test('chooses a virtual machine for agents and checks', async () => {
+    const { wrapper, sent } = await mountSettings()
+
+    choice(await openChoices(wrapper, 'Sandbox'), 'Virtual machine').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    )
+    await flushPromises()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ sandbox: 'vm' }])
+  })
+
+  test.each(['Sandbox', 'Checks run in'])(
+    'disables a choice of %s the machine cannot run, with what is missing',
+    async label => {
+      const { wrapper } = await mountSettings({
+        ...runner,
+        capabilities: {
+          ...runner.capabilities,
+          sandboxUnavailable: [{ backend: 'vm', missing: ['the Runner has no Engine to start VMs with'] }]
+        }
+      })
+
+      const choices = await openChoices(wrapper, label)
+      const vm = choice(choices, 'Virtual machine')
+
+      expect(vm.getAttribute('aria-disabled')).toBe('true')
+      expect(vm.textContent).toContain('the Runner has no Engine to start VMs with')
+      expect(choice(choices, 'Docker').getAttribute('aria-disabled')).not.toBe('true')
+    }
+  )
+
+  test('shows checks as the same as agents while they have no sandbox of their own', async () => {
+    const { wrapper } = await mountSettings()
+
+    expect(wrapper.get('button[aria-label="Checks run in"]').text()).toBe('Same as agents')
+  })
+
+  test('shows where checks run now beside the choice the Runner has not applied', async () => {
+    const { wrapper } = await mountSettings(runner, { ...settings, checkSandbox: 'vm' })
+
+    expect(wrapper.get('button[aria-label="Checks run in"]').text()).toBe('Virtual machine')
+    expect(wrapper.text()).toContain('Checks run in: srt now, because')
   })
 })
