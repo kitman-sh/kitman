@@ -2,6 +2,7 @@ import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
+  agentStepCapabilities,
   captureNeed,
   claimantsOf,
   drainingForUpdate,
@@ -140,15 +141,15 @@ describe('why no online Runner can run a Work Unit', () => {
 
     const inTeam = { ...teamless, teamId: 'team-1' }
 
-    expect(unrunnable([older], inTeam, command)?.why).toContain('does not run checks from kitman.config.ts')
-    expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run checks from kitman.config.ts')
+    expect(unrunnable([older], inTeam, command)?.why).toContain('does not run work that reads kitman.config.ts')
+    expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run work that reads kitman.config.ts')
     expect(unrunnable([current], inTeam, command)).toBeUndefined()
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
   })
 
   test('work with Surfaces waits for a Runner that brings them up', () => {
     const read = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, surfaces: true })
-    const look = { kind: 'agent_step', harnesses: ['claude'], sandbox: null, capability: 'surfaces' } as const
+    const look = { kind: 'agent_step', harnesses: ['claude'], sandbox: null, capabilities: ['surfaces'] } as const
     const inTeam = { ...teamless, teamId: 'team-1' }
 
     for (const need of [read, look]) {
@@ -169,6 +170,51 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(whyNot(shared)).toBe('Runner "ada-laptop" does not run Steps on its host')
   })
 
+  test.each(['deploy', 'measure', 'command'] as const)(
+    'a %s waits for a Runner that also reads the Repository Profile',
+    capability => {
+      const need = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, [capability]: true })
+      const inTeam = { ...teamless, teamId: 'team-1' }
+
+      const lackOf = (more: Partial<RunnerCapabilities>) =>
+        unrunnable([personal('ada', more)], inTeam, need)?.lacking.map(({ lack }) => lack)
+
+      expect(lackOf({ profile: true })).toEqual([{ kind: 'capability', capability }])
+      expect(lackOf({ [capability]: true })).toEqual([{ kind: 'capability', capability: 'profile' }])
+      expect(lackOf({ [capability]: true, profile: true })).toBeUndefined()
+    }
+  )
+
+  test.each(['deploy', 'measure', 'command'] as const)(
+    'an exclusive %s waits for a Runner that runs it alone',
+    kind => {
+      const need = verificationNeed({
+        ...verification,
+        deploy: false,
+        deployScriptFound: false,
+        [kind]: true,
+        resourceClass: 'exclusive'
+      })
+
+      expect(
+        unrunnable([personal('ada', { [kind]: true, profile: true })], { ...teamless, teamId: 'team-1' }, need)?.why
+      ).toContain('does not run isolated checks')
+    }
+  )
+
+  test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
+    const need = (inRepository: boolean) => ({
+      ...codexStep,
+      capabilities: agentStepCapabilities({ appliesChange: false, usesSurfaces: false, inRepository })
+    })
+
+    const older = personal('ada', { harnesses: ['codex'] })
+
+    expect(unrunnable([older], teamless, need(true))?.why).toContain('does not run work that reads kitman.config.ts')
+    expect(unrunnable([older], teamless, need(false))).toBeUndefined()
+    expect(unrunnable([personal('ada', { harnesses: ['codex'], profile: true })], teamless, need(true))).toBeUndefined()
+  })
+
   test('an exclusive verify waits for a Runner that runs it alone', () => {
     const exclusive = verificationNeed({
       ...verification,
@@ -183,12 +229,15 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([personal('ada', { profile: true })], inTeam, exclusive)?.why).toContain(
       'does not run isolated checks'
     )
+    expect(unrunnable([personal('ada', { isolate: true })], inTeam, exclusive)?.why).toContain(
+      'does not run work that reads kitman.config.ts'
+    )
     expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, exclusive)).toBeUndefined()
   })
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
-      "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
+      "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
   })
 
@@ -299,7 +348,7 @@ describe('which online Runners hold work back under host pressure', () => {
   })
 
   test('holding back only compute work, it holds back no resolveRevisions Step', () => {
-    const resolve = { kind: 'verification', capability: 'resolve' } as const
+    const resolve = { kind: 'verification', capabilities: ['resolve'] } as const
     const inTeam = { ...work, teamId: 'team-1' }
 
     const runner = (capabilities: Parameters<typeof personal>[1]) => ({

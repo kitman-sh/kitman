@@ -71,7 +71,7 @@ describe("the Kit's Agents", () => {
       own({
         id: 'reviewer',
         role: 'reviewer',
-        effort: 'high',
+        effort: 'medium',
         opens: expect.stringMatching(/^You are a reviewer\./)
       }),
       extending('reviewer', { id: 'code-reviewer', skills: ['code-review'] }),

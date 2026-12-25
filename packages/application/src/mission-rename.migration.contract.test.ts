@@ -17,7 +17,7 @@ import {
   users
 } from '@kitman/db'
 import { admissionsCommand } from '@kitman/db/admissions'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { missionCutoverCheck } from '@kitman/db/mission-cutover'
 import {
   preCutoverWorkspace,
@@ -119,7 +119,7 @@ const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
 
 const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
 
-const runDisplaySinceMigration = '20261224180303_capture_step'
+const runDisplaySinceMigration = await Effect.runPromise(migrationNamed('capture_step'))
 
 const verifyRequestMigration = '20261209164702_verify_request'
 

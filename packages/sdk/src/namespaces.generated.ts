@@ -245,16 +245,6 @@ export interface KitmanSdkNamespaces {
     readonly delete: ClientMethod<'deleteSecret'>
     readonly move: ClientMethod<'moveSecret'>
   }
-  readonly verifications: {
-    readonly list: ClientMethod<'listApprovedVerifications'>
-    readonly approve: ClientMethod<'approveVerification'>
-    readonly remove: ClientMethod<'removeVerification'>
-  }
-  readonly constraints: {
-    readonly list: ClientMethod<'listStandingConstraints'>
-    readonly add: ClientMethod<'addStandingConstraint'>
-    readonly remove: ClientMethod<'removeStandingConstraint'>
-  }
   readonly repoBindings: {
     readonly list: ClientMethod<'listRepoBindings'>
     readonly create: ClientMethod<'createRepoBinding'>

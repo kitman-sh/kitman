@@ -938,27 +938,6 @@ export const RunEvidence = Schema.Struct({
 
 export type RunEvidence = (typeof RunEvidence)['Type']
 
-/** An approved verification of a repository, as Kitman holds it. */
-export const ApprovedVerification = Schema.Struct({
-  id: Id,
-  repoBindingId: Id,
-  name: Schema.String,
-  command: Schema.String,
-  workingDirectory: Schema.optionalKey(Schema.String),
-  pipeline: Schema.optionalKey(Schema.Boolean),
-  readsTarget: Schema.optionalKey(Schema.Boolean),
-  /** A command a `command` Step runs by name, and `verify` never runs; a check when left out. */
-  kind: Schema.optionalKey(Schema.Literal('command')),
-  approvedByUserId: Schema.String,
-  createdAt: Timestamp
-})
-
-export type ApprovedVerification = (typeof ApprovedVerification)['Type']
-
-export const ApprovedVerificationList = Schema.Struct({ items: Schema.Array(ApprovedVerification) })
-
-export type ApprovedVerificationList = (typeof ApprovedVerificationList)['Type']
-
 const BundleDigest = Schema.String.check(
   Schema.isMinLength(64),
   Schema.isMaxLength(64),

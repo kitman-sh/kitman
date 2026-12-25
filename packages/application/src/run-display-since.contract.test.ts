@@ -20,7 +20,7 @@ import {
   teams,
   users
 } from '@kitman/db'
-import { databaseBefore, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seededStateId, seedTask, seedTeam, type SeedState } from '@kitman/db/test-tasks'
 import { TaskCommands, TaskQueries, TeamDirectory } from '@kitman/tasks/application'
@@ -1049,7 +1049,7 @@ contract('When a Run entered its display state, against Postgres', () => {
   })
 })
 
-const migration = '20261224180303_capture_step'
+const migration = await Effect.runPromise(migrationNamed('capture_step'))
 
 /** Runs, one of them claimed, from before Kitman recorded when a Run entered its display state. */
 const earlier = [

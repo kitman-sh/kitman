@@ -220,7 +220,6 @@ describe('a screen shows one filled button', () => {
   const fresh = {
     forgeConnected: false,
     firstRepoBinding: null,
-    verificationsApproved: false,
     machine: { ready: false, harnesses: [], missing: [] },
     secondMember: false,
     taskRun: false,

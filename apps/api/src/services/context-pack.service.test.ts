@@ -12,8 +12,8 @@ import {
   teams,
   proposals,
   repoBindings,
+  runVerifications,
   taskRelations,
-  approvedVerifications,
   changeRequests,
   taskEvidence,
   tasks,
@@ -311,7 +311,11 @@ function createDb(input: {
 
     if (table === workflowStates) return [{ name: 'Backlog' }]
 
-    if (table === approvedVerifications) return (input.verificationCommands ?? []).map(command => ({ command }))
+    if (table === runVerifications)
+      return (input.repoBindings ?? []).map(binding => ({
+        repoBindingId: binding.id,
+        checks: (input.verificationCommands ?? []).map((command, index) => ({ name: `check-${index}`, command }))
+      }))
 
     if (table === kits) return [...(input.ownedKits ?? [])]
 
@@ -367,6 +371,11 @@ function createDb(input: {
             ? Effect.succeed([{ labels: input.labels ?? [], type: input.type ?? null }])
             : query(table, predicate),
         innerJoin: () => joined(table)
+      })
+    }),
+    selectDistinctOn: () => ({
+      from: <TableType>(table: TableType) => ({
+        innerJoin: () => ({ where: () => ({ orderBy: () => Effect.sync(() => rowsFor(table)) }) })
       })
     }),
     selectDistinct: () => ({
@@ -557,7 +566,7 @@ function createService(input: {
 }
 
 describe('ContextPackServiceLive', () => {
-  it.effect('generates readiness verification commands from the Team’s approved verifications', () =>
+  it.effect('generates readiness verification commands from the checks of the Team’s repositories', () =>
     Effect.gen(function* () {
       const insertedContextPacks: (typeof contextPacks.$inferInsert)[] = []
 
@@ -566,6 +575,7 @@ describe('ContextPackServiceLive', () => {
           db: createDb({
             teams: [teamRow()],
             tasks: [taskRow()],
+            repoBindings: [repoBindingRow()],
             verificationCommands: ['bun test packages/core'],
             insertedContextPacks
           })

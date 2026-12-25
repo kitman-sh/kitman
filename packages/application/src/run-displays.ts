@@ -47,7 +47,7 @@ import { liveReplica } from './runner-presence'
 /** What reads what Runs wait on, as `ProgramRunStore` does. */
 export type RunWaits = Pick<ProgramRunStore['Service'], 'waitingOf'>
 
-/** Whether a personal Runner of `ownerUserId` that runs deploy scripts, or commands, is online for the Workspace. */
+/** Whether a personal Runner of `ownerUserId` that `offeredVerification` offers a found deploy, or command, is online. */
 export const personalDeployRunnerOnline = (
   db: KitmanDb['Service'] | Transaction,
   input: {
@@ -69,6 +69,7 @@ export const personalDeployRunnerOnline = (
           eq(runners.ownerUserId, input.ownerUserId),
           eq(runners.status, 'active'),
           sql`(${runners.capabilitiesJson}->>${input.capability ?? 'deploy'})::boolean IS TRUE`,
+          sql`(${runners.capabilitiesJson}->>'profile')::boolean IS TRUE`,
           liveReplica(input.now)
         )
       )

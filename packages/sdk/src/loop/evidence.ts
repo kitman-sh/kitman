@@ -4,7 +4,7 @@ import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
 import type { ScopeJudgement } from './review'
 
-/** One approved verification's result at a tree, as a Runner recorded it. */
+/** One check's result at a tree, as a Runner recorded it. */
 export const EvidenceCheck = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
@@ -19,7 +19,7 @@ export const EvidenceCheck = Schema.Struct({
   outputTail: Schema.optionalKey(Schema.String),
   /** The failed tests a failed check's reports and output name, the first 50; left out when they name none. */
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** An agent suggested it because the repository has none approved; a person should check it. */
+  /** An agent suggested it because the repository resolves no checks; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
   notStarted: Schema.optionalKey(Schema.Boolean),
@@ -58,7 +58,7 @@ export const VerifyResult = Schema.Struct({
   environment: Schema.optionalKey(VerificationEnvironment),
   /** The checks a change-scoped verify did not run, with why: `paths`, their globs matched no file it changed. */
   skipped: Schema.optionalKey(Schema.Array(SkippedCheck)),
-  /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
+  /** The repository's checks, when a check an agent named did not start: what it can run instead. */
   runnable: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -74,15 +74,15 @@ export type VerifyResult = typeof VerifyResult.Type
 
 /** What closes a Run, by its Outcome; `none` is a Run with no Outcome. */
 export const OutcomeTable = {
-  feature: 'Approved verifications pass on the head tree, and review says the scope was met',
+  feature: 'The checks pass on the head tree, and review says the scope was met',
   bug: 'A reproducing check fails on the base and passes on the head',
-  refactor: 'Approved verifications pass on both base and head',
+  refactor: 'The checks pass on both base and head',
   investigation: 'A conclusion Output with its sources; no patch needed',
   docs: 'The documented commands run',
   migration: 'A rollback check passes',
   performance:
-    'A kept final measurement against the merge base shows a gain, and approved verifications pass on the head',
-  none: 'Only the approved verifications'
+    "A kept final measurement against the merge base shows a gain, and the repository's checks pass on the head",
+  none: "Only the repository's checks"
 } as const satisfies { readonly [Outcome in LoopOutcome | 'none']: string }
 
 export type EvidenceGateInput = {
@@ -164,7 +164,7 @@ const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {
   if (result === undefined) return [missing(side)]
 
   if (result.checks.length === 0 && (result.skipped ?? []).length === 0)
-    return [`No approved verification ran on the ${side} tree ${result.tree}`]
+    return [`No check ran on the ${side} tree ${result.tree}`]
 
   return result.checks
     .filter(check => check.status === 'failed' && !check.preExisting)
