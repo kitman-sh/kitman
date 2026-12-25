@@ -586,6 +586,25 @@ describe('pm-mission and its gate Task', () => {
   })
 })
 
+describe('pm-mission and the Events it only reads', () => {
+  it('journals no action for an Event it reads and does not act on', async () => {
+    const ran = await run({
+      recordedEvents: [event('task.state_changed', { missionId, taskId: 'task-1', to: 'todo' }), completed()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actionsOfJournal(ran.journal.activities)).toEqual([])
+  })
+
+  it('still journals an action it takes, with its reason', async () => {
+    const ran = await run({ recordedEvents: [buildFailed(), completed()] })
+
+    expect(
+      actionsOfJournal(ran.journal.activities).map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
+    ).toEqual([{ kind: 'retried', reason: 'Retried once after AgentBackendRefusal in implement' }])
+  })
+})
+
 const idle = (runId: string) => event('run.idle', { runId, taskId: `task-of-${runId}`, missionId })
 
 const recoveries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>

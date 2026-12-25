@@ -290,7 +290,7 @@ describe('pm on a standalone Mission', () => {
 describe('pm-mission', () => {
   const missionId = 'solo'
 
-  it('journals each Event of its Mission as an action, and handles mission.completed before it ends', async () => {
+  it('handles mission.completed before it ends, and journals no action for the Events it only reads', async () => {
     const ran = await Effect.runPromise(
       testLoop(pmMission, {
         input: { missionId, after: 100 },
@@ -302,17 +302,15 @@ describe('pm-mission', () => {
     )
 
     expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
-    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject])).toEqual([
-      ['task.state_changed', { type: 'mission', id: missionId }],
-      ['mission.completed', { type: 'mission', id: missionId }]
-    ])
+    expect(actionsOfJournal(ran.journal.activities)).toEqual([])
   })
 
   it('resumed from its checkpoint, handles the Event it had read and not yet handled, and runs nothing twice', async () => {
     const script = {
       input: { missionId, after: 100 },
       recordedEvents: [
-        event('task.state_changed', { taskId: 'task-1', missionId }),
+        event('release.finished', { missionId, runId: 'r-1', outcome: 'failed', deploys: [] }),
+        event('release.finished', { missionId, runId: 'r-2', outcome: 'failed', deploys: [] }),
         event('mission.completed', { missionId, by: 'auto' })
       ]
     }
@@ -334,10 +332,12 @@ describe('pm-mission', () => {
 
     expect(resumed.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
     expect(resumed.activities.filter(name => name.startsWith('next_events'))).toEqual([])
-    expect(resumed.activities.filter(name => name.startsWith('action/'))).toHaveLength(1)
-    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => entry.kind)).toEqual([
-      'task.state_changed',
-      'mission.completed'
+    expect(resumed.activities.filter(name => name.startsWith('action/classified:'))).toHaveLength(1)
+    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
+      ['handed_on', 'r-1'],
+      ['asked', 'r-1'],
+      ['handed_on', 'r-2'],
+      ['asked', 'r-2']
     ])
   })
 })
@@ -429,26 +429,27 @@ describe('pm-mission classifying a finished Release', () => {
   })
 
   it("waits on a pending Deploy's deploy.finished before it classifies", async () => {
-    const ran = await classify(
-      released({
-        runId: 'r-1',
-        outcome: 'published',
-        tag: '1.2.3',
-        deploys: [{ runId: 'd-1', deployIds: [], status: 'pending' }]
-      }),
-      event('mission.deploy_finished', {
-        missionId,
-        runId: 'r-1',
-        deployRunId: 'd-1',
-        deployIds: ['dep-1'],
-        status: 'canceled'
-      })
-    )
+    const pendingRelease = released({
+      runId: 'r-1',
+      outcome: 'published',
+      tag: '1.2.3',
+      deploys: [{ runId: 'd-1', deployIds: [], status: 'pending' }]
+    })
 
-    const actions = actionsOfJournal(ran.journal.activities).map(({ step }) => step)
-    const handedOn = actions.findIndex(step => step.startsWith('classified:'))
+    const deployFinished = event('mission.deploy_finished', {
+      missionId,
+      runId: 'r-1',
+      deployRunId: 'd-1',
+      deployIds: ['dep-1'],
+      status: 'canceled'
+    })
 
-    expect(handedOn).toBeGreaterThan(actions.findIndex(step => step.startsWith('event:') && step !== actions[0]))
+    const ran = await classify(pendingRelease, deployFinished)
+
+    expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toEqual([
+      `classified:${deployFinished.sequence}`,
+      `asked:${deployFinished.sequence}`
+    ])
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
     expect(agentSteps(ran).map(step => step.kind)).toEqual([
       'failure_standing',

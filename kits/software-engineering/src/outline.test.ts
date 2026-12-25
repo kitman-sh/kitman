@@ -72,7 +72,7 @@ describe('the shipped Loops read for their outlines', () => {
       plan: 63,
       'mission-update': 5,
       pm: 33,
-      'pm-mission': 65,
+      'pm-mission': 64,
       release: 35,
       'release-set': 6,
       research: 8,

@@ -82,6 +82,7 @@ import {
   profileAtBase,
   profileConstraints,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -901,7 +902,14 @@ const conflictOf = (
  * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
  * meanwhile are merged in instead, and a conflict fails with `BranchConflict`.
  */
-export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
+export const pushWork = (
+  worktree: string,
+  branch: string,
+  step: string,
+  shared: boolean,
+  signOff: boolean,
+  env: TransferEnv
+) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
 
@@ -914,6 +922,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         '-c',
         'user.email=runner@kitman.invalid',
         'commit',
+        ...signingOff(signOff),
         '--no-verify',
         '-m',
         `Step ${step}`
@@ -1140,6 +1149,8 @@ export type StepSession = {
   /** What the agent is told on carrying on, after what it is told first. */
   readonly notes?: readonly string[]
 }
+
+const signingOff = (signOff: boolean) => (signOff ? ['--signoff'] : [])
 
 export const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
 
@@ -1463,7 +1474,7 @@ const afterMergeAtTarget = (
 
 /**
  * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
- * Kitman gave it, and the standing constraints it is held to. A file that does not evaluate fails the Step.
+ * Kitman gave it, the standing constraints it is held to and whether Kitman signs off its commits. A file that does not evaluate fails the Step.
  */
 const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBinding: RepoBinding, worktree: string) =>
   Effect.gen(function* () {
@@ -1487,7 +1498,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
 
     return {
       work: withHosts(work, profileNetwork(config.profile)),
-      constraints: { file: config.file, constraints: profileConstraints(config.profile) }
+      constraints: { file: config.file, constraints: profileConstraints(config.profile) },
+      signOff: profileSignsOff(config.profile)
     }
   }).pipe(
     Effect.catchTags({
@@ -1648,6 +1660,7 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
 const applyChange = <R>(
   worktree: string,
   change: ResolvedChange,
+  signOff: boolean,
   fetchCommit: (commit: string) => Effect.Effect<void, never, R>
 ) =>
   Effect.gen(function* () {
@@ -1680,7 +1693,7 @@ const applyChange = <R>(
     }
 
     if (clean) {
-      yield* git('commit', '--quiet', '--no-verify', ...author, '-m', message)
+      yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...author, '-m', message)
 
       const revision = (yield* git('rev-parse', 'HEAD')).trim()
 
@@ -1714,6 +1727,7 @@ const applyChange = <R>(
 const concludeApply = (
   worktree: string,
   opened: { readonly conflicted: readonly string[]; readonly message: string; readonly author: readonly string[] },
+  signOff: boolean,
   answeredApplied: boolean
 ) =>
   Effect.gen(function* () {
@@ -1744,7 +1758,7 @@ const concludeApply = (
       return { kind: 'already' as const }
     }
 
-    yield* git('commit', '--quiet', '--no-verify', ...opened.author, '-m', opened.message)
+    yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...opened.author, '-m', opened.message)
 
     return { kind: 'applied' as const, revision: (yield* git('rev-parse', 'HEAD')).trim() }
   })
@@ -2089,6 +2103,7 @@ const stepAttempt =
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
+      const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input.holdConstraints, work, hosted.constraints)
 
       if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
@@ -2110,7 +2125,7 @@ const stepAttempt =
           gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
         ).pipe(Effect.ignore)
 
-      const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)
+      const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, signOff, fetchCommit)
 
       if (applied?.kind === 'refused')
         return { status: 'failed', failureSummary: applied.reason } satisfies WorkUnitOutcome
@@ -2129,6 +2144,7 @@ const stepAttempt =
             branch,
             work.stepKey,
             sharedBranch(work),
+            signOff,
             yield* checkouts.transferEnv(repoBinding)
           ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
 
@@ -2784,7 +2800,9 @@ const stepAttempt =
         return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome
 
       const concluded =
-        applied?.kind === 'conflict' ? yield* concludeApply(worktree, applied, state.outputMerged === true) : undefined
+        applied?.kind === 'conflict'
+          ? yield* concludeApply(worktree, applied, signOff, state.outputMerged === true)
+          : undefined
 
       if (concluded?.kind === 'failed')
         return { status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome
