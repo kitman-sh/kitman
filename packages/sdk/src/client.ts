@@ -156,6 +156,7 @@ import {
   type MyTaskListOptions,
   type SecretScopeOptions,
   type NetworkHostScopeOptions,
+  type NetworkHostListOptions,
   type KitScopeOptions,
   type KitOwnerOptions
 } from './effect'
@@ -554,6 +555,7 @@ export type {
   MyTaskListOptions,
   SecretScopeOptions,
   NetworkHostScopeOptions,
+  NetworkHostListOptions,
   KitScopeOptions,
   KitOwnerOptions
 } from './effect'
@@ -1265,7 +1267,7 @@ export class KitmanClient {
     return this.run(this.effectClient.setSecret(workspaceId, name, input))
   }
 
-  listNetworkHosts(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<NetworkHostList> {
+  listNetworkHosts(workspaceId: string, options: NetworkHostListOptions = {}): Promise<NetworkHostList> {
     return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
   }
 

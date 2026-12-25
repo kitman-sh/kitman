@@ -59,6 +59,23 @@ describe('agentNetworkAllowlist', () => {
     ).toEqual(expect.arrayContaining(['api.kitman.dev', 'github.com']))
   })
 
+  it('leaves out a blocked host, whoever allows it', () => {
+    const hosts = hostsOf(
+      agentNetworkAllowlist({
+        apiUrl: 'https://api.kitman.dev',
+        providerHosts: ['api.anthropic.com'],
+        repoBindingHost: 'gitlab.com',
+        agent: { hosts: ['docs.example.com'] },
+        allowed: ['github.com:443', 'example.org'],
+        blocked: ['*.example.com', 'github.com', 'pypi.org']
+      })
+    )
+
+    expect(hosts).toEqual(expect.arrayContaining(['api.kitman.dev', 'api.anthropic.com', 'gitlab.com', 'example.org']))
+
+    for (const blocked of ['docs.example.com', 'github.com:443', 'pypi.org']) expect(hosts).not.toContain(blocked)
+  })
+
   it('is unrestricted for an Agent that opens it', () => {
     expect(agentNetworkAllowlist({ apiUrl: 'https://api.kitman.dev', providerHosts: [], agent: 'open' })).toBe('open')
   })

@@ -656,9 +656,15 @@ herdr-core's environment does not reach the agent. It reaches only:
 - npm, PyPI, crates.io, the Go module proxy, RubyGems and Maven Central;
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
-- the network hosts the Run's Team allows in Kitman (`kitman network-host`, the API, the SDK, or Settings → Agent
-  boundaries), which Kitman sends with each of that Team's Work Units;
+- the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
+  Agent boundaries for a Team's), which Kitman sends with each of their Work Units;
 - the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
+
+It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
+`checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
+port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
+refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+enforces no network, so it enforces no block either.
 
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
@@ -847,7 +853,8 @@ An allowlisted Step's container sits on a docker network with no route out (`--i
 egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which tunnels
 HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's `HTTPS_PROXY` and
 `HTTP_PROXY` point at it. Plain `http://` through the proxy is refused. An Agent with `network: 'open'` runs on
-the bridge with normal egress.
+the bridge with normal egress, unless its Workspace or Team blocks a host: its container then goes through the proxy too,
+which sends to every host but the blocked ones, so only what speaks through an HTTP proxy works.
 
 A docker Step with Secrets holds references, as in srt: its environment, and the files the Runner writes in its home
 such as Codex's `auth.json`, hold `secret://team/<NAME>` or `secret://workspace/<NAME>`, and the values stay in the
@@ -955,8 +962,8 @@ the rest, and again those whose evidence is of a check that could not start or o
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches
-Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Team allows in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
-fetch pinned Kit sources from `github.com`). A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
+Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Workspace and Team allow in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
+fetch pinned Kit sources from `github.com`), less the hosts its Workspace or Team blocks. A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
 its backend, so a repository's tests can skip what needs the operator's own machine; Kitman's skip the real
 herdr-core and the installed Pi and Codex. A repository whose kitman.config.ts declares `sandbox: { services: [{ kind: 'postgres', checks: [...] }] }`
 gets a disposable Postgres per checkout for the checks it names: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as

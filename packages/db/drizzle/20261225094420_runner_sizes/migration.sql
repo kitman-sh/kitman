@@ -13,8 +13,7 @@ CREATE TABLE "runner_sizes" (
 	"ended_at" timestamp NOT NULL,
 	CONSTRAINT "runner_sizes_pkey" PRIMARY KEY("runner_id","id"),
 	CONSTRAINT "runner_sizes_check_name" CHECK (("kind" = 'check') = ("check_name" IS NOT NULL))
-);
---> statement-breakpoint
+);--> statement-breakpoint
 CREATE INDEX "runner_sizes_key_idx" ON "runner_sizes" ("runner_id","repo_binding_id","kind","check_name","ended_at","id");--> statement-breakpoint
 CREATE INDEX "runner_sizes_repo_binding_idx" ON "runner_sizes" ("repo_binding_id");--> statement-breakpoint
 CREATE INDEX "runner_sizes_ended_idx" ON "runner_sizes" ("ended_at");--> statement-breakpoint
