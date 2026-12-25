@@ -1,4 +1,4 @@
-// ponytail: under bun, vue-tsc loads no .vue file, so CI sees each .vue import as a generic component; vue-tsc under node checks the real ones.
+// Fallback module declaration for tools that do not run the vize TypeScript 7.1 content mapper.
 declare module '*.vue' {
   import type { DefineComponent } from 'vue'
 
