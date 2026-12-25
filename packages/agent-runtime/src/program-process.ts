@@ -16,7 +16,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { EgressProxyImage, type DockerSandbox } from './docker-sandbox'
 import { shellOutputTailChars } from './command'
 import { optionalEnv } from './env'
-import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
+import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import type { KitmanBundles } from './loop-bundles'
 import { runSandboxCommand } from './sandbox-command'
 import type { SrtCommand } from './srt-sandbox'
@@ -63,7 +63,7 @@ const forwardTo = (sink: NodeJS.WriteStream) => (chunk: Uint8Array) =>
  * Runs a Kit Run's program as its own `bun` process from the Kit's bundle. The Work Unit goes on stdin; the
  * Loop id, API URL, program credential and allowed hosts go in its environment, never its command line. With
  * `sandbox`, as on a shared Runner, the process runs in that SandboxBackend: it reads its bundle and none of the
- * Runner's state, writes only its own `TMPDIR`, and reaches Kitman and its Loop's hosts. The Runner keeps the lease:
+ * Runner's state, writes only its own `TMPDIR`, and reaches Kitman and its Loop's hosts that are not blocked. The Runner keeps the lease:
  * closing the scope kills the process, and a process that exits without settling leaves the lease to be released.
  */
 export const programProcessExecutor =
@@ -84,13 +84,15 @@ export const programProcessExecutor =
         return failed('The Loop opens the network, which `srt` cannot do; it needs `docker`.')
 
       const file = yield* input.bundles.file(work.loopDigest)
-      const { program, ...unit } = work
+      const { program, blockedHosts: _blocked, ...unit } = work
+      const blockedHosts = blockedHostNames(work)
       const stdin = encodeUnknownJsonStringSync(unit)
 
       const hosts = programNetworkHosts({
         apiUrl: input.apiUrl,
         storageOrigin: work.storageOrigin,
-        network: work.network
+        network: work.network,
+        blocked: blockedHosts
       })
 
       const inherited = (yield* Effect.forEach(inheritedEnv, name =>
@@ -152,6 +154,7 @@ export const programProcessExecutor =
                 ...runnerStateSandboxPolicy(sandbox.runner, [file]),
                 writablePaths: [tmp],
                 network: hosts === undefined ? 'open' : { hosts },
+                blockedHosts,
                 environment: {}
               }
 

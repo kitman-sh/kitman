@@ -75,7 +75,7 @@ describe('Settings atoms', () => {
     [
       'Team network hosts',
       read(networkHostsAtom('ws-1')('team:p-1')),
-      ['GET /v1/workspaces/ws-1/network-hosts?teamId=p-1']
+      ['GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow']
     ],
     ['no network hosts without a Team', read(networkHostsAtom('ws-1')('team:')), []]
   ] as const)('reads %s where it did before', ([, readIn, expected]) =>
@@ -196,9 +196,9 @@ describe('Settings atoms', () => {
       yield* settle(registry, hosts)
 
       expect(requests).toEqual([
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1',
+        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow',
         'PUT /v1/workspaces/ws-1/network-hosts/github.com',
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1'
+        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow'
       ])
       expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1' })])
     })

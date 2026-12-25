@@ -49,6 +49,8 @@ export type VerificationQueueGrant = {
   readonly workspace: string
   /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
   readonly sandboxed: boolean
+  /** The hosts the attempt's Workspace and Team block, which its checks' sandbox refuses too. */
+  readonly blockedHosts: readonly string[]
 }
 
 /** Default bounded wait window (8 minutes) so agent shells never hit a 10-minute timeout and kill checks mid-flight. */
@@ -128,12 +130,17 @@ export type LocalVerificationRunOutcome = {
 
 export type LocalVerificationRunRequest = {
   readonly input: LocalVerificationSubmitInput
+  readonly blockedHosts: readonly string[]
   readonly onCheck: (name: string, command: string) => Effect.Effect<void>
   readonly onOutput: (text: string) => Effect.Effect<void>
 }
 
 export type LocalVerificationQueue = {
-  readonly submit: (input: LocalVerificationSubmitInput, owner?: string) => Effect.Effect<LocalVerificationJobSnapshot>
+  readonly submit: (
+    input: LocalVerificationSubmitInput,
+    owner?: string,
+    blockedHosts?: readonly string[]
+  ) => Effect.Effect<LocalVerificationJobSnapshot>
   readonly ownerOf: (jobId: string) => string | undefined
   readonly cancelOwnedBy: (owner: string) => Effect.Effect<void>
   readonly status: (jobId: string, offset?: number) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
@@ -271,7 +278,7 @@ export const makeLocalVerificationQueue = (options: {
     }
   }
 
-  const submit: LocalVerificationQueue['submit'] = (input, owner) =>
+  const submit: LocalVerificationQueue['submit'] = (input, owner, blockedHosts = []) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const jobId = `vq-${SecureRandom.uuidV4Unsafe().slice(0, 12)}`
@@ -308,6 +315,7 @@ export const makeLocalVerificationQueue = (options: {
           const outcome = yield* Effect.result(
             options.execute({
               input,
+              blockedHosts,
               onCheck: (name, command) =>
                 Effect.sync(() => {
                   job.currentCheck = name
@@ -479,6 +487,7 @@ export const defaultLocalVerificationExecutor =
           setup: resolved.setup,
           postgresChecks: resolved.postgresChecks,
           network: resolved.network,
+          blockedHosts: request.blockedHosts,
           secrets: input.secrets ?? {},
           repositoryHost: remoteHost(origin),
           postgres: options.postgres,
@@ -640,7 +649,7 @@ const routeRequest = (
       if (submission === undefined)
         return jsonResponse(403, { error: 'A Step may verify only a checkout in its own workspace' })
 
-      return jsonResponse(201, yield* queue.submit(submission, caller.owner))
+      return jsonResponse(201, yield* queue.submit(submission, caller.owner, caller.grant.blockedHosts))
     }
 
     const waitMatch = /^\/jobs\/([^/]+)\/wait$/u.exec(pathname)

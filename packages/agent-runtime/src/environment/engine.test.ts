@@ -78,7 +78,7 @@ describe('the in-memory Engine', () => {
 
       yield* fake.startService
       yield* fake.setUsage(id, { cpuMillis: 5, memoryMib: 6 })
-      expect(yield* engine.sample(id)).toEqual({ cpuMillis: 5, memoryMib: 6 })
+      expect(yield* engine.sample(id)).toEqual({ cpuMillis: 5, pausedCpuMillis: 0, memoryMib: 6 })
 
       const events = yield* Stream.runCollect(
         engine.follow(yield* engine.run(id, { command: ['true'], name: 'setup' }))
