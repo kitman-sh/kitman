@@ -95,11 +95,11 @@ export function exchangeCode(input: {
   }).pipe(Effect.flatMap(response => tokenResponse(response, 'OAuth token exchange failed')))
 }
 
-/** A refresh Kitman limited, with the wait its Retry-After asks for. */
 export type RefreshLimited = { readonly retryAfterMs: number }
 
-export const isRefreshLimited = (result: TokenResponse | StoredSession | RefreshLimited): result is RefreshLimited =>
-  'retryAfterMs' in result
+export const isRefreshLimited = <Refreshed extends object>(
+  result: Refreshed | RefreshLimited
+): result is RefreshLimited => 'retryAfterMs' in result
 
 export const refreshLimitedMessage = 'OAuth token refresh failed with 429'
 

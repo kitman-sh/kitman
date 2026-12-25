@@ -230,6 +230,146 @@ describe('authenticated cli client', () => {
     )
   )
 
+  const limitedFor = (seconds: number) =>
+    new Response(null, { status: 429, headers: { 'x-retry-after': String(seconds) } })
+
+  /** Moves the clock second by second, letting files and the SDK's Promises settle between. */
+  const passSeconds = (seconds: number) =>
+    Effect.forEach(
+      Array.from({ length: seconds }),
+      () => Effect.andThen(TestClock.adjust('1 second'), TestClock.withLive(Effect.sleep('2 millis'))),
+      { discard: true }
+    )
+
+  /** A client whose session is near expiry, and the requests it sends; `answerToken` answers its nth token request. */
+  const expiringClient = (root: string, answerToken: (nth: number) => Response | Promise<Response>) =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      const authPath = join(root, 'auth.json')
+      const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+
+      const fetch = fakeFetch(url => {
+        const path = new URL(url).pathname
+        requests.push(path)
+
+        return path === '/v1/auth/oauth2/token'
+          ? answerToken(requests.filter(sent => sent === path).length)
+          : Response.json(me)
+      })
+
+      yield* storedAs(session, authPath)
+
+      return { client: yield* createSdkClient({ apiUrl, session, fetch, authPath }), requests, authPath }
+    })
+
+  const tokenPath = '/v1/auth/oauth2/token'
+  const newToken = () => Response.json({ access_token: 'new-token', refresh_token: 'new-refresh', expires_in: 3600 })
+
+  it.effect('answers a GET whose refresh waits out a minute, though the SDK gives up on a GET after one', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const { client, requests } = yield* expiringClient(root, nth => (nth === 1 ? limitedFor(60) : newToken()))
+        const asking = yield* Effect.forkChild(client.whoami())
+
+        yield* settle
+        yield* passSeconds(65)
+
+        expect(yield* Fiber.join(asking)).toEqual(me)
+        expect(requests).toEqual([tokenPath, tokenPath, '/v1/me'])
+      })
+    )
+  )
+
+  for (const seconds of [35, 60])
+    it.effect(`fails GETs with 429 after three refreshes in all when each is limited for ${seconds} seconds`, () =>
+      cliTest(root =>
+        Effect.gen(function* () {
+          const { client, requests } = yield* expiringClient(root, () => limitedFor(seconds))
+
+          const asking = yield* Effect.forkChild(
+            Effect.all([Effect.flip(client.whoami()), Effect.flip(client.whoami())], { concurrency: 'unbounded' })
+          )
+
+          yield* settle
+          yield* passSeconds(2 * seconds + 10)
+
+          expect((yield* Fiber.join(asking)).map(error => [error.status, error.message])).toEqual([
+            [429, 'OAuth token refresh failed with 429'],
+            [429, 'OAuth token refresh failed with 429']
+          ])
+          expect(requests).toEqual([tokenPath, tokenPath, tokenPath])
+
+          yield* passSeconds(70)
+          expect(requests).toHaveLength(3)
+        })
+      )
+    )
+
+  it.effect('stops waiting to refresh once its request is given up', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const { client, requests } = yield* expiringClient(root, nth => (nth === 1 ? limitedFor(30) : newToken()))
+        const asking = yield* Effect.forkChild(client.whoami())
+
+        yield* settle
+        yield* Fiber.interrupt(asking)
+        yield* passSeconds(40)
+        expect(requests).toEqual([tokenPath])
+
+        expect(yield* client.whoami()).toEqual(me)
+        expect(requests).toEqual([tokenPath, tokenPath, '/v1/me'])
+      })
+    )
+  )
+
+  it.live('stores the token of a refresh under way when its request is given up', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const answer = Promise.withResolvers<Response>()
+        const { client, requests, authPath } = yield* expiringClient(root, () => answer.promise)
+        const asking = yield* Effect.forkChild(client.whoami())
+
+        while (requests.length === 0) yield* Effect.sleep('5 millis')
+        yield* Fiber.interrupt(asking)
+        answer.resolve(newToken())
+
+        expect(yield* client.whoami()).toEqual(me)
+        expect(requests).toEqual([tokenPath, '/v1/me'])
+        expect((yield* readAuthStore(authPath)).sessions[apiUrl]).toMatchObject({ refreshToken: 'new-refresh' })
+      })
+    )
+  )
+
+  it.live('refreshes a session another process stored when Kitman refuses it', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const authPath = join(root, 'auth.json')
+        const requests: RecordedRequest[] = []
+
+        const fetch = fakeFetch((url, init) => {
+          record(requests, url, init)
+
+          if (url.endsWith(tokenPath)) return newToken()
+
+          return requests.at(-1)?.authorization === 'Bearer new-token'
+            ? Response.json(me)
+            : new Response(null, { status: 401 })
+        })
+
+        yield* storedAs(
+          { accessToken: 'other-token', refreshToken: 'other-refresh', expiresAt: '2099-01-01T00:00:00.000Z' },
+          authPath
+        )
+
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+        const client = yield* createSdkClient({ apiUrl, session, fetch, authPath })
+
+        expect(yield* client.whoami()).toEqual(me)
+        expect(requests.map(request => request.authorization)).toEqual(['Bearer other-token', null, 'Bearer new-token'])
+      })
+    )
+  )
+
   it.effect('lets another process sign in while it waits out a limited refresh, then uses that session', () =>
     cliTest(root =>
       Effect.gen(function* () {

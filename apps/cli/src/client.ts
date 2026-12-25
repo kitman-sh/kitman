@@ -1,6 +1,7 @@
 import { currentDate, parseDate } from '@kitman/core/time'
 import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { KitmanClientError, KitmanEffectClient, type KitmanFetch } from '@kitman-sh/sdk/effect'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import type * as FileSystem from 'effect/FileSystem'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
@@ -42,45 +43,64 @@ export function createSdkClient(input: {
     const stepCredential = yield* stepCredentialFromEnv
     const fetchImpl = input.fetch ?? (yield* FetchHttpClient.Fetch)
     let session = input.session
+    let round = newRefreshRound()
     const refreshPermit = Semaphore.makeUnsafe(1)
 
-    // One refresh at a time; a request that waited reuses the session another request already refreshed. A refresh
-    // that fails has a status, so the SDK does not take it for a request unanswered and send it again.
+    // One refresh at a time, whose outcome every request that waited for it shares. A refresh that fails has a status,
+    // so the SDK does not take it for a request unanswered and send it again.
     const refreshFrom = (stale: StoredSession) =>
-      refreshPermit
-        .withPermits(1)(
-          Effect.suspend(() =>
-            session === stale
-              ? Effect.tap(refreshSession({ ...input, fetch: fetchImpl, session: stale }), next =>
-                  Effect.sync(() => (session = next))
-                )
-              : Effect.succeed(session)
-          )
+      Effect.suspend(() => {
+        const joined = round
+
+        const refresh = refreshInRound({ ...input, fetch: fetchImpl, session: stale }, joined).pipe(
+          Effect.tap(next =>
+            Effect.sync(() => {
+              session = next.session
+              round = newRefreshRound()
+            })
+          ),
+          Effect.mapError(refreshFailure),
+          Effect.tapError(failure =>
+            Effect.sync(() => {
+              joined.failure = failure
+              round = newRefreshRound()
+            })
+          ),
+          // An abort ends only the wait: dropping a token request could lose the token that replaced the spent one.
+          Effect.uninterruptible
         )
-        .pipe(Effect.mapError(refreshFailure))
+
+        return refreshPermit.withPermits(1)(
+          Effect.suspend(() => {
+            if (session !== stale) return Effect.succeed({ session, renewed: false })
+
+            return joined.failure ? Effect.fail(joined.failure) : refresh
+          })
+        )
+      })
 
     const authorizedFetch: KitmanFetch = (resource, init) =>
       runPromise(
         Effect.gen(function* () {
-          const refreshedFirst = Boolean(session.refreshToken) && shouldRefresh(yield* currentDate, session.expiresAt)
-
-          if (refreshedFirst) yield* refreshFrom(session)
+          const nearExpiry = Boolean(session.refreshToken) && shouldRefresh(yield* currentDate, session.expiresAt)
+          const renewedFirst = nearExpiry && (yield* refreshFrom(session)).renewed
 
           const used = session
           const response = yield* fetchEffect(fetchImpl, resource, withAuthorization(init, used.accessToken))
 
           if (response.status !== 401 || !used.refreshToken) return response
 
-          if (refreshedFirst) return yield* refreshFailure(new CliError({ message: sessionExpired, status: 401 }))
+          if (renewedFirst) return yield* refreshFailure(new CliError({ message: sessionExpired, status: 401 }))
 
-          const refreshed = yield* refreshFrom(used)
+          const { session: refreshed } = yield* refreshFrom(used)
           const retried = yield* fetchEffect(fetchImpl, resource, withAuthorization(init, refreshed.accessToken))
 
           if (retried.status === 401)
             return yield* refreshFailure(new CliError({ message: sessionExpired, status: 401 }))
 
           return retried
-        })
+        }),
+        { signal: init?.signal ?? undefined }
       )
 
     return new KitmanEffectClient({
@@ -118,16 +138,31 @@ const RefreshAttempts = 3
 const LongestRetryAfterMs = 60_000
 
 /**
- * The session to use after `input.session` went stale. Refresh tokens are single-use and spending a rotated one revokes
- * the whole login, so under the auth lock this takes what another process stored, or refreshes from the stored token.
+ * One refresh and its limited attempts. The SDK aborts a GET after 60 seconds and sends it again, so a client keeps the
+ * round across requests: the next one takes up the wait instead of starting over.
  */
-export function refreshSession(input: {
+type RefreshRound = { limited: number; retryAt: number; failure?: KitmanClientError }
+
+const newRefreshRound = (): RefreshRound => ({ limited: 0, retryAt: 0 })
+
+type RefreshInput = {
   apiUrl: string
   session: StoredSession
   fetch?: KitmanFetch
   clientId?: string
   authPath?: string
-}) {
+}
+
+/**
+ * The session to use after `input.session` went stale. Refresh tokens are single-use and spending a rotated one revokes
+ * the whole login, so under the auth lock this takes what another process stored, or refreshes from the stored token.
+ */
+export function refreshSession(input: RefreshInput) {
+  return refreshInRound(input, newRefreshRound()).pipe(Effect.map(({ session }) => session))
+}
+
+/** As `refreshSession`; `renewed` says whether Kitman issued the session now, rather than another process storing it. */
+function refreshInRound(input: RefreshInput, round: RefreshRound) {
   const storedSession = readAuthStore(input.authPath).pipe(Effect.map(auth => sessionForApi(auth, input.apiUrl)))
 
   const refreshUnderLock = withAuthLock(
@@ -138,7 +173,7 @@ export function refreshSession(input: {
       if (!stored) return yield* new CliError({ message: `Not logged in to ${input.apiUrl}. Run kitman login.` })
 
       if (stored.accessToken !== input.session.accessToken && !shouldRefresh(yield* currentDate, stored.expiresAt))
-        return stored
+        return { session: stored, renewed: false }
 
       const spentToken = stored.refreshToken
 
@@ -169,25 +204,33 @@ export function refreshSession(input: {
       const current = yield* storedSession
 
       // Something that ignores the lock moved the store on; writing over it would bring a spent token back.
-      if (current?.refreshToken !== spentToken) return current ?? session
+      if (current?.refreshToken !== spentToken) return { session: current ?? session, renewed: false }
 
       yield* writeSession(input.apiUrl, session, input.authPath)
 
-      return session
+      return { session, renewed: true }
     })
   )
 
-  // The wait runs outside the auth lock, which is held 45 seconds at most; each attempt reads the store again.
   return Effect.gen(function* () {
-    for (let attempt = 1; ; attempt += 1) {
+    // A round abandoned a whole rate-limit window ago says nothing about this refresh.
+    if ((yield* Clock.currentTimeMillis) > round.retryAt + LongestRetryAfterMs) round.limited = 0
+
+    while (true) {
+      const wait = round.retryAt - (yield* Clock.currentTimeMillis)
+
+      // The wait runs outside the auth lock, which is held 45 seconds at most.
+      if (wait > 0) yield* Effect.interruptible(Effect.sleep(wait))
+
       const result = yield* refreshUnderLock
 
       if (!isRefreshLimited(result)) return result
 
-      if (attempt === RefreshAttempts || result.retryAfterMs > LongestRetryAfterMs)
-        return yield* new CliError({ message: refreshLimitedMessage, status: 429 })
+      round.limited += 1
+      round.retryAt = (yield* Clock.currentTimeMillis) + result.retryAfterMs
 
-      yield* Effect.sleep(result.retryAfterMs)
+      if (round.limited === RefreshAttempts || result.retryAfterMs > LongestRetryAfterMs)
+        return yield* new CliError({ message: refreshLimitedMessage, status: 429 })
     }
   })
 }
