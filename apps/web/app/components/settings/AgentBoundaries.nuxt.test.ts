@@ -38,7 +38,7 @@ describe('Settings › Agent boundaries', () => {
 
     expect(wrapper.text()).toContain('kitman.config.ts')
     expect(requests.filter(path => path.includes('/network-hosts'))).toEqual([
-      '/v1/workspaces/ws-1/network-hosts?teamId=team-1'
+      '/v1/workspaces/ws-1/network-hosts?teamId=team-1&effect=allow'
     ])
     expect(requests.filter(path => /verifications|constraints|repo-bindings/u.test(path))).toEqual([])
   })

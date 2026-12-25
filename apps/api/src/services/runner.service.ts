@@ -206,6 +206,7 @@ import {
   ProgramRunStore,
   SecretStore,
   NetworkHostStore,
+  type NetworkHostStoreValue,
   TranscriptStore,
   type SecretStoreValue,
   type HostEffect,
@@ -1444,10 +1445,16 @@ export const RunnerServiceLive = Layer.effect(
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
 
-    /** The hosts the Team allows a Work Unit, as its `hosts`; nothing when it allows none. */
-    const allowedHosts = (input: { readonly teamId: string | null }) =>
-      (networkHostStore === undefined ? Effect.succeed([]) : networkHostStore.allowed(input)).pipe(
-        Effect.map(hosts => (hosts.length === 0 ? undefined : { hosts: [...hosts] })),
+    /** What a Work Unit's Workspace and Team allow and block, as its `hosts` and `blockedHosts`. */
+    const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
+      (networkHostStore === undefined
+        ? Effect.succeed({ allowed: [], blocked: [] })
+        : networkHostStore.allowed(input)
+      ).pipe(
+        Effect.map(({ allowed, blocked }) => ({
+          ...(allowed.length === 0 ? undefined : { hosts: [...allowed] }),
+          ...(blocked.length === 0 ? undefined : { blockedHosts: [...blocked] })
+        })),
         Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error }))
       )
 
@@ -2425,7 +2432,8 @@ export const RunnerServiceLive = Layer.effect(
         if (delivered === null) return undefined
 
         const resumeNotes = stepResumeNotes(claimed)
-        const hosts = yield* allowedHosts({ teamId: attempt.teamId })
+
+        const hosts = yield* networkHostsOf({ workspaceId: claimed.run.workspaceId, teamId: attempt.teamId })
 
         return {
           kind: 'agent_step',
@@ -2531,7 +2539,8 @@ export const RunnerServiceLive = Layer.effect(
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
-        const hosts = yield* allowedHosts({ teamId: verification.teamId })
+        const hosts = yield* networkHostsOf({ workspaceId: verification.workspaceId, teamId: verification.teamId })
+
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
         const command =
@@ -4739,7 +4748,10 @@ export const RunnerServiceLive = Layer.effect(
               })
 
               if (orchestration === undefined) return undefined
-              const { kitLoop, ...work } = orchestration
+              const { kitLoop, workspaceId, ...work } = orchestration
+
+              // A program declares its own hosts, so what is allowed adds none; what is blocked still holds it.
+              const { blockedHosts } = yield* networkHostsOf({ workspaceId, teamId: work.teamId ?? null })
 
               const credential = mintProgramCredential(yield* stepCredentialSecret, {
                 workUnitId: work.id,
@@ -4747,7 +4759,11 @@ export const RunnerServiceLive = Layer.effect(
                 fencingToken: work.lease.fencingToken
               })
 
-              return { ...work, program: { loopId: kitLoop, credential } }
+              return {
+                ...work,
+                ...(blockedHosts === undefined ? undefined : { blockedHosts }),
+                program: { loopId: kitLoop, credential }
+              }
             })
 
             const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {

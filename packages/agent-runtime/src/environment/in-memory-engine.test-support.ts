@@ -1,0 +1,286 @@
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Latch from 'effect/Latch'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Stream from 'effect/Stream'
+import {
+  type Command,
+  CommandEvent,
+  type CommandExit,
+  type CommandSpec,
+  cutOff,
+  Engine,
+  engineRetryTime,
+  EngineRefused,
+  EngineUnavailable,
+  type EngineValue,
+  type Environment,
+  EnvironmentFileMissing,
+  EnvironmentLost,
+  type EnvironmentSpec,
+  type EnvironmentUsage,
+  hasLabels
+} from './engine'
+
+export type InMemoryCommand = CommandSpec & {
+  readonly environment: string
+  /** Adds to the command's output. */
+  readonly print: (text: string) => Effect.Effect<void>
+}
+
+type RunningCommand = {
+  output: Uint8Array
+  exit?: CommandExit
+  fiber?: Fiber.Fiber<void>
+}
+
+type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
+
+type Held = {
+  readonly spec: EnvironmentSpec
+  environment: Environment
+  usage: Usage
+  /** The processor time used when it was last paused. */
+  pausedCpuMillis: number
+  readonly files: Map<string, Uint8Array>
+  readonly commands: Map<string, RunningCommand>
+  /** Opened, and replaced, at every change a follower may wait for. */
+  changed: Latch.Latch
+}
+
+/**
+ * An Engine that keeps its Environments in memory, for tests of what uses one. `run` says what each command prints and
+ * how it exits; without it, every command exits with 0 at once.
+ */
+export const makeInMemoryEngine = (
+  options: { readonly run?: (command: InMemoryCommand) => Effect.Effect<CommandExit> } = {}
+) => {
+  const environments = new Map<string, Held>()
+  const ran: InMemoryCommand[] = []
+  const answers = Latch.makeUnsafe(true)
+  let made = 0
+
+  const reached = Latch.await(answers).pipe(
+    Effect.timeoutOrElse({
+      duration: engineRetryTime,
+      orElse: () => Effect.fail(new EngineUnavailable({ reason: 'it is stopped' }))
+    })
+  )
+
+  const announce = (held: Held) => {
+    const { changed } = held
+    held.changed = Latch.makeUnsafe()
+    Latch.openUnsafe(changed)
+  }
+
+  const held = (id: string) =>
+    Effect.gen(function* () {
+      yield* reached
+      const found = environments.get(id)
+
+      return found ?? (yield* new EnvironmentLost({ environment: id }))
+    })
+
+  const live = (id: string) =>
+    Effect.filterOrFail(
+      held(id),
+      ({ environment }) => environment.state !== 'stopped',
+      () => new EnvironmentLost({ environment: id })
+    )
+
+  const running = (id: string, operation: string) =>
+    Effect.filterOrFail(
+      live(id),
+      ({ environment }) => environment.state === 'running',
+      ({ environment }) => new EngineRefused({ operation, reason: `Environment ${id} is ${environment.state}` })
+    )
+
+  const move = (to: Held, state: Environment['state']) => {
+    to.environment = { ...to.environment, state }
+    announce(to)
+  }
+
+  const endCommands = (of: Held) =>
+    Effect.gen(function* () {
+      const unfinished = [...of.commands.values()].filter(({ exit }) => exit === undefined)
+
+      for (const command of unfinished) {
+        command.exit = cutOff
+
+        if (command.fiber !== undefined) yield* Fiber.interrupt(command.fiber)
+      }
+    })
+
+  const follow = (command: Command, from: number) =>
+    Stream.paginate(from, offset =>
+      Effect.gen(function* () {
+        while (true) {
+          const of = yield* running(command.environment, 'follow a command')
+          const { changed } = of
+          const found = of.commands.get(command.id) ?? { output: new Uint8Array(), exit: cutOff }
+
+          const bytes = found.output.slice(offset)
+          const next = offset + bytes.length
+          const events: CommandEvent[] = bytes.length === 0 ? [] : [CommandEvent.Output({ bytes, next })]
+
+          if (found.exit !== undefined)
+            return [[...events, CommandEvent.Exited({ exit: found.exit })], Option.none<number>()]
+
+          if (events.length > 0) return [events, Option.some(next)]
+          yield* Latch.await(changed)
+        }
+      })
+    )
+
+  const engine: EngineValue = {
+    create: spec =>
+      Effect.gen(function* () {
+        yield* reached
+        made += 1
+
+        const environment: Environment = {
+          id: `environment-${made}`,
+          runnerId: spec.runnerId,
+          work: spec.work,
+          state: 'created'
+        }
+
+        environments.set(environment.id, {
+          spec,
+          environment,
+          usage: { cpuMillis: 1000, memoryMib: 100 },
+          pausedCpuMillis: 0,
+          files: new Map(),
+          commands: new Map(),
+          changed: Latch.makeUnsafe()
+        })
+
+        return environment
+      }),
+    start: id =>
+      Effect.gen(function* () {
+        const found = yield* held(id)
+
+        if (found.environment.state === 'paused')
+          return yield* new EngineRefused({ operation: 'start an Environment', reason: 'it is paused; resume it' })
+
+        move(found, 'running')
+      }),
+    pause: id =>
+      Effect.gen(function* () {
+        const found = yield* live(id)
+
+        if (found.environment.state === 'paused') return
+        const { usage } = yield* running(id, 'pause an Environment')
+        found.pausedCpuMillis = usage.cpuMillis
+        move(found, 'paused')
+      }),
+    resume: id =>
+      Effect.gen(function* () {
+        const found = yield* live(id)
+
+        if (found.environment.state === 'created')
+          return yield* new EngineRefused({ operation: 'resume an Environment', reason: 'it never started' })
+
+        move(found, 'running')
+      }),
+    remove: id =>
+      Effect.gen(function* () {
+        yield* reached
+        const found = environments.get(id)
+
+        if (found === undefined) return
+        environments.delete(id)
+        announce(found)
+        yield* endCommands(found)
+      }),
+    list: labels =>
+      Effect.map(reached, () =>
+        [...environments.values()].flatMap(({ environment }) => (hasLabels(environment, labels) ? [environment] : []))
+      ),
+    run: (environment, spec) =>
+      Effect.gen(function* () {
+        const of = yield* running(environment, 'run a command')
+        const id = `command-${of.commands.size + 1}`
+        const command: RunningCommand = { output: new Uint8Array() }
+        of.commands.set(id, command)
+
+        const given: InMemoryCommand = {
+          ...spec,
+          environment,
+          print: text =>
+            Effect.sync(() => {
+              command.output = Buffer.concat([command.output, Buffer.from(text)])
+              announce(of)
+            })
+        }
+
+        ran.push(given)
+
+        command.fiber = yield* (options.run?.(given) ?? Effect.succeed<CommandExit>({ exitCode: 0 })).pipe(
+          Effect.map(exit => {
+            command.exit = exit
+            announce(of)
+          }),
+          Effect.forkDetach
+        )
+
+        return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
+      }),
+    follow: (command, { from = 0 } = {}) => follow(command, from),
+    readFile: (environment, path) =>
+      Effect.gen(function* () {
+        const { files } = yield* running(environment, 'read a file')
+        const found = files.get(path)
+
+        if (found !== undefined) return found
+
+        if ([...files.keys()].some(name => name.startsWith(`${path}/`)))
+          return yield* new EngineRefused({ operation: 'read a file', reason: `${path} is a directory` })
+
+        return yield* new EnvironmentFileMissing({ environment, path })
+      }),
+    writeFile: (environment, path, bytes) =>
+      Effect.map(running(environment, 'write a file'), ({ files }) => void files.set(path, bytes.slice())),
+    sample: id =>
+      Effect.map(live(id), ({ environment, usage, pausedCpuMillis }) => {
+        if (environment.state === 'created') return { cpuMillis: 0, pausedCpuMillis, memoryMib: 0 }
+
+        return environment.state === 'paused'
+          ? { cpuMillis: pausedCpuMillis, pausedCpuMillis, memoryMib: 0 }
+          : { ...usage, pausedCpuMillis }
+      }),
+    assign: (id, work) =>
+      Effect.map(held(id), found => {
+        found.environment = { ...found.environment, work }
+      })
+  }
+
+  return {
+    layer: Layer.succeed(Engine, engine),
+    /** Every command run so far. */
+    ran,
+    /** What each Environment not yet removed was created with. */
+    spec: (environment: string) => environments.get(environment)?.spec,
+    /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */
+    stopService: Effect.asVoid(Latch.close(answers)),
+    startService: Effect.asVoid(Latch.open(answers)),
+    /** Ends an Environment's VM, and what runs in it, without the Engine being asked to. */
+    kill: (environment: string) =>
+      Effect.gen(function* () {
+        const found = environments.get(environment)
+
+        if (found === undefined) return
+        move(found, 'stopped')
+        yield* endCommands(found)
+      }),
+    /** Sets what `sample` answers for a running Environment. */
+    setUsage: (environment: string, usage: Usage) =>
+      Effect.sync(() => {
+        const found = environments.get(environment)
+
+        if (found !== undefined) found.usage = usage
+      })
+  }
+}

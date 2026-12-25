@@ -481,7 +481,8 @@ describe('a Kit Run as its own process', () => {
 
           const work = {
             ...workFor({ digest: built.digest, mode: 'write' }),
-            network: { hosts: ['api.example.com'] }
+            network: { hosts: ['api.example.com', 'blocked.example.com'] },
+            blockedHosts: [{ host: 'blocked.example.com', level: 'workspace' as const }]
           }
 
           const outcome = yield* programProcessExecutor({
@@ -500,10 +501,11 @@ describe('a Kit Run as its own process', () => {
           const [exec] = execs
 
           expect(outcome).toEqual({ status: 'settled' })
-          expect(proxy?.command.at(-1)).toBe('kitman.test,api.example.com')
+          expect(proxy?.command.slice(-2)).toEqual(['kitman.test,api.example.com', 'blocked.example.com'])
           expect(program).toMatchObject({ image: EgressProxyImage, user: '1000:1000' })
           expect(program?.mounts).toContainEqual({ source: bundle, target: bundle, readOnly: true })
           expect(exec).toMatchObject({ command: ['bun', bundle], stdin: expect.stringContaining('"runId":"run-1"') })
+          expect(exec?.stdin).not.toContain('blockedHosts')
           expect(exec?.env).toMatchObject({
             KITMAN_PROGRAM_CREDENTIAL: work.program.credential,
             KITMAN_PROGRAM_HOSTS: 'kitman.test,api.example.com',

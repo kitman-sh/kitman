@@ -1,5 +1,6 @@
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
 import { PinnedImage } from '@kitman/core/pinned-image'
+import { RegistryConnectionName, registryConnectionNameRefused } from '@kitman/core/registry-connection'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -14,6 +15,12 @@ const RepositoryImage = Schema.String.check(
   Schema.makeFilter(
     image => isPinnedImage(image) || 'Expected an image pinned by digest, name@sha256: and 64 lowercase hex digits'
   )
+)
+
+const isRegistryConnectionName = Schema.is(RegistryConnectionName)
+
+const RepositoryRegistry = Schema.String.check(
+  Schema.makeFilter(name => isRegistryConnectionName(name) || registryConnectionNameRefused)
 )
 
 /** A path from the config's directory, where the command runs. */
@@ -153,7 +160,9 @@ export const RepositorySandbox = Schema.Struct({
   ),
   /** The system the project needs; `linux` when left out. */
   platform: Schema.optionalKey(RepositoryPlatform),
-  services: Schema.optionalKey(Schema.Array(RepositoryService))
+  services: Schema.optionalKey(Schema.Array(RepositoryService)),
+  /** The name of the Registry Connection its pushes use. */
+  registry: Schema.optionalKey(RepositoryRegistry)
 }).check(
   Schema.makeFilter(
     ({ image, dockerfile }) =>
