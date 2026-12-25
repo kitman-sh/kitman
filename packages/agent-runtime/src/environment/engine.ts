@@ -123,6 +123,8 @@ export const cutOff: CommandExit = { exitCode: 137, signal: 'SIGKILL' }
 export type EnvironmentUsage = {
   /** Processor time used since the Environment first started. */
   readonly cpuMillis: number
+  /** The part of `cpuMillis` used before the last pause: what a VM that starts anew counts on from. */
+  readonly pausedCpuMillis: number
   /** Memory in use now, in MiB. */
   readonly memoryMib: number
 }

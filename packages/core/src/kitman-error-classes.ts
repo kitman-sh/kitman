@@ -220,6 +220,7 @@ export const kitmanErrorClasses = [
   'ServicesUnavailable',
   'SessionFileRefused',
   'SessionNotKept',
+  'SizeReportFailed',
   'SkillMaterializationRefused',
   'SourceFetchFailed',
   'SourceResolutionFailed',

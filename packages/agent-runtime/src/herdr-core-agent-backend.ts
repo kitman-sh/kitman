@@ -842,7 +842,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       const token = yield* queue.grant({
         attemptId: attempt.id,
         workspace,
-        sandboxed: request.sandbox.backend !== 'host'
+        sandboxed: request.sandbox.backend !== 'host',
+        blockedHosts: policy.blockedHosts
       })
 
       return { queue, token }
@@ -998,7 +999,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
               : yield* startDockerSecretProxy({
                   registryFile: registry.file,
                   socket: dockerSecretProxySocket(registry.directory),
-                  network: policy.network
+                  network: policy.network,
+                  blockedHosts: policy.blockedHosts
                 }).pipe(
                   Effect.tapError(error => Effect.logWarning('secret_proxy_unavailable', error.cause)),
                   Effect.mapError(

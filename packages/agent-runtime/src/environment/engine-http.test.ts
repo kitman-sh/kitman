@@ -24,7 +24,7 @@ type Machine = {
   readonly name: string
   readonly image: string
   labels: Record<string, string>
-  state: 'created' | 'running' | 'paused' | 'stopped'
+  state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
   /** Grows at every reading, and starts anew at every boot and resume, as smolvm's does. */
   cpuMillis: number
   readonly directory: string
@@ -240,6 +240,12 @@ const stubEngine = (directory: string) => {
     stop,
     /** Answers the next request that matches by closing its connection, once it is done. */
     cutOffAfter: (matches: (request: Received) => boolean) => (cutOff = matches),
+    /** Puts a machine where smolvm leaves it while it saves its memory. */
+    beginPause: (name: string) => {
+      const machine = machines.get(name)
+
+      if (machine !== undefined) machine.state = 'pausing'
+    },
     kill: (name: string) => {
       const machine = machines.get(name)
 
@@ -350,6 +356,22 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(new TextDecoder().decode(yield* engine.readFile(id, '/var/tmp/ran'))).toBe('ran\n')
         expect(stub.received.filter(({ path }) => path.endsWith('/exec')).length).toBeGreaterThan(1)
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+
+  it.live('gives an Environment that is being paused as paused, not as gone', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        stub.beginPause(id)
+
+        expect(yield* engine.list({})).toMatchObject([{ id, state: 'paused' }])
+        expect(yield* engine.sample(id)).toMatchObject({ memoryMib: 0 })
       }).pipe(Effect.provide(engineLayer(stub.socket)))
     })
   )

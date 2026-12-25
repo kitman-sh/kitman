@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Server } from 'node:net'
-import { egressAllowed, startEgressProxy } from './egress-proxy'
+import { egressAllowed, egressPermitted, egressProxyArguments, startEgressProxy } from './egress-proxy'
 
 describe('egressAllowed', () => {
   const hosts = ['registry.npmjs.org', 'kitman.example.com:8443', '*.githubusercontent.com']
@@ -15,6 +15,55 @@ describe('egressAllowed', () => {
     expect(egressAllowed(hosts, 'raw.githubusercontent.com', 443)).toBe(true)
     expect(egressAllowed(hosts, 'githubusercontent.com', 443)).toBe(false)
     expect(egressAllowed(hosts, 'evil.example', 443)).toBe(false)
+  })
+})
+
+describe('egressPermitted', () => {
+  it('lets an open network reach anything but a blocked host, however it is spelled', () => {
+    const egress = {
+      hosts: 'open',
+      blocked: ['evil.example', '*.wide.example', 'ported.example:22', '10.0.0.4']
+    } as const
+
+    for (const [host, port] of [
+      ['fine.example', 443],
+      ['wide.example', 443],
+      ['ported.example', 443],
+      ['10.0.0.5', 80],
+      ['2001:db8::1', 443]
+    ] as const)
+      expect([host, egressPermitted(egress, host, port)]).toEqual([host, true])
+
+    for (const [host, port] of [
+      ['evil.example', 443],
+      ['EVIL.example.', 80],
+      ['evil%2eexample', 443],
+      ['a.b.wide.example', 443],
+      ['ported.example', 22],
+      ['10.4', 80],
+      ['0x0a.0.0.4', 80],
+      ['::ffff:10.0.0.4', 80],
+      ['not a host', 443]
+    ] as const)
+      expect([host, egressPermitted(egress, host, port)]).toEqual([host, false])
+  })
+
+  it('refuses a blocked name under an allowed wildcard', () => {
+    const egress = { hosts: ['*.example.com'], blocked: ['evil.example.com'] }
+
+    expect(egressPermitted(egress, 'fine.example.com', 443)).toBe(true)
+    expect(egressPermitted(egress, 'evil.example.com', 443)).toBe(false)
+    expect(egressPermitted(egress, 'example.org', 443)).toBe(false)
+  })
+})
+
+describe('egressProxyArguments', () => {
+  it('names the allowlist, or * for an open network, and a block list where there is one', () => {
+    expect(egressProxyArguments({ hosts: ['a.example', 'b.example'], blocked: [] })).toEqual(['a.example,b.example'])
+    expect(egressProxyArguments({ hosts: 'open', blocked: ['c.example', 'd.example'] })).toEqual([
+      '*',
+      'c.example,d.example'
+    ])
   })
 })
 
