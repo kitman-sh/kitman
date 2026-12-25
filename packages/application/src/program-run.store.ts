@@ -30,6 +30,7 @@ import { pmConversationStore, type PmConversationStore } from './program-run/pm-
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { missionActivationStore, type MissionActivationStore } from './program-run/mission-activation'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
+import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
@@ -70,6 +71,14 @@ export { NotYourProposal, type ProposedMission, type ProposalGrounds } from './p
 export type { GateStart } from './program-run/gate-start'
 
 export type { TaskParked } from './program-run/park-task'
+
+export type {
+  DiagnosisGrounds,
+  IdleRunStop,
+  NarrowTaskRequest,
+  PurposedRun,
+  TaskNarrowed
+} from './program-run/pm-nonconvergence'
 
 export type { BacklogReleased } from './program-run/release-backlog'
 
@@ -129,6 +138,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   GateStartStore &
   MissionActivationStore &
   ParkTaskStore &
+  PmNonconvergenceStore &
   ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
@@ -169,6 +179,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...gateStartStore(context),
       ...missionActivationStore(context),
       ...parkTaskStore(context),
+      ...pmNonconvergenceStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),

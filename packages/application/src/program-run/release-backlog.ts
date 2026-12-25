@@ -1,6 +1,6 @@
 import { openBlockers } from '@kitman/db/task-blockers'
-import { decisions, missions, taskHistory, tasks, taskTeams, workflowStates } from '@kitman/db'
-import { TaskId, WorkflowStateId } from '@kitman/tasks/domain'
+import { decisions, labels, missions, taskHistory, taskLabels, tasks, taskTeams, workflowStates } from '@kitman/db'
+import { parkedByPmLabel, TaskId, WorkflowStateId } from '@kitman/tasks/domain'
 import { and, asc, eq, gt, inArray, ne, notExists, notInArray, type SQLWrapper, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -22,7 +22,8 @@ export interface ReleaseBacklogStore {
    * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
    * the leased Run, which is the Mission's PM Run or pm-mission Child Run: refused with not_the_pm from any other. The
    * gate Task, a Task a person parked with an active Decision they approved scoped to it, a Task moved back to Backlog
-   * from a later state (parked by the PM or a person), and a Task whose Team has no pickup state stay where they are. A Mission its Delivery Owner cannot read is not found.
+   * from a later state (parked by the PM or a person), and a Task with the "Parked by PM" Label or whose Team has no
+   * pickup state stay where they are. A Mission its Delivery Owner cannot read is not found.
    */
   readonly releaseBacklog: (
     lease: ProgramLease,
@@ -83,6 +84,12 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
             )
           )
 
+        const parkedByPm = tx
+          .select({ id: labels.id })
+          .from(taskLabels)
+          .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+          .where(and(eq(taskLabels.taskId, tasks.id), sql`lower(${labels.name}) = ${parkedByPmLabel.toLowerCase()}`))
+
         // Held until the moves commit, so a second release reads them moved.
         const backlog = yield* tx
           .select({ id: tasks.id, teamId: tasks.teamId })
@@ -94,6 +101,7 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
               eq(tasks.stateCategory, 'backlog'),
               mission.gateTaskId === null ? undefined : ne(tasks.id, mission.gateTaskId),
               notExists(parked),
+              notExists(parkedByPm),
               notExists(movedBack)
             )
           )

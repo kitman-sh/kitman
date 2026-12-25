@@ -1,7 +1,14 @@
 import { RunStatuses } from '@kitman/core/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents, type TestRunEvents } from './child-runs'
+import {
+  ChildSettled,
+  SteerText,
+  type StartedInTest,
+  testParentRunId,
+  testRunEvents,
+  type TestRunEvents
+} from './child-runs'
 import { defineStep } from './host-step'
 import { type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
 
@@ -16,7 +23,8 @@ export const StartRunRequest = Schema.Struct({
   teamId: Schema.optionalKey(Schema.String),
   missionId: Schema.optionalKey(Schema.String),
   visionId: Schema.optionalKey(Schema.String),
-  defaultRepository: Schema.optionalKey(Schema.Boolean)
+  defaultRepository: Schema.optionalKey(Schema.Boolean),
+  steer: Schema.optionalKey(SteerText)
 })
 
 /** The Run started, or found by its idempotency key, and the Run that started it, which its `run.settled` is correlated by. */
@@ -168,6 +176,8 @@ export type StartRunOptions = {
   readonly scope?: { readonly missionId: string } | { readonly visionId: string }
   /** Refuses the start with `repo_binding_not_found` unless its Team has an active default repository. */
   readonly defaultRepository?: boolean
+  /** What the Run's first agent Step reads as a steer; a Run found by `idempotencyKey` gets none. */
+  readonly steer?: string
 }
 
 /**
@@ -212,6 +222,7 @@ export function startRun<In, Out>(
       ...(options?.taskId === undefined ? undefined : { taskId: options.taskId }),
       ...(options?.teamId === undefined ? undefined : { teamId: options.teamId }),
       ...(options?.defaultRepository === undefined ? undefined : { defaultRepository: options.defaultRepository }),
+      ...(options?.steer === undefined ? undefined : { steer: options.steer }),
       ...options?.scope
     })
   })

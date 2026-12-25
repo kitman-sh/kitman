@@ -88,6 +88,23 @@ const programHeaders = {
   'x-kitman-rpc-protocol': '1'
 }
 
+const stuckTask = {
+  task: {
+    id: 'task-1',
+    key: 'KIT-1',
+    title: 'Save drafts',
+    acceptanceCriteria: ['It saves'],
+    labels: [],
+    requestedByPerson: true,
+    closed: false,
+    parked: false
+  },
+  mission: { id: 'mission-1', name: 'Calm drafts', outOfScope: ['Sync'] },
+  runs: [
+    { id: 'run-2', loop: 'build', status: 'failed', steps: [{ name: 'verify', status: 'failed', failure: 'red' }] }
+  ]
+} as const
+
 type CallPayload = Readonly<Record<string, string | number>>
 
 const RequestFrame = Schema.fromJsonString(
@@ -1148,10 +1165,31 @@ describe('Runner RPC group', () => {
             result: { missionId: 'mission-1', activated: true }
           },
           parkTask: {
-            request: { taskId: 'task-1', missionId: 'mission-1' },
-            reaches: ['parkTask', { taskId: 'task-1', missionId: 'mission-1' }],
+            request: { taskId: 'task-1', missionId: 'mission-1', note: 'It needs a design first' },
+            reaches: [
+              'parkTask',
+              { step: 's', taskId: 'task-1', missionId: 'mission-1', note: 'It needs a design first' }
+            ],
             answer: { taskId: 'task-1', stateId: 'backlog' },
             result: { taskId: 'task-1', stateId: 'backlog' }
+          },
+          diagnosisGrounds: {
+            request: { taskId: 'task-1', missionId: 'mission-1' },
+            reaches: ['diagnosisGrounds', { taskId: 'task-1', missionId: 'mission-1' }],
+            answer: stuckTask,
+            result: stuckTask
+          },
+          narrowTask: {
+            request: { taskId: 'task-1', missionId: 'mission-1', keep: ['It saves'] },
+            reaches: ['narrowTask', { taskId: 'task-1', missionId: 'mission-1', keep: ['It saves'] }],
+            answer: { taskId: 'task-1', splitOff: { taskId: 'task-2', taskKey: 'KIT-2' } },
+            result: { taskId: 'task-1', splitOff: { taskId: 'task-2', taskKey: 'KIT-2' } }
+          },
+          stopIdleRun: {
+            request: { missionId: 'mission-1', runId: 'run-2', reason: 'Nothing moves it' },
+            reaches: ['stopIdleRun', { missionId: 'mission-1', runId: 'run-2', reason: 'Nothing moves it' }],
+            answer: { outcome: 'stopped' },
+            result: { outcome: 'stopped' }
           },
           releaseBacklog: {
             request: { missionId: 'mission-1' },
@@ -1182,7 +1220,13 @@ describe('Runner RPC group', () => {
             result: { questionId: 'question-1', runId: 'run-1' }
           },
           startChild: {
-            request: { loop: 'build', input: { taskId: 'task-1' }, constraints: ['No new dependencies'] },
+            request: {
+              loop: 'build',
+              input: { taskId: 'task-1' },
+              constraints: ['No new dependencies'],
+              purpose: 'pm:takeover',
+              steer: 'Start from the parser'
+            },
             reaches: [
               'admitChild',
               {
@@ -1190,7 +1234,9 @@ describe('Runner RPC group', () => {
                 loop: 'build',
                 input: { taskId: 'task-1' },
                 deferredName: 'start_child/s',
-                constraints: ['No new dependencies']
+                constraints: ['No new dependencies'],
+                purpose: 'pm:takeover',
+                steer: 'Start from the parser'
               }
             ],
             answer: { runId: 'child-1', parentRunId: 'run-1' },
@@ -1221,10 +1267,22 @@ describe('Runner RPC group', () => {
             result: { children: [{ runId: 'child-1', loop: 'build', status: 'completed', paused: false }] }
           },
           startRun: {
-            request: { loop: 'plan', input: { missionId: 'mission-1' }, byId: true, idempotencyKey: 'plan:mission-1' },
+            request: {
+              loop: 'plan',
+              input: { missionId: 'mission-1' },
+              byId: true,
+              idempotencyKey: 'plan:mission-1',
+              steer: 'Plan the parser first'
+            },
             reaches: [
               'startRun',
-              { step: 's', loop: 'plan', input: { missionId: 'mission-1' }, idempotencyKey: 'plan:mission-1' }
+              {
+                step: 's',
+                loop: 'plan',
+                input: { missionId: 'mission-1' },
+                idempotencyKey: 'plan:mission-1',
+                steer: 'Plan the parser first'
+              }
             ],
             answer: { runId: 'run-2', status: 'running', startedByRunId: 'run-1' },
             result: { runId: 'run-2', status: 'running', startedByRunId: 'run-1' }
@@ -1316,6 +1374,11 @@ describe('Runner RPC group', () => {
     { hostStep: 'parkTask', code: 'no_backlog_state', status: 400 },
     { hostStep: 'parkTask', code: 'task_closed', status: 400 },
     { hostStep: 'parkTask', code: 'not_found', status: 404 },
+    { hostStep: 'diagnosisGrounds', code: 'not_the_pm', status: 403 },
+    { hostStep: 'narrowTask', code: 'narrow_criteria_mismatch', status: 400 },
+    { hostStep: 'narrowTask', code: 'narrow_takes_all', status: 400 },
+    { hostStep: 'narrowTask', code: 'narrow_not_approved', status: 400 },
+    { hostStep: 'stopIdleRun', code: 'not_the_pm', status: 403 },
     { hostStep: 'releaseBacklog', code: 'not_the_pm', status: 403 },
     { hostStep: 'releaseBacklog', code: 'not_found', status: 404 },
     { hostStep: 'pmAnswer', code: 'pm_turn_not_open', status: 400 },
@@ -1338,6 +1401,9 @@ describe('Runner RPC group', () => {
           | 'releaseMissionPm'
           | 'startGate'
           | 'parkTask'
+          | 'diagnosisGrounds'
+          | 'narrowTask'
+          | 'stopIdleRun'
           | 'releaseBacklog'
           | 'pmAnswer'
           | 'handOn'
@@ -1347,6 +1413,9 @@ describe('Runner RPC group', () => {
           releaseMissionPm: () => Effect.fail(refusal),
           startGate: () => Effect.fail(refusal),
           parkTask: () => Effect.fail(refusal),
+          diagnosisGrounds: () => Effect.fail(refusal),
+          narrowTask: () => Effect.fail(refusal),
+          stopIdleRun: () => Effect.fail(refusal),
           releaseBacklog: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
@@ -1354,7 +1423,7 @@ describe('Runner RPC group', () => {
         }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, startGate, parkTask and releaseBacklog.
+          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
         })
 
@@ -1370,6 +1439,8 @@ describe('Runner RPC group', () => {
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',
+                runId: 'run-2',
+                keep: [],
                 questionId: 'question-1',
                 answer: 'Yes',
                 kind: 'irreversible',

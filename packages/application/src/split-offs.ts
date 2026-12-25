@@ -5,6 +5,9 @@ import type { Transaction } from './program-journal'
 /** The follow-up kind of a Task the splitOff Step files. */
 export const splitKind = 'split'
 
+/** The follow-up kind of a Task the narrowTask Step files. */
+export const narrowedKind = 'narrowed'
+
 /** The source Task's split-off Tasks that still hold their criteria: every one but the canceled and duplicate. */
 export const splitOffsOf = (tx: Pick<Transaction, 'select'>, workspaceId: string, sourceTaskId: string) =>
   tx
