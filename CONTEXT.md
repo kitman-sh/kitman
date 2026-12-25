@@ -250,13 +250,13 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints, the network hosts its Steps and checks may reach, the image or Dockerfile it runs in, whether it is a Linux, macOS or Windows project, and whether Kitman signs off its commits there. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Toolchains and system packages belong to that image, not to keys of the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
 ## Repository Command
 
-A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. `build` is not reserved: with `platforms` it is the command that builds and pushes the repository's images for each of them, and without `platforms` it is an ordinary command. A Loop calls checks and Repository Commands by name, never a stack's own tools.
 
 _Avoid_: verb, script (for the purpose)
 
@@ -1113,7 +1113,7 @@ A Workspace owner's or admin's trust in one repository branch to deploy one Kit 
 
 ## Registry Connection
 
-A Workspace's or Team's push credential for one container registry. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
+A Workspace's or Team's push credential for one container registry: a name, a host, an optional path prefix, a user name and the credential, which is sealed and write-only as a [Secret](#secret)'s value is. Kitman keeps it only once the registry has granted it a push. A Team's is changed by a member of that Team or a Workspace owner or admin, and the Workspace's by an owner or admin. A repository's config names the one its pushes use in `sandbox.registry`, taken from the Team, else the Workspace. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
 
 ## AgentSkill
 

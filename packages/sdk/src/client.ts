@@ -316,6 +316,9 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -1277,6 +1280,26 @@ export class KitmanClient {
     scope: NetworkHostScopeOptions
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {
+    return this.run(this.effectClient.listRegistryConnections(workspaceId, options))
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Promise<RegistryConnectionSummary> {
+    return this.run(this.effectClient.addRegistryConnection(workspaceId, name, input))
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeRegistryConnection(workspaceId, name, options))
   }
 
   listClaims(workspaceId: string): Promise<ResourceClaimList> {

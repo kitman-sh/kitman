@@ -9,6 +9,8 @@ import { cliTest, exists, failureMessage, logged, makeDir, writeText } from './t
 const repositoryConfig = (value: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${value})\n`
 
+const pinnedImage = `ghcr.io/acme/dev@sha256:${'a'.repeat(64)}`
+
 /** Writes `files` under `root`. */
 const files = (root: string, written: Readonly<Record<string, string>>) =>
   Effect.forEach(
@@ -60,6 +62,24 @@ describe('kitman validate', () => {
     )
   )
 
+  it.live('prints a build command with the platforms it builds for', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'] }"),
+          'shared/kitman.config.ts': repositoryConfig(
+            "{ commands: { build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64', 'linux/arm64'], emulate: true } } }"
+          )
+        })
+        yield* validate([root])
+
+        expect(yield* logged).toContain(
+          'build  make images  in ops, for linux/amd64 and linux/arm64, under emulation where needed  from shared/kitman.config.ts'
+        )
+      })
+    )
+  )
+
   it.live('prints the resolved value with --json', () =>
     cliTest(root =>
       Effect.gen(function* () {
@@ -82,9 +102,54 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
-            services: {}
+            settings: {},
+            services: {},
+            sandbox: {}
           }
         })
+      })
+    )
+  )
+
+  it.live('prints the image or Dockerfile and the platform with the config each comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig(`{ extends: ['./shared'], sandbox: { image: '${pinnedImage}' } }`),
+          'shared/kitman.config.ts': repositoryConfig("{ sandbox: { dockerfile: 'Dockerfile', platform: 'macos' } }")
+        })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain(`Image: ${pinnedImage}  from kitman.config.ts`)
+        expect(output).toContain('Platform: macos  from shared/kitman.config.ts')
+        expect(output).not.toContain('Dockerfile')
+      })
+    )
+  )
+
+  it.live('prints a Dockerfile, and linux as the platform when no config names one', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, { 'kitman.config.ts': repositoryConfig("{ sandbox: { dockerfile: 'Dockerfile' } }") })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain('Dockerfile: Dockerfile  from kitman.config.ts')
+        expect(output).toContain('Platform: linux  by default')
+        expect(output).not.toContain('Image:')
+      })
+    )
+  )
+
+  it.live('fails naming sandbox.image when its digest is missing', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, { 'kitman.config.ts': repositoryConfig("{ sandbox: { image: 'node:24' } }") })
+
+        expect(yield* failureMessage(validate([root]))).toContain('sandbox.image: Expected an image pinned by digest')
       })
     )
   )
@@ -95,7 +160,7 @@ describe('kitman validate', () => {
         yield* files(root, {
           'kitman.config.ts': repositoryConfig("{ checks: { lint: 'make lint' } }"),
           'packages/api/kitman.config.ts': repositoryConfig(
-            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' } }"
+            "{ extends: ['../../kitman.config.ts'], checks: { test: 'go test ./...' }, signOff: true }"
           )
         })
         yield* validate([`${root}/packages/api`], root)
@@ -105,6 +170,7 @@ describe('kitman validate', () => {
         expect(output).toContain('packages/api/kitman.config.ts is a valid repository config')
         expect(output).toContain('test  go test ./...  from packages/api/kitman.config.ts')
         expect(output).toContain('lint  make lint  from kitman.config.ts')
+        expect(output).toContain("Signs off Kitman's commits: yes  from packages/api/kitman.config.ts")
       })
     )
   )

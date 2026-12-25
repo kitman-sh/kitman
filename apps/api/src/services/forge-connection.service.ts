@@ -22,6 +22,7 @@ import * as Schema from 'effect/Schema'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import { identity } from 'effect/Function'
 import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as Layer from 'effect/Layer'
 import { ForgeProviderError, type ApplicationError } from '@kitman/application'
@@ -98,8 +99,11 @@ interface ForgeConnectionServiceValue {
   /** The live connection, in any Workspace, of a GitHub.com App installation. */
   readonly findGithubInstallation: (installationId: string) => Effect.Effect<ForgeConnection | undefined, Error>
   readonly degrade: (connectionId: string, healthMessage: string) => Effect.Effect<void, Error>
-  /** A token for the connection's forge, refreshing a GitLab OAuth token that is about to expire. */
-  readonly access: (row: ConnectionRow) => Effect.Effect<ProviderAccess, Error>
+  /**
+   * A token for the connection's forge, refreshing a GitLab OAuth token that is about to expire. With `repository`, a
+   * GitHub App's token reaches that repository alone; any other token stays as wide as its connection's.
+   */
+  readonly access: (row: ConnectionRow, repository?: RepositoryAccess) => Effect.Effect<ProviderAccess, Error>
 }
 
 export class ForgeConnectionService extends Context.Service<ForgeConnectionService, ForgeConnectionServiceValue>()(
@@ -298,19 +302,36 @@ function githubAppJwt(appId: string, privateKey: string, nowMillis: number) {
   return `${unsigned}.${rsaSha256Signature(privateKey, unsigned)}`
 }
 
+/** One repository, and what a token may do to its contents. */
+export type RepositoryAccess = {
+  readonly owner: string
+  readonly name: string
+  readonly contents: 'read' | 'write'
+}
+
 export type ProviderAccess = { readonly token: string; readonly scopes: readonly string[] | undefined }
 
 /*
  * GitHub installation tokens last an hour, and a reconciliation pass refreshes up to 100 ChangeRequests of one
  * connection, so each token is kept until shortly before it expires. The key holds the IV of the stored credentials,
- * which every credential write draws anew, so a token never outlives the credentials that minted it.
+ * which every credential write draws anew, so a token never outlives the credentials that minted it, and the repository
+ * and access a token is narrowed to.
  * ponytail: per process and unbounded but for expiry; a few concurrent first calls may each mint a token.
  */
 const installationTokens = new Map<string, { readonly access: ProviderAccess; readonly expiresAt: number }>()
 
 const InstallationTokenMargin = 5 * 60 * 1_000
 
-export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject) {
+/** A forge that is down or busy fails as unavailable, not as a refusal, so a Runner may still use its own git auth. */
+const tokenRequestFailure = (request: string, status: number) => {
+  const message = `${request} failed with status ${status}`
+
+  return status === 429 || status >= 500
+    ? new HttpError(503, 'forge_unavailable', message)
+    : new BadRequestError(message)
+}
+
+export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject, repository?: RepositoryAccess) {
   return Effect.gen(function* () {
     const value = forgeConnectionSettings(row)
 
@@ -324,7 +345,17 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
 
     const appId = value.appId
     const nowMillis = yield* Clock.currentTimeMillis
-    const key = [row.id, row.encryptedCredentialsJson?.iv, value.host, value.installationId].join('\n')
+    const fullName = repository === undefined ? undefined : `${repository.owner}/${repository.name}`.toLowerCase()
+
+    const key = [
+      row.id,
+      row.encryptedCredentialsJson?.iv,
+      value.host,
+      value.installationId,
+      fullName,
+      repository?.contents
+    ].join('\n')
+
     const kept = installationTokens.get(key)
 
     if (kept !== undefined && kept.expiresAt > nowMillis) return kept.access
@@ -333,7 +364,7 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       if (expiresAt <= nowMillis) installationTokens.delete(entry)
     const privateKey = yield* parseProviderResponse(() => requiredString(credentialsValue, 'privateKey'))
 
-    const payload = yield* forgeJson(
+    const payload = yield* forgeJson<HttpError>(
       HttpClientRequest.post(
         `${forgeApiBase('github', value.host)}/app/installations/${encodeURIComponent(value.installationId)}/access_tokens`,
         {
@@ -343,11 +374,31 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
             'x-github-api-version': '2022-11-28'
           }
         }
+      ).pipe(
+        repository === undefined
+          ? identity
+          : HttpClientRequest.bodyJsonUnsafe({
+              repositories: [repository.name],
+              permissions: { contents: repository.contents }
+            })
       ),
-      status => `GitHub installation token request failed with status ${status}`
+      status => tokenRequestFailure('GitHub installation token request', status)
     ).pipe(withForgeTls(value.tls))
 
     const access: ProviderAccess = yield* parseProviderResponse(() => {
+      const reached = objectValue(payload).repositories
+
+      // GitHub takes a name without its owner, so an installation on another account can have one of the same name.
+      if (
+        repository !== undefined &&
+        !(
+          Array.isArray(reached) &&
+          reached.length === 1 &&
+          requiredString(reached[0], 'full_name').toLowerCase() === fullName
+        )
+      )
+        throw new BadRequestError(`The GitHub connection does not reach ${repository.owner}/${repository.name}`)
+
       const permissions = objectValue(objectValue(payload).permissions)
 
       const scopes = Object.entries(permissions).flatMap(([name, access]) => {
@@ -517,7 +568,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
         if (config.gitlabClientId === undefined || config.gitlabClientSecret === undefined)
           return yield* new GitlabGrantRefused()
 
-        const body = yield* forgeJson<GitlabGrantRefused>(
+        const body = yield* forgeJson<GitlabGrantRefused | HttpError>(
           HttpClientRequest.post(`https://${host}/oauth/token`, { headers: { accept: 'application/json' } }).pipe(
             HttpClientRequest.bodyUrlParams({
               client_id: config.gitlabClientId,
@@ -529,7 +580,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
           status =>
             status === 400 || status === 401
               ? new GitlabGrantRefused()
-              : `GitLab token refresh failed with status ${status}`
+              : tokenRequestFailure('GitLab token refresh', status)
         )
 
         return yield* gitlabOAuthTokens(body, yield* Clock.currentTimeMillis)
@@ -598,11 +649,11 @@ export const ForgeConnectionServiceLive = Layer.effect(
           )
         )
 
-    const access = (row: ConnectionRow) =>
+    const access = (row: ConnectionRow, repository?: RepositoryAccess) =>
       Effect.gen(function* () {
         if (expiresSoon(forgeConnectionSettings(row), yield* Clock.currentTimeMillis)) return yield* refreshed(row.id)
 
-        return yield* forgeProviderAccess(row, yield* decrypted(row))
+        return yield* forgeProviderAccess(row, yield* decrypted(row), repository)
       })
 
     const find = (workspaceId: string, connectionId: string) =>

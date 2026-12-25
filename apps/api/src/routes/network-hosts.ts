@@ -1,4 +1,4 @@
-import { NetworkHostStore, type NetworkHostActor } from '@kitman/application'
+import { NetworkHostStore } from '@kitman/application'
 import {
   NetworkHost,
   networkHostRefused,
@@ -9,14 +9,14 @@ import {
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
-import * as Match from 'effect/Match'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import { BadRequestError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
-import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { teamResourceActor } from '../services/team-resource-actor'
+import type { WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type NetworkHostRouteContext = {
@@ -25,25 +25,6 @@ type NetworkHostRouteContext = {
 }
 
 const parseContext = createAuthenticatedRouteContextParser<NetworkHostRouteContext>()
-
-const hostActor = (actor: ActorContext, workspaceId: string) =>
-  Effect.gen(function* () {
-    const snapshot = yield* WorkspaceAccessService.use(access => access.requireWorkspaceMember(actor, workspaceId))
-
-    const userId = Match.value(actor).pipe(
-      Match.when({ actorType: 'human' }, human => human.userId),
-      Match.when({ actorType: 'delegated_agent' }, delegated => delegated.delegatedByUserId),
-      Match.orElse(() => undefined)
-    )
-
-    return {
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      ...(userId === undefined ? undefined : { userId }),
-      ...(snapshot.workspaceRole === undefined ? undefined : { workspaceRole: snapshot.workspaceRole }),
-      ...(snapshot.hiddenTeamIds === undefined ? undefined : { hiddenTeamIds: snapshot.hiddenTeamIds })
-    } satisfies NetworkHostActor
-  })
 
 /** The one level a change names; it never falls back to the Workspace, whose hosts reach every Team. */
 const oneScope = ({ level, teamId }: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> => {
@@ -82,7 +63,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const viewer = yield* hostActor(actor, params.workspaceId)
+          const viewer = yield* teamResourceActor(actor, params.workspaceId)
 
           return {
             items: [
@@ -113,7 +94,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, body, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const adder = yield* hostActor(actor, params.workspaceId)
+          const adder = yield* teamResourceActor(actor, params.workspaceId)
           const scope = yield* oneScope(body)
 
           return yield* NetworkHostStore.use(store =>
@@ -135,7 +116,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const remover = yield* hostActor(actor, params.workspaceId)
+          const remover = yield* teamResourceActor(actor, params.workspaceId)
           const scope = yield* oneScope(query)
 
           yield* NetworkHostStore.use(store =>

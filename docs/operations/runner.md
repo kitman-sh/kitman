@@ -62,7 +62,47 @@ On a machine:
 - `kitman runner remove [--runner <id>]` removes the Runner from Kitman, if it
   still exists there, then stops and deletes its service and stored credential.
 
+- `kitman runner engine install|status|remove [--runner <id>]` installs, shows
+  and removes the Runner's [Engine](#the-engine) on Linux.
+
 `--runner` can be left out when the machine runs one Runner.
+
+### The Engine
+
+The Engine is smolvm, the program that runs a Runner's Environments
+([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Nothing
+starts an Environment through it yet. `kitman runner engine install` downloads
+the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
+checks its sha256 and unpacks it beside earlier versions. Run again, it changes
+nothing while that version runs and answers; otherwise it repairs what is wrong.
+A download with another hash is deleted, and the error names both hashes.
+
+Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
+data directory, which only the Runner's user can open:
+
+- `versions/<version>`: each unpacked smolvm.
+- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
+  path to 107 bytes, so install refuses a data directory that is too deep.
+- `state`: its machines, images and database, apart from any smolvm you run.
+
+It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
+[Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
+Runner's unit, so restarting or updating the Runner leaves it running. systemd
+restarts it on failure, and `KillMode=process` keeps its Environments running
+meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
+cgroup below the service's own. smolvm also binds a loopback port for its
+guests, 10081 unless told otherwise; install picks a free one from 20000 to
+29999, so several Engines fit on one machine.
+
+Without a systemd user manager it can reach, install fails and says so. The
+service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
+Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
+Runner's service, if it sets one.
+
+`kitman runner engine remove` stops it, ends any Environment it left running,
+and deletes its unit, socket, state and every version. `kitman runner remove`
+leaves the Engine and prints this command, which still works once the Runner is
+gone.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged

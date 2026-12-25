@@ -230,6 +230,10 @@ export * from './secret'
 
 export * from './network-host'
 
+export * from './pinned-image'
+
+export * from './registry-connection'
+
 export * from './kit'
 
 export * from './kit-install'

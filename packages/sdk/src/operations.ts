@@ -217,6 +217,7 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'RegistryConnection',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -1647,6 +1648,29 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['network-hosts'],
     summary:
       "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listRegistryConnections',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['registryConnections', 'list'],
+    tags: ['registry-connections'],
+    summary:
+      "The Workspace's Registry Connections, or one Team's with options.teamId: name, host, path prefix, user name, who set each and when. Credentials are never returned."
+  },
+  {
+    name: 'addRegistryConnection',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['registryConnections', 'add'],
+    tags: ['registry-connections'],
+    summary:
+      "Adds or replaces a push credential for one container registry, for a Team (input.teamId) or the Workspace, once the registry lets it push to input.repository, or else to input.pathPrefix. A Team's takes a member of the Team or an owner or admin; the Workspace's an owner or admin. Audited without the credential."
+  },
+  {
+    name: 'removeRegistryConnection',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['registryConnections', 'remove'],
+    tags: ['registry-connections'],
+    summary: "Removes a Team's Registry Connection (options.teamId) or the Workspace's. Audited."
   },
   {
     name: 'listClaims',

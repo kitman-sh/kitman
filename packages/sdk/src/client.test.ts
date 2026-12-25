@@ -377,6 +377,39 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'listRegistryConnections',
+          call: client => client.listRegistryConnections('ws_1', { teamId: 'team-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections?teamId=team-1',
+          method: 'GET'
+        },
+        {
+          name: 'addRegistryConnection',
+          call: client =>
+            client.addRegistryConnection('ws_1', 'images', {
+              host: 'registry.gitlab.com',
+              pathPrefix: 'acme/app',
+              username: 'deployer',
+              credential: 'gldt-credential'
+            }),
+          response: { name: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images',
+          method: 'PUT',
+          body: {
+            host: 'registry.gitlab.com',
+            pathPrefix: 'acme/app',
+            username: 'deployer',
+            credential: 'gldt-credential'
+          }
+        },
+        {
+          name: 'removeRegistryConnection',
+          call: client => client.removeRegistryConnection('ws_1', 'images', { teamId: 'team-1' }),
+          response: { removed: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images?teamId=team-1',
+          method: 'DELETE'
+        },
+        {
           name: 'moveSecret',
           call: client => client.moveSecret('ws_1', 'GRAFANA_TOKEN', { team: null }, { teamId: 'team-1' }),
           response: { kind: 'secret', id: 'secret-1', team: null },
