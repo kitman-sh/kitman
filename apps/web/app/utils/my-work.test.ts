@@ -1,5 +1,6 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
 import { shownRunStatus } from '@kitman/core/run-status.test-support'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from 'vitest'
 import { myWork, ownWorkingRuns } from './my-work'
@@ -26,6 +27,7 @@ const task = (key: string, taskState: State): TeamTask => ({
   labels: [],
   type: { id: 'type-feature', name: 'Feature', color: '#5e6ad2' },
   state: taskState,
+  projectedStatus: shownTaskStatus(taskState),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

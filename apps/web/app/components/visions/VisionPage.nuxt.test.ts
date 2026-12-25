@@ -592,7 +592,7 @@ describe('the Vision routes', () => {
       await vi.waitFor(() => expect(wrapper.registry.get(measuresRead).waiting).toBe(false))
       await flushPromises()
 
-      expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
+      await vi.waitFor(() => expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false))
       expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
       expect(wrapper.text()).toContain('The measures could not be read')
     }

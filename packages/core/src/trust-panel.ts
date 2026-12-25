@@ -271,6 +271,7 @@ export const trustPanel = (input: TrustPanelInput): TrustPanel => {
           JSON.stringify([
             fieldOf(finding, 'file') ?? null,
             fieldOf(finding, 'line') ?? null,
+            fieldOf(finding, 'subject') === undefined ? null : (fieldOf(finding, 'id') ?? null),
             fieldOf(finding, 'problem') ?? fieldOf(finding, 'detail') ?? null,
             fieldOf(finding, 'item') ?? null
           ]),

@@ -531,7 +531,8 @@ describe('T1 live collaboration contracts', () => {
       'task_delivery',
       'task_settings',
       'decision_asker_writing',
-      'decision_message'
+      'decision_message',
+      'pairing'
     ])
 
     const taskPayload = {

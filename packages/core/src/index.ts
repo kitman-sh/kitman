@@ -74,6 +74,8 @@ export * from './runner-status'
 
 export * from './release-status'
 
+export * from './runner-size'
+
 export * from './release-channel'
 
 export * from './runner-routing'
@@ -240,6 +242,8 @@ export * from './run-display-since'
 
 export * from './run-status'
 
+export * from './task-status'
+
 export * from './release-outcome'
 
 export * from './run-queue'
@@ -267,6 +271,10 @@ export * from './kit-declarations'
 export * from './secret'
 
 export * from './network-host'
+
+export * from './pinned-image'
+
+export * from './registry-connection'
 
 export * from './kit'
 

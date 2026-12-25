@@ -1,4 +1,4 @@
-import type { AgentSandboxPolicy, RunnerStepAttempt, StepBrief } from '@kitman/core'
+import { withoutBlockedHosts, type AgentSandboxPolicy, type RunnerStepAttempt, type StepBrief } from '@kitman/core'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -163,7 +163,12 @@ export const stepSandboxPolicy = (input: {
   network:
     input.policy.network === 'open'
       ? 'open'
-      : { hosts: [...new Set([...input.policy.network.hosts, ...(input.hosts ?? [])])] },
+      : {
+          hosts: withoutBlockedHosts(
+            [...new Set([...input.policy.network.hosts, ...(input.hosts ?? [])])],
+            input.policy.blockedHosts
+          )
+        },
   writablePaths: [...input.policy.writablePaths, input.workspace, input.configDir],
   readDeniedPaths: [
     ...input.policy.readDeniedPaths,

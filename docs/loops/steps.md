@@ -386,6 +386,19 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `NotDeployed` | error | `reason` |
 | `DeployFailed` | error | `status`, `reason`, `leftUndeployed?` |
 
+### `runnerStopped`
+
+`steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | yes |  |
+| `logs` | `({ name, log })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ stopped: string[]; summary: string }` |
+
 ### `trainWatched`
 
 `steps.trainWatched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/train.ts`](../../kits/software-engineering/src/train.ts). Called by Conductor.
@@ -466,6 +479,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ red: string[]; readAt?: string \| null }` |
+| `TrainOff` | result | `reason`, `single?` |
 
 ### `prefixChecked`
 
@@ -602,7 +616,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ failed: string[]; passed: string[] }` |
+| (untagged) | result | `{ failed: string[]; passed: string[]; stopped?: { stopped, summary } \| null }` |
 
 ### `targetReread`
 
@@ -632,7 +646,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `({ name, status })[]` |
+| (untagged) | result | `({ name, status, why? })[]` |
 
 ### `redTargetTraced`
 
@@ -645,7 +659,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ checks: string[]; unconfirmed?: string[] \| null; targetHead?: string \| null; introduced?: { commit, subject?, changeRequest? } \| null; failingBelow: number; onForge?: boolean \| null }` |
+| (untagged) | result | `{ checks: string[]; unconfirmed?: string[] \| null; stoppedBy?: string \| null; targetHead?: string \| null; introduced?: { commit, subject?, changeRequest? } \| null; failingBelow: number; onForge?: boolean \| null }` |
 
 ### `redTargetRaised`
 
@@ -692,7 +706,8 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Onward` | result | `at` |
-| `FailedAgain` | result | `checks` |
+| `FailedAgain` | result | `checks`, `stopped?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 
 ### `ciFixAimed`
 
@@ -732,12 +747,13 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
-| `onTarget` | `{ failed, passed }` | yes |  |
+| `onTarget` | `{ failed, passed, stopped? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
+| `stoppedAgain` | `{ stopped, summary }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky'; summary: string; reran?: { revision, passed } }` |
+| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky' \| 'infrastructure'; summary: string; reran?: { revision, passed } }` |
 
 ### `reran`
 
@@ -829,7 +845,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `subject` | `string` | yes |  |
-| `blocking` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | yes |  |
+| `blocking` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | yes |  |
 | `files` | `boolean` | yes | It fixes what a review of the files a catch-up changed found. |
 
 | Outcome | Kind | Carries |
@@ -1201,10 +1217,10 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
-| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `earlier` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
 | `verified` | `{ revision, tree, passed, unchanged?, checks, proof?, environment?, skipped?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `outOfScopeFindings` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
@@ -1267,10 +1283,10 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
-| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `earlier` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
 | `verified` | `{ revision, tree, passed, unchanged?, checks, proof?, environment?, skipped?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `outOfScopeFindings` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
@@ -1319,8 +1335,8 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `changeRequest` | `{ id, number, url }` | yes | The open ChangeRequest. |
 | `unsettled` | `string[] \| null` | yes | What still stands on it, one line each. The journal holds null for it. |
 | `revision` | `string` | yes | The head the last review read, whose fix a rebuild's first review reviews. |
-| `findings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[] \| null` | no |  |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[] \| null` | no |  |
+| `findings` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[] \| null` | no |  |
+| `outOfScopeFindings` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats?, item, problem? })[] \| null` | no |  |
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That review's scope judgement, which a rebuild's first review judges again. |
 | `blockingCounts` | `number[]` | no | Each Review round's blocking count, first to last: none builds again when they are not converging. |
 | `criteria` | `string[]` | no | The Task's acceptance criteria the last review judged; left out for a Build without a Task. When the Task has others once the Question is answered, what stands is judged again, not acted on. |
@@ -1408,7 +1424,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ summary: string; findings: ({ severity, file, line, detail, basis?, cites?, approvedCode?, rule?, checked?, outsideFix?, outOfScope? })[]; verdicts?: ({ findingId, accepted })[] \| null; scope?: { met, unmet, reported?, criteria? } \| null; followUps?: ({ id, status, severity?, basis?, cites?, outOfScope? })[] \| null }` |
+| (untagged) | result | `{ summary: string; findings: ({ severity, file, line, subject?, detail, basis?, cites?, approvedCode?, rule?, checked?, outsideFix?, outOfScope? } \| { severity, file?, line?, subject, detail, basis?, cites?, approvedCode?, rule?, checked?, outsideFix?, outOfScope? })[]; verdicts?: ({ findingId, accepted })[] \| null; scope?: { met, unmet, reported?, criteria? } \| null; followUps?: ({ id, status, severity?, basis?, cites?, outOfScope? })[] \| null }` |
 
 ### `judged`
 
@@ -1419,7 +1435,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
-| `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
+| `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order, and what the program found itself. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1458,10 +1474,10 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
 | `unasked` | `boolean` | no | Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed. |
 | `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
-| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
+| `earlier` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
 | `reviewed` | `string` | no | The head that earlier review read. |
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, for a Review of the whole change or what changed since. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `outOfScopeFindings` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats?, item, problem? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

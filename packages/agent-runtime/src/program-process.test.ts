@@ -19,6 +19,7 @@ import { EgressProxyImage, type ContainerRun, type ContainerRunner } from './doc
 import { kitmanBundles } from './loop-bundles'
 import { programProcessExecutor, type KitWorkUnit } from './program-process'
 import { makeReplicaSignals, runReplica, type RunnerReplicaControl } from './runner-replica'
+import { onRunnerHost } from './runner-host-cause'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 
 const secret = 'program-process-test-secret'
@@ -481,7 +482,8 @@ describe('a Kit Run as its own process', () => {
 
           const work = {
             ...workFor({ digest: built.digest, mode: 'write' }),
-            network: { hosts: ['api.example.com'] }
+            network: { hosts: ['api.example.com', 'blocked.example.com'] },
+            blockedHosts: [{ host: 'blocked.example.com', level: 'workspace' as const }]
           }
 
           const outcome = yield* programProcessExecutor({
@@ -500,10 +502,11 @@ describe('a Kit Run as its own process', () => {
           const [exec] = execs
 
           expect(outcome).toEqual({ status: 'settled' })
-          expect(proxy?.command.at(-1)).toBe('kitman.test,api.example.com')
+          expect(proxy?.command.slice(-2)).toEqual(['kitman.test,api.example.com', 'blocked.example.com'])
           expect(program).toMatchObject({ image: EgressProxyImage, user: '1000:1000' })
           expect(program?.mounts).toContainEqual({ source: bundle, target: bundle, readOnly: true })
           expect(exec).toMatchObject({ command: ['bun', bundle], stdin: expect.stringContaining('"runId":"run-1"') })
+          expect(exec?.stdin).not.toContain('blockedHosts')
           expect(exec?.env).toMatchObject({
             KITMAN_PROGRAM_CREDENTIAL: work.program.credential,
             KITMAN_PROGRAM_HOSTS: 'kitman.test,api.example.com',
@@ -528,10 +531,36 @@ describe('a Kit Run as its own process', () => {
 
           expect(outcome).toEqual({
             status: 'failed',
-            failureSummary: 'A shared Runner runs programs only in `srt` or `docker`.'
+            failureSummary: 'A shared Runner runs programs only in `srt` or `docker`.',
+            hostCause: 'sandbox'
           })
         })
       )
+    )
+
+    it.live(
+      'gives a program back with the host cause when its sandbox cannot start, a full disk before any other',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+
+            const crashed = programProcessExecutor({
+              bundles,
+              apiUrl: 'https://kitman.test',
+              sandbox: { backend: 'srt', runner, srtCommand: ['/nonexistent/srt'] }
+            })(workFor({ digest: built.digest, mode: 'write' }))
+
+            const on = (available: number) =>
+              onRunnerHost(Effect.succeed([{ paths: ['/work'], available, size: 1024 ** 4 }]))
+
+            expect(yield* on(1024 ** 4)(crashed)).toMatchObject({
+              status: 'deferred',
+              crashed: { reason: expect.stringMatching(/^it did not start: /u), hostCause: 'sandbox' }
+            })
+            expect(yield* on(0)(crashed)).toMatchObject({ status: 'deferred', crashed: { hostCause: 'disk_full' } })
+          })
+        )
     )
   })
 

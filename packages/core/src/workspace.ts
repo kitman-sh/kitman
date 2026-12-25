@@ -3,7 +3,14 @@ import { Id, Slug, Timestamp } from './common'
 import { CatalogModel, RoutingPreviewMatrix, WorkDomain, WorkspaceModelRoutingPolicy } from './model-routing'
 import { ReleaseChannel } from './release-channel'
 import { DecisionLimits, DecisionLimitsUpdate } from './decision-question'
-import { RunnerCreate, RunnerCredentialProvisionInput, RunnerHarnessHoldEntry, RunnerOwnership } from './runner'
+import {
+  RunnerCreate,
+  RunnerCredentialProvisionInput,
+  RunnerHarnessHoldEntry,
+  RunnerOwnership,
+  RunnerProblemCodes,
+  RunnerProblemReport
+} from './runner'
 
 const WorkspacePlan = Schema.Union([Schema.Literal('free'), Schema.Literal('solo_pro'), Schema.Literal('team_starter')])
 
@@ -149,10 +156,38 @@ export const WorkspaceSetup = Schema.Struct({
 /** A minted Pairing Code and the one command that pairs a machine with it. */
 export const PairingCode = Schema.Struct({ id: Id, code: Schema.String, expiresAt: Timestamp, command: Schema.String })
 
-/** Whether the machine has redeemed a Pairing Code yet. */
+/** Why a joining machine stopped, and the one command or action that fixes it. */
+export const PairingProblem = Schema.Struct({
+  code: Schema.Literals([...RunnerProblemCodes, 'first_check_failed']),
+  message: RunnerProblemReport.fields.message,
+  fix: RunnerProblemReport.fields.fix
+})
+
+const PairingStepReached = { step: Schema.Literals(['checking_machine', 'installing', 'first_check', 'ready']) }
+
+const PairingStepFailed = { step: Schema.Literal('failed'), problem: PairingProblem }
+
+/** The last step a joining machine reported, and when. */
+export const PairingProgress = Schema.Union([
+  Schema.Struct({ ...PairingStepReached, at: Timestamp }),
+  Schema.Struct({ ...PairingStepFailed, at: Timestamp })
+])
+
+/** How far the machine holding a Pairing Code is. */
+export const PairingReport = Schema.Union([
+  Schema.Struct({ code: Schema.String, ...PairingStepReached }),
+  Schema.Struct({ code: Schema.String, ...PairingStepFailed })
+])
+
+/** Whether the machine has redeemed a Pairing Code yet, and how far it says it is. */
 export const PairingStatus = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['waiting', 'expired']) }),
-  Schema.Struct({ state: Schema.Literal('redeemed'), redeemedAt: Timestamp })
+  Schema.Struct({ state: Schema.Literal('waiting'), progress: Schema.optionalKey(PairingProgress) }),
+  Schema.Struct({ state: Schema.Literal('expired') }),
+  Schema.Struct({
+    state: Schema.Literal('redeemed'),
+    redeemedAt: Timestamp,
+    progress: Schema.optionalKey(PairingProgress)
+  })
 ])
 
 /** The Runner a Pairing Code pairs instead of signing its person in: a new shared Runner, or an existing one re-keyed. */
@@ -207,6 +242,10 @@ export type WorkspaceAgentFeedbackSet = (typeof WorkspaceAgentFeedbackSet)['Type
 export type PairingCode = (typeof PairingCode)['Type']
 
 export type PairingRedeem = (typeof PairingRedeem)['Type']
+
+export type PairingProgress = (typeof PairingProgress)['Type']
+
+export type PairingReport = (typeof PairingReport)['Type']
 
 export type PairingStatus = (typeof PairingStatus)['Type']
 

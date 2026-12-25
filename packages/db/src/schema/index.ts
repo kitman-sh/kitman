@@ -29,3 +29,5 @@ export * from './kit'
 export * from './storage'
 
 export * from './network-host'
+
+export * from './registry-connection'

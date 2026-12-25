@@ -6,7 +6,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
 import type { ChildProcessSpawner } from 'effect/process'
-import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckout } from './checkout'
+import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckout, staysInside } from './checkout'
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
 import {
@@ -27,6 +27,8 @@ export { RepositoryConfigInvalid } from './errors'
 export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
 
 export { repositorySdkModule } from './sandbox'
+
+export { profilePlatform } from './schema'
 
 const moduleLimit = 256
 
@@ -308,6 +310,14 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
       []
     ).pipe(Effect.mapError(fail))
+
+    const dockerfile = resolved.profile.sandbox?.dockerfile
+
+    if (
+      dockerfile !== undefined &&
+      !staysInside(path, path.relative(checkout, path.resolve(path.dirname(entry), dockerfile)))
+    )
+      return yield* fail(`sandbox.dockerfile: ${dockerfile} leads outside the checkout`)
 
     yield* Schema.decodeEffect(RepositoryProfile)(resolved.profile, { errors: 'all' }).pipe(
       Effect.mapError(error => fail(refusals(error).join('; ')))

@@ -16,13 +16,15 @@ import {
   runnerTeamGrants,
   runnerWorkspaceAttachments,
   runs,
+  teamDeliverySettings,
   teams,
   users
 } from '@kitman/db'
 import { databaseBefore, migrationNamed, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { TeamDirectory } from '@kitman/tasks/application'
-import { TeamId, UserId } from '@kitman/tasks/domain'
+import { seededStateId, seedTask, seedTeam, type SeedState } from '@kitman/db/test-tasks'
+import { TaskCommands, TaskQueries, TeamDirectory } from '@kitman/tasks/application'
+import { TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { eq } from 'drizzle-orm'
 import * as Clock from 'effect/Clock'
@@ -38,6 +40,7 @@ import { runFromRow } from './run.service'
 import { RunOperations, RunOperationsLive } from './run-operations'
 import { replicaEnded, replicaHeartbeat } from './runner-presence'
 import { recordRunnerReachChange } from './runner-reach'
+import { TaskRunsLive } from './task-runs'
 import { eraseWorkspace } from './workspace-deletion'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -52,7 +55,10 @@ const loop = 'worker'
 const ada = { actorType: 'human' as const, actorId: 'ada' }
 
 const provided = <A, E>(client: Layer.Layer<A | PgClient.PgClient, E>) => {
-  const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provideMerge(client))
+  const database = Layer.merge(KitmanDbLive, TasksLive.pipe(Layer.provide(TaskRunsLive))).pipe(
+    Layer.provideMerge(KitmanDbLive),
+    Layer.provideMerge(client)
+  )
 
   return RunOperationsLive.pipe(Layer.provideMerge(ProgramRunStoreLive), Layer.provideMerge(database))
 }
@@ -93,8 +99,9 @@ const shown = (state: RunDisplayState, since: string | null) => ({ state, since 
 contract('When a Run entered its display state, against Postgres', () => {
   const runtime = ManagedRuntime.make(provided(scratchDatabase('run-display-since')))
 
-  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProgramRunStore | RunOperations | TeamDirectory>) =>
-    Effect.promise(() => runtime.runPromise(effect))
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, KitmanDb | ProgramRunStore | RunOperations | TeamDirectory | TaskCommands | TaskQueries>
+  ) => Effect.promise(() => runtime.runPromise(effect))
 
   // Creating the database may replay every migration, which takes longer than a test may.
   beforeAll(() => runtime.runPromise(Effect.asVoid(KitmanDb)), 300_000)
@@ -213,7 +220,7 @@ contract('When a Run entered its display state, against Postgres', () => {
       })
     )
 
-  const admitted = (space: Space, minutes: number) =>
+  const admitted = (space: Space, minutes: number, taskId?: string) =>
     run(
       at(
         minutes,
@@ -224,7 +231,8 @@ contract('When a Run entered its display state, against Postgres', () => {
             loop,
             input: {},
             actor: ada,
-            requestedByUserId: 'ada'
+            requestedByUserId: 'ada',
+            ...(taskId === undefined ? undefined : { taskId })
           })
         )
       )
@@ -880,9 +888,168 @@ contract('When a Run entered its display state, against Postgres', () => {
       expect(yield* run(shownAt(6, stopped))).toEqual(shown('queued', minute(5.5)))
     })
   )
+
+  describe('of a Task', () => {
+    /** A Workspace with a Task that was started at minute 1. */
+    const startedTask = Effect.gen(function* () {
+      const made = yield* workspace
+      const space = { ...made, teamId: `${made.id}-tasks` }
+      const taskId = `${space.id}-task`
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* seedTeam(db, { workspaceId: space.id, teamId: space.teamId, key: 'TSK' })
+          yield* seedTask(db, { id: taskId, workspaceId: space.id, teamId: space.teamId, key: 'TSK', number: 1 })
+        })
+      )
+      yield* moved(space, taskId, 'In Progress', 1)
+
+      return { space, taskId }
+    })
+
+    const moved = (space: Space, taskId: string, state: SeedState, minutes: number) =>
+      run(
+        at(
+          minutes,
+          TaskCommands.use(commands =>
+            commands.changeState({
+              workspaceId: space.id,
+              taskId: TaskId.make(taskId),
+              stateId: WorkflowStateId.make(seededStateId(space.teamId, state)),
+              actor: { type: 'human', id: UserId.make('ada') }
+            })
+          )
+        )
+      )
+
+    const taskAt = (space: Space, taskId: string, minutes: number) =>
+      run(
+        at(
+          minutes,
+          TaskQueries.use(queries => queries.get({ workspaceId: space.id, ref: taskId }))
+        )
+      )
+
+    const statusAt = (space: Space, taskId: string, minutes: number) =>
+      Effect.map(taskAt(space, taskId, minutes), ({ projectedStatus: { kind, since } }) => ({ kind, since }))
+
+    it.live('needs you since its Run asked, and is back in its category since the answer, with no state change', () =>
+      Effect.gen(function* () {
+        const { space, taskId } = yield* startedTask
+        const lease = yield* claimed(space, yield* admitted(space, 1.5, taskId), 2)
+        const before = yield* taskAt(space, taskId, 2.25)
+
+        expect(before.projectedStatus).toEqual({
+          entity: 'task',
+          kind: 'started',
+          role: 'live',
+          word: 'In Progress',
+          since: minute(1),
+          facts: { openQuestions: 0 }
+        })
+
+        const { id } = yield* asks(lease, 'ship', 2.5)
+
+        expect((yield* taskAt(space, taskId, 2.75)).projectedStatus).toEqual({
+          entity: 'task',
+          kind: 'needs-you',
+          role: 'attention',
+          word: 'Needs you',
+          reason: 'ship?',
+          since: minute(2.5),
+          action: { kind: 'answer' },
+          facts: { openQuestions: 1 }
+        })
+
+        yield* answers(id, 3)
+        const after = yield* taskAt(space, taskId, 3.25)
+
+        expect(after.projectedStatus).toEqual({ ...before.projectedStatus, since: minute(3) })
+        expect([after.state, after.revision]).toEqual([before.state, before.revision])
+
+        const history = yield* run(
+          TaskQueries.use(queries => queries.history({ workspaceId: space.id, taskId: TaskId.make(taskId) }))
+        )
+
+        expect(history.items.filter(({ change }) => change.event === 'TaskStateChanged')).toHaveLength(1)
+
+        yield* moved(space, taskId, 'In Review', 3.5)
+        expect(yield* statusAt(space, taskId, 3.75)).toEqual({ kind: 'started', since: minute(3) })
+
+        yield* moved(space, taskId, 'Done', 4)
+        expect(yield* statusAt(space, taskId, 4.25)).toEqual({ kind: 'completed', since: minute(4) })
+      })
+    )
+
+    it.live('keeps the answer as since while its Run goes on, and until a Child Run asks', () =>
+      Effect.gen(function* () {
+        const { space, taskId } = yield* startedTask
+        const parent = yield* admitted(space, 1.5, taskId)
+        const lease = yield* claimed(space, parent, 2)
+        const child = yield* calls(lease, 2.25)
+        yield* suspends(lease, 2.5)
+
+        const { id } = yield* asks(yield* claimed(space, child, 3), 'child', 3.25)
+
+        expect(yield* statusAt(space, taskId, 3.5)).toEqual({ kind: 'needs-you', since: minute(3.25) })
+
+        yield* answers(id, 3.75)
+        yield* pauses(parent, 4)
+        expect(yield* statusAt(space, taskId, 4.25)).toEqual({ kind: 'started', since: minute(3.75) })
+      })
+    )
+
+    it.live('stops needing you when its Run is paused or a later Run takes its place', () =>
+      Effect.gen(function* () {
+        const { space, taskId } = yield* startedTask
+        const first = yield* admitted(space, 1.5, taskId)
+
+        yield* asks(yield* claimed(space, first, 2), 'first', 2.5)
+        yield* pauses(first, 3)
+        expect(yield* statusAt(space, taskId, 3.25)).toEqual({ kind: 'started', since: minute(3) })
+
+        yield* resumes(first, 3.5)
+        expect((yield* statusAt(space, taskId, 3.75)).kind).toBe('needs-you')
+
+        const later = yield* admitted(space, 4, taskId)
+
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(runs)
+              .set({ createdAt: toDate(minute(4)) })
+              .where(eq(runs.id, later))
+          )
+        )
+        expect(yield* statusAt(space, taskId, 4.25)).toEqual({ kind: 'started', since: minute(4) })
+      })
+    )
+
+    it.live('keeps its since through a Run that asked nothing, or whose Question full auto answered', () =>
+      Effect.gen(function* () {
+        const { space, taskId } = yield* startedTask
+        const lease = yield* claimed(space, yield* admitted(space, 1.5, taskId), 2)
+
+        expect(yield* statusAt(space, taskId, 2.25)).toEqual({ kind: 'started', since: minute(1) })
+
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .insert(teamDeliverySettings)
+              .values({ teamId: space.teamId, workspaceId: space.id, delivery: 'auto' })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { delivery: 'auto' } })
+          )
+        )
+        yield* asks(lease, 'auto', 2.5, 'Yes')
+        expect(yield* statusAt(space, taskId, 3)).toEqual({ kind: 'started', since: minute(1) })
+      })
+    )
+  })
 })
 
-const migration = await Effect.runPromise(migrationNamed('capture_step'))
+const migration = await Effect.runPromise(migrationNamed('task_category_since'))
 
 /** Runs, one of them claimed, from before Kitman recorded when a Run entered its display state. */
 const earlier = [

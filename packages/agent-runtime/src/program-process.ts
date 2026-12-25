@@ -16,8 +16,9 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { EgressProxyImage, type DockerSandbox } from './docker-sandbox'
 import { shellOutputTailChars } from './command'
 import { optionalEnv } from './env'
-import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
+import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import type { KitmanBundles } from './loop-bundles'
+import { hostCauseOfError, ProgramSandboxFailed } from './runner-host-cause'
 import { runSandboxCommand } from './sandbox-command'
 import type { SrtCommand } from './srt-sandbox'
 import { tempDirectoryScoped } from './temp-directory'
@@ -63,7 +64,7 @@ const forwardTo = (sink: NodeJS.WriteStream) => (chunk: Uint8Array) =>
  * Runs a Kit Run's program as its own `bun` process from the Kit's bundle. The Work Unit goes on stdin; the
  * Loop id, API URL, program credential and allowed hosts go in its environment, never its command line. With
  * `sandbox`, as on a shared Runner, the process runs in that SandboxBackend: it reads its bundle and none of the
- * Runner's state, writes only its own `TMPDIR`, and reaches Kitman and its Loop's hosts. The Runner keeps the lease:
+ * Runner's state, writes only its own `TMPDIR`, and reaches Kitman and its Loop's hosts that are not blocked. The Runner keeps the lease:
  * closing the scope kills the process, and a process that exits without settling leaves the lease to be released.
  */
 export const programProcessExecutor =
@@ -78,19 +79,21 @@ export const programProcessExecutor =
       const { sandbox } = input
 
       if (sandbox !== undefined && sandbox.backend === undefined)
-        return failed('A shared Runner runs programs only in `srt` or `docker`.')
+        return { ...failed('A shared Runner runs programs only in `srt` or `docker`.'), hostCause: 'sandbox' as const }
 
       if (sandbox?.backend === 'srt' && work.network === 'open')
         return failed('The Loop opens the network, which `srt` cannot do; it needs `docker`.')
 
       const file = yield* input.bundles.file(work.loopDigest)
-      const { program, ...unit } = work
+      const { program, blockedHosts: _blocked, ...unit } = work
+      const blockedHosts = blockedHostNames(work)
       const stdin = encodeUnknownJsonStringSync(unit)
 
       const hosts = programNetworkHosts({
         apiUrl: input.apiUrl,
         storageOrigin: work.storageOrigin,
-        network: work.network
+        network: work.network,
+        blocked: blockedHosts
       })
 
       const inherited = (yield* Effect.forEach(inheritedEnv, name =>
@@ -152,6 +155,7 @@ export const programProcessExecutor =
                 ...runnerStateSandboxPolicy(sandbox.runner, [file]),
                 writablePaths: [tmp],
                 network: hosts === undefined ? 'open' : { hosts },
+                blockedHosts,
                 environment: {}
               }
 
@@ -164,9 +168,9 @@ export const programProcessExecutor =
                 timeout: Duration.infinity
               })
 
-              const ran =
+              const sandboxed =
                 sandbox.backend === 'srt'
-                  ? yield* runSandboxCommand({
+                  ? runSandboxCommand({
                       backend: 'srt',
                       policy,
                       // srt keeps its sockets in its own TMPDIR and sets the sandbox's, so the program's is set inside.
@@ -186,7 +190,7 @@ export const programProcessExecutor =
                       ),
                       ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand })
                     })
-                  : yield* runSandboxCommand({
+                  : runSandboxCommand({
                       backend: 'docker',
                       docker: { ...sandbox.docker, image: sandbox.docker.proxyImage ?? EgressProxyImage },
                       runnerId: sandbox.runnerId,
@@ -198,6 +202,16 @@ export const programProcessExecutor =
                         TMPDIR: tmp
                       })
                     })
+
+              const ran = yield* sandboxed.pipe(
+                Effect.mapError(
+                  error =>
+                    new ProgramSandboxFailed({
+                      message: error.message,
+                      hostCause: hostCauseOfError(error) ?? 'sandbox'
+                    })
+                )
+              )
 
               if (ran.exitCode !== 0) yield* Effect.logWarning('runner_program_output', ran.output)
 
@@ -224,10 +238,15 @@ export const programProcessExecutor =
       return { status: 'deferred' as const, crashed: crash(reason, output) }
     }).pipe(
       Effect.scoped,
-      Effect.catch(error =>
-        Effect.as(Effect.logWarning('runner_program_not_started', error.message), {
+      Effect.catch(error => {
+        const hostCause = hostCauseOfError(error)
+
+        return Effect.as(Effect.logWarning('runner_program_not_started', error.message), {
           status: 'deferred' as const,
-          crashed: { reason: `it did not start: ${error.message}`.slice(0, 500) }
+          crashed: {
+            reason: `it did not start: ${error.message}`.slice(0, 500),
+            ...(hostCause === undefined ? undefined : { hostCause })
+          }
         })
-      )
+      })
     )

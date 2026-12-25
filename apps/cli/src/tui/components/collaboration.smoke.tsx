@@ -7,6 +7,7 @@ import type {
   TaskLink,
   TaskThreadEntry
 } from '@kitman/core'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { testRender } from '@opentui/solid'
 import { createSignal } from 'solid-js'
 import { QuestionAnswer } from './question-answer'
@@ -27,6 +28,7 @@ const task: Task = {
   revision: 1,
   title: 'Implement collaboration hub',
   state: { id: 'team-1:In Progress', name: 'In Progress', category: 'started' },
+  projectedStatus: shownTaskStatus({ name: 'In Progress', category: 'started' }),
   acceptanceCriteria: [],
   labels: [],
   createdAt: '2026-01-01T00:00:00.000Z',

@@ -10,6 +10,7 @@ import {
 } from './agent-environment'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
+import { PinnedImage } from './pinned-image'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -63,7 +64,8 @@ export const RunnerProblemCodes = [
   'service_outside_slice',
   'host_overloaded',
   'memory_pressure',
-  'claims_stalled'
+  'claims_stalled',
+  'no_kvm'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -346,7 +348,7 @@ const RunnerLoopProviderActionsCapability = Schema.Struct({
   release: Schema.optionalKey(RunnerLoopProviderActionPosture)
 })
 
-const RunnerExecutionBackendKinds = ['host', 'srt', 'docker'] as const
+export const RunnerExecutionBackendKinds = ['host', 'srt', 'docker', 'vm'] as const
 
 export const RunnerExecutionBackend = Schema.Literals(RunnerExecutionBackendKinds)
 
@@ -506,12 +508,6 @@ export const poolConcurrency = (
       : settings.computeConcurrency
 })
 
-/** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
-export const PinnedImage = Schema.String.check(
-  Schema.isMaxLength(500),
-  Schema.isPattern(new RegExp('^[^\\s@]+@sha256:[a-f0-9]{64}$', 'u'))
-)
-
 export const RunnerPriorities = ['normal', 'background'] as const
 
 /** How readily a Runner's work gives way to the rest of its machine: `background` runs it only on CPU nothing else wants. */
@@ -525,15 +521,26 @@ const PoolConcurrencySetting = Schema.Union([
   Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 ])
 
+/** How much of its machine a Runner may use: a number, or `auto`, which leaves room for the machine's other users. */
+const RoomSetting = Schema.Union([Schema.Literal('auto'), Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))])
+
+const RoomAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
   /** How many `io` Work Units, such as agent Steps, each of its processes runs at once. */
   ioConcurrency: PoolConcurrencySetting,
   /** How many `compute` Work Units, such as Verifications, each of its processes runs at once. */
   computeConcurrency: PoolConcurrencySetting,
+  /** The GiB of memory it may use; it starts no work by this yet. */
+  memoryGib: RoomSetting.pipe(Schema.withDecodingDefaultKey(Effect.succeed('auto' as const))),
+  /** The processor cores it may use; it starts no work by this yet. */
+  cpuCores: RoomSetting.pipe(Schema.withDecodingDefaultKey(Effect.succeed('auto' as const))),
   priority: RunnerPriority,
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
+  /** Where its checks run instead; null follows `sandbox`. */
+  checkSandbox: Schema.NullOr(RunnerExecutionBackend).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   /** The image `docker` runs agents in. */
   dockerImage: Schema.NullOr(PinnedImage),
   /** Hosts a sandboxed check may also reach. */
@@ -574,19 +581,25 @@ export const RunnerSettingNames = [
   'computeConcurrency',
   'priority',
   'sandbox',
+  'checkSandbox',
   'dockerImage',
   'checkHosts',
   'checkDockerImage',
   'checkRegistryImage',
-  'failedWorkspaceRetentionHours'
+  'failedWorkspaceRetentionHours',
+  'memoryGib',
+  'cpuCores'
 ] as const satisfies readonly RunnerSettingName[]
 
-/** Changes some of a Runner's settings; null clears an image. */
+/** Changes some of a Runner's settings; null clears an image, or `checkSandbox`. */
 export const RunnerSettingsUpdate = Schema.Struct({
   ioConcurrency: Schema.optionalKey(RunnerSettings.fields.ioConcurrency),
   computeConcurrency: Schema.optionalKey(RunnerSettings.fields.computeConcurrency),
+  memoryGib: Schema.optionalKey(RoomSetting),
+  cpuCores: Schema.optionalKey(RoomSetting),
   priority: Schema.optionalKey(RunnerSettings.fields.priority),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
+  checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
@@ -659,6 +672,16 @@ export const RunnerAppliedSettings = Schema.Struct({
   ioConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The number of `compute` Work Units it runs at once; a Runner from before resource classes reports none. */
   computeConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The GiB of memory it may use now; a Runner from before this setting reports none. */
+  memoryGib: Schema.optionalKey(RoomAmount),
+  /** The processor cores it may use now; a Runner from before this setting reports none. */
+  cpuCores: Schema.optionalKey(RoomAmount),
+  /** What processes outside the Runner's slice use of its machine now, each left out where the Runner cannot tell. */
+  othersUse: Schema.optionalKey(
+    Schema.Struct({ memoryGib: Schema.optionalKey(RoomAmount), cpuCores: Schema.optionalKey(RoomAmount) })
+  ),
+  /** Where its checks run, reported while `checkSandbox` is set; otherwise they follow its `sandbox`. */
+  checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
   /** The Priority in effect; a Runner from before Priority reports none. */
   priority: Schema.optionalKey(RunnerPriority),
   /** Hours to keep a failed Run's workspace; a Runner from before this setting reports none. */
@@ -687,14 +710,26 @@ export const RunnerAppliedSettingsReport = Schema.Struct({
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   ioConcurrency: 'auto',
   computeConcurrency: 'auto',
+  memoryGib: 'auto',
+  cpuCores: 'auto',
   priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0
 })
+
+/** The kinds of work a Runner can run in VMs. */
+export type RunnerVmWork = 'agents' | 'checks'
+
+/** The work a Runner's settings run in VMs. */
+export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
+  ...(settings.sandbox === 'vm' ? ['agents' as const] : []),
+  ...((settings.checkSandbox ?? settings.sandbox) === 'vm' ? ['checks' as const] : [])
+]
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
 
@@ -785,6 +820,92 @@ export const Runner = Schema.Struct({
 
 /** A Runner as a read returns it; what Kitman answers the Runner itself with carries no projected status. */
 export const ProjectedRunner = Schema.Struct({ ...Runner.fields, projectedStatus: RunnerProjectedStatus })
+
+/** `applied` without what the Runner may use of its machine and what others use, which it measures at each heartbeat. */
+export const withoutMeasuredRoom = (applied: RunnerAppliedSettings): RunnerAppliedSettings => {
+  const { memoryGib: _memory, cpuCores: _cores, othersUse: _others, ...rest } = applied
+
+  return rest
+}
+
+/** `runner` as a Runner from before `memoryGib` and `cpuCores` reads it. */
+export const runnerBeforeRoom = (runner: Runner): Runner => {
+  const { settings, explicitSettings, appliedSettings, ...rest } = runner
+
+  const settingsBefore = () => {
+    if (settings === undefined) return undefined
+    const { memoryGib: _memory, cpuCores: _cores, ...kept } = settings
+
+    // SAFETY: only a Runner from before these settings reads this, and it knows no such setting to miss.
+    return { settings: kept as RunnerSettings }
+  }
+
+  return {
+    ...rest,
+    ...settingsBefore(),
+    ...(explicitSettings === undefined
+      ? undefined
+      : { explicitSettings: explicitSettings.filter(setting => setting !== 'memoryGib' && setting !== 'cpuCores') }),
+    ...(appliedSettings === undefined ? undefined : { appliedSettings: withoutMeasuredRoom(appliedSettings) })
+  }
+}
+
+const withoutVm = <Backend extends string>(backends: readonly Backend[]) => backends.filter(backend => backend !== 'vm')
+
+/** `runner` as a Runner from before `vm` reads it: the default sandbox instead of `vm`, and no `checkSandbox`. */
+export const runnerBeforeVm = (runner: Runner): Runner => {
+  const { settings, explicitSettings, appliedSettings, ...rest } = runner
+  const { executionBackends, sandboxUnavailable, runs } = runner.capabilities
+  const fallback = defaultRunnerSettings(runner.ownership.kind === 'personal').sandbox
+
+  const readable = <Settings extends Pick<RunnerSettings, 'sandbox'>>(kept: Settings) => ({
+    ...kept,
+    sandbox: kept.sandbox === 'vm' ? fallback : kept.sandbox
+  })
+
+  const settingsBefore = () => {
+    if (settings === undefined) return undefined
+    const { checkSandbox: _, ...kept } = settings
+
+    // SAFETY: only a Runner from before `checkSandbox` reads this, and it knows no such setting to miss.
+    return { settings: readable(kept) as RunnerSettings }
+  }
+
+  const appliedBefore = () => {
+    if (appliedSettings === undefined) return undefined
+    const { checkSandbox: _, ...kept } = appliedSettings
+
+    return { appliedSettings: readable(kept) }
+  }
+
+  return {
+    ...rest,
+    capabilities: {
+      ...runner.capabilities,
+      sandboxBackends: withoutVm(runner.capabilities.sandboxBackends),
+      ...(executionBackends === undefined ? undefined : { executionBackends: withoutVm(executionBackends) }),
+      ...(sandboxUnavailable === undefined
+        ? undefined
+        : { sandboxUnavailable: sandboxUnavailable.filter(({ backend }) => backend !== 'vm') }),
+      ...(runs === undefined
+        ? undefined
+        : {
+            runs: {
+              ...runs,
+              sandboxBackends: withoutVm(runs.sandboxBackends),
+              ...(runs.executionBackends === undefined
+                ? undefined
+                : { executionBackends: withoutVm(runs.executionBackends) })
+            }
+          })
+    },
+    ...settingsBefore(),
+    ...(explicitSettings === undefined
+      ? undefined
+      : { explicitSettings: explicitSettings.filter(setting => setting !== 'checkSandbox') }),
+    ...appliedBefore()
+  }
+}
 
 export const RunnerTeamGrant = Schema.Struct({
   id: Id,
@@ -2163,6 +2284,18 @@ export type RunnerLoopStepMatch = (typeof RunnerLoopStepMatch)['Type']
 /** Whether the Runner reaches only the Teams granted to it. */
 export const servesSelectedTeams = (ownership: RunnerOwnership) =>
   ownership.kind !== 'team' && ownership.teamAccess === 'selected'
+
+/** Whether the Runner may work for `teamId`, a Team of its own Workspace. */
+export const servesTeam = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, teamId: string) =>
+  runner.ownership.kind === 'team'
+    ? runner.ownership.teamId === teamId
+    : !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.includes(teamId)
+
+/** Whether the Runner may work in a repository of its own Workspace: one of Team `teamId`, or of no Team without it. */
+export const servesRepository = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, teamId: string | undefined) =>
+  teamId === undefined
+    ? runner.ownership.kind !== 'workspace' || !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.length > 0
+    : servesTeam(runner, teamId)
 
 export function runnerOwnershipFromStorage(input: {
   readonly scopeKind?: string | null

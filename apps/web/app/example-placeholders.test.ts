@@ -10,7 +10,7 @@ describe('example placeholders', () => {
   test.each([
     ['components/settings/Secrets.vue', ['e.g. GRAFANA_TOKEN', 'e.g. api.example.com, *.example.net']],
     ['components/settings/DeployBindings.vue', ['e.g. @acme/loops']],
-    ['components/settings/NetworkHosts.vue', ['e.g. github.com, example.com:8443 or *.example.com']],
+    ['components/settings/NetworkHostModal.vue', ['e.g. github.com, example.com:8443 or *.example.com']],
     ['pages/runners.vue', ['e.g. Platform build runner', 'e.g. linux, build']],
     ['components/onboarding/Flow.vue', ['e.g. ana@example.com, jonas@example.com']],
     ['components/teams/TeamCreateModal.vue', ['e.g. Platform']],

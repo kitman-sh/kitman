@@ -15,6 +15,7 @@ import {
   makeDir,
   readText,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -139,9 +140,9 @@ const machine = (home: string, runnerIds: readonly string[]) =>
     }
   })
 
-const setup = (runners: JsonObject[], listing: 'ok' | 'unavailable' = 'ok') => {
+const setup = (runners: JsonObject[], listing: 'ok' | 'unavailable' = 'ok', platform: 'linux' | 'darwin' = 'linux') => {
   const api = fakeKitman(runners, listing)
-  const services = fakeServiceManager('linux')
+  const services = fakeServiceManager(platform)
 
   const kitman = (args: readonly string[]) =>
     runEffect([...args, '--api-url', apiUrl]).pipe(
@@ -202,7 +203,7 @@ describe('adopting the Runner services on this machine', () => {
         yield* kitman(['runner', 'status'])
 
         expect(yield* readText(unitPath(home, 'runner-3'))).toBe(managed)
-        expect(services.calls.filter(call => !call.includes(' is-active '))).toEqual([])
+        expect(changes(services.calls)).toEqual([])
       })
     )
   )
@@ -344,7 +345,582 @@ describe('kitman runner install', () => {
   )
 })
 
+const plist = (command: readonly string[]) =>
+  [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<plist version="1.0"><dict>',
+    `<key>ProgramArguments</key><array>${command.map(word => `<string>${word}</string>`).join('')}</array>`,
+    '</dict></plist>',
+    ''
+  ].join('\n')
+
+const platforms = [
+  { platform: 'linux', serviceFile: unitPath, define: (command: string) => unit(command) },
+  {
+    platform: 'darwin',
+    serviceFile: (home: string, runnerId: string) =>
+      `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-${runnerId}.plist`,
+    define: (command: string) => plist(command.split(' '))
+  }
+] as const
+
+const changes = (calls: readonly string[]) => calls.filter(call => !/^id | (is-active|show|print) /u.test(call))
+
+describe.each(platforms)('a $platform service named like a Runner service', ({ platform, serviceFile, define }) => {
+  const install = (home: string, name: string, definition: string) =>
+    Effect.gen(function* () {
+      const file = serviceFile(home, name)
+      yield* makeDir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+      yield* writeText(file, definition)
+
+      return file
+    })
+
+  it.live.each([
+    { runs: 'another program', name: 'ssh-agent', command: '/usr/bin/ssh-agent -D -a /run/user/1000/agent.sock' },
+    {
+      runs: 'another program given the arguments a Runner takes',
+      name: 'runner-2',
+      command: '/usr/bin/other runner start --runner runner-2'
+    },
+    { runs: 'another kitman command', name: 'runner-2', command: '/usr/bin/kitman runner logs --runner runner-2' },
+    { runs: 'another Runner', name: 'backup', command: '/usr/bin/kitman runner start --runner runner-1' },
+    {
+      runs: 'the Runner of a credential file',
+      name: 'runner-2',
+      command: '/usr/bin/kitman runner start --runner runner-2 --credential-file /etc/runner.json'
+    },
+    {
+      runs: 'a Runner whose option is worth the id in its name',
+      name: 'runner-2',
+      command: '/usr/bin/kitman runner start --team runner-2 runner-1'
+    },
+    {
+      runs: 'a program that is no launcher, given a Runner command',
+      name: 'runner-2',
+      command: '/usr/bin/ssh build-box kitman runner start runner-2'
+    },
+    { runs: 'another program through a launcher', name: 'ssh-agent', command: '/usr/bin/env -u DISPLAY ssh-agent -D' },
+    {
+      runs: 'a program whose name only starts with kitman',
+      name: 'runner-2',
+      command: '/usr/bin/kitman-exporter runner start runner-2'
+    }
+  ])('is left as it is, and is no Runner to choose, when it runs $runs', ({ name, command }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-1', name])
+        const definition = define(command)
+        const file = yield* install(home, name, definition)
+        yield* install(home, 'runner-1', define(managedCommand(home, 'runner-1')))
+        const { services, kitman } = setup([runner('runner-1', 'laptop')], 'ok', platform)
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* readText(file)).toBe(definition)
+        expect(changes(services.calls)).toEqual([])
+        expect(yield* storedCredential(name)).toBeDefined()
+        expect(yield* logged).not.toContain(`(${name})`)
+
+        yield* Effect.ignore(kitman(['runner', 'restart']))
+
+        expect(changes(services.calls)).toHaveLength(1)
+        expect(changes(services.calls)[0]).toContain('kitman-runner-runner-1')
+      })
+    )
+  )
+
+  it.live.each([
+    { form: 'the managed kitman', command: managedCommand('/home/dev', 'runner-2') },
+    { form: 'a source checkout', command: checkoutCommand('runner-2') },
+    { form: 'a downloaded release binary', command: '/opt/kitman-runner-1.2.3-linux-amd64 runner start runner-2' },
+    { form: 'options before its id', command: `/usr/bin/kitman runner start --team t1 --api-url ${apiUrl} runner-2` },
+    { form: 'env', command: '/usr/bin/env -u DISPLAY LANG=C kitman runner start runner-2' },
+    { form: 'nested launchers', command: '/usr/bin/nice -n 10 nohup /usr/bin/kitman runner start runner-2' },
+    {
+      form: 'bun run',
+      command: '/home/dev/.bun/bin/bun --smol run /home/dev/platform/apps/cli/src/index.ts runner start runner-2'
+    },
+    { form: 'a shell given the kitman file', command: '/bin/sh /usr/bin/kitman runner start runner-2' },
+    { form: 'mise', command: '/usr/bin/mise exec bun@1 -- kitman runner start runner-2' },
+    { form: 'timeout', command: '/usr/bin/timeout -k 5 1d kitman runner start runner-2' },
+    { form: 'taskset', command: '/usr/bin/taskset -c 0-3 kitman runner start runner-2' },
+    { form: 'chrt', command: '/usr/bin/chrt --idle 0 kitman runner start runner-2' },
+    { form: 'systemd-cat', command: '/usr/bin/systemd-cat -t runner kitman runner start runner-2' },
+    { form: 'dbus-run-session', command: '/usr/bin/dbus-run-session -- kitman runner start runner-2' },
+    { form: 'sudo', command: '/usr/bin/sudo -u dev LANG=C kitman runner start runner-2' }
+  ])('is removed when it runs a Runner Kitman no longer has from $form', ({ command }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-2'])
+        const file = yield* install(home, 'runner-2', define(command))
+        const { services, kitman } = setup([], 'ok', platform)
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(file)).toBe(false)
+        expect(changes(services.calls)[0]).toMatch(/(disable --now|bootout) .*kitman-runner-runner-2/u)
+        expect(yield* storedCredential('runner-2')).toBeUndefined()
+      })
+    )
+  )
+})
+
+describe('the command a systemd unit runs', () => {
+  const kitmanStart = '/usr/bin/kitman runner start --runner runner-2'
+
+  it.live.each([
+    {
+      unit: 'resets ExecStart= to another program',
+      execStart: `${kitmanStart}\nExecStart=\nExecStart=/usr/bin/other`,
+      removed: false
+    },
+    { unit: 'also runs another program', execStart: `${kitmanStart}\nExecStart=/usr/bin/other`, removed: false },
+    {
+      unit: 'only mentions kitman in a comment',
+      execStart: `/usr/bin/other\n# ExecStart=${kitmanStart}`,
+      removed: false
+    },
+    {
+      unit: 'continues the command on the next line',
+      execStart: '/usr/bin/kitman runner start \\\n  --runner runner-2',
+      removed: true
+    },
+    { unit: 'ignores the exit status', execStart: '-kitman runner start --runner runner-2', removed: true },
+    {
+      unit: 'names the process itself',
+      execStart: '-@/usr/bin/kitman my-runner runner start --runner runner-2',
+      removed: true
+    },
+    {
+      unit: 'runs another program after it on the same line',
+      execStart: `${kitmanStart} ; /usr/bin/other`,
+      removed: false
+    },
+    {
+      unit: 'sources a file, then becomes the Runner, in a login shell',
+      execStart: `/usr/bin/bash -lc 'source "%h/.keychain/%H-sh"; exec /usr/bin/kitman runner start runner-2 --team t1'`,
+      removed: true
+    },
+    {
+      unit: 'escapes the quotes in its shell command, and redirects its output',
+      execStart: String.raw`/bin/sh -euo pipefail -c "LANG=C exec \"/usr/bin/kitman\" runner start runner-2 >>/tmp/log 2>&1"`,
+      removed: true
+    },
+    {
+      unit: 'loops over it in a shell',
+      execStart: `/bin/sh -c 'while true; do ${kitmanStart}; sleep 5; done'`,
+      removed: true
+    },
+    {
+      unit: 'starts another Runner in a shell',
+      execStart: "/bin/sh -c 'exec kitman runner start runner-1'",
+      removed: false
+    },
+    {
+      unit: 'starts two Runners in a shell',
+      execStart: `/bin/sh -c '${kitmanStart} & kitman runner start runner-1'`,
+      removed: false
+    },
+    {
+      unit: 'only prints the command in a shell',
+      execStart: `/bin/sh -c 'echo "${kitmanStart}"; echo ${kitmanStart}; exec ssh-agent -D # ; ${kitmanStart}'`,
+      removed: false
+    },
+    {
+      unit: 'only writes the command to a file in a shell',
+      execStart: "/bin/sh -c 'cat <<END\\n/usr/bin/kitman runner start runner-2\\nEND'",
+      removed: false
+    },
+    {
+      unit: 'gives it a credential file in its environment',
+      execStart: `${kitmanStart}\nEnvironment=KITMAN_RUNNER_CREDENTIAL_FILE=/etc/runner.json`,
+      removed: false
+    },
+    {
+      unit: 'only mentions a credential file in a comment',
+      execStart: `${kitmanStart}\n# Environment=KITMAN_RUNNER_CREDENTIAL_FILE=/etc/runner.json`,
+      removed: true
+    },
+    {
+      unit: 'starts the same Runner in either branch of a shell command',
+      execStart: `/bin/sh -c 'if test -f /etc/team; then exec ${kitmanStart} --team a; else exec ${kitmanStart}; fi'`,
+      removed: true
+    },
+    {
+      unit: 'starts it through the shell builtin command',
+      execStart: `/bin/sh -c 'command ${kitmanStart}'`,
+      removed: true
+    },
+    {
+      unit: 'only looks the command up in a shell',
+      execStart: `/bin/sh -c 'command -v ${kitmanStart}; exec ssh-agent -D'`,
+      removed: false
+    },
+    {
+      unit: 'only looks the command up in a shell, in the default PATH',
+      execStart: `/bin/sh -c 'command -pv ${kitmanStart}; command -p -v ${kitmanStart}; exec ssh-agent -D'`,
+      removed: false
+    },
+    {
+      unit: 'gives the command as the parameters of a shell that reads its script from its input',
+      execStart: `/bin/sh -s ${kitmanStart}`,
+      removed: false
+    },
+    { unit: 'starts it in fish', execStart: `/usr/bin/fish --command '${kitmanStart}'`, removed: true },
+    {
+      unit: 'names a control plane in its environment',
+      execStart: `${kitmanStart}\nEnvironment=KITMAN_API_URL=${otherApiUrl}`,
+      removed: false
+    },
+    {
+      unit: 'names a control plane in its shell command',
+      execStart: `/bin/sh -c 'export KITMAN_API_URL=${otherApiUrl}; exec ${kitmanStart}'`,
+      removed: false
+    },
+    {
+      unit: 'names a control plane in its environment, and another as its option',
+      execStart: `${kitmanStart} --api-url ${apiUrl}\nEnvironment=KITMAN_API_URL=${otherApiUrl}`,
+      removed: true
+    }
+  ])('of a Runner Kitman no longer has, in a unit that $unit: removed is $removed', ({ execStart, removed }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        yield* writeText(unitPath(home, 'runner-2'), unit(execStart))
+        const { kitman } = setup([])
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(unitPath(home, 'runner-2'))).toBe(!removed)
+      })
+    )
+  )
+})
+
+describe('a systemd drop-in of a unit that starts a Runner Kitman no longer has', () => {
+  it.live.each([
+    {
+      dropIn: 'runs another program instead',
+      lines: ['ExecStart=', 'ExecStart=/usr/bin/ssh-agent -D'],
+      removed: false
+    },
+    {
+      dropIn: 'gives it a credential file',
+      lines: ['Environment=KITMAN_RUNNER_CREDENTIAL_FILE=/etc/runner.json'],
+      removed: false
+    },
+    { dropIn: 'sets something else', lines: ['MemoryMax=8G'], removed: true }
+  ])('that $dropIn: removed is $removed', ({ lines, removed }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = unitPath(home, 'runner-2')
+        yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(`${file}.d/override.conf`, ['[Service]', ...lines, ''].join('\n'))
+        const { services, kitman } = setup([])
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(file)).toBe(!removed)
+        expect(changes(services.calls).length > 0).toBe(removed)
+      })
+    )
+  )
+})
+
+describe('a unit that starts a Runner Kitman no longer has, by its file', () => {
+  it.live('is left as it is when a drop-in of it cannot be read', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = unitPath(home, 'runner-2')
+        const dropIn = `${file}.d/override.conf`
+        yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(dropIn, '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n')
+        const { services, kitman } = setup([])
+
+        yield* kitman(['runner', 'status']).pipe(withUnreadable(dropIn))
+
+        expect(yield* readText(file)).toContain('kitman runner start')
+        expect(changes(services.calls)).toEqual([])
+      })
+    )
+  )
+
+  it.live.each([{ action: 'status' }, { action: 'restart' }, { action: 'install' }, { action: 'remove' }])(
+    'is left as it is by kitman runner $action while systemd has another program loaded under its name',
+    ({ action }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-2'])
+          const file = unitPath(home, 'runner-2')
+          const other = `${home}/kitman-runner-runner-2.service`
+          yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+          yield* writeText(other, unit('/usr/bin/ssh-agent -D'))
+          const { services, kitman } = setup([])
+          services.shown.set('kitman-runner-runner-2.service', `FragmentPath=${other}\n`)
+
+          yield* Effect.ignore(kitman(['runner', action, '--runner', 'runner-2']))
+
+          expect(yield* readText(file)).toContain('kitman runner start')
+          expect(changes(services.calls)).toEqual([])
+        })
+      )
+  )
+})
+
+describe('a unit that starts a Runner Kitman no longer has, by what systemd loaded', () => {
+  const loadedName = 'kitman-runner-runner-2.service'
+
+  it.live.each([
+    {
+      dropIn: 'in a directory with a space runs another program',
+      name: 'my drop-ins/other.conf',
+      text: '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n',
+      removed: false
+    },
+    { dropIn: 'is gone from disk', name: 'gone.conf', text: undefined, removed: false },
+    { dropIn: 'sets something else', name: 'memory.conf', text: '[Service]\nMemoryMax=8G\n', removed: true }
+  ])('with a drop-in from elsewhere that $dropIn: removed is $removed', ({ name, text, removed }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = unitPath(home, 'runner-2')
+        const dropIn = `${home}/${name}`
+        yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+        yield* makeDir(`${home}/my drop-ins`, { recursive: true })
+
+        if (text !== undefined) yield* writeText(dropIn, text)
+        const { services, kitman } = setup([])
+        services.shown.set(loadedName, `FragmentPath=${file}\nDropInPaths=${file}.d/50 own.conf ${dropIn}\n`)
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(`${file}.d/50 own.conf`, '[Service]\nNice=5\n')
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(file)).toBe(!removed)
+        expect(changes(services.calls).length > 0).toBe(removed)
+      })
+    )
+  )
+
+  it.live.each([
+    { setting: `Environment=KITMAN_API_URL=${otherApiUrl}`, option: true, removed: true },
+    { setting: `Environment=KITMAN_API_URL=${otherApiUrl}`, option: false, removed: false },
+    { setting: `Environment=LANG=C \\\n  KITMAN_API_URL=${otherApiUrl}`, option: false, removed: false },
+    { setting: 'PassEnvironment=KITMAN_API_URL', option: true, removed: true },
+    { setting: 'PassEnvironment=KITMAN_API_URL', option: false, removed: false },
+    { setting: 'EnvironmentFile=/etc/runner.env', option: true, removed: true },
+    { setting: 'EnvironmentFile=/etc/runner.env', option: false, removed: false },
+    { setting: 'Environment=LANG=C', option: true, removed: true },
+    { setting: 'Environment=LANG=C', option: false, removed: true },
+    { setting: 'PassEnvironment=LANG', option: false, removed: true }
+  ])(
+    'with a drop-in from elsewhere that sets $setting, its command giving --api-url is $option: removed is $removed',
+    ({ setting, option, removed }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, [])
+          const file = unitPath(home, 'runner-2')
+          const dropIn = `${home}/service.d/all.conf`
+          const command = `/usr/bin/kitman runner start runner-2${option ? ` --api-url ${apiUrl}` : ''}`
+          yield* writeText(file, unit(command))
+          yield* makeDir(`${home}/service.d`, { recursive: true })
+          yield* writeText(dropIn, `[Service]\n${setting}\n`)
+          const { services, kitman } = setup([])
+          services.shown.set(loadedName, `FragmentPath=${file}\nDropInPaths=${dropIn}\n`)
+          const fs = yield* FileSystem.FileSystem
+
+          yield* kitman(['runner', 'status'])
+
+          expect(yield* fs.exists(file)).toBe(!removed)
+          expect(changes(services.calls).length > 0).toBe(removed)
+        })
+      )
+  )
+
+  it.live.each([{ action: 'status' }, { action: 'restart' }, { action: 'install' }, { action: 'remove' }])(
+    'is left as it is by kitman runner $action while a service with no file runs under its name',
+    ({ action }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-2'])
+          const file = unitPath(home, 'runner-2')
+          yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+          const { services, kitman } = setup([])
+          services.shown.set(loadedName, 'ActiveState=active\nFragmentPath=\nDropInPaths=\n')
+
+          yield* Effect.ignore(kitman(['runner', action, '--runner', 'runner-2']))
+
+          expect(yield* readText(file)).toContain('kitman runner start')
+          expect(changes(services.calls)).toEqual([])
+        })
+      )
+  )
+})
+
+describe('a unit whose command a systemd drop-in sets, for a Runner Kitman still has', () => {
+  const nice = (home: string) => `/usr/bin/nice -n 5 ${managedCommand(home, 'runner-2')}`
+
+  it.live.each([
+    { runs: 'the managed kitman through a launcher', main: managedCommand, dropIn: nice },
+    { runs: 'another kitman', main: managedCommand, dropIn: () => checkoutCommand('runner-2') },
+    { runs: 'the managed kitman', main: () => checkoutCommand('runner-2'), dropIn: managedCommand }
+  ])('is left as it is when the drop-in runs $runs', ({ main, dropIn }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-2'])
+        const file = unitPath(home, 'runner-2')
+        const definition = unit(main(home, 'runner-2'), '/opt/custom/bin')
+        yield* writeText(file, definition)
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(`${file}.d/override.conf`, `[Service]\nExecStart=\nExecStart=${dropIn(home, 'runner-2')}\n`)
+        const { services, kitman } = setup([runner('runner-2', 'laptop')])
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* readText(file)).toBe(definition)
+        expect(changes(services.calls)).toEqual([])
+        expect(yield* logged).not.toContain('Runner service: moved')
+      })
+    )
+  )
+
+  it.live('is still moved onto the managed kitman when the drop-in sets something else', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-2'])
+        const file = unitPath(home, 'runner-2')
+        yield* writeText(file, unit(checkoutCommand('runner-2')))
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(`${file}.d/override.conf`, '[Service]\nMemoryMax=8G\n')
+        const { kitman } = setup([runner('runner-2', 'laptop')])
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* readText(file)).toContain(`${home}/.local/bin/kitman`)
+        expect(yield* logged).toContain('Runner service: moved')
+      })
+    )
+  )
+})
+
+describe('a launchd plist named for a Runner Kitman no longer has', () => {
+  const kitmanStart = ['/usr/bin/kitman', 'runner', 'start', 'runner-2']
+
+  it.live.each([
+    {
+      plist: 'names another executable as its Program',
+      definition: plist(kitmanStart).replace('<dict>', '<dict><key>Program</key><string>/usr/bin/ssh-agent</string>'),
+      removed: false
+    },
+    {
+      plist: 'names kitman as its Program',
+      definition: plist(['runner', ...kitmanStart.slice(1)]).replace(
+        '<dict>',
+        '<dict><key>Program</key><string>/usr/bin/kitman</string>'
+      ),
+      removed: true
+    },
+    {
+      plist: 'starts the Runner only in a comment',
+      definition: plist(['/usr/bin/ssh-agent', '-D']).replace('<dict>', `<dict><!-- ${plist(kitmanStart)} -->`),
+      removed: false
+    }
+  ])('that $plist: removed is $removed', ({ definition, removed }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = platforms[1].serviceFile(home, 'runner-2')
+        yield* makeDir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+        yield* writeText(file, definition)
+        const { kitman } = setup([], 'ok', 'darwin')
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(file)).toBe(!removed)
+      })
+    )
+  )
+})
+
+it.live('removes a launchd service that starts its Runner in a shell once Kitman no longer has the Runner', () =>
+  cliTest(home =>
+    Effect.gen(function* () {
+      yield* machine(home, ['runner-2'])
+      const file = platforms[1].serviceFile(home, 'runner-2')
+      yield* makeDir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+      yield* writeText(
+        file,
+        plist(['/bin/zsh', '-lc', '. &quot;$HOME/.env&quot; &amp;&amp; exec kitman runner start runner-2'])
+      )
+      const { kitman } = setup([], 'ok', 'darwin')
+      const fs = yield* FileSystem.FileSystem
+
+      yield* kitman(['runner', 'status'])
+
+      expect(yield* fs.exists(file)).toBe(false)
+    })
+  )
+)
+
+describe('kitman runner remove beside a file of its service’s name that does not start it', () => {
+  it.live.each([
+    { credential: 'accepts', runners: () => [runner('runner-2', 'laptop')], signedIn: true },
+    { credential: 'refuses', runners: () => [], signedIn: false }
+  ])('leaves the file, and says so, when Kitman $credential its credential', ({ runners, signedIn }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-2'])
+
+        if (!signedIn) yield* writeAuthStore({ ...(yield* readAuthStore()), sessions: {} })
+        const definition = unit('/opt/start-runner.sh')
+        const file = unitPath(home, 'runner-2')
+        yield* writeText(file, definition)
+        const { services, kitman } = setup(runners())
+
+        yield* kitman(['runner', 'remove', '--runner', 'runner-2'])
+
+        expect(yield* readText(file)).toBe(definition)
+        expect(services.calls).toEqual([])
+        expect(yield* storedCredential('runner-2')).toBeUndefined()
+        const output = yield* logged
+
+        expect(output).toContain(`${file} is still installed`)
+        expect(output).not.toMatch(/Removed Runner runner-2 from (Kitman and )?this machine[.\n]/u)
+      })
+    )
+  )
+})
+
 describe('adopting the Runner services of several control planes', () => {
+  it.live('asks the control plane a shell command names whether it still has the Runner', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        yield* writeText(
+          unitPath(home, 'runner-2'),
+          unit(`/bin/bash -lc 'exec kitman runner start runner-2 --api-url ${otherApiUrl}'`)
+        )
+        const { services, kitman } = setup([])
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(unitPath(home, 'runner-2'))).toBe(true)
+        expect(changes(services.calls)).toEqual([])
+      })
+    )
+  )
+
   it.live('removes nothing until the Runners of every control plane a service names could be listed', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -575,6 +1151,23 @@ describe('kitman runner status, logs, restart and remove', () => {
         expect(services.calls).toContain('systemctl --user disable --now kitman-runner-runner-1.service')
         expect(yield* fs.exists(unitPath(home, 'runner-1'))).toBe(false)
         expect(yield* storedCredential('runner-1')).toBeUndefined()
+      })
+    )
+  )
+
+  it.live('remove says how to remove the Engine it leaves running', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-1'])
+        yield* writeText(unitPath(home, 'runner-1'), unit(managedCommand(home, 'runner-1')))
+        const engineUnit = `${home}/.config/systemd/user/kitman-engine-runner-1.service`
+        yield* writeText(engineUnit, '[Unit]\nDescription=Kitman Engine\n')
+        const { kitman } = setup([runner('runner-1', 'laptop')])
+
+        yield* kitman(['runner', 'remove'])
+
+        expect(yield* logged).toContain('kitman runner engine remove --runner runner-1')
+        expect(yield* readText(engineUnit)).toContain('Kitman Engine')
       })
     )
   )

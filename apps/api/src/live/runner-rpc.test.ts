@@ -1142,6 +1142,12 @@ describe('Runner RPC group', () => {
             answer: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' }),
             result: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' })
           },
+          activateMission: {
+            request: { missionId: 'mission-1' },
+            reaches: ['activateMission', { missionId: 'mission-1' }],
+            answer: { missionId: 'mission-1', activated: true },
+            result: { missionId: 'mission-1', activated: true }
+          },
           parkTask: {
             request: { taskId: 'task-1', missionId: 'mission-1' },
             reaches: ['parkTask', { taskId: 'task-1', missionId: 'mission-1' }],

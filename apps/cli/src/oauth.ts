@@ -2,6 +2,7 @@ import { digestSha256, randomBase64Url } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import type { KitmanFetch } from '@kitman-sh/sdk/effect'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -94,13 +95,42 @@ export function exchangeCode(input: {
   }).pipe(Effect.flatMap(response => tokenResponse(response, 'OAuth token exchange failed')))
 }
 
+export type RefreshLimited = { readonly retryAfterMs: number }
+
+export const isRefreshLimited = <Refreshed extends object>(
+  result: Refreshed | RefreshLimited
+): result is RefreshLimited => 'retryAfterMs' in result
+
+export const refreshLimitedMessage = 'OAuth token refresh failed with 429'
+
 export function refreshToken(input: { apiUrl: string; clientId: string; refreshToken: string; fetch?: KitmanFetch }) {
-  return postForm({
-    apiUrl: input.apiUrl,
-    path: '/v1/auth/oauth2/token',
-    fetch: input.fetch,
-    body: { grant_type: 'refresh_token', client_id: input.clientId, refresh_token: input.refreshToken }
-  }).pipe(Effect.flatMap(response => tokenResponse(response, 'OAuth token refresh failed')))
+  return Effect.gen(function* () {
+    const response = yield* postForm({
+      apiUrl: input.apiUrl,
+      path: '/v1/auth/oauth2/token',
+      fetch: input.fetch,
+      body: { grant_type: 'refresh_token', client_id: input.clientId, refresh_token: input.refreshToken }
+    })
+
+    const wait = response.status === 429 ? retryAfterMs(response.headers, yield* Clock.currentTimeMillis) : undefined
+
+    if (wait !== undefined) return { retryAfterMs: wait } satisfies RefreshLimited
+
+    return yield* tokenResponse(response, 'OAuth token refresh failed')
+  })
+}
+
+/** The wait a limited response asks for: Retry-After, or the X-Retry-After seconds Better Auth sends. */
+export function retryAfterMs(headers: Headers, now: number) {
+  const value = (headers.get('retry-after') ?? headers.get('x-retry-after'))?.trim()
+
+  if (!value) return undefined
+
+  if (/^\d+$/u.test(value)) return Number(value) * 1000
+
+  const at = Date.parse(value)
+
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now)
 }
 
 export function revokeToken(input: { apiUrl: string; clientId: string; token: string; fetch?: KitmanFetch }) {

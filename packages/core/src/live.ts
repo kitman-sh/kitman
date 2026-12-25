@@ -186,7 +186,8 @@ export const LivePayloadKinds = [
   'task_delivery',
   'task_settings',
   'decision_asker_writing',
-  'decision_message'
+  'decision_message',
+  'pairing'
 ] as const
 
 const LivePayloadKind = Schema.Literals(LivePayloadKinds)
@@ -464,6 +465,9 @@ const DecisionMessageLiveEventPayload = Schema.Struct({
   messageId: Id
 })
 
+/** A joining machine reported how far it is; the report stays in the Pairing Code's status. */
+const PairingLiveEventPayload = Schema.Struct({ kind: Schema.Literal('pairing'), ...LivePayloadBase, pairingId: Id })
+
 export const LiveEventPayload = Schema.Union([
   TaskLiveEventPayload,
   TaskDependencyLiveEventPayload,
@@ -488,7 +492,8 @@ export const LiveEventPayload = Schema.Union([
   TaskDeliveryLiveEventPayload,
   TaskSettingsLiveEventPayload,
   DecisionAskerWritingLiveEventPayload,
-  DecisionMessageLiveEventPayload
+  DecisionMessageLiveEventPayload,
+  PairingLiveEventPayload
 ])
 
 /**
@@ -595,7 +600,8 @@ export const LiveEventTypes = {
   TaskDeliveryChanged: 'dev.kitman.task_delivery.changed.v1',
   TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1',
   DecisionAskerWriting: 'dev.kitman.decision.asker_writing.v1',
-  DecisionMessageCreated: 'dev.kitman.decision.message.created.v1'
+  DecisionMessageCreated: 'dev.kitman.decision.message.created.v1',
+  PairingReported: 'dev.kitman.pairing.reported.v1'
 } as const
 
 const LiveWebEventCommon = {
@@ -723,7 +729,8 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.TaskDeliveryChanged, TaskDeliveryLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload),
   liveWebEvent(LiveEventTypes.DecisionAskerWriting, DecisionAskerWritingLiveEventPayload),
-  liveWebEvent(LiveEventTypes.DecisionMessageCreated, DecisionMessageLiveEventPayload)
+  liveWebEvent(LiveEventTypes.DecisionMessageCreated, DecisionMessageLiveEventPayload),
+  liveWebEvent(LiveEventTypes.PairingReported, PairingLiveEventPayload)
 ])
 
 export const LiveMutationOutcome = Schema.Union([

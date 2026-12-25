@@ -26,6 +26,8 @@ import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import { hostCauseOfError } from './runner-host-cause'
 import { overlappingClaims, type OverlappingClaims } from './overlapping-claims'
 
 /** How the replica treats a failed control-plane call: only `transient` is retried. */
@@ -105,14 +107,15 @@ export type WorkExecutor = {
 export const failedWhenUnrun =
   (label: string) =>
   <A, E extends Error, R>(execution: Effect.Effect<A, E, R>) => {
-    const failed = (message: string) =>
+    const failed = (message: string, hostCause?: RunnerHostCause) =>
       Effect.as(Effect.logError(`runner_${label.toLowerCase().replaceAll(' ', '_')}_error`, message), {
         status: 'failed' as const,
-        failureSummary: `Runner ${label} failed: ${message}`.slice(0, 4_000)
+        failureSummary: `Runner ${label} failed: ${message}`.slice(0, 4_000),
+        ...(hostCause === undefined ? undefined : { hostCause })
       })
 
     return execution.pipe(
-      Effect.catch(error => failed(error.message)),
+      Effect.catch(error => failed(error.message, hostCauseOfError(error))),
       Effect.catchDefect(defect => failed(defect instanceof Error ? defect.message : String(defect)))
     )
   }

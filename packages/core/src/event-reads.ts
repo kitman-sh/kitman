@@ -35,10 +35,10 @@ export const runIdleEvent = 'run.idle'
 /** A Run reached a terminal status, correlated by its id and its parent or the Run that started it; only Kitman records it. */
 export const runSettledEvent = 'run.settled'
 
-/** A Question `openQuestion` opened was answered, defaulted or canceled, correlated by its Run; only Kitman records it. */
+/** A Question `openQuestion` opened was answered, defaulted or canceled, correlated by its Run and any Mission a PM's Question names; only Kitman records it. */
 export const questionSettledEvent = 'question.settled'
 
-/** A person replied in the conversation of a Question, correlated by the Run that asked it; only Kitman records it. */
+/** A person replied in the conversation of a Question, correlated by the Run that asked it and any Mission a PM's Question names; only Kitman records it. */
 export const questionRepliedEvent = 'question.replied'
 
 const runInMission: readonly EventSubject[] = [
@@ -55,6 +55,11 @@ const missionVision: EventSubject = { kind: 'vision', key: 'visionId', drop: ['v
 const ofMission: ReadableEventType = { subjects: [mission, missionVision] }
 
 const ofVision: ReadableEventType = { subjects: [{ kind: 'vision', key: 'visionId' }] }
+
+const ofQuestion: readonly EventSubject[] = [
+  { kind: 'run', key: 'runId' },
+  { kind: 'mission', key: 'missionId', optional: true }
+]
 
 /** The Event types a Loop may read with `nextEvents`, each with the subjects its reader must see. */
 const readableEventTypes = {
@@ -93,8 +98,8 @@ const readableEventTypes = {
   [runQuestionAskedEvent]: { subjects: runInMission },
   [runIdleEvent]: { subjects: runInMission },
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
-  [questionSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
-  [questionRepliedEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
+  [questionSettledEvent]: { subjects: ofQuestion },
+  [questionRepliedEvent]: { subjects: ofQuestion }
 } satisfies Record<string, ReadableEventType>
 
 export type ReadableEventTypeName = keyof typeof readableEventTypes

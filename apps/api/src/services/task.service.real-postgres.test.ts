@@ -42,12 +42,13 @@ contract('TaskService against Postgres', () => {
   )
 
   const live = LiveEventServiceLive.pipe(Layer.provide(Layer.mergeAll(database, access, LiveEventFanoutNoop)))
-  const subResources = Layer.mergeAll(database, access, live, TasksLive.pipe(Layer.provide(client)))
+  const taskManagement = TasksLive.pipe(Layer.provide(client))
+  const subResources = Layer.mergeAll(database, access, live, taskManagement)
 
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
       database,
-      TaskServiceLive.pipe(Layer.provide(database)),
+      TaskServiceLive.pipe(Layer.provide(Layer.merge(database, taskManagement))),
       GlobalSearchServiceLive.pipe(Layer.provide(database)),
       TaskThreadServiceLive.pipe(Layer.provide(subResources)),
       TaskLinkServiceLive.pipe(Layer.provide(subResources))

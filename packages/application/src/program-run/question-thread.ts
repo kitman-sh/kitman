@@ -258,7 +258,7 @@ const replyToQuestionIn = (tx: Transaction, input: Parameters<QuestionThreadStor
     yield* questionRepliedIn(
       tx,
       run,
-      { id: question.id, name: question.stepKey, at },
+      { id: question.id, name: question.stepKey, at, missionId: question.pmMissionId },
       { messageId: message.id, words: message.words, userId: input.userId }
     )
 

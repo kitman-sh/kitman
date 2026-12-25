@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './expected-size'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'
@@ -107,6 +109,8 @@ export { currentStepTitles } from './run-graph'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
 
+export { servedRepository } from './step-checkpoints'
+
 export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 
 export { replicaEnded, replicaHeartbeat } from './runner-presence'
@@ -133,7 +137,11 @@ export * from './secret-keyring'
 
 export * from './secret.store'
 
+export type { TeamResourceActor } from './team-resource'
+
 export * from './network-host.store'
+
+export * from './registry-connection.store'
 
 export * from './repository-profile-checks'
 
@@ -160,6 +168,8 @@ export * from './oversight'
 export * from './judge-agent'
 
 export * from './task-events'
+
+export { TaskRunsLive } from './task-runs'
 
 export { taskEvent } from './task-event-envelope'
 

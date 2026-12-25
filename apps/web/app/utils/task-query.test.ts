@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from 'vitest'
 import { applyBoardMove, boardChange, moveToChange, withLaterCards } from './task-board'
@@ -34,6 +35,7 @@ const task = (id: string, overrides: Partial<TeamTask> = {}): TeamTask => ({
   acceptanceCriteria: [],
   type: { id: 'type-feature', name: 'Feature', color: '#000' },
   state: state('todo', 'unstarted'),
+  projectedStatus: shownTaskStatus(state('todo', 'unstarted')),
   priority: 'none',
   creator: { type: 'human', id: 'bob' },
   origin: { kind: 'manual' },

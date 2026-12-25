@@ -1,6 +1,7 @@
 import { testRender } from '@opentui/solid'
 import { createLiveProjectionState } from '@kitman/live'
 import type { Task } from '@kitman/core'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import { CliError } from '../errors'
@@ -76,6 +77,7 @@ function task(overrides: Pick<Task, 'id' | 'title'>): Task {
     revision: 1,
     title: overrides.title,
     state: { id: 'team-1:Todo', name: 'Todo', category: 'unstarted' },
+    projectedStatus: shownTaskStatus({ name: 'Todo', category: 'unstarted' }),
     acceptanceCriteria: [],
     labels: [],
     createdAt: '2026-01-01T00:00:00.000Z',

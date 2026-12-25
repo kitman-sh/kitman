@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
+import { runnerSandboxChoices } from '../../shared/types/runner-settings'
 
 const source = readFileSync(new URL('./RunnerSettings.vue', import.meta.url), 'utf8')
 
@@ -32,9 +33,10 @@ describe('Runner settings', () => {
   })
 
   test('offer host only for a personal Runner, and say it takes the machine’s consent', () => {
-    expect(source).toContain(
-      "...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])"
-    )
+    const offered = (personal: boolean) => runnerSandboxChoices({ personal, unavailable: [] }).map(({ value }) => value)
+
+    expect(offered(true)).toEqual(['srt', 'docker', 'vm', 'host'])
+    expect(offered(false)).toEqual(['srt', 'docker', 'vm'])
     expect(source).toContain('KITMAN_RUNNER_ALLOW_FULL_ACCESS=1')
   })
 
