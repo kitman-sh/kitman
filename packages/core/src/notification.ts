@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { NotificationProjectSubject, NotificationProjectUpdateSubject } from './mission-persisted-values'
+import { RunProjectedStatus } from './projected-status'
 import type { WorkspaceNotificationPreferences } from './workspace'
 import { cannotStartWords } from './start-needs'
 import { TaskStateCategories } from './task'
@@ -175,7 +176,11 @@ export type InboxFilter = (typeof InboxFilters)[number]
 
 /** One subject's Notifications for its recipient, newest first; the item a person works in their Inbox. */
 export const InboxItem = Schema.Struct({
-  subject: NotificationSubject,
+  subject: Schema.Struct({
+    ...NotificationSubject.fields,
+    /** The Run's status now: the subject itself, else the Run its newest Notification that names one came from. */
+    run: Schema.optionalKey(RunProjectedStatus)
+  }),
   /** What the item asks of its recipient, until it is done. */
   action: Schema.optionalKey(Schema.Literals(InboxActions)),
   unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

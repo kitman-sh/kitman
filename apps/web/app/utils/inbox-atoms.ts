@@ -70,8 +70,10 @@ export class InboxChangedInPart extends Data.TaggedError('InboxChangedInPart')<{
   readonly cause: unknown
 }> {}
 
-const sendInboxChange = (workspaceId: string, subjects: readonly InboxItem['subject'][], change: InboxChange) =>
-  withApi(api => {
+const sendInboxChange = (workspaceId: string, changing: readonly InboxItem['subject'][], change: InboxChange) => {
+  const subjects = changing.map(({ kind, id }) => ({ kind, id }))
+
+  return withApi(api => {
     switch (change.kind) {
       case 'read':
         return api.markInboxRead(workspaceId, { subjects })
@@ -87,6 +89,7 @@ const sendInboxChange = (workspaceId: string, subjects: readonly InboxItem['subj
         return api.snoozeInbox(workspaceId, { subjects, until: change.until })
     }
   })
+}
 
 /** Works the person's items; the Inbox is read again once it lands. */
 export const changeInboxAtom = kitmanRuntime.fn(

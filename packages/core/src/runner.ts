@@ -28,7 +28,7 @@ import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
-import { RunnerProjectedStatus } from './projected-status'
+import { RunnerProjectedStatus, RunProjectedStatus } from './projected-status'
 
 export { RunnerExecutionRouting } from './runner-routing'
 
@@ -448,7 +448,7 @@ export const RunnerCapabilities = Schema.Struct({
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
+  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
@@ -458,7 +458,7 @@ export const RunnerCapabilities = Schema.Struct({
   surfaces: Schema.optionalKey(Schema.Boolean),
   /** It runs a branch's code on its host, as a `capture` Step does; a Runner without it is offered none. */
   capture: Schema.optionalKey(Schema.Boolean),
-  /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
+  /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
    * It reads checks and commands from the Repository Profile at a Run's base branch head; a Runner without it is offered
@@ -1813,7 +1813,9 @@ export const RunnerActivity = Schema.Struct({
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The Step its Run is in, as the Run's graph titles it; `stepKey` is only for links. */
       stepTitle: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
+      task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String })),
+      /** Its Run's, for a reader who may read the Run. */
+      projectedStatus: Schema.optionalKey(RunProjectedStatus)
     })
   ),
   capacitySlots: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))

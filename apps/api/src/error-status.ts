@@ -200,7 +200,6 @@ const OversightStatuses = new Map([
   ['ConstraintNotFound', 400],
   ['NotDeliveryOwner', 403],
   ['RunNotFound', 404],
-  ['StandingConstraintNotFound', 404],
   ['DriftReportNotFound', 404],
   ['DriftReportNotOpen', 409],
   ['IntentNotAmendable', 409],

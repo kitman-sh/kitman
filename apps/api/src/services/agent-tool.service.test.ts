@@ -33,6 +33,7 @@ import {
   type TaskThreadEntryCreate,
   type Workspace
 } from '@kitman/core'
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, test, it } from '@effect/vitest'
@@ -476,6 +477,7 @@ function createService(
     readonly taskDependencyListCalls?: TaskDependencyListCall[]
     readonly taskExecutionRecord?: TaskExecutionRecord
     readonly taskExecutionRecordListCalls?: TaskExecutionRecordListCall[]
+    readonly taskExecutionRecordReaders?: (TeamReaderValue | undefined)[]
     readonly memory?: Memory
     readonly memories?: readonly Memory[]
     readonly memoryError?: Error
@@ -931,8 +933,9 @@ function createService(
       TaskExecutionRecordService.of({
         rebuild: () => Effect.void,
         list: request =>
-          Effect.sync(() => {
+          Effect.map(TeamReader, reader => {
             input.taskExecutionRecordListCalls?.push(request)
+            input.taskExecutionRecordReaders?.push(reader)
 
             return input.taskExecutionRecord ?? taskExecutionRecord
           })
@@ -1779,6 +1782,18 @@ describe('AgentToolServiceLive', () => {
         yield* service.dispatch(actor, 'kitman_get_task_execution_record', { taskId: 'task-1', limit: 10 })
       ).toEqual(taskExecutionRecord)
       expect(taskExecutionRecordListCalls).toEqual([{ taskId: 'task-1', workspaceId: 'ws_1', query: { limit: 10 } }])
+    })
+  )
+
+  it.effect("reads a delegated agent's capability for its person, and an autonomous agent's for nobody", () =>
+    Effect.gen(function* () {
+      const taskExecutionRecordReaders: (TeamReaderValue | undefined)[] = []
+      const service = yield* Effect.promise(() => createService({ team, task, taskExecutionRecordReaders }))
+
+      for (const reading of [actor, autonomousActor])
+        yield* service.dispatch(reading, 'kitman_get_task_execution_record', { taskId: 'task-1' })
+
+      expect(taskExecutionRecordReaders).toEqual([{ person: 'user-1' }, { person: undefined }])
     })
   )
 

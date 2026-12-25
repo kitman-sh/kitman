@@ -347,6 +347,7 @@ const agentStep = (
     readonly deferredName?: string
     readonly timeoutMillis?: number
     readonly applyChange?: { readonly revision: string }
+    readonly repoBindingId?: string
     readonly choices?: NonNullable<ProgramStepLaunch['choices']>
     readonly cannotServe?: NonNullable<ProgramStepLaunch['cannotServe']>
   } = {}
@@ -372,6 +373,7 @@ const agentStep = (
       executionJson: { agent: { id: 'worker' }, metadata: {} },
       deferredName: options.deferredName ?? `step/${attemptId}`,
       checkout: 'none',
+      ...(options.repoBindingId === undefined ? undefined : { repoBindingId: options.repoBindingId }),
       launchJson: {
         role: 'worker',
         agentId: 'worker',
@@ -765,12 +767,22 @@ const runsKitman = (space: Workspace, version: string) =>
       .where(eq(runners.id, `${space.id}-runner`))
   )
 
+/** Has the Workspace's Runner report `capabilities` on top of its own. */
+const reports = (space: Workspace, capabilities: { readonly measure?: boolean; readonly profile?: boolean }) =>
+  Effect.flatMap(KitmanDb, db =>
+    db
+      .update(runners)
+      .set({ capabilitiesJson: sql`${runners.capabilitiesJson} || ${encodeJsonStringSync(capabilities)}::jsonb` })
+      .where(eq(runners.id, `${space.id}-runner`))
+  )
+
 /** Another online Runner of the Workspace, for every Team, with `capabilities` on top of the first one's. */
 const secondRunner = (
   space: Workspace,
   capabilities: {
     readonly measure?: boolean
     readonly applyChange?: boolean
+    readonly profile?: boolean
     readonly harnesses?: readonly string[]
   }
 ) =>
@@ -2222,7 +2234,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(
@@ -2260,7 +2273,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(
@@ -2825,9 +2839,9 @@ contract('Claiming the oldest Run first', () => {
             .where(inArray(runs.id, [build, review]))
 
           const shown = rows.map(runFromRow)
-          const displayOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+          const shownOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
 
-          return new Map(shown.map(shownRun => [shownRun.id, displayOf(shownRun)]))
+          return new Map(shown.map(shownRun => [shownRun.id, shownOf(shownRun).display]))
         })
       )
 
@@ -2959,7 +2973,8 @@ contract('Claiming the oldest Run first', () => {
         expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(yield* run(queuedOf(placed))).toMatchObject([
@@ -3014,7 +3029,8 @@ contract('Claiming the oldest Run first', () => {
         expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         expect(yield* run(queuedOf(placed))).toMatchObject([
@@ -3067,7 +3083,8 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
         {
           position: 1,
-          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+          unseenWork: true
         }
       ])
     })
@@ -3105,7 +3122,8 @@ contract('Claiming the oldest Run first', () => {
 
         const caveat = {
           position: 1,
-          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+          unseenWork: true
         }
 
         expect(yield* run(asReader)).toMatchObject([caveat])
@@ -3194,7 +3212,8 @@ contract('Claiming the oldest Run first', () => {
         ).toMatchObject([
           {
             position: 1,
-            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see',
+            unseenWork: true
           }
         ])
         // Its owner, a member of both, sees the one queue.
@@ -3286,6 +3305,52 @@ contract('Claiming the oldest Run first', () => {
       ])
 
       yield* run(secondRunner(space, { applyChange: true }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+      expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
+    })
+  )
+
+  it.live('keeps an agent Step in a repository, and its final Judgement, for a Runner that reads its Profile', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(runsKitman(space, '0.150.0'))
+      yield* run(reports(space, { profile: false }))
+      const { repoBindingId } = space
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, runId, { repoBindingId }))
+      const finished = yield* run(openRun(space, hoursAgo(2), { status: 'completed' }))
+      yield* run(agentStep(space, finished, { deferredName: 'judgement/final', repoBindingId }))
+
+      const current = {
+        ...runner(space).claimant,
+        harnesses: ['pi'],
+        sandboxBackends: ['host'],
+        measures: true,
+        appliesChanges: true
+      }
+
+      const outdated = { ...current, readsProfiles: false }
+      const idempotencyKey = createId()
+
+      expect(yield* run(withStep(store => store.claimOrder({ ...outdated, idempotencyKey })))).toMatchObject({
+        kinds: []
+      })
+      expect(yield* run(withStep(store => store.claimAgentStep({ ...outdated, idempotencyKey })))).toBeUndefined()
+      expect(yield* run(withStep(store => store.claimOrder({ ...current, idempotencyKey })))).toMatchObject({
+        kinds: ['agent_step', 'finished_judgement']
+      })
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        {
+          unrunnable:
+            'Runner "One-slot runner" runs kitman 0.150.0, which does not run work that reads kitman.config.ts'
+        }
+      ])
+      expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toMatchObject([
+        { runId, capability: 'profile' }
+      ])
+
+      yield* run(secondRunner(space, { profile: true }))
 
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
       expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
@@ -3806,6 +3871,29 @@ contract('Claiming the oldest Run first', () => {
 
       expect(yield* run(queuedOf(next))).toMatchObject([{ position: 1, reason: 'next in line for a free Runner slot' }])
       expect(yield* run(queuedOf(last))).toMatchObject([{ position: 2 }])
+    })
+  )
+
+  it.live('tells a Runner that measures without reading the Repository Profile that it lacks the Profile', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const measuring = yield* run(verifying(space, hoursAgo(1), { measure: true }))
+      yield* run(reports(space, { measure: true, profile: false }))
+
+      const outdated = {
+        ...runner(space).claimant,
+        harnesses: ['pi'],
+        sandboxBackends: ['host'],
+        measures: true,
+        readsProfiles: false
+      }
+
+      expect(yield* run(queuedOf(measuring))).toMatchObject([
+        { unrunnable: expect.stringContaining('does not run work that reads kitman.config.ts') }
+      ])
+      expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toMatchObject([
+        { runId: measuring, capability: 'profile' }
+      ])
     })
   )
 

@@ -1579,9 +1579,9 @@ contract('The Workspace Runs read against Postgres', () => {
               const db = yield* KitmanDb
               const rows = yield* db.select().from(runs).where(eq(runs.id, asking.id))
               const shown = rows.map(runFromRow)
-              const displayOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+              const shownOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
 
-              return shown.map(run => displayOf(run).summary)
+              return shown.map(run => shownOf(run).display.summary)
             }).pipe(Effect.provideService(TeamReader, { person }))
           )
         )

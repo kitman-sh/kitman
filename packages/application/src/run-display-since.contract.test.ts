@@ -19,7 +19,7 @@ import {
   teams,
   users
 } from '@kitman/db'
-import { databaseBefore, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TeamDirectory } from '@kitman/tasks/application'
 import { TeamId, UserId } from '@kitman/tasks/domain'
@@ -83,9 +83,9 @@ const shownAt = (minutes: number, runId: string) =>
     if (run === undefined) return yield* Effect.die('no such Run')
 
     const shownOf = yield* runDisplaysWithSlots(db, yield* ProgramRunStore, [run], toDate(start + minutes * 60_000))
-    const { display, since } = shownOf(run)
+    const { kind, since } = shownOf(run).projectedStatus
 
-    return { state: display.state, since }
+    return { state: kind, since }
   })
 
 const shown = (state: RunDisplayState, since: string | null) => ({ state, since })
@@ -882,7 +882,7 @@ contract('When a Run entered its display state, against Postgres', () => {
   )
 })
 
-const migration = '20261224180303_capture_step'
+const migration = await Effect.runPromise(migrationNamed('capture_step'))
 
 /** Runs, one of them claimed, from before Kitman recorded when a Run entered its display state. */
 const earlier = [

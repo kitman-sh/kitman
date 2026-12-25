@@ -9,6 +9,7 @@ import type {
   RunShow
 } from '@kitman/core'
 import { RunDisplayStates } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   graphOffers,
@@ -24,7 +25,6 @@ import {
   runPauseAction,
   runPrimaryAction,
   releaseScopeWords,
-  failureWords,
   readableLoopTitle,
   stepLabel
 } from './run-page'
@@ -91,6 +91,7 @@ const shownAs = (state: RunDisplayState, extra: Partial<RunShow> = {}): RunShow 
     startedBy: { kind: 'person', name: 'Mads' }
   },
   display: { state, retried: false },
+  projectedStatus: shownRunStatus(state),
   graph: { columns: [], needs: [] },
   steps: [],
   questions: [],
@@ -470,16 +471,10 @@ describe('runBanner', () => {
   })
 
   test('leads a failure with words a person can read and keeps the raw message as its detail', () => {
-    const raw =
-      'StepFailed: Step "merge-change-request:2" failed: GitLab refused to merge ChangeRequest "01a1ccde-4f1a-7c2e-9b3d-5a6e7f809102": the pipeline must succeed'
+    const raw = 'StepFailed: Step "merge:2" failed: GitLab refused to merge'
+    const shown = shownAs('failed', { run: { ...run, status: 'failed', failureSummary: raw } })
 
-    expect(failureWords(raw)).toBe('GitLab refused to merge ChangeRequest: the pipeline must succeed')
-    expect(failureWords('Lost its lease')).toBe('Lost its lease')
-    expect(failureWords('StepFailed: ')).toBeUndefined()
-    expect(failureWords('GitLab: the pipeline must succeed')).toBe('GitLab: the pipeline must succeed')
-    expect(failureWords('ApplicationError: lost its lease')).toBe('lost its lease')
-    expect(failureWords('MergeRefused: the pipeline must succeed')).toBe('the pipeline must succeed')
-    expect(failureWords('WaitTimedOut: no answer in 1h')).toBe('no answer in 1h')
+    expect(runBanner(shown)).toMatchObject({ kind: 'failed', text: 'GitLab refused to merge', detail: raw })
   })
 
   test('falls back to the failed attempt’s summary when the Run has none', () => {

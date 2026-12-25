@@ -29,7 +29,6 @@ export {
   type StepRecord,
   stepName,
   type SuggestedVerification,
-  suggestVerification,
   verify,
   type VisitRecord,
   waitFor,
@@ -406,6 +405,7 @@ export {
   testLoop,
   type HostActivities,
   type HostStepImplementations,
+  type ScriptedBaseline,
   type ScriptedCaptureHook,
   type ScriptedNotUp,
   type LoopCheck,
@@ -481,7 +481,7 @@ export {
   UnpinnedSurface
 } from './surfaces'
 
-export { capture, CaptureResult } from './capture'
+export { capture, captureBaseline, CaptureResult } from './capture'
 
 export { command, CommandResult } from './command'
 

@@ -5,6 +5,7 @@ import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
+  ProjectedRun,
   Run,
   RunActionList,
   RunActionTake,
@@ -342,17 +343,12 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const run = yield* runService.get(params.runId)
           yield* requireRunAccess(actor, run)
 
-          if (run.loopDigest === undefined)
-            // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-            return run as never
-          const programs = yield* ProgramRunStore
-
-          // SAFETY: as above.
-          return { ...run, waiting: [...(yield* programs.waiting(run.id))] } as never
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).projected(run)) as never
         })
       )
     },
-    { params: standard(Schema.Struct({ runId: Schema.String })), response: { 200: standardResponse(Run) } }
+    { params: standard(Schema.Struct({ runId: Schema.String })), response: { 200: standardResponse(ProjectedRun) } }
   )
   .post(
     '/teams/:teamId/program-runs',

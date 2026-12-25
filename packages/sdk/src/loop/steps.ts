@@ -248,7 +248,7 @@ export type AgentWorkLaunch = Launch & {
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
 export type ChangeToApply = { readonly changeRequestId: string; readonly revert?: boolean }
 
-/** A verification a human may approve for the repository; only `verify`'s `suggested` and `extra` run it before they do. */
+/** A check an agent suggests, which `verify`'s `suggested` and `extra` run labelled as suggested. */
 export type SuggestedVerification = {
   readonly name: string
   readonly command: string
@@ -270,8 +270,6 @@ export type QuestionLaunch = Launch &
     /** What a full-auto answer relies on, recorded with it when full auto takes it. */
     readonly evidence?: QuestionEvidence
     readonly timeoutMillis?: number
-    /** Approving the Question approves this verification. */
-    readonly verification?: SuggestedVerification
     /** Only a person may answer it. */
     readonly humanOnly?: true
     /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
@@ -300,13 +298,13 @@ export type VerificationLaunch = Launch & {
   readonly revision?: string
   /** Another repository of the Workspace to check `revision` in; the Run's when left out. */
   readonly repoBindingId?: string
-  /** Approved verifications by name; all of them when left out. */
+  /** The repository's checks by name; all of them when left out. */
   readonly checks?: readonly string[]
   /** The tier to run when no checks are named; every check when left out. */
   readonly tier?: VerifyTier
-  /** Run in place of approved checks when the repository has none approved, labelled as suggested. */
+  /** Run in place of the repository's checks when it has none, labelled as suggested. */
   readonly suggested?: readonly SuggestedVerification[]
-  /** Run besides the approved checks, labelled as suggested, such as the test that reproduces a bug. */
+  /** Run besides the repository's checks, labelled as suggested, such as the test that reproduces a bug. */
   readonly extra?: readonly SuggestedVerification[]
   /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
   readonly rerunFailed?: boolean
@@ -323,7 +321,7 @@ export type VerificationLaunch = Launch & {
   readonly measure?: MeasureLaunch
   /** Resolves revisions to the commits they name now, in place of checks. */
   readonly resolve?: ResolveLaunch
-  /** Deploys a release tag with the repository's `.kitman/deploy`, in place of checks. */
+  /** Deploys a release tag with the repository's `deploy` command, in place of checks. */
   readonly deploy?: DeployLaunch
   /** Reads the repository's tags for the next version, in place of checks. */
   readonly versions?: VersionsLaunch
@@ -333,11 +331,11 @@ export type VerificationLaunch = Launch & {
   readonly surfaces?: SurfacesLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
-  /** Runs one of the repository's approved commands, in place of checks. */
+  /** Runs one of the repository's commands, in place of checks. */
   readonly command?: CommandLaunch
 }
 
-/** A `command` Step's request; Kitman looks `run` up among the repository's approved commands. */
+/** A `command` Step's request; the Runner looks `run` up among the repository's commands. */
 export type CommandLaunch = {
   readonly run: string
   readonly args?: readonly string[]
@@ -1412,7 +1410,7 @@ export const waitFor = (
   )
 
 /**
- * Runs the repository's approved verifications at `revision`, or by default at the Run's head (what its Steps last
+ * Runs the repository's checks at `revision`, or by default at the Run's head (what its Steps last
  * pushed, else its base branch), on an eligible Runner, with no agent. The result is evidence bound to the
  * revision's tree; a failure that is also on the baseline is marked pre-existing.
  */
@@ -1430,13 +1428,13 @@ export const verify = (
      */
     readonly tier?: VerifyTier
     /**
-     * Checks to run, labelled as suggested, when the repository has no approved ones, so a repository nobody has set
-     * up still gets evidence; ignored once any check is approved.
+     * Checks to run, labelled as suggested, when the repository resolves none, so a repository nobody has set up
+     * still gets evidence; ignored once it has any.
      */
     readonly suggested?: readonly SuggestedVerification[]
     /**
-     * Checks to run besides the approved ones, labelled as suggested, such as the test that reproduces a bug; one the
-     * repository approved under the same name and command runs as approved.
+     * Checks to run besides the repository's own, labelled as suggested, such as the test that reproduces a bug; one
+     * the repository declares under the same name and command runs as the repository's.
      */
     readonly extra?: readonly SuggestedVerification[]
     /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
@@ -1490,37 +1488,5 @@ export const verify = (
       )
 
       return yield* DurableDeferred.await(deferred)
-    })
-  )
-
-const approval = ['Approve', 'Reject'] as const
-
-/** Asks a human to approve a verification, for example one an agent's Output suggested. */
-export const suggestVerification = (name: string, verification: SuggestedVerification) =>
-  takeStep(name, 'ask', 'ask', name =>
-    Effect.gen(function* () {
-      const deferred = answerDeferred(name)
-      const questions = yield* questionsPolicy(undefined)
-
-      yield* launch(deferred, (host, token) =>
-        host.putQuestion({
-          step: name,
-          prompt: `Approve the verification "${verification.name}" for this repository? It runs \`${verification.command}\`${verification.workingDirectory === undefined ? '' : ` in ${verification.workingDirectory}`}.`,
-          options: approval,
-          optionDescriptions: {
-            Approve: 'Runs it on every Build of this repository from now on.',
-            Reject: 'The Run goes on without this check.'
-          },
-          recommended: 'Approve',
-          recommendationReason:
-            'An agent suggested it to prove its own work, and an approved check guards later Builds too. Reject it if the command is not safe to run here.',
-          verification,
-          humanOnly: true,
-          ...(questions === undefined ? undefined : { questions }),
-          token
-        })
-      )
-
-      return (yield* DurableDeferred.await(deferred)) === 'Approve' ? ('approved' as const) : ('rejected' as const)
     })
   )

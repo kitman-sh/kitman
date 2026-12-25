@@ -1,12 +1,12 @@
 import { PgClient } from '@effect/sql-pg'
 import { describe, expect, layer } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { databaseBefore, Migrations } from './migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from './migration-test-support'
 import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = '20261224180749_question_thread'
+const migration = await Effect.runPromise(migrationNamed('approval_question_decisions'))
 
 contract('The kind of Memory', () => {
   layer(databaseBefore(migration), { timeout: 120_000 })(it => {

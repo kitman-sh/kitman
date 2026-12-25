@@ -7,7 +7,6 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
-  approvedVerifications,
   integrations,
   invitations,
   members,
@@ -150,7 +149,6 @@ const setup = (userId = ada) => as(userId).getWorkspaceSetup(workspaceId)
 const empty: WorkspaceSetup = {
   forgeConnected: false,
   firstRepoBinding: null,
-  verificationsApproved: false,
   machine: { ready: false, harnesses: [], missing: [] },
   secondMember: false,
   taskRun: false,
@@ -242,23 +240,6 @@ contract('Workspace setup state on real PostgreSQL', () => {
 
       expect(yield* setup()).toEqual(bound)
 
-      yield* insert(db =>
-        db.insert(approvedVerifications).values({
-          id: `${id}-check`,
-          workspaceId,
-          teamId,
-          repoBindingId: `${id}-repo`,
-          name: 'test',
-          command: 'bun run test',
-          approvedByUserId: ada,
-          createdAt: now
-        })
-      )
-
-      const approved = { ...bound, verificationsApproved: true }
-
-      expect(yield* setup()).toEqual(approved)
-
       yield* runner({ id: `${id}-shared`, heartbeat: now })
       yield* runner({ id: `${id}-stale`, owner: ada, heartbeat: toDate(now.getTime() - 60 * 60 * 1000) })
 
@@ -267,7 +248,7 @@ contract('Workspace setup state on real PostgreSQL', () => {
       yield* runner({ id: `${id}-laptop`, owner: ada, heartbeat: now })
 
       const ready = {
-        ...approved,
+        ...bound,
         machine: { ready: true, harnesses: ['claude'], missing: ['Codex is not logged in: run `codex login`'] }
       }
 

@@ -1893,7 +1893,7 @@ describe('conductor', () => {
       expect(run.steps.map(step => step.name)).not.toContain('looked#2/approval')
     })
 
-    it('approves and merges in full auto when the repository has only pipeline checks for verify to run', async () => {
+    it('approves and merges in full auto when the repository has no checks for verify to run', async () => {
       const run = await Effect.runPromise(
         conductorOn([red(before), green(fixed)], {
           fullAuto: true,
@@ -1901,7 +1901,7 @@ describe('conductor', () => {
           events: { 'looked#2/mergeable': landed['looked/mergeable'] },
           verifications: {
             'looked#2/headReviewed/approved/verify': scriptedFailure(
-              'The repository has no approved verifications; approve some with kitman verify add'
+              'kitman.config.ts declares no checks; add some to its checks'
             )
           },
           children: { 'looked#2/headReviewed/approved/review': reviewed([]), 'released/release': released }

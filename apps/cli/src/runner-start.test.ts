@@ -1179,6 +1179,8 @@ const fakeRunnerRpc = (
       knownEvidence: unexpected('knownEvidence'),
       resolveChecks: unexpected('resolveChecks'),
       approvedSurface: unexpected('approvedSurface'),
+      checkBaseline: unexpected('checkBaseline'),
+      approveBaseline: unexpected('approveBaseline'),
       surfacePrepareSecrets: unexpected('surfacePrepareSecrets'),
       holdConstraints: unexpected('holdConstraints'),
       createRunFile: unexpected('createRunFile'),

@@ -1,0 +1,22 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./apps/api" },
+    { "path": "./apps/cli" },
+    { "path": "./apps/mcp" },
+    { "path": "./apps/worker" },
+    { "path": "./kits/software-engineering" },
+    { "path": "./packages/agent-runtime" },
+    { "path": "./packages/application" },
+    { "path": "./packages/context" },
+    { "path": "./packages/core" },
+    { "path": "./packages/db" },
+    { "path": "./packages/live" },
+    { "path": "./packages/loop-docs" },
+    { "path": "./packages/npm-release" },
+    { "path": "./packages/oversight" },
+    { "path": "./packages/sdk" },
+    { "path": "./packages/tasks" },
+    { "path": "./scripts" }
+  ]
+}

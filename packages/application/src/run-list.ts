@@ -378,10 +378,10 @@ export const listRuns = (
     const shown = page.map(({ run }) => run)
     const taskIds = [...new Set(shown.flatMap(run => (run.taskId === null ? [] : [run.taskId])))]
 
-    const { manifestOf, displayOf, graphOf, named } = yield* Effect.all(
+    const { manifestOf, shownOf, graphOf, named } = yield* Effect.all(
       {
         manifestOf: runManifests(db, shown),
-        displayOf: runDisplays(db, store, shown.map(runFromRow), now),
+        shownOf: runDisplays(db, store, shown.map(runFromRow), now),
         graphOf: input.graph === false ? Effect.undefined : runGraphsOf(db, store, shown, now),
         named:
           taskIds.length === 0
@@ -416,7 +416,7 @@ export const listRuns = (
             RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
         },
         ...(task === undefined ? undefined : { task }),
-        display: displayOf(run)
+        ...shownOf(run)
       }
     })
 

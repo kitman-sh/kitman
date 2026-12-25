@@ -2,9 +2,12 @@ import { BunServices } from '@effect/platform-bun'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import {
   agentStepExecutor,
+  captureCache,
   captureExecutor,
   programProcessExecutor,
+  rpcApproveBaseline,
   rpcApprovedSurface,
+  rpcCheckBaseline,
   rpcSurfacePrepareSecrets,
   runCommand,
   stepSurfaces,
@@ -46,6 +49,7 @@ import {
   type CaptureWorkUnit,
   type OrchestrationWorkUnit,
   type RunnerCapabilities,
+  type SurfaceDefinition,
   type SurfaceRef
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
@@ -216,7 +220,7 @@ const forgeRepository = (secrets: readonly string[], prepare: string) =>
     yield* git(seed, 'checkout', '--quiet', 'main')
     yield* runCommand('git', ['clone', '--quiet', '--bare', seed, origin])
 
-    return { origin, read, definitionDigest: surfaceDefinitionDigest(definition), head }
+    return { origin, read, definition, definitionDigest: surfaceDefinitionDigest(definition), head }
   })
 
 /** A Loop's bundle that keeps its process's environment and Work Unit at `file`, and ends. */
@@ -476,7 +480,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
 
-      const { origin, read, definitionDigest, head } = yield* forgeRepository(
+      const { origin, read, definition, definitionDigest, head } = yield* forgeRepository(
         options.secrets,
         options.prepare ?? prepared
       )
@@ -630,6 +634,34 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         return work
       })
 
+      /** Has the program capture the Surface as `commit` has it, up to the Runner's claim of that Step. */
+      const claimBaseline = (commit: string) =>
+        Effect.gen(function* () {
+          yield* as(
+            rpc.StartCapture({
+              lease: giving,
+              step: 'before',
+              deferredName: 'capture/before',
+              surface: { ...ref, baseCommit: commit, commit },
+              targets,
+              variants: ['default'],
+              baseline: { remove: [] }
+            })
+          )
+          yield* inStore(store => store.suspend(giving))
+
+          const work = yield* claim
+
+          if (work.kind !== 'capture') return yield* new TestFailure({ message: `claimed a ${work.kind}` })
+
+          return work
+        })
+
+      const checkBaseline = (lease: ProgramLease) => as(rpc.CheckBaseline({ lease }))
+
+      const approveBaseline = (lease: ProgramLease, definition: SurfaceDefinition | null) =>
+        as(rpc.ApproveBaseline({ lease, definition }))
+
       const ask = (lease: ProgramLease, names: readonly string[]) =>
         as(rpc.SurfacePrepareSecrets({ lease, ref, names }))
 
@@ -674,6 +706,9 @@ contract("a Surface's prepare Secrets against Postgres", () => {
 
           const outcome = yield* captureExecutor({
             sandbox: () => 'host',
+            checkBaseline: rpcCheckBaseline({ checkBaseline: input => as(rpc.CheckBaseline(input)) }),
+            approveBaseline: rpcApproveBaseline({ approveBaseline: input => as(rpc.ApproveBaseline(input)) }),
+            cache: captureCache({ directory: `${rootDir}/captures`, maxBytes: 1024 ** 2 }),
             surfaces: {
               rootDir,
               approvedSurface: rpcApprovedSurface({ approvedSurface: input => as(rpc.ApprovedSurface(input)) }),
@@ -740,8 +775,12 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         run,
         runner,
         ref,
+        definition,
         claimLook,
         claimCapture,
+        claimBaseline,
+        checkBaseline,
+        approveBaseline,
         startLooking,
         ask,
         refusal,
@@ -1032,6 +1071,79 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         expect(yield* inRuntime(leakingTables)).toEqual({ searchedMany: true, leaking: [] })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     90_000
+  )
+
+  it.live(
+    'captures a baseline with the Secrets its own commit names, and caches it without a value',
+    () =>
+      Effect.gen(function* () {
+        const { approveBaseline, ask, checkBaseline, claimBaseline, definition, executeCapture, ref, refusal, runner } =
+          yield* looking('baseline', { secrets: ['QA_PASSWORD'] })
+
+        const work = yield* claimBaseline(ref.baseCommit)
+        const { lease } = leaseOf(work)
+
+        expect(work).toMatchObject({ workspaceId: runner.workspaceId, capture: { baseline: { remove: [] } } })
+        yield* checkBaseline(lease)
+        // Nothing is approved for the Step until its Runner says what the base commit declares.
+        expect(yield* refusal(lease, ['QA_PASSWORD'])).toBe('SurfaceNotDescribed')
+
+        const before = yield* approveBaseline(lease, definition)
+
+        expect(Object.keys(before.secretVersions)).toEqual(['QA_PASSWORD'])
+        expect(leaked(encodeUnknownJsonStringSync(before))).toEqual([])
+        expect((yield* ask(lease, ['QA_PASSWORD', 'EXTRA_TOKEN'])).refused).toMatchObject([
+          { name: 'EXTRA_TOKEN', code: 'SurfaceSecretNotApproved' }
+        ])
+
+        yield* inRuntime(
+          Effect.flatMap(SecretStore, store =>
+            store.set({
+              workspaceId: runner.workspaceId,
+              teamId: runner.teamId,
+              name: 'QA_PASSWORD',
+              value: Redacted.make(teamValue),
+              hosts: ['localhost'],
+              actor: { actorType: 'human', actorId: runner.userId, workspaceRole: 'owner' }
+            })
+          )
+        )
+        expect(yield* approveBaseline(lease, definition)).not.toEqual(before)
+
+        expect(yield* executeCapture(work)).toMatchObject({
+          status: 'completed',
+          capture: {
+            surface: { status: 'up' },
+            captures: [
+              { target: 'header', status: 'captured' },
+              { target: 'gone', status: 'missing', cause: 'not_found' }
+            ]
+          }
+        })
+        expect(yield* stepOf(work.id)).toMatchObject({ status: 'completed' })
+        expect(yield* inRuntime(leakingTables)).toEqual({ searchedMany: true, leaking: [] })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    90_000
+  )
+
+  it.live(
+    'fails a baseline of a commit that is not on the target branch, giving no Secret',
+    () =>
+      Effect.gen(function* () {
+        const { approveBaseline, checkBaseline, claimBaseline, definition, executeCapture, ref } = yield* looking(
+          'baseline-off',
+          { secrets: ['QA_PASSWORD'] }
+        )
+
+        const work = yield* claimBaseline(ref.commit)
+
+        expect(yield* Effect.flip(checkBaseline(leaseOf(work).lease))).toMatchObject({ code: 'SurfaceCommitRefused' })
+        expect(yield* Effect.flip(approveBaseline(leaseOf(work).lease, definition))).toMatchObject({
+          code: 'SurfaceCommitRefused'
+        })
+        expect(yield* executeCapture(work)).toMatchObject({ status: 'failed', failureClass: 'SurfaceCommitRefused' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
   )
 
   it.live('offers a capture Step to no shared Runner, whatever it reports', () =>

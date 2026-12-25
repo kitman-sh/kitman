@@ -1,5 +1,6 @@
-import { TranscriptStore, type TranscriptStoreValue } from '@kitman/application'
+import { RunOperations, TranscriptStore, type TranscriptStoreValue } from '@kitman/application'
 import type { Run, TranscriptPage, TranscriptSearchResult } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -101,7 +102,14 @@ const request = (
         // SAFETY: test double; only the members this test exercises are provided.
         Context.add(TranscriptStore, store as TranscriptStoreValue),
         // SAFETY: test double; only the members this test exercises are provided.
-        Context.add(RunService, RunService.of({ get: () => Effect.succeed(run) } as never))
+        Context.add(RunService, RunService.of({ get: () => Effect.succeed(run) } as never)),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            projected: (read: Run) => Effect.succeed({ ...read, projectedStatus: shownRunStatus() })
+          } as never)
+        )
       ),
       config: {
         // SAFETY: test double; only the members this test exercises are provided.

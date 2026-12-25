@@ -115,8 +115,6 @@ export { recordRunnerReachChange } from './runner-reach'
 
 export { notifyRunnerPeople } from './runner-people'
 
-export * from './verification.store'
-
 export {
   kitPins,
   ownerChainKits,
@@ -136,6 +134,8 @@ export * from './secret-keyring'
 export * from './secret.store'
 
 export * from './network-host.store'
+
+export * from './repository-profile-checks'
 
 export * from './owner'
 

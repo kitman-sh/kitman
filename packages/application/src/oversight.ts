@@ -45,8 +45,6 @@ import {
   judgementStoreOn,
   OwnerNotifications,
   type JudgeResult,
-  standingConstraintStoreOn,
-  StandingConstraintsLive,
   JudgeUnlaunchable,
   RunFacts,
   RunNotFound,
@@ -243,13 +241,9 @@ export const runFactsOn = (db: Queryable) =>
 
 /** Oversight's Intents, reading and writing through `db`, which may be the transaction recording the cause. */
 export const intentsOn = (db: Queryable) =>
-  IntentsLive.pipe(Layer.provide(Layer.mergeAll(intentStoreOn(db), runFactsOn(db), standingConstraintStoreOn(db))))
+  IntentsLive.pipe(Layer.provide(Layer.mergeAll(intentStoreOn(db), runFactsOn(db))))
 
 export const IntentsAppLive = Layer.unwrap(Effect.map(KitmanDb, intentsOn))
-
-export const StandingConstraintsAppLive = Layer.unwrap(
-  Effect.map(KitmanDb, db => StandingConstraintsLive.pipe(Layer.provide(standingConstraintStoreOn(db))))
-)
 
 /** Seeds a Run's Intent in its admission transaction. */
 export const seedIntentIn = (db: Queryable, input: IntentSeedRequest) =>

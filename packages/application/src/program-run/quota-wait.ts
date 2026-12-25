@@ -15,7 +15,7 @@ import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@
 import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { claimantsOf, onlineRunnersOf } from '../runner-fit'
+import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
 import { runRequester } from './shared'
 
 export type StepChoices = AgentChoice & Pick<ProgramStepLaunch, 'choices' | 'failedToStart' | 'cannotServe'>
@@ -155,7 +155,8 @@ export const launchableAt = (
   tx: Transaction,
   step: {
     readonly runId: string
-    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence'>
+    readonly repoBindingId: string | null
+    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces'>
   },
   reportedBy: string,
   now: Date
@@ -200,7 +201,12 @@ export const launchableAt = (
       const offering = claimantsOf(counted, run, {
         kind: 'agent_step',
         harnesses: [choice.harness ?? null],
-        sandbox: step.launch.sandbox ?? null
+        sandbox: step.launch.sandbox ?? null,
+        capabilities: agentStepCapabilities({
+          appliesChange: step.launch.applyChange !== undefined,
+          usesSurfaces: step.launch.surfaces !== undefined,
+          inRepository: step.repoBindingId !== null
+        })
       })
 
       const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {

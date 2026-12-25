@@ -77,6 +77,7 @@ import {
   type ProfileChecks,
   type ProfileConstraints,
   type ResolvedChecks,
+  type ApprovedBaseline,
   type SurfaceDefinition,
   secretHostsMissing,
   type SurfacePrepareSecrets,
@@ -108,6 +109,7 @@ import {
   type RunnerCreate,
   type RunnerEnvironmentMatch,
   type RunnerActivityList,
+  type RunProjectedStatus,
   type RunnerFlightDeck,
   type RunnerFlightDeckInput,
   type RunnerEnvironmentMatchInput,
@@ -149,7 +151,7 @@ import {
   type LiveEventPayload,
   runnerTakesAgentSteps,
   runnerTakesCaptures,
-  defaultDeployCommand,
+  deployCommandName,
   type RunnerUpdateDrain
 } from '@kitman/core'
 import {
@@ -238,6 +240,7 @@ import {
   ApplicationError,
   claimInOrder,
   currentStepTitles,
+  runProjectedStatuses,
   holdConfigConstraintsIn,
   attachedToWorkspace,
   attachedWork,
@@ -768,8 +771,7 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<Effect.Success<ReturnType<ProgramRunStoreValue['knownEvidence']>>, Error>
   /**
    * The checks a verification's Runner runs, selected from the Repository Profile it read at the Run's base branch
-   * head or from the approved checks, and by the files its change touched, with the values and hosts of the Secrets
-   * the selected checks name.
+   * head, and by the files its change touched, with the values and hosts of the Secrets the selected checks name.
    */
   readonly resolveVerificationChecks?: (
     actor: ActorContext,
@@ -795,6 +797,15 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     ref: SurfaceRef
   ) => Effect.Effect<SurfaceDefinition, Error>
+  /** Refuses the commit a `captureBaseline` Step captures unless it stands, as `HostEffects` judges it. */
+  readonly checkBaseline?: (actor: ActorContext, runnerId: string, lease: ProgramLease) => Effect.Effect<void, Error>
+  /** Approves the baseline a `captureBaseline` Step captures, as `HostEffects` judges it, with its Secrets' versions. */
+  readonly approveBaseline?: (
+    actor: ActorContext,
+    runnerId: string,
+    lease: ProgramLease,
+    definition: SurfaceDefinition | null
+  ) => Effect.Effect<ApprovedBaseline, Error>
   /**
    * The values of the named Secrets for the prepare hook of a Surface the agent Step was given. A name is refused unless
    * the approved definition names it, the Run has a value for it, and it names a host.
@@ -1517,8 +1528,8 @@ export const RunnerServiceLive = Layer.effect(
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
 
-    /** The hosts the Team and RepoBinding allow a Work Unit, as its `hosts`; nothing when they allow none. */
-    const allowedHosts = (input: { readonly teamId: string | null; readonly repoBindingId: string | null }) =>
+    /** The hosts the Team allows a Work Unit, as its `hosts`; nothing when it allows none. */
+    const allowedHosts = (input: { readonly teamId: string | null }) =>
       (networkHostStore === undefined ? Effect.succeed([]) : networkHostStore.allowed(input)).pipe(
         Effect.map(hosts => (hosts.length === 0 ? undefined : { hosts: [...hosts] })),
         Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error }))
@@ -2521,7 +2532,7 @@ export const RunnerServiceLive = Layer.effect(
         if (delivered === null) return undefined
 
         const resumeNotes = stepResumeNotes(claimed)
-        const hosts = yield* allowedHosts({ teamId: attempt.teamId, repoBindingId: attempt.repoBindingId })
+        const hosts = yield* allowedHosts({ teamId: attempt.teamId })
 
         return {
           kind: 'agent_step',
@@ -2569,10 +2580,7 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
-            : {
-                mergeTarget: claimed.launch.mergeTarget,
-                ...(claimed.launch.afterMerge === undefined ? undefined : { afterMerge: claimed.launch.afterMerge })
-              }),
+            : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
@@ -2596,6 +2604,7 @@ export const RunnerServiceLive = Layer.effect(
         return {
           kind: 'capture',
           id: attempt.id,
+          workspaceId: attempt.workspaceId,
           ...(attempt.teamId === null ? undefined : { teamId: attempt.teamId }),
           runId: attempt.runId,
           stepKey: attempt.stepKey,
@@ -2670,7 +2679,7 @@ export const RunnerServiceLive = Layer.effect(
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
-        const hosts = yield* allowedHosts({ teamId: verification.teamId, repoBindingId: claimed.repoBinding.id })
+        const hosts = yield* allowedHosts({ teamId: verification.teamId })
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
         const command =
@@ -2700,7 +2709,7 @@ export const RunnerServiceLive = Layer.effect(
     /**
      * The files a verification's checks may keep beyond their logs, so a check that leaves many cannot crowd out a later
      * check's log; left out when the Run's room cannot be read, so its checks keep what they can. Checks a Repository
-     * Profile declares are counted once Kitman resolves them, so a claim without approved checks leaves it out.
+     * Profile declares are counted once Kitman resolves them, so a claim before that leaves it out.
      */
     const checkFileRoom = (run: { readonly workspaceId: string; readonly runId: string }, checkCount: number) =>
       runFileStore === undefined || checkCount === 0
@@ -2711,31 +2720,18 @@ export const RunnerServiceLive = Layer.effect(
           )
 
     /**
-     * A command as its Runner runs it: the approved command line launched with it, and its Secrets' values with the
-     * hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
+     * A command as its Runner runs it, which reads its line from the base branch's Repository Profile, with its Secrets'
+     * values and the hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
      */
     const commandWork = (claimed: VerificationClaim, lease: ProgramLease) =>
       Effect.gen(function* () {
         const { verification } = claimed
         const spec = verification.commandJson
-        const [approved] = verification.checksJson
 
         if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
 
-        // None approved, its Runner looks for it in the base branch's Repository Profile.
-        const approvedCommand =
-          approved === undefined
-            ? {}
-            : {
-                command: approved.command,
-                ...(approved.workingDirectory === undefined
-                  ? undefined
-                  : { workingDirectory: approved.workingDirectory })
-              }
-
         // Only looks for the file, so it is given none of the command's Secrets.
-        if (spec.run === defaultDeployCommand.name && !claimed.runsDeployScript)
-          return { ...spec, ...approvedCommand, findsOnly: true as const }
+        if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
 
         const names = spec.secrets ?? []
 
@@ -2772,7 +2768,6 @@ export const RunnerServiceLive = Layer.effect(
 
         return {
           ...spec,
-          ...approvedCommand,
           ...(delivered === undefined
             ? undefined
             : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
@@ -3056,8 +3051,8 @@ export const RunnerServiceLive = Layer.effect(
         return { programs, runner, runId: unit.runId, workspaceId: unit.runWorkspaceId }
       })
 
-    /** The approved definition of a Surface, for the Runner that holds the agent or `capture` Step's lease. */
-    const approvedStepSurface = (actor: ActorContext, runnerId: string, lease: ProgramLease, ref: SurfaceRef) =>
+    /** What judges a Surface, for the Runner that holds the agent or `capture` Step's lease. */
+    const surfaceJudge = (actor: ActorContext, runnerId: string, lease: ProgramLease) =>
       Effect.gen(function* () {
         if (hostEffects === undefined) return yield* new BadRequestError('Host effects are not available')
         const runner = yield* findRunner(runnerId)
@@ -3073,8 +3068,12 @@ export const RunnerServiceLive = Layer.effect(
           return yield* new ApplicationError('stale_lease', 'The lease does not match')
         yield* requireRunnerRunOf(runner, unit)
 
-        return yield* hostEffects.approvedSurface(lease, ref)
+        return { hostEffects, runId: unit.runId }
       })
+
+    /** The approved definition of a Surface, for the Runner that holds the agent or `capture` Step's lease. */
+    const approvedStepSurface = (actor: ActorContext, runnerId: string, lease: ProgramLease, ref: SurfaceRef) =>
+      Effect.flatMap(surfaceJudge(actor, runnerId, lease), judge => judge.hostEffects.approvedSurface(lease, ref))
 
     const authorizeProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.map(authorizedProgramLease(caller, runnerId, lease), authorized => authorized.programs)
@@ -3247,10 +3246,34 @@ export const RunnerServiceLive = Layer.effect(
                   )
                 )
 
-          const titled = (runId: string) => {
-            const stepTitle = stepTitles.get(runId)
+          const statuses =
+            programs === undefined
+              ? new Map<string, RunProjectedStatus>()
+              : yield* db
+                  .transaction(
+                    () =>
+                      runProjectedStatuses(
+                        db,
+                        programs,
+                        leased.map(row => row.runId),
+                        now
+                      ),
+                    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+                  )
+                  .pipe(
+                    Effect.mapError(
+                      error => new InternalError({ message: "The Runs' statuses could not be read", cause: error })
+                    )
+                  )
 
-            return stepTitle === undefined ? undefined : { stepTitle }
+          const shownOf = (runId: string) => {
+            const stepTitle = stepTitles.get(runId)
+            const projectedStatus = statuses.get(runId)
+
+            return {
+              ...(stepTitle === undefined ? undefined : { stepTitle }),
+              ...(projectedStatus === undefined ? undefined : { projectedStatus })
+            }
           }
 
           const held = leased.map(row => ({
@@ -3258,7 +3281,7 @@ export const RunnerServiceLive = Layer.effect(
             work: {
               runId: row.runId,
               ...(row.stepKey === null ? undefined : { stepKey: row.stepKey }),
-              ...titled(row.runId),
+              ...shownOf(row.runId),
               ...(row.taskId === null || row.taskKey === null || row.title === null
                 ? undefined
                 : { task: { id: row.taskId, taskKey: row.taskKey, title: row.title } })
@@ -4951,13 +4974,18 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, turn })
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, turn })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
             const claimFinishedJudgement = Effect.fnUntraced(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, finishedJudgement: true })
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                finishedJudgement: true
+              })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
@@ -5709,6 +5737,22 @@ export const RunnerServiceLive = Layer.effect(
           return { added: added.map(constraint => constraint.text) }
         }),
       approvedSurface: approvedStepSurface,
+      checkBaseline: (actor, runnerId, lease) =>
+        Effect.flatMap(surfaceJudge(actor, runnerId, lease), judge => judge.hostEffects.checkBaseline(lease)),
+      approveBaseline: (actor, runnerId, lease, definition) =>
+        Effect.gen(function* () {
+          const judge = yield* surfaceJudge(actor, runnerId, lease)
+
+          yield* judge.hostEffects.approveBaseline(lease, definition)
+
+          const names = definition?.secrets ?? []
+
+          if (names.length === 0) return { secretVersions: {} }
+
+          if (secretStore === undefined) return yield* new BadRequestError('Secrets are not available')
+
+          return { secretVersions: yield* secretStore.versions({ runId: judge.runId, names }) }
+        }),
       surfacePrepareSecrets: (actor, runnerId, lease, ref, names) =>
         Effect.gen(function* () {
           if (programs === undefined || secretStore === undefined)

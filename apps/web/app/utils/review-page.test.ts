@@ -1,4 +1,5 @@
 import type { ChangeRequest, Run, RunShow } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import { reviewView } from './review-page'
 
@@ -30,6 +31,7 @@ const shown = (status: Run['status'], unsettled: readonly string[] = []): RunSho
     }
   },
   display: { state: status === 'running' ? 'running' : unsettled.length > 0 ? 'partial' : 'succeeded', retried: false },
+  projectedStatus: shownRunStatus(status === 'running' ? 'running' : unsettled.length > 0 ? 'partial' : 'succeeded'),
   graph: { columns: [], needs: [] },
   steps: [
     {
