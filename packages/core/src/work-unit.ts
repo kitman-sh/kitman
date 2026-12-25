@@ -7,7 +7,7 @@ import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
-import { NetworkHost } from './network-host'
+import { BlockedNetworkHost, NetworkHost } from './network-host'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
@@ -82,6 +82,9 @@ export const LoopCheckout = Schema.Union([Schema.Literal('none'), Schema.Literal
 
 /** Kitman's public storage origin, which Run File uploads go to; every sandbox allows its host. */
 const StorageOrigin = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)))
+
+/** Hosts the Run's Workspace and Team block, which its sandbox refuses on an open network too. */
+const BlockedHosts = Schema.optionalKey(Schema.Array(BlockedNetworkHost))
 
 /**
  * Whose a Step's Secret is, which names its reference, the hosts that reference may be swapped for its value at, and
@@ -180,8 +183,9 @@ export const AgentStepWorkUnit = Schema.Struct({
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   /** The Agent's own network; the Runner adds the defaults. */
   network: Schema.optionalKey(AgentSandboxNetwork),
-  /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -227,6 +231,7 @@ export const OrchestrationWorkUnit = Schema.Struct({
   journal: RunJournal,
   /** The hosts the Loop declares besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin,
   /** The Runner spawns the Run's bundle with this Loop id and credential. */
   program: Schema.Struct({
@@ -235,8 +240,11 @@ export const OrchestrationWorkUnit = Schema.Struct({
   })
 })
 
-/** What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. */
-export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program']))
+/**
+ * What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. Blocked hosts are left
+ * out: a Kit built against an older SDK refuses a Work Unit with a field it does not know.
+ */
+export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program', 'blockedHosts']))
 
 export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 
@@ -724,8 +732,9 @@ export const VerificationWorkUnit = Schema.Struct({
    * log for each check at the head, at the baseline and run again. All of them when left out.
    */
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin
 })
 

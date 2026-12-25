@@ -138,6 +138,10 @@ const repositoryLines = (
       (profile.sandbox?.services ?? []).map(
         service => `${service.kind} for ${service.checks.join(', ')}${from(sources.services[service.kind])}`
       )
+    ),
+    ...section(
+      'Sandbox registry:',
+      profile.sandbox?.registry === undefined ? [] : [`${profile.sandbox.registry}${from(sources.sandbox.registry)}`]
     )
   ]
 }

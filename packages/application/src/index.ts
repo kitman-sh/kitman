@@ -117,7 +117,11 @@ export * from './secret-keyring'
 
 export * from './secret.store'
 
+export type { TeamResourceActor } from './team-resource'
+
 export * from './network-host.store'
+
+export * from './registry-connection.store'
 
 export * from './repository-profile-checks'
 
