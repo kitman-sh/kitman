@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { withoutBlockedHosts } from './network-host'
 
 const Path = Schema.String.check(Schema.isMinLength(1))
 
@@ -16,6 +17,8 @@ export const AgentSandboxPolicy = Schema.Struct({
   /** Readable again inside `readDeniedPaths`; a denied path within one stays denied. */
   readAllowedPaths: Schema.Array(Path),
   network: AgentSandboxNetwork,
+  /** Refused whatever `network` allows, `open` included; written as a network host. */
+  blockedHosts: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   environment: Schema.Record(Schema.String.check(Schema.isMinLength(1)), Schema.String),
   dockerImageDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(new RegExp('^sha256:[a-f0-9]{64}$', 'u'))))
 })
@@ -69,6 +72,7 @@ export const runnerAgentSandboxPolicy = (): AgentSandboxPolicy => ({
   readDeniedPaths: ['~', ...AgentSandboxCredentialPaths],
   readAllowedPaths: [...AgentSandboxToolchainPaths],
   network: { hosts: [] },
+  blockedHosts: [],
   environment: {}
 })
 
@@ -96,7 +100,8 @@ const kitmanHosts = (input: { readonly apiUrl: string; readonly storageOrigin?: 
 
 /**
  * Where an agent Step may connect: Kitman, its Harness's model providers, package registries, its git host, its Agent's
- * own hosts and those its Team and RepoBinding allow. Only the Agent can open the network.
+ * own hosts and those its Workspace, Team and RepoBinding allow, without any its Workspace or Team blocks. Only the
+ * Agent can open the network.
  */
 export const agentNetworkAllowlist = (input: {
   readonly apiUrl: string
@@ -104,43 +109,56 @@ export const agentNetworkAllowlist = (input: {
   readonly providerHosts: readonly string[]
   readonly repoBindingHost?: string | undefined
   readonly agent?: AgentSandboxNetwork
-  /** The hosts the Step's Team and RepoBinding allow. */
+  /** The hosts the Step's Workspace, Team and RepoBinding allow. */
   readonly allowed?: readonly string[]
+  /** The hosts the Step's Workspace and Team block. */
+  readonly blocked?: readonly string[]
 }): AgentSandboxNetwork =>
   input.agent === 'open'
     ? 'open'
     : {
-        hosts: [
-          ...new Set([
-            ...kitmanHosts(input),
-            ...input.providerHosts,
-            ...PackageRegistryHosts,
-            ...(input.repoBindingHost === undefined ? [] : [input.repoBindingHost]),
-            ...(input.agent?.hosts ?? []),
-            ...(input.allowed ?? [])
-          ])
-        ]
+        hosts: withoutBlockedHosts(
+          [
+            ...new Set([
+              ...kitmanHosts(input),
+              ...input.providerHosts,
+              ...PackageRegistryHosts,
+              ...(input.repoBindingHost === undefined ? [] : [input.repoBindingHost]),
+              ...(input.agent?.hosts ?? []),
+              ...(input.allowed ?? [])
+            ])
+          ],
+          input.blocked ?? []
+        )
       }
 
-/** Where a check may connect: Kitman, registries, its git host and the hosts its Runner, Team and RepoBinding add. */
+/**
+ * Where a check may connect: Kitman, registries, its git host and the hosts its Runner, Workspace, Team and RepoBinding
+ * add, without any its Workspace or Team blocks.
+ */
 export const verificationNetworkAllowlist = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly repoBindingHost: string | undefined
   readonly hosts?: readonly string[]
+  readonly blocked?: readonly string[]
 }) => agentNetworkAllowlist({ ...input, providerHosts: [], agent: { hosts: input.hosts ?? [] } })
 
-/** The hostnames a program may call, Kitman's and its Loop's; `undefined` for a Loop that opens the network. */
+/** The hostnames a program may call, Kitman's and its Loop's not blocked; `undefined` for a Loop that opens the network. */
 export const programNetworkHosts = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly network: AgentSandboxNetwork | undefined
+  readonly blocked?: readonly string[]
 }) =>
   input.network === 'open'
     ? undefined
-    : [
-        ...new Set([
-          ...kitmanHosts(input).map(host => new URL(`http://${host}`).hostname),
-          ...(input.network?.hosts ?? [])
-        ])
-      ]
+    : withoutBlockedHosts(
+        [
+          ...new Set([
+            ...kitmanHosts(input).map(host => new URL(`http://${host}`).hostname),
+            ...(input.network?.hosts ?? [])
+          ])
+        ],
+        input.blocked ?? []
+      )

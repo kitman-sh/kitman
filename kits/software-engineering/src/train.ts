@@ -10,6 +10,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { failuresJudged, infrastructureReason } from './runner-stopped'
 
 /** The most ChangeRequests one train checks together. */
 export const trainCap = 8
@@ -172,27 +173,35 @@ export const trainWatched = step('trainWatched', {
     })
 })
 
-/** Runs `checks` on a Runner at `revision`. */
+/** Runs `checks` on a Runner at `revision`; `TrainOff` when the Runner stopped any, as that one judged nothing. */
 export const trainVerified = step('trainVerified', {
   payload: { revision: Schema.String, checks: Schema.Array(Schema.String), again: Schema.optional(Schema.Boolean) },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ revision, checks, again }) =>
-    verify('verify', { revision, checks, ...(again === true ? { rerunFailed: true } : undefined) }).pipe(
-      Effect.map(result => {
-        // A failure the baseline shares still fails the train; whether the target is to blame is asked at its own head.
-        const failed = result.checks.filter(check => check.status === 'failed')
+    Effect.gen(function* () {
+      const result = yield* verify('verify', {
+        revision,
+        checks,
+        ...(again === true ? { rerunFailed: true } : undefined)
+      })
 
-        if (failed.length > 0)
-          return new TrainFailing({
-            checks: failed.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] }))
-          })
+      // A failure the baseline shares still fails the train; whether the target is to blame is asked at its own head.
+      const failed = result.checks.filter(check => check.status === 'failed')
+      const { stopped, summary } = yield* failuresJudged(revision, failed)
 
-        const missing = checks.filter(name => !result.checks.some(check => check.name === name))
+      if (stopped.length > 0) return new TrainOff({ reason: infrastructureReason(summary) })
 
-        return missing.length > 0
-          ? new TrainOff({ reason: `${missing.join(', ')} did not run on the train` })
-          : new TrainGreen({ ran: [] })
-      }),
+      if (failed.length > 0)
+        return new TrainFailing({
+          checks: failed.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] }))
+        })
+
+      const missing = checks.filter(name => !result.checks.some(check => check.name === name))
+
+      return missing.length > 0
+        ? new TrainOff({ reason: `${missing.join(', ')} did not run on the train` })
+        : new TrainGreen({ ran: [] })
+    }).pipe(
       Effect.catchTag('StepFailed', error =>
         Effect.succeed(new TrainOff({ reason: `The train could not be checked on a Runner: ${error.reason}` }))
       )
@@ -236,10 +245,16 @@ export const trainRechecked = step('trainRechecked', {
     })
 })
 
-/** Which of a train's failing checks fail at the target's own head, `targetHead`: the forge's there, or a Runner's. */
+/**
+ * Which of a train's failing checks fail at the target's own head, `targetHead`: the forge's there, or a Runner's.
+ * `TrainOff` when none is seen failing there and the Runner could not check it, so no ChangeRequest takes the blame.
+ */
 export const trainTargetChecked = step('trainTargetChecked', {
   payload: { target: Schema.String, targetHead: Schema.String, gate: TrainGate, failing: Schema.Array(Schema.String) },
-  success: Schema.Struct({ red: Schema.Array(Schema.String), readAt: Schema.optional(Schema.String) }),
+  success: Schema.Union([
+    Schema.Struct({ red: Schema.Array(Schema.String), readAt: Schema.optional(Schema.String) }),
+    TrainOff
+  ]),
   run: ({ target, targetHead, gate, failing }) =>
     Effect.gen(function* () {
       const read = yield* branchPipeline('target', { branch: target })
@@ -252,6 +267,8 @@ export const trainTargetChecked = step('trainTargetChecked', {
 
       const onRunner =
         checks.length === 0 ? undefined : yield* trainVerified({ revision: targetHead, checks, again: true })
+
+      if (onRunner?._tag === 'TrainOff' && onForge.length === 0) return onRunner
 
       return {
         red: [...onForge, ...(onRunner?._tag === 'TrainFailing' ? namesOf(onRunner.checks) : [])],
@@ -344,6 +361,8 @@ export const trainTested = step('trainTested', {
 
       const failing = namesOf(again.checks)
       const onTarget = yield* trainTargetChecked({ target, targetHead, gate, failing })
+
+      if ('_tag' in onTarget) return onTarget
 
       if (onTarget.red.length > 0)
         return new TrainTargetRed({ targetHead, checks: onTarget.red, readAt: onTarget.readAt })
