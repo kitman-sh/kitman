@@ -1705,7 +1705,9 @@ export const ReleaseMissionPmStep = defineStep({
 export const RetryRunRequest = Schema.Struct({
   runId: Schema.String,
   /** Why, as the Run page shows it: "Retried by <Run>: <reason>". */
-  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /** The failed attempt it retries; refused once the Run is on another attempt or no longer failed. */
+  attempt: Schema.optionalKey(Schema.Int)
 })
 
 /** The retried Run and the attempt the retry started. */
@@ -1719,7 +1721,7 @@ export const RetryRunStep = defineStep({
   capability: undefined,
   request: RetryRunRequest,
   result: RetriedRun,
-  double: request => Effect.succeed({ runId: request.runId, attempt: 2 })
+  double: request => Effect.succeed({ runId: request.runId, attempt: (request.attempt ?? 1) + 1 })
 })
 
 export const PmRunOfRequest = Schema.Struct({ runId: Schema.String, missionId: Schema.String })
@@ -1937,6 +1939,12 @@ export const CaughtUpFailure = Schema.Struct({
   failedChildRunId: Schema.optionalKey(Schema.String),
   failedChildErrorClass: Schema.optionalKey(Schema.String),
   failureSummary: Schema.optionalKey(Schema.String),
+  /** The cause on its Runner's own host that failed it, such as `disk_full`, with that Runner. */
+  hostCause: Schema.optionalKey(Schema.String),
+  runnerId: Schema.optionalKey(Schema.String),
+  runnerName: Schema.optionalKey(Schema.String),
+  /** Someone who may read the PM's Run may not read this one, so the PM names it nowhere. */
+  restricted: Schema.optionalKey(Schema.Literal(true)),
   occurredAt: Schema.String
 })
 
@@ -2394,9 +2402,15 @@ export const recoverRun = (name: string, request: typeof RecoverRunRequest.Type)
  * Retries a failed or stopped Run its Delivery Owner may see, resuming it from its checkpoints as runs.resume does. Its
  * new attempt records the calling Run as the one that retried it, with `reason`; it keeps its purpose. Journaled by
  * `name`, so a replay retries nothing twice. A Run in another Workspace or a Team its Delivery Owner cannot see fails
- * with `not_found`, and one that is neither failed nor stopped with `run_not_resumable`.
+ * with `not_found`, and one that is neither failed nor stopped with `run_not_resumable`. With `attempt`, it retries only
+ * that failed attempt: a Run since retried, or no longer failed, fails with `run_not_resumable`.
  */
-export const retryRun = (name: string, runId: string, reason: string) => RetryRunStep.step(name, { runId, reason })
+export const retryRun = (name: string, runId: string, reason: string, options?: { readonly attempt?: number }) =>
+  RetryRunStep.step(name, {
+    runId,
+    reason,
+    ...(options?.attempt === undefined ? undefined : { attempt: options.attempt })
+  })
 
 /**
  * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.

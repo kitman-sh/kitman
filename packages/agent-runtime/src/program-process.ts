@@ -18,6 +18,7 @@ import { shellOutputTailChars } from './command'
 import { optionalEnv } from './env'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import type { KitmanBundles } from './loop-bundles'
+import { hostCauseOfError, ProgramSandboxFailed } from './runner-host-cause'
 import { runSandboxCommand } from './sandbox-command'
 import type { SrtCommand } from './srt-sandbox'
 import { tempDirectoryScoped } from './temp-directory'
@@ -78,7 +79,7 @@ export const programProcessExecutor =
       const { sandbox } = input
 
       if (sandbox !== undefined && sandbox.backend === undefined)
-        return failed('A shared Runner runs programs only in `srt` or `docker`.')
+        return { ...failed('A shared Runner runs programs only in `srt` or `docker`.'), hostCause: 'sandbox' as const }
 
       if (sandbox?.backend === 'srt' && work.network === 'open')
         return failed('The Loop opens the network, which `srt` cannot do; it needs `docker`.')
@@ -167,9 +168,9 @@ export const programProcessExecutor =
                 timeout: Duration.infinity
               })
 
-              const ran =
+              const sandboxed =
                 sandbox.backend === 'srt'
-                  ? yield* runSandboxCommand({
+                  ? runSandboxCommand({
                       backend: 'srt',
                       policy,
                       // srt keeps its sockets in its own TMPDIR and sets the sandbox's, so the program's is set inside.
@@ -189,7 +190,7 @@ export const programProcessExecutor =
                       ),
                       ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand })
                     })
-                  : yield* runSandboxCommand({
+                  : runSandboxCommand({
                       backend: 'docker',
                       docker: { ...sandbox.docker, image: sandbox.docker.proxyImage ?? EgressProxyImage },
                       runnerId: sandbox.runnerId,
@@ -201,6 +202,16 @@ export const programProcessExecutor =
                         TMPDIR: tmp
                       })
                     })
+
+              const ran = yield* sandboxed.pipe(
+                Effect.mapError(
+                  error =>
+                    new ProgramSandboxFailed({
+                      message: error.message,
+                      hostCause: hostCauseOfError(error) ?? 'sandbox'
+                    })
+                )
+              )
 
               if (ran.exitCode !== 0) yield* Effect.logWarning('runner_program_output', ran.output)
 
@@ -227,10 +238,15 @@ export const programProcessExecutor =
       return { status: 'deferred' as const, crashed: crash(reason, output) }
     }).pipe(
       Effect.scoped,
-      Effect.catch(error =>
-        Effect.as(Effect.logWarning('runner_program_not_started', error.message), {
+      Effect.catch(error => {
+        const hostCause = hostCauseOfError(error)
+
+        return Effect.as(Effect.logWarning('runner_program_not_started', error.message), {
           status: 'deferred' as const,
-          crashed: { reason: `it did not start: ${error.message}`.slice(0, 500) }
+          crashed: {
+            reason: `it did not start: ${error.message}`.slice(0, 500),
+            ...(hostCause === undefined ? undefined : { hostCause })
+          }
         })
-      )
+      })
     )
