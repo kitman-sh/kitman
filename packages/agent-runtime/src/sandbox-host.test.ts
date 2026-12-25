@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { probeSandboxHost, type HostProbe } from './sandbox-host'
+import { probeSandboxHost, vmSupport, withVm, type HostProbe, type SandboxHost } from './sandbox-host'
 
 /** A host with these commands, where bwrap may create a user namespace only when `namespaces`. */
 const host =
@@ -69,4 +69,60 @@ describe('probeSandboxHost', () => {
       expect((yield* probeSandboxHost(host(['sandbox-exec', 'rg']), 'darwin')).backends).toEqual(['host', 'srt'])
     })
   )
+})
+
+describe('vmSupport', () => {
+  const both = ['agents', 'checks'] as const
+
+  const srtHost: SandboxHost = {
+    backends: ['host', 'srt'],
+    unavailable: [{ backend: 'docker', missing: ['no image'] }]
+  }
+
+  it('runs neither agents nor checks in VMs with this kitman, whatever the machine can do', () => {
+    expect(vmSupport({ work: both, kvm: 'ready' })).toEqual({
+      runs: [],
+      missing: ['this version of kitman cannot run agents and checks in VMs yet']
+    })
+    expect(vmSupport({ work: ['checks'], kvm: 'ready' }).missing).toEqual([
+      'this version of kitman cannot run checks in VMs yet'
+    ])
+  })
+
+  it('names KVM first on a machine that cannot start VMs', () => {
+    expect(vmSupport({ work: ['checks'], kvm: 'broken' }).missing).toEqual([
+      'KVM starts no VMs on this machine, as its `no_kvm` Problem explains',
+      'this version of kitman cannot run checks in VMs yet'
+    ])
+  })
+
+  it('runs a kind of work in VMs only where kitman can and a test VM started', () => {
+    expect(vmSupport({ work: both, kvm: 'ready', runnable: both })).toEqual({ runs: both, missing: [] })
+    expect(vmSupport({ work: both, kvm: 'ready', runnable: ['checks'] })).toEqual({
+      runs: ['checks'],
+      missing: ['this version of kitman cannot run agents in VMs yet']
+    })
+
+    for (const kvm of ['broken', 'no_engine', 'untested'] as const) {
+      const { runs, missing } = vmSupport({ work: both, kvm, runnable: both })
+
+      expect(runs).toEqual([])
+      expect(missing).toHaveLength(1)
+    }
+  })
+
+  it('misses nothing while no work uses VMs, and leaves the host as it was', () => {
+    const unused = vmSupport({ work: [], kvm: 'broken' })
+
+    expect(unused).toEqual({ runs: [], missing: [] })
+    expect(withVm(srtHost, unused, 'agents')).toEqual(srtHost)
+  })
+
+  it('offers vm to the work that runs in it alone, and says what is missing for the rest', () => {
+    const checksOnly = vmSupport({ work: both, kvm: 'ready', runnable: ['checks'] })
+    const unavailable = [...srtHost.unavailable, { backend: 'vm', missing: checksOnly.missing }]
+
+    expect(withVm(srtHost, checksOnly, 'checks')).toEqual({ backends: ['host', 'srt', 'vm'], unavailable })
+    expect(withVm(srtHost, checksOnly, 'agents')).toEqual({ backends: ['host', 'srt'], unavailable })
+  })
 })

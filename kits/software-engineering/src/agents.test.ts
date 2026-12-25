@@ -282,19 +282,28 @@ describe("the Kit's Agents", () => {
     expect(releaser.provenance).toMatchObject({ role: 'releaser', domain: 'devops', domainSource: 'agent' })
     expect(releaser.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'medium' })
 
-    const reviewAfterAnthropic = routeModelChoices({
-      agentId: 'code-reviewer',
-      kitAgent: resolve('code-reviewer'),
-      domain: 'frontend',
-      avoidProvider: 'anthropic'
-    })
+    const reviewAfter = (avoidProvider: 'anthropic' | 'openai') =>
+      routeModelChoices({
+        agentId: 'code-reviewer',
+        kitAgent: resolve('code-reviewer'),
+        domain: 'frontend',
+        avoidProvider
+      })
 
-    expect(reviewAfterAnthropic.provenance).toMatchObject({
+    expect(reviewAfter('openai').provenance).toMatchObject({
       role: 'reviewer',
       domain: 'frontend',
       source: 'auto',
-      crossVendorAvoided: 'anthropic'
+      crossVendorAvoided: 'openai'
     })
-    expect(reviewAfterAnthropic.choices[0]?.harness).not.toBe('claude')
+    expect(reviewAfter('openai').choices.slice(0, 2)).toMatchObject([{ model: 'sonnet' }, { model: 'opus' }])
+    expect(reviewAfter('anthropic').choices.slice(0, 2)).toMatchObject([
+      { model: 'sonnet' },
+      { model: 'gpt-6.3-astra' }
+    ])
+
+    const planReview = routeModelChoices({ agentId: 'plan-reviewer', kitAgent: resolve('plan-reviewer') })
+
+    expect(planReview.choices[0]).toMatchObject({ harness: 'claude', model: 'opus' })
   })
 })

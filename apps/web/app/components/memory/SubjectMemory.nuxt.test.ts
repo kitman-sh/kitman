@@ -2,7 +2,7 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { Memory } from '@kitman/core'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { subjectMemoryAtom } from '~/utils/knowledge'
 import SubjectMemory from './SubjectMemory.vue'
@@ -159,11 +159,12 @@ describe('Memory about a Vision or Mission', () => {
 
     acceptedStatus = 404
     registry?.refresh(subjectMemoryAtom('ws-1')('vision:growth'))
-    await flushPromises()
+
+    // The refused read settles over more turns than one flush waits for on a busy machine.
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Memory could not be read'))
 
     expect(wrapper.text()).not.toContain('Grow through referrals.')
     expect(wrapper.text()).not.toContain('Paid ads waste money.')
-    expect(wrapper.text()).toContain('Memory could not be read')
   })
 
   test('lets anyone else propose, shows no review actions, and says when nobody can review', async () => {

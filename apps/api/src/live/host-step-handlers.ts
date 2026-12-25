@@ -454,6 +454,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     startGate: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.startGate(lease, request)),
+    activateMission: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.activateMission(lease, request)),
     parkTask: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.parkTask(lease, request)),
     releaseBacklog: (request, { lease, options }) =>
