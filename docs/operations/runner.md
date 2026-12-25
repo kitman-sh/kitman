@@ -89,9 +89,10 @@ It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
 Runner's unit, so restarting or updating the Runner leaves it running. systemd
 restarts it on failure, and `KillMode=process` keeps its Environments running
-meanwhile. smolvm also binds a loopback port for its guests, 10081 unless told
-otherwise; install picks a free one from 20000 to 29999, so several Engines fit
-on one machine.
+meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
+cgroup below the service's own. smolvm also binds a loopback port for its
+guests, 10081 unless told otherwise; install picks a free one from 20000 to
+29999, so several Engines fit on one machine.
 
 Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
