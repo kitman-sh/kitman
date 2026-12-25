@@ -61,6 +61,7 @@ import type {
   ExternalEffectProviderTargetIdentity,
   ForgeAccessPurpose,
   LoopStepOutput,
+  ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
   ProposalCheckKind,
@@ -264,18 +265,16 @@ export const repoBindings = pgTable(
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
   },
   table => [
     index('repo_bindings_workspace_id_idx').on(table.workspaceId),
     index('repo_bindings_team_idx').on(table.teamId),
-    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
-      table.workspaceId,
-      table.provider,
-      table.host,
-      table.owner,
-      table.name
-    )
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
+      .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
+      .where(sql`${table.status} = 'active'`)
   ]
 )
 
@@ -2352,6 +2351,8 @@ export const runs = pgTable(
     baseBranch: text('base_branch'),
     /** Which layer `baseBranch` came from; null for a Run admitted before Kitman recorded it. */
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
+    /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */

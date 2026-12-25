@@ -14,6 +14,7 @@ import {
   type AgentStepWorkUnit,
   type ProfileChecks,
   type ProfileConstraints,
+  type ProjectPlatform,
   type ResolvedChecks,
   type RunFileRecord,
   type VerificationWorkUnit
@@ -3040,7 +3041,12 @@ describe('verificationExecutor', () => {
 
           expect(checked.evidence?.head.checks).toMatchObject([{ name: 'greet', status: 'passed' }])
           expect(held).toEqual(
-            Array.from({ length: 4 }, () => ({ file: 'kitman.config.ts', constraints: ['No new dependencies'] }))
+            Array.from({ length: 4 }, () => ({
+              file: 'kitman.config.ts',
+              constraints: ['No new dependencies'],
+              platform: 'linux',
+              branch: 'main'
+            }))
           )
           expect(absent.evidence?.commanded).toEqual({ status: 'missing' })
           expect(commanded.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
@@ -3055,6 +3061,73 @@ describe('verificationExecutor', () => {
             expect(used).toMatchObject({
               network: { allowedDomains: expect.arrayContaining(['rune.example.com', 'registry.acme.test']) }
             })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      "runs a check, a command and a measure where the platform the base branch's kitman.config.ts names runs",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const { rootDir, runner } = yield* runnerState
+          const srt = yield* recordingSrt
+          const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-elsewhere-' })
+
+          const git = (...args: string[]) =>
+            runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+          yield* runCommand('git', ['clone', '--quiet', host.origin, elsewhere])
+          yield* fs.writeFileString(
+            `${elsewhere}/kitman.config.ts`,
+            "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ checks: { greet: 'printf hi' }, commands: { hello: 'printf hello' }, sandbox: { platform: 'macos' } })\n"
+          )
+          yield* git('add', '--all')
+          yield* git('commit', '--quiet', '-m', 'config')
+          yield* git('push', '--quiet', 'origin', 'main')
+
+          const executorOf = (projectPlatforms: readonly ProjectPlatform[]) =>
+            verificationExecutor({
+              rootDir,
+              known: () => Effect.succeed([]),
+              resolveChecks: (_work, profile) => Effect.succeed({ checks: profile?.checks ?? [] }),
+              projectPlatforms,
+              sandbox: projectPlatform =>
+                projectPlatform === 'macos'
+                  ? { backend: 'srt', srtCommand: srt.srtCommand, apiUrl: 'https://kitman.test', runner }
+                  : undefined
+            })
+
+          const unit = { ...work(host.origin, host.revision), baseline: 'origin/main' }
+          const ranInSrt = Effect.map(srt.settings, settings => settings.length)
+
+          expect(yield* executorOf(['linux'])(unit)).toEqual({
+            status: 'failed',
+            failureSummary: expect.stringContaining('is a macOS project')
+          })
+          expect(yield* ranInSrt).toBe(0)
+
+          const mac = executorOf(['macos', 'linux'])
+          expect((yield* mac(unit)).evidence?.head.checks).toMatchObject([{ name: 'greet', status: 'passed' }])
+          const afterChecks = yield* ranInSrt
+          expect(afterChecks).toBeGreaterThan(0)
+
+          yield* mac({ ...unit, id: 'verification-2', checks: [], command: { run: 'hello' } })
+          const afterCommand = yield* ranInSrt
+          expect(afterCommand).toBeGreaterThan(afterChecks)
+
+          yield* mac({
+            ...unit,
+            id: 'verification-3',
+            checks: [],
+            measure: {
+              base: 'origin/main',
+              plan: { command: "echo '{}'", metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }] },
+              samples: 1,
+              calibrate: false
+            }
+          })
+          expect(yield* ranInSrt).toBeGreaterThan(afterCommand)
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 

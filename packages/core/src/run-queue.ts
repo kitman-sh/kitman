@@ -1,4 +1,5 @@
 import { toDate, toIso } from './time'
+import { projectPlatformNames, type ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
 
 /**
@@ -293,6 +294,8 @@ export type RunnerLack =
   /** Its kitman is from before the capability. */
   | { readonly kind: 'capability'; readonly capability: RunnerCapability }
   | { readonly kind: 'agent_steps' }
+  /** The platform the project needs. */
+  | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
   /** None of the Harnesses the Step may launch on; an empty list is a Step that launches on the default Harness. */
   | { readonly kind: 'harness'; readonly harnesses: readonly string[] }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
@@ -338,6 +341,8 @@ const lackWords = (runner: LackingRunner) => {
       return `runs ${kitmanOf(runner)}, which does not run ${capabilityWords[runner.lack.capability]}`
     case 'agent_steps':
       return 'takes no agent Steps'
+    case 'platform':
+      return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
     case 'harness':
       return runner.lack.harnesses.length === 0
         ? 'has no default Harness'

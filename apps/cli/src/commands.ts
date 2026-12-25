@@ -46,6 +46,7 @@ import type {
   Proposal,
   ProposalTargetType,
   RepoBindingCreate,
+  ProjectPlatform,
   RepoBindingCredentialRef,
   RepoBindingProvider,
   Task,
@@ -1833,9 +1834,12 @@ export const repositoryNamed = (client: KitmanEffectClient, workspaceId: string,
   Effect.gen(function* () {
     const wanted = named.toLowerCase()
 
-    const matches = (yield* client.listRepoBindings(workspaceId)).items.filter(
+    const bindings = (yield* client.listRepoBindings(workspaceId)).items.filter(
       binding => `${binding.owner}/${binding.name}`.toLowerCase() === wanted || binding.name.toLowerCase() === wanted
     )
+
+    const active = bindings.filter(binding => binding.status === 'active')
+    const matches = active.length === 0 ? bindings : active
 
     const [binding, ...others] = matches
 
@@ -3208,6 +3212,10 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
+      hostProjectPlatforms,
+      runnerProjectPlatforms,
+      alwaysInSrt,
+      stepSandbox,
       computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
@@ -3583,14 +3591,23 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const detected = yield* detectHarnesses
 
+    const startInSrt = startupStep(
+      'start each Harness in srt',
+      '120 seconds',
+      harnessesInSrt({ detection: detected, runner: runnerState })
+    )
+
+    const hostRunsMacos = hostProjectPlatforms(host.backends).includes('macos')
+
+    // A macOS project's Steps run in srt whatever the setting, and a Mac that cannot start them there takes none.
     const inSrt =
       sandbox === 'srt'
-        ? yield* startupStep(
-            'start each Harness in srt',
-            '120 seconds',
-            harnessesInSrt({ detection: detected, runner: runnerState })
-          )
-        : undefined
+        ? yield* startInSrt
+        : hostRunsMacos
+          ? yield* startInSrt.pipe(
+              Effect.catch(error => Effect.as(Effect.logWarning('runner_macos_projects_off', error.message), undefined))
+            )
+          : undefined
 
     const live: LiveRunnerSettings<typeof inSrt> = {
       settings,
@@ -3628,6 +3645,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
 
+    const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
+    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
 
@@ -3637,7 +3657,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         fullAccess,
         sandbox: hostNow('agents'),
         shared: !personal,
-        agentSandbox: live.sandbox
+        agentSandbox: live.sandbox,
+        projectPlatforms: projectPlatformsNow(),
+        harnessesInSrt: harnessesInSrtNow()
       }
 
       const advertised =
@@ -3976,8 +3998,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               reapProcesses,
-              sandbox: () => {
-                const active = checkSandbox()
+              sandbox: projectPlatform => {
+                const active = checkSandbox(projectPlatform)
 
                 return active === undefined
                   ? undefined
@@ -4122,7 +4144,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
-          const checkSandbox = () => {
+          const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
+            if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
+
             const { sandbox: checks } = checksNow()
 
             // With no backend a check is refused, rather than run where its settings do not say.
@@ -4213,7 +4237,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           // A Step keeps the sandbox it started in.
           const stepSandboxes = new Map<string, RunnerExecutionBackend>()
-          const sandboxOf = (work: AgentStepWorkUnit) => stepSandboxes.get(work.id) ?? live.sandbox
+          const sandboxOf = (work: AgentStepWorkUnit) => stepSandbox(work, stepSandboxes.get(work.id) ?? live.sandbox)
 
           const runKitProgram = programProcessExecutor({
             bundles,
@@ -4262,9 +4286,12 @@ function startCanonicalHerdrRunnerCommand(input: {
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
+            get projectPlatforms() {
+              return projectPlatformsNow()
+            },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
             runAfterMerge: (work, worktree, command, args, setup) => {
-              const sandbox = checkSandbox()
+              const sandbox = checkSandbox(work.projectPlatform)
 
               return afterMergeRunner(
                 sandbox === undefined
@@ -4308,9 +4335,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                       recordRefusal: refused,
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
-                      // An Agent that requires docker was offered only because this Runner advertises it.
+                      ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
-                        backend: work.sandbox ?? sandboxOf(work),
+                        backend: sandboxOf(work),
                         policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
                       },
                       // A write Step's Output waits for its push; the agent is done either way.
@@ -4334,7 +4362,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     .pipe(
                       Effect.map(outcome =>
                         agentStepRunOutcome(outcome, {
-                          sandbox: work.sandbox ?? sandboxOf(work),
+                          sandbox: sandboxOf(work),
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
@@ -4395,7 +4423,13 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const runVerification = (work: VerificationWorkUnit) => {
-            const sandbox = checkSandbox()
+            const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
+              const sandbox = checkSandbox(projectPlatform)
+
+              return sandbox === undefined
+                ? undefined
+                : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+            }
 
             const execution = verificationExecutor({
               disks: hostDisks,
@@ -4420,9 +4454,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
                   .pipe(Effect.map(state => state.revokedSecrets ?? [])),
-              ...(sandbox === undefined
-                ? undefined
-                : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
+              sandbox: sandboxFor,
+              projectPlatforms: projectPlatformsNow()
             })(work)
 
             return runInClass(
@@ -6026,6 +6059,7 @@ const runShowLines = (shown: RunShow) => [
   ...(shown.header.baseBranch === undefined
     ? []
     : [`Base branch: ${shown.header.baseBranch.branch}, from ${baseBranchLayerWords[shown.header.baseBranch.layer]}`]),
+  ...(shown.header.isolationNotice === undefined ? [] : [shown.header.isolationNotice]),
   ...(shown.header.inputSources === undefined
     ? []
     : [
