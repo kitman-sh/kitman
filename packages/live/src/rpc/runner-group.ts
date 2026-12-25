@@ -8,6 +8,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
   ResolveSpec,
@@ -170,6 +171,9 @@ export const SuggestedVerification = Schema.Struct({
   workingDirectory: Schema.optional(Schema.String)
 })
 
+/** Basic credentials for git over HTTPS. */
+const GitCredential = Schema.Struct({ username: Schema.String, password: Schema.String })
+
 export const ProgramOutcome = Schema.Union([
   Schema.Struct({ status: Schema.Literal('completed'), output: Schema.Json }),
   Schema.Struct({ status: Schema.Literal('failed'), failureSummary: Schema.String })
@@ -264,12 +268,36 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * A short-lived credential from the Workspace's ForgeConnection for git transfers of a RepoBinding the Runner
-   * serves; none when no connection reaches the binding's host, and the Runner's own git auth is used.
+   * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
+   * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
    */
+  Rpc.make('ForgeAccess', {
+    payload: { lease: ProgramLease, purpose: ForgeAccessPurpose },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `fetch`, for a RepoBinding the Runner may serve: for the transfers that belong to no Work
+   * Unit, which are its probe of whether it reaches the repository and the clone it deletes checkpoint refs from.
+   */
+  Rpc.make('RepositoryFetchAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `push`, to delete checkpoint refs of settled Runs: only for a RepoBinding the Runner may
+   * serve while `SettledCheckpoints` has a ref there for it.
+   */
+  Rpc.make('CheckpointCleanupAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /** For Runners older than the calls above: a credential as wide as the Workspace's ForgeConnection. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
-    success: Schema.UndefinedOr(Schema.Struct({ username: Schema.String, password: Schema.String })),
+    success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
   /** A Loop bundle by digest; the Runner checks its bytes hash to the digest before loading it. */

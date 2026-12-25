@@ -5,13 +5,17 @@ import {
   engineProgram
 } from '@kitman/agent-runtime/environment/engine-files'
 import { askEngine, engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
+import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/environment-image'
+import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
-import { ensureRunnerDataDir, resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
+import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
@@ -42,7 +46,8 @@ const commandWord = (word: string) => {
   return /[\s"'\\;]/u.test(escaped) ? `"${escaped.replace(/["\\]/gu, String.raw`\$&`)}"` : escaped
 }
 
-const engineUnit = (spec: {
+/** The systemd unit of a Runner's Engine. */
+export const engineUnit = (spec: {
   readonly runnerId: string
   readonly files: EngineFiles
   readonly version: string
@@ -63,7 +68,9 @@ const engineUnit = (spec: {
       '--listen',
       `unix://${spec.files.socket}`,
       '--guest-rollout-port',
-      String(spec.port)
+      String(spec.port),
+      '--local-image-dir',
+      spec.files.images
     ]
       .map(commandWord)
       .join(' ')}`,
@@ -72,6 +79,8 @@ const engineUnit = (spec: {
     'LimitNOFILE=524288',
     // Environments run in this unit, and keep running while the Engine restarts or one of them runs out of memory.
     'KillMode=process',
+    // smolvm gives each VM a cgroup below the unit's, where systemd starts nothing again unless it is delegated.
+    'Delegate=yes',
     'OOMPolicy=continue',
     'Restart=on-failure',
     'RestartSec=5',
@@ -118,9 +127,31 @@ const present = (engine: Engine) =>
     return engine.definition !== undefined || (yield* (yield* FileSystem.FileSystem).exists(engine.files.directory))
   })
 
+const isUnitNamePart = (runnerId: string) => /^[\w-]+$/u.test(runnerId)
+
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
-  /^[\w-]+$/u.test(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+  isUnitNamePart(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+
+/**
+ * Runner `runnerId`'s installed Engine, which measures its Environments while it is open; undefined without one, or
+ * when it cannot be found, which never keeps the Runner from starting.
+ */
+export const openRunnerEngine = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux' || !isUnitNamePart(runnerId)) return undefined
+    const { definition, dataDir, files } = yield* engineOf(runnerId)
+
+    if (definition === undefined) return undefined
+
+    return yield* Layer.build(
+      measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
+        Layer.provide(engineLayer(files.socket))
+      )
+    )
+  }).pipe(
+    Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
+  )
 
 const requireUserManager = systemctl('show', '--property=Version').pipe(
   Effect.mapError(
@@ -148,7 +179,7 @@ const portIsFree = (port: number) =>
   })
 
 /** The first free loopback port, from one that differs between Runners, so two stopped Engines rarely share one. */
-const freePort = (runnerId: string) =>
+export const freePort = (runnerId: string) =>
   Effect.gen(function* () {
     const offset = Array.from(runnerId).reduce(
       (hash, char) => (hash * 31 + (char.codePointAt(0) ?? 0)) % loopbackPorts.count,
@@ -212,6 +243,8 @@ const install = (engine: Engine) =>
       if (!(yield* fs.exists(files.directory))) yield* ensureRunnerDataDir(engine.dataDir)
       yield* installEngineVersion(files)
       yield* fs.chmod(files.directory, 0o700)
+      // smolvm does not start without it.
+      yield* fs.makeDirectory(files.images, { recursive: true })
 
       if (!written) yield* writeUnit(engine, definition)
       yield* systemctl('daemon-reload')
@@ -235,12 +268,20 @@ const status = (engine: Engine) =>
     const { version } = unitSays(engine.definition)
     const answers = (yield* askEngine(engine.files.socket)) !== undefined
 
+    const image = yield* defaultEnvironmentImage(engine.files).pipe(
+      Effect.catchTags({
+        EnvironmentImageMissing: ({ message }) => Effect.succeed(message),
+        EnvironmentImageUnpinned: ({ message }) => Effect.succeed(message)
+      })
+    )
+
     yield* Console.log(
       [
         `Engine of Runner ${engine.runnerId}`,
         `  smolvm: ${version ?? 'not installed'}${version === pinned ? '' : `; this kitman runs ${pinned}: \`kitman runner engine install --runner ${engine.runnerId}\``}`,
         `  service: ${yield* runnerServiceState(engine.name)}`,
-        `  socket: ${engine.files.socket} (${answers ? 'answers' : 'does not answer'})`
+        `  socket: ${engine.files.socket} (${answers ? 'answers' : 'does not answer'})`,
+        `  Environment image: ${image}`
       ].join('\n')
     )
   })

@@ -67,13 +67,14 @@ import {
   noHooks,
   pushWork,
   replaceBranch,
+  workUnitCredentials,
   unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
   holdProfileConstraints,
   type AfterMergeRun,
-  type GitCredentials,
+  type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
@@ -94,6 +95,7 @@ import {
   checkDockerClientConfig,
   checkDockerPort,
   type CheckDocker,
+  type CheckDockerNetwork,
   type StartCheckDocker
 } from './check-docker'
 import {
@@ -111,7 +113,7 @@ import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { runCommand, runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
-import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
+import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -351,6 +353,7 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
 
 /** What a check's sandbox reads of the work it runs for. */
 type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
+  readonly blockedHosts?: readonly { readonly host: string }[]
   /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
   readonly repoBinding: { readonly id: string; readonly host: string | undefined }
 }
@@ -385,13 +388,28 @@ const checkSandboxPolicy = (
     apiUrl: sandbox.apiUrl,
     storageOrigin: work.storageOrigin,
     repoBindingHost: work.repoBinding.host,
-    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts]
+    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts],
+    blocked: blockedHostNames(work)
   }),
+  blockedHosts: blockedHostNames(work),
   environment: {
     ...srtCacheEnvironment(cache),
     ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir))
   }
 })
+
+/** Where a pipeline check's daemon lets its containers connect: where the check itself may, so anywhere on the host. */
+const checkDaemonNetwork = (
+  work: SandboxedWork,
+  sandbox: VerificationSandbox | undefined,
+  checkout: string,
+  cache: string
+): CheckDockerNetwork => {
+  if (sandbox === undefined || sandbox.backend === undefined) return 'open'
+  const { blockedHosts, network } = checkSandboxPolicy(work, sandbox, checkout, cache, [cache], [])
+
+  return network === 'open' ? 'open' : { hosts: network.hosts, blockedHosts }
+}
 
 /**
  * A check answers for the repository, not for the Runner user's dotfiles: an operator's `url.<ssh>.insteadOf https://…`
@@ -774,7 +792,7 @@ type CheckServices = {
   readonly postgres: StartCheckPostgres | undefined
   readonly docker: StartCheckDocker | undefined
   /** Where a pipeline check's daemon lets its containers connect: the check's own allowlist. */
-  readonly network: 'open' | { readonly hosts: readonly string[] }
+  readonly network: CheckDockerNetwork
   /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[]
   readonly secrets?: CheckSecrets
@@ -1393,6 +1411,8 @@ export const runLocalChecks = (input: {
   readonly postgresChecks?: readonly string[] | undefined
   /** The hosts the Repository Profile lets its checks reach beyond the default. */
   readonly network: readonly string[]
+  /** The hosts the Workspace and Team of the Step that asked for the checks block. */
+  readonly blockedHosts?: readonly string[]
   readonly secrets: Readonly<Record<string, string>>
   /** The host of the repository's git remote, which a sandboxed check may reach; none without one. */
   readonly repositoryHost: string | undefined
@@ -1413,7 +1433,13 @@ export const runLocalChecks = (input: {
     const id = `verify-run-${SecureRandom.uuidV4Unsafe()}`
     const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-verify-cache-' })
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
-    const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
+
+    const work = {
+      id,
+      repoBinding: { id: 'local', host: input.repositoryHost },
+      hosts: input.network,
+      blockedHosts: (input.blockedHosts ?? []).map(host => ({ host }))
+    }
 
     const reapProcesses = input.reapProcesses ?? (yield* reapByEnvironment)
 
@@ -1461,20 +1487,13 @@ export const runLocalChecks = (input: {
 
     const { sandbox } = input
 
-    const checkNetwork =
-      sandbox === undefined || sandbox.backend === undefined
-        ? 'open'
-        : checkSandboxPolicy(work, sandbox, input.checkout, cache, [cache], []).network
-
-    const network = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
-
     const services: CheckServices = {
       id,
       backend: sandbox?.backend,
       platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
       postgres: input.postgres,
       docker: undefined,
-      network,
+      network: checkDaemonNetwork(work, sandbox, input.checkout, cache),
       secrets: { values: input.secrets, fromEnvironment: true },
       ...(input.postgresChecks === undefined ? undefined : { postgresChecks: input.postgresChecks })
     }
@@ -1961,7 +1980,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       'git',
       ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
       {
-        env: yield* checkouts.transferEnv(work.repoBinding),
+        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
         timeout: '5 minutes'
       }
     )
@@ -2055,7 +2074,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
           runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], {
-            env: yield* checkouts.transferEnv(work.repoBinding),
+            env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
             timeout: '5 minutes'
           })
         ))
@@ -2092,7 +2111,8 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
 
     const revision = yield* at
 
-    if (cars.length > 0) yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding))
+    if (cars.length > 0)
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -2218,7 +2238,8 @@ export const afterMergeRunner =
           id: work.id,
           repoBinding,
           ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-          ...(work.hosts === undefined ? undefined : { hosts: work.hosts })
+          ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
+          ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
         },
         sandbox,
         cache,
@@ -2510,7 +2531,7 @@ const pushCommandChange = (
       work.stepKey,
       true,
       signOff,
-      yield* checkouts.transferEnv(work.repoBinding)
+      yield* checkouts.transferEnv(work.repoBinding, 'push')
     )
   })
 
@@ -2549,7 +2570,7 @@ const commitsOfTree = (
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
         yield* runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
+          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
           timeout: '1 minute'
         }).pipe(Effect.ignore)
 
@@ -2671,7 +2692,7 @@ export const verificationExecutor =
     ) => Effect.Effect<readonly KnownEvidence[], Error>
     readonly sandbox?: VerificationSandbox
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
-    readonly gitCredentials?: GitCredentials
+    readonly forgeAccess?: ForgeAccess
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2736,7 +2757,7 @@ export const verificationExecutor =
           input.reapProcesses
         )
 
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 
@@ -2922,7 +2943,11 @@ export const verificationExecutor =
             const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
             if ('refused' in resolved)
-              return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+              return {
+                status: 'failed',
+                failureSummary: resolved.refused,
+                ...(resolved.failureClass === undefined ? undefined : { failureClass: resolved.failureClass })
+              } satisfies WorkUnitOutcome
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
@@ -2998,12 +3023,7 @@ export const verificationExecutor =
 
             const sandbox = input.sandbox
 
-            const checkNetwork =
-              sandbox === undefined || sandbox.backend === undefined
-                ? 'open'
-                : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
-
-            const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
+            const daemonNetwork = checkDaemonNetwork(checkedWork, sandbox, head, cache)
 
             const services = (id: string): CheckServices => ({
               id,

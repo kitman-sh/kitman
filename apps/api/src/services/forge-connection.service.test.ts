@@ -1,3 +1,4 @@
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso } from '@kitman/core/time'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -581,6 +582,102 @@ describe('forgeProviderAccess', () => {
     })
   )
 
+  it.effect("asks GitHub for one repository and only the purpose's permission, and keeps each token apart", () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+      const row = connection('integration-narrowed', 'iv-1')
+      let minted = 0
+
+      const fetcher = withFakeFetch(() =>
+        Response.json({
+          token: `token-${++minted}`,
+          permissions: {},
+          repositories: [{ full_name: 'Acme/platform' }],
+          expires_at: '1970-01-01T01:00:00Z'
+        })
+      )
+
+      const tokenFor = (repository?: Parameters<typeof forgeProviderAccess>[2]) =>
+        forgeProviderAccess(row, credentials, repository).pipe(
+          fetcher.provide,
+          Effect.map(access => access.token)
+        )
+
+      const read = { owner: 'acme', name: 'platform', contents: 'read' } as const
+      const write = { ...read, contents: 'write' } as const
+
+      expect([yield* tokenFor(read), yield* tokenFor(write), yield* tokenFor()]).toEqual([
+        'token-1',
+        'token-2',
+        'token-3'
+      ])
+      expect([yield* tokenFor(read), yield* tokenFor(write)]).toEqual(['token-1', 'token-2'])
+
+      const bodies = fetcher.calls.map(({ init }) =>
+        init?.body instanceof Uint8Array ? decodeJsonStringSync(new TextDecoder().decode(init.body)) : undefined
+      )
+
+      expect(bodies).toEqual([
+        { repositories: ['platform'], permissions: { contents: 'read' } },
+        { repositories: ['platform'], permissions: { contents: 'write' } },
+        undefined
+      ])
+
+      yield* TestClock.adjust('54 minutes')
+      expect(yield* tokenFor(read)).toBe('token-1')
+      yield* TestClock.adjust('1 minute')
+      expect(yield* tokenFor(read)).toBe('token-4')
+    })
+  )
+
+  it.effect('refuses a token that is not for exactly the repository asked for', () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+
+      for (const repositories of [
+        [{ full_name: 'other/platform' }],
+        [{ full_name: 'acme/platform' }, { full_name: 'acme/other' }],
+        [],
+        undefined
+      ]) {
+        const fetcher = withFakeFetch(() => Response.json({ token: 'theirs', permissions: {}, repositories }))
+
+        const failure = yield* Effect.flip(
+          forgeProviderAccess(connection('integration-other', 'iv-1'), credentials, {
+            owner: 'acme',
+            name: 'platform',
+            contents: 'read'
+          }).pipe(fetcher.provide)
+        )
+
+        expect(failure.message).toContain('acme/platform')
+      }
+    })
+  )
+
+  it.effect('tells a GitHub that is down or busy from one that refuses the token', () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+
+      const failureOn = (status: number) =>
+        forgeProviderAccess(connection('integration-failing', 'iv-1'), credentials).pipe(
+          withFakeFetch(() => new Response('no', { status })).provide,
+          Effect.flip
+        )
+
+      for (const [answered, status] of [
+        [503, 503],
+        [429, 503],
+        [404, 400],
+        [422, 400]
+      ] as const)
+        expect(yield* failureOn(answered)).toMatchObject({
+          status,
+          message: `GitHub installation token request failed with status ${answered}`
+        })
+    })
+  )
+
   it.effect('mints a token on every call when GitHub gives no expiry', () =>
     Effect.gen(function* () {
       const credentials = { privateKey: yield* privateKey }
@@ -738,7 +835,10 @@ describe('GitLab OAuth token refresh', () => {
         connections.access(oauthConnection('1970-01-01T00:04:00.000Z')).pipe(gitlab.provide)
       ).pipe(Effect.flip)
 
-      expect(Cause.squash(failure)).toMatchObject({ message: 'GitLab token refresh failed with status 503' })
+      expect(Cause.squash(failure)).toMatchObject({
+        status: 503,
+        message: 'GitLab token refresh failed with status 503'
+      })
       expect(updates).toHaveLength(0)
     })
   )

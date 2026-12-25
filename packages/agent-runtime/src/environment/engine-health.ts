@@ -2,8 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import type * as Duration from 'effect/Duration'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's HTTP client has no option for a Unix socket
-import { request } from 'node:http'
+import { requestEngine } from './engine-request'
 
 const EngineHealth = Schema.Struct({ version: Schema.String })
 
@@ -11,20 +10,9 @@ const decodeHealth = Schema.decodeUnknownEffect(Schema.fromJsonString(EngineHeal
 
 /** What the Engine on `socket` says of itself, or undefined when none answers there. */
 export const askEngine = (socket: string) =>
-  Effect.callback<string, Error>((resume, signal) => {
-    const sent = request({ socketPath: socket, path: '/health', signal }, response => {
-      const chunks: Buffer[] = []
-
-      response.on('data', (chunk: Buffer) => chunks.push(chunk))
-      response.on('error', error => resume(Effect.fail(error)))
-      response.on('end', () => resume(Effect.succeed(Buffer.concat(chunks).toString('utf8'))))
-    })
-
-    sent.on('error', error => resume(Effect.fail(error)))
-    sent.end()
-  }).pipe(
+  requestEngine(socket, { method: 'GET', path: '/health' }).pipe(
     Effect.timeout('2 seconds'),
-    Effect.flatMap(decodeHealth),
+    Effect.flatMap(({ body }) => decodeHealth(body.toString('utf8'))),
     Effect.orElseSucceed(() => undefined)
   )
 
