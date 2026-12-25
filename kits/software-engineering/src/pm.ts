@@ -103,6 +103,11 @@ const activationRefused: Advice = {
   reason: 'Its Plan Run filed its Tasks, but Kitman refused to set it active, so planning again would file them twice.'
 }
 
+const proposalUnread: Advice = {
+  recommendation: planItYourself,
+  reason: 'Kitman could not read the Proposal it was accepted from, so planning again would fail the same way.'
+}
+
 /** Activation refusals that leave this PM nothing to ask: the Mission moved on, left it, or is hidden from it. */
 const lostMission: ReadonlySet<string> = new Set(['mission_not_planned', 'not_the_pm', 'not_found'])
 
@@ -245,7 +250,20 @@ export default defineLoop({
             recommendation: advice.recommendation,
             reason: advice.reason,
             subject: { type: 'mission', id: accepted.missionId }
-          })
+          }).pipe(
+            Effect.catchTags({
+              StepFailed: refusal => Effect.succeed({ refused: refusal.code ?? 'refused' }),
+              PmQuestionRefused: refusal => Effect.succeed({ refused: refusal.message })
+            })
+          )
+
+          if ('refused' in opened)
+            return yield* journal(
+              `not_asked:${attempt}`,
+              'not_asked',
+              { type: 'mission', id: accepted.missionId },
+              `Not asked: Kitman refused its Question (${opened.refused}): ${failure}`
+            )
 
           asked.set(opened.questionId, accepted)
         })
@@ -294,17 +312,22 @@ export default defineLoop({
           if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'Its Mission was planned', cursor)
         })
 
+      /** What `read` finds of the Plan Run; none once it is gone, after asking the lead. */
+      const unlessGone = (accepted: Accepted, runId: string, read: ReturnType<typeof runResult>) =>
+        Effect.gen(function* () {
+          const result = yield* read.pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+          if (result === undefined && (yield* stillPlanned(accepted.missionId, `gone:${runId}`)) !== undefined)
+            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
+
+          return result
+        })
+
       const follow = (accepted: Accepted, runId: string) =>
         Effect.gen(function* () {
-          const result = yield* runResult(`plan_run:${runId}`, runId).pipe(
-            Effect.catchTag('StepFailed', () => Effect.undefined)
-          )
+          const result = yield* unlessGone(accepted, runId, runResult(`plan_run:${runId}`, runId))
 
-          if (result === undefined) {
-            if ((yield* stillPlanned(accepted.missionId, `gone:${runId}`)) === undefined) return
-
-            return yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
-          }
+          if (result === undefined) return
 
           if (settledStatuses.has(result.status)) return yield* planSettled(accepted, result)
 
@@ -318,7 +341,18 @@ export default defineLoop({
 
           plans.set(accepted.missionId, attempt)
 
-          const revision = yield* proposal(`proposal:${name}`, accepted.proposalId, accepted.revision)
+          const revision = yield* proposal(`proposal:${name}`, accepted.proposalId, accepted.revision).pipe(
+            Effect.catchTag('StepFailed', failure => Effect.succeed(failure))
+          )
+
+          if (revision instanceof StepFailed)
+            return yield* planFailed(
+              accepted,
+              name,
+              `Kitman could not read its accepted Proposal (${revision.code ?? 'refused'})`,
+              proposalUnread
+            )
+
           const { promise, scope, teamId } = revision.mission
 
           const started = yield* startRun(
@@ -528,7 +562,13 @@ export default defineLoop({
               if (planned !== undefined) {
                 planning.delete(settledRunId)
 
-                return yield* planSettled(planned, yield* runResult(`plan_result:${settledRunId}`, settledRunId))
+                const result = yield* unlessGone(
+                  planned,
+                  settledRunId,
+                  runResult(`plan_result:${settledRunId}`, settledRunId)
+                )
+
+                return result === undefined ? undefined : yield* planSettled(planned, result)
               }
 
               if (self === undefined || text(data.parentRunId) !== self) return

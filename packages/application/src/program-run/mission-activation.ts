@@ -1,11 +1,11 @@
-import { missions } from '@kitman/db'
-import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { leasedWorkspaceIn } from '../event-waits'
 import { activatePlannedMissionIn, lockMissionCompletionIn } from '../mission-events'
-import { readerOf, requirePm, visibleMissions } from './missions'
-import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
+import { deliveryOwnerOf } from '../notifications'
+import { requirePm } from './missions'
+import type { ProgramLease, StoreContext } from './shared'
 
 export type MissionActivation = { readonly missionId: string; readonly activated: boolean }
 
@@ -28,21 +28,16 @@ export const missionActivationStore = ({ db, noticed }: StoreContext): MissionAc
   activateMission: (lease, { missionId }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run } = yield* requireRunLease(tx, lease)
+        const workspaceId = yield* leasedWorkspaceIn(tx, lease.workUnitId)
 
-        // Before the Mission's row lock, in the order every change that can complete a Mission takes them.
-        yield* noticed(lockMissionCompletionIn(tx, run.workspaceId))
-        yield* requirePm(tx, lease, missionId)
+        // Takes the Event waits lock, which Event delivery holds while it waits on the Run, so before the Run's own.
+        if (workspaceId !== undefined) yield* noticed(lockMissionCompletionIn(tx, workspaceId))
 
-        const reader = yield* readerOf(tx, run)
+        const run = yield* requirePm(tx, lease, missionId)
 
-        const [mission] = reader.member
-          ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
-          : []
-
-        if (mission === undefined) return yield* notFound(missionId)
-
-        const activation = yield* noticed(activatePlannedMissionIn(tx, run.workspaceId, missionId, reader.person))
+        const activation = yield* noticed(
+          activatePlannedMissionIn(tx, run.workspaceId, missionId, deliveryOwnerOf(run))
+        )
 
         return yield* Match.valueTags(activation, {
           Activated: () => Effect.succeed({ missionId, activated: true }),

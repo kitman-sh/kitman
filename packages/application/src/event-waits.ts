@@ -98,17 +98,22 @@ export const resolveAskedApproval = (wait: {
 export const lockEventWaits = (tx: Transaction, workspaceId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`event_waits:${workspaceId}`}, 0))`)
 
+/** The Workspace of a lease's Run, read without a lock to take the Workspace's locks before the lease's own. */
+export const leasedWorkspaceIn = (tx: Transaction, workUnitId: string) =>
+  tx
+    .select({ workspaceId: runs.workspaceId })
+    .from(workUnits)
+    .innerJoin(runs, eq(runs.id, workUnits.runId))
+    .where(eq(workUnits.id, workUnitId))
+    .limit(1)
+    .pipe(Effect.map(([leased]) => leased?.workspaceId))
+
 /** Takes `lockEventWaits` for the Workspace of a lease's Run before the lease's own locks, in delivery's order. */
 export const lockLeasedEventWaits = (tx: Transaction, workUnitId: string) =>
   Effect.gen(function* () {
-    const [leased] = yield* tx
-      .select({ workspaceId: runs.workspaceId })
-      .from(workUnits)
-      .innerJoin(runs, eq(runs.id, workUnits.runId))
-      .where(eq(workUnits.id, workUnitId))
-      .limit(1)
+    const workspaceId = yield* leasedWorkspaceIn(tx, workUnitId)
 
-    if (leased !== undefined) yield* lockEventWaits(tx, leased.workspaceId)
+    if (workspaceId !== undefined) yield* lockEventWaits(tx, workspaceId)
   })
 
 const asObject = (value: JsonValue | undefined): JsonObject => (RuntimeType.isJsonObject(value) ? value : {})
