@@ -20,15 +20,14 @@ export const NetworkHost = Schema.String.check(
 export const networkHostRefused =
   'A network host is localhost, a name with a dot, or *. and a domain of two or more labels, with an optional :port from 1 to 65535; open network is an Agent declaration, not a host'
 
-/** Where a host applies: one Team's agent Steps and checks, or those of one RepoBinding's Runs. */
-export const NetworkHostScope = Schema.Union([Schema.Struct({ teamId: Id }), Schema.Struct({ repoBindingId: Id })])
+/** The Team whose agent Steps and checks may reach a host; a repository names its own in kitman.config.ts. */
+export const NetworkHostScope = Schema.Struct({ teamId: Id })
 
 export type NetworkHostScope = (typeof NetworkHostScope)['Type']
 
 export const NetworkHostSummary = Schema.Struct({
   host: NetworkHost,
-  teamId: Schema.optionalKey(Id),
-  repoBindingId: Schema.optionalKey(Id),
+  teamId: Id,
   addedByActorType: ActorType,
   addedByActorId: Schema.String,
   addedAt: Timestamp
@@ -40,10 +39,7 @@ export const NetworkHostList = Schema.Struct({ items: Schema.Array(NetworkHostSu
 
 export type NetworkHostList = (typeof NetworkHostList)['Type']
 
-/** Narrows a listing to a Team's or a RepoBinding's hosts; every host of the Workspace without either. */
-export const NetworkHostQuery = Schema.Struct({
-  teamId: Schema.optionalKey(Id),
-  repoBindingId: Schema.optionalKey(Id)
-})
+/** Narrows a listing to a Team's hosts; every host of the Workspace without it. */
+export const NetworkHostQuery = Schema.Struct({ teamId: Schema.optionalKey(Id) })
 
 export type NetworkHostQuery = (typeof NetworkHostQuery)['Type']

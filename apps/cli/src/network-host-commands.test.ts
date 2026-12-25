@@ -80,20 +80,15 @@ describe('kitman network-host', () => {
     )
   )
 
-  it.live('asks for a Team or the repository before changing a host', () =>
+  it.live('asks for a Team before changing a host, as a repository names its own', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['network-host', 'add', 'github.com'], api.fetch))).toBe(
-          'network-host add needs --team <team> or --repo'
+          'network-host add needs --team <team>; a repository names its hosts in its kitman.config.ts'
         )
-        expect(
-          yield* failureMessage(
-            kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--repo'], api.fetch)
-          )
-        ).toBe('Name either --team or --repo, not both')
         expect(api.requests).toEqual([])
       })
     )

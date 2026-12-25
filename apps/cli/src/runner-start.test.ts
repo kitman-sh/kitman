@@ -1964,7 +1964,7 @@ describe('kitman runner start on herdr-core', () => {
       )
 
     /**
-     * `kitman runner start` as its service, its unit file `unit`, until it first heartbeats: in its slice, or with the
+     * `kitman runner start` as its service, its unit file `unit`, until it registers its replica: in its slice, or with the
      * `/proc/self/cgroup` `cgroup` and systemd showing `shown` beside its fragment.
      */
     const startAsService = (
@@ -2002,9 +2002,10 @@ describe('kitman runner start on herdr-core', () => {
           )
         )
 
+        // It looks at its unit after its first heartbeat, so one that has only sent that may not have changed it yet.
         yield* Effect.sleep('100 millis').pipe(
           Effect.repeat({
-            until: () => kitman.calls.some(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat'),
+            until: () => kitman.calls.some(({ route }) => route === 'POST /v1/runners/runner-1/replicas'),
             times: 400
           })
         )
