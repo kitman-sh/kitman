@@ -196,6 +196,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -1729,6 +1730,10 @@ export class KitmanClient {
 
   listRunnerSettingsHistory(runnerId: string): Promise<RunnerSettingsHistory> {
     return this.run(this.effectClient.listRunnerSettingsHistory(runnerId))
+  }
+
+  listRunnerSizes(runnerId: string): Promise<RunnerSizes> {
+    return this.run(this.effectClient.listRunnerSizes(runnerId))
   }
 
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
