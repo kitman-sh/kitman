@@ -6,7 +6,6 @@ import { ApplicationError } from '@kitman/application'
 import * as Cause from 'effect/Cause'
 import { type LiveEvent } from '@kitman/core'
 import {
-  approvedVerifications,
   changeRequestReviews,
   changeRequests,
   changeRequestTasks,
@@ -16,6 +15,7 @@ import {
   teamDeliverySettings,
   teams,
   repoBindings,
+  runVerifications,
   tasks,
   workSessions,
   agents,
@@ -41,12 +41,19 @@ import { objectProperty, queryChunks, stringChunk } from '../test/fake-sql'
 import { ForbiddenError } from '../http-error'
 import { taskRowFixture } from '../test/task-fixtures'
 
+/** The target branch's head the forge last reported. */
+const targetHead = '1234567890abcdef1234567890abcdef12345678'
+
 const actor: ActorContext = { actorType: 'human', actorId: 'user-1', userId: 'user-1' }
 
 const now = toDate('2026-06-07T12:00:00.000Z')
 
 type FakeSelectRow =
-  | Pick<typeof approvedVerifications.$inferSelect, 'repoBindingId' | 'command'>
+  | {
+      readonly repoBindingId: string
+      readonly profileBranch: string
+      readonly checks: readonly { readonly name: string; readonly command: string }[]
+    }
   | TeamRow
   | typeof tasks.$inferSelect
   | typeof stepAttempts.$inferSelect
@@ -387,10 +394,6 @@ function matchesEqCheck(row: FakeSelectRow, check: FakeEqCheck) {
 
   if (check.column === workSessions.taskId) return rowProperty(row, 'taskId') === check.value
 
-  if (check.column === approvedVerifications.repoBindingId) return rowProperty(row, 'repoBindingId') === check.value
-
-  if (check.column === approvedVerifications.kind) return (rowProperty(row, 'kind') ?? 'check') === check.value
-
   if (check.column === events.workspaceId) return rowProperty(row, 'workspaceId') === check.value
 
   if (check.column === events.eventType) return rowProperty(row, 'eventType') === check.value
@@ -398,6 +401,10 @@ function matchesEqCheck(row: FakeSelectRow, check: FakeEqCheck) {
   if (check.column === events.dedupeScope) return rowProperty(row, 'dedupeScope') === check.value
 
   if (check.column === agents.id) return rowProperty(row, 'id') === check.value
+
+  if (check.column === runVerifications.repoBindingId) return rowProperty(row, 'repoBindingId') === check.value
+
+  if (check.column === runVerifications.profileBranch) return rowProperty(row, 'profileBranch') === check.value
 
   if (check.column === agents.userId) return rowProperty(row, 'userId') === check.value
 
@@ -444,6 +451,8 @@ function createDb(input: {
   readonly integrations?: readonly (typeof integrations.$inferSelect)[]
   readonly reviews?: readonly (typeof changeRequestReviews.$inferSelect)[]
   readonly verificationCommands?: readonly string[]
+  /** The branch the Repository Profile naming `verificationCommands` was read at; the ChangeRequest's target by default. */
+  readonly profileBranch?: string
   readonly reportedPipelines?: readonly ReportedPipelineReport[]
   readonly agents?: readonly { readonly id: string; readonly userId: string }[]
 }) {
@@ -470,8 +479,16 @@ function createDb(input: {
 
     if (table === integrations) return [...(input.integrations ?? [])]
 
-    if (table === approvedVerifications)
-      return (input.verificationCommands ?? []).map(command => ({ repoBindingId: 'repo-1', command }))
+    if (table === runVerifications)
+      return input.verificationCommands === undefined
+        ? []
+        : [
+            {
+              repoBindingId: 'repo-1',
+              profileBranch: input.profileBranch ?? 'master',
+              checks: input.verificationCommands.map((command, index) => ({ name: `check-${index}`, command }))
+            }
+          ]
 
     if (table === workSessions) return []
 
@@ -493,6 +510,11 @@ function createDb(input: {
     rowsFor(table).filter(row => matchesWhere(row, condition))
 
   const dbCore = {
+    selectDistinctOn: () => ({
+      from: <TableType>(table: TableType) => ({
+        where: () => ({ orderBy: () => Effect.sync(() => rowsFor(table)) })
+      })
+    }),
     select: () => ({
       from: <TableType>(table: TableType) => ({
         where: <ConditionType>(condition: ConditionType) => {
@@ -839,6 +861,7 @@ describe('ChangeRequestServiceLive', () => {
                 lastObservedAt: wallClockDate(),
                 providerMetadataJson: {
                   headCommitSha: headSha,
+                  baseCommitSha: targetHead,
                   reviewHeadCommitSha: headSha,
                   checkHeadCommitSha: headSha,
                   reviewState: 'approved',
@@ -865,6 +888,48 @@ describe('ChangeRequestServiceLive', () => {
         permissionState: 'ready',
         reasons: []
       })
+    })
+  )
+
+  it.effect("takes its checks only from the Repository Profile read at its target branch's current head", () =>
+    Effect.gen(function* () {
+      const headSha = 'abcdef1234567890abcdef1234567890abcdef12'
+
+      const verification = (input: { readonly profileBranch?: string; readonly targetHead?: string }) =>
+        Effect.promise(() =>
+          createService(
+            createDb({
+              changes: [
+                changeRequestRow({
+                  lastObservedAt: wallClockDate(),
+                  providerMetadataJson: {
+                    headCommitSha: headSha,
+                    ...(input.targetHead === undefined ? undefined : { baseCommitSha: input.targetHead }),
+                    reviewHeadCommitSha: headSha,
+                    checkHeadCommitSha: headSha,
+                    reviewState: 'approved',
+                    checkState: 'success',
+                    mergeable: true,
+                    mergeState: 'clean'
+                  }
+                })
+              ],
+              verificationCommands: ['bun test'],
+              ...(input.profileBranch === undefined ? undefined : { profileBranch: input.profileBranch }),
+              integrations: [integrationRow()],
+              reviews: [changeRequestReviewRow({ headCommitSha: headSha })]
+            })
+          )
+        ).pipe(
+          Effect.flatMap(service => service.getReadiness(actor, 'cr-1')),
+          Effect.map(readiness => readiness.gates.verification.ready)
+        )
+
+      expect(yield* verification({ targetHead })).toBe(true)
+      // A profile another branch declared names none of the checks of a ChangeRequest into master.
+      expect(yield* verification({ targetHead, profileBranch: 'release/next' })).toBe(false)
+      // Without the target's current head, no profile is known to be current.
+      expect(yield* verification({})).toBe(false)
     })
   )
 
@@ -919,6 +984,7 @@ describe('ChangeRequestServiceLive', () => {
 
       const metadata = {
         headCommitSha: headSha,
+        baseCommitSha: targetHead,
         reviewHeadCommitSha: headSha,
         checkHeadCommitSha: headSha,
         reviewState: 'approved',

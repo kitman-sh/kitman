@@ -406,26 +406,6 @@ contract('Human-only Questions, against Postgres', () => {
     })
   )
 
-  it.live('persists human_only for a verification approval not declared human-only, and refuses an agent answer', () =>
-    Effect.gen(function* () {
-      const step = yield* agentStep({ task: taskId })
-
-      const asked = yield* run(
-        ProgramRunStore.use(store =>
-          store.putQuestion(step.lease, {
-            step: 'approve-check',
-            ...approval,
-            verification: { name: 'lint', command: 'bun run lint' },
-            deferredName: 'ask/approve-check'
-          })
-        )
-      )
-
-      expect(yield* humanOnlyOf(asked.id)).toEqual({ humanOnly: true, refusedOperation: null })
-      expect((yield* agentAnswer(asked.id)).code).toBe('HumanOnly')
-    })
-  )
-
   it.live('persists human_only for a declared MCP ask and refuses an agent answer', () =>
     Effect.gen(function* () {
       const step = yield* agentStep({ task: taskId })

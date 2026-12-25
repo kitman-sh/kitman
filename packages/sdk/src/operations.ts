@@ -560,7 +560,7 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'setup'],
     tags: ['workspaces'],
-    summary: 'What the Workspace has set up: forge, repository, your machine, verifications, teammates and a first Run.'
+    summary: 'What the Workspace has set up: forge, repository, your machine, teammates and a first Run.'
   },
   {
     name: 'markOnboardingSeen',
@@ -1630,7 +1630,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+      "The hosts the Workspace's Teams let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1638,14 +1638,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+      "Lets a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+    summary: 'Takes a host away from a Team (scope.teamId). Audited.'
   },
   {
     name: 'listClaims',
@@ -1815,51 +1815,6 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Removes a Deploy Binding; its pipeline can no longer deploy. Workspace owners and admins only.'
   },
   {
-    name: 'listApprovedVerifications',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['verifications', 'list'],
-    tags: ['verifications'],
-    summary: "The checks a repository's Runs may run as evidence. Kitman holds them; no branch changes them."
-  },
-  {
-    name: 'approveVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'check'],
-    namespacePath: ['verifications', 'approve'],
-    tags: ['verifications'],
-    summary:
-      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name; with kind command, a command only a `command` Step runs by name. People only; audited.'
-  },
-  {
-    name: 'removeVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'name'],
-    namespacePath: ['verifications', 'remove'],
-    tags: ['verifications'],
-    summary: "Removes a check from a repository's approved verifications. People only; audited."
-  },
-  {
-    name: 'listStandingConstraints',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['constraints', 'list'],
-    tags: ['constraints'],
-    summary:
-      "A repository's standing constraints: every Run on it starts with them in its Intent, with source repository."
-  },
-  {
-    name: 'addStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'text'],
-    namespacePath: ['constraints', 'add'],
-    tags: ['constraints'],
-    summary:
-      'Adds a standing constraint to a repository; `rule:protected_paths:<glob>[,<glob>…]` spells a rule, any other text is semantic. Later Runs start with it; Runs already admitted are unchanged. People only, with the authority approving a verification needs.'
-  },
-  {
-    name: 'removeStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'constraintId'],
-    namespacePath: ['constraints', 'remove'],
-    tags: ['constraints'],
-    summary: 'Removes a standing constraint from a repository. People only.'
-  },
-  {
     name: 'listRepoBindings',
     parameters: ['workspaceId'],
     namespacePath: ['repoBindings', 'list'],
@@ -1877,7 +1832,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'readiness'],
     tags: ['repo-bindings'],
     summary:
-      'Whether a repository resolves checks at its default target branch: none when it has no kitman.config.ts, conventional task or approved check, so Kitman offers to file a Task that makes it ready for agents.'
+      'Whether a repository resolves checks at its default target branch: none when it has neither a kitman.config.ts nor a conventional task, so Kitman offers to file a Task that makes it ready for agents.'
   },
   {
     name: 'removeRepoBinding',

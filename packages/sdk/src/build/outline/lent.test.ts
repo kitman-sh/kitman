@@ -179,7 +179,14 @@ describe('launchPrefixes', () => {
       expect([...launchPrefixes.keys()].toSorted()).toEqual([...prefixes].toSorted())
       // nextEvents reads under next_events and, once woken, under next_events_again.
       expect([...new Set([...launchPrefixes.values()].flat())].toSorted()).toEqual(
-        [...lentSteps.keys(), sdkForms.call, sdkForms.agent, 'agentWork', 'agentWorkOnce'].toSorted()
+        [
+          ...lentSteps.keys(),
+          sdkForms.call,
+          sdkForms.agent,
+          'agentWork',
+          'agentWorkOnce',
+          'suggestVerification'
+        ].toSorted()
       )
     }).pipe(Effect.provide(BunServices.layer))
   )
