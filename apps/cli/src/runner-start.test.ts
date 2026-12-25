@@ -22,8 +22,13 @@ import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
-import { type AgentStepWorkUnit, type RunnerPriority, type VerificationWorkUnit } from '@kitman/core'
-import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
+import {
+  type AgentStepWorkUnit,
+  type RunnerPriority,
+  type RunnerSettings,
+  type VerificationWorkUnit
+} from '@kitman/core'
+import { decodeJsonStringSync, encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { makeRunnerRpcClient, type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -51,7 +56,6 @@ import {
   RunnerMachine,
   type RunnerMachineValue,
   RunnerStepContainers,
-  RunnerUsesVm,
   RunningKitmanVersion,
   runEffect,
   SandboxHostProbe
@@ -98,11 +102,12 @@ const personalRunner = {
   updatedAt: at
 }
 
-const defaultSettings = {
+const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
   ioConcurrency: 1,
   computeConcurrency: 1,
   priority: 'normal',
   sandbox: 'srt',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
@@ -2445,23 +2450,26 @@ describe('a Runner whose access to KVM changes while it runs', () => {
   const kvmProblems = (problems: readonly unknown[]) =>
     problems.filter(Schema.is(NamedProblem)).filter(problem => problem.code === 'no_kvm')
 
-  for (const usesVm of [true, false])
+  for (const { set, settings, usesVm } of [
+    { set: 'its sandbox set to vm', settings: { sandbox: 'vm' }, usesVm: true },
+    { set: 'its checks alone set to vm', settings: { checkSandbox: 'vm' }, usesVm: true },
+    { set: 'neither set to vm', settings: {}, usesVm: false }
+  ] as const)
     it.effect(
       usesVm
-        ? 'reports no_kvm at the next heartbeat after access is lost, and no more once it returns'
-        : 'reports nothing while its work uses no VMs',
+        ? `with ${set}, reports no_kvm at the next heartbeat after access is lost, and no more once it returns`
+        : `with ${set}, reports nothing`,
       () =>
         cliTest(() =>
           Effect.gen(function* () {
             let access: KvmAccess = { kind: 'open' }
-            const kitman = fakeKitman()
+            const kitman = fakeKitman(withSettings(() => settings))
             yield* storeRunnerCredential
             const rpc = yield* fakeRunnerRpc(undefined)
 
             const runner = yield* Effect.forkChild(
               start(kitman.fetch, rpc.open).pipe(
                 onCore(makeFakeHerdrCore()),
-                Effect.provideService(RunnerUsesVm, () => usesVm),
                 // The Runner starts all the same, and still opens the device.
                 Effect.provideService(OpenRunnerEngine, () =>
                   Effect.fail(new CliError({ message: 'its files are unreadable' }))
@@ -2505,6 +2513,182 @@ describe('a Runner whose access to KVM changes while it runs', () => {
           })
         )
     )
+})
+
+describe('a Runner set to vm that cannot run it', () => {
+  const noKvm = Effect.provideService(
+    RunnerKvmDevice,
+    Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'missing' }) })
+  )
+
+  const sandboxMissing = { code: 'sandbox_missing', message: expect.stringMatching(/`vm`.*KVM/u) }
+
+  const kvmMissing = {
+    backend: 'vm',
+    missing: expect.arrayContaining([expect.stringContaining('KVM')])
+  }
+
+  const heartbeatsOf = (calls: readonly Call[]) =>
+    calls.flatMap(call => (call.route === 'POST /v1/runners/runner-1/heartbeat' ? [call.body] : []))
+
+  const runnerWith = (runner: typeof personalRunner | typeof sharedRunner, settings: Partial<typeof defaultSettings>) =>
+    fakeKitman(route =>
+      route === 'POST /v1/runners/runner-1/heartbeat'
+        ? Response.json({ ...runner, settings: { ...defaultSettings, ...settings } })
+        : undefined
+    )
+
+  for (const { runs, runner, settings, applied } of [
+    { runs: 'agents and checks', runner: personalRunner, settings: { sandbox: 'vm' }, applied: { sandbox: 'srt' } },
+    {
+      runs: 'checks alone',
+      runner: personalRunner,
+      settings: { checkSandbox: 'vm' },
+      applied: { sandbox: 'srt', checkSandbox: 'srt' }
+    },
+    {
+      runs: 'the agents and checks of a shared Runner',
+      runner: sharedRunner,
+      settings: { sandbox: 'vm' },
+      applied: { sandbox: 'srt' }
+    }
+  ] as const)
+    it.live(`falls back to srt without KVM for ${runs}, and reports sandbox_missing naming KVM`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const kitman = runnerWith(runner, settings)
+          yield* storeRunnerCredential
+          yield* failureMessage(start(kitman.fetch).pipe(onCore(makeFakeHerdrCore()), noKvm))
+
+          const heartbeat = heartbeatsOf(kitman.calls)[1]
+
+          expect(heartbeat).toMatchObject({
+            problems: expect.arrayContaining([
+              expect.objectContaining(sandboxMissing),
+              expect.objectContaining({ code: 'no_kvm' })
+            ]),
+            appliedSettings: applied,
+            capabilities: {
+              sandboxBackends: ['srt'],
+              sandboxUnavailable: [expect.objectContaining({ backend: 'docker' }), kvmMissing],
+              runs: { stepKinds: expect.any(Array), sandboxBackends: ['srt'] }
+            }
+          })
+        })
+      )
+    )
+
+  it.live('stops with every Problem when it has no sandbox to fall back to', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = runnerWith(personalRunner, { sandbox: 'vm' })
+        yield* storeRunnerCredential
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)).pipe(noKvm))
+
+        expect(kitman.calls).toHaveLength(2)
+        expect(kitman.calls[1]?.body).toMatchObject({
+          problems: [expect.objectContaining(sandboxMissing), expect.objectContaining({ code: 'no_kvm' })]
+        })
+      })
+    )
+  )
+
+  it.live('with nothing set, reports the settings and backends it did before vm', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = runnerWith(personalRunner, {})
+        yield* storeRunnerCredential
+        yield* failureMessage(start(kitman.fetch).pipe(noKvm))
+
+        const heartbeat = heartbeatsOf(kitman.calls)[1]
+
+        expect(heartbeat).toMatchObject({
+          problems: [],
+          appliedSettings: { sandbox: 'srt' },
+          capabilities: { executionBackends: ['host'], sandboxBackends: ['srt'], runs: { sandboxBackends: ['srt'] } }
+        })
+        expect(encodeUnknownJsonStringSync(heartbeat)).not.toMatch(/checkSandbox|"vm"|KVM/u)
+      })
+    )
+  )
+
+  it.effect('takes a change to vm while it runs, keeping its sandbox and reporting what is missing', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let settings: Partial<typeof defaultSettings> = {}
+
+        const kitman = fakeKitman(route =>
+          route === 'POST /v1/runners/runner-1/heartbeat'
+            ? Response.json({ ...personalRunner, settings: { ...defaultSettings, ...settings } })
+            : undefined
+        )
+
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+
+        const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(makeFakeHerdrCore()), noKvm))
+
+        /** The first heartbeat that says `text`, or none, `within` so many more. */
+        const heartbeatSaying = (says: (text: string) => boolean, within = 3) =>
+          Effect.gen(function* () {
+            const seen = heartbeatsOf(kitman.calls).length
+
+            for (let seconds = 0; seconds <= 60; seconds += 1) {
+              yield* settle
+              const sent = heartbeatsOf(kitman.calls).slice(seen, seen + within)
+              const found = sent.find(body => body !== undefined && says(encodeUnknownJsonStringSync(body)))
+
+              if (found !== undefined || sent.length === within) return found
+              yield* TestClock.adjust('1 second')
+            }
+
+            return yield* Effect.die('no heartbeat came')
+          })
+
+        const missing = (text: string) => text.includes('sandbox_missing') && text.includes('KVM')
+
+        expect(yield* heartbeatSaying(missing)).toBeUndefined()
+        settings = { checkSandbox: 'vm' }
+
+        expect(yield* heartbeatSaying(missing)).toMatchObject({
+          appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' },
+          problems: expect.arrayContaining([
+            expect.objectContaining(sandboxMissing),
+            expect.objectContaining({ code: 'no_kvm' })
+          ])
+        })
+
+        settings = {}
+
+        expect(yield* heartbeatSaying(text => !missing(text) && !text.includes('no_kvm'))).toBeDefined()
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
+
+  it.live('names the sandboxes it reads on every heartbeat, so Kitman sends it vm', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = fakeKitman()
+        const sent: (string | null)[] = []
+
+        const recording = fakeFetch((url, init) => {
+          const request = new Request(url, init)
+
+          if (request.url.endsWith('/runners/runner-1/heartbeat'))
+            sent.push(request.headers.get('x-kitman-runner-sandboxes'))
+
+          return kitman.fetch(request)
+        })
+
+        yield* storeRunnerCredential
+        yield* failureMessage(start(recording))
+
+        expect(sent).toEqual(['host,srt,docker,vm', 'host,srt,docker,vm'])
+      })
+    )
+  )
 })
 
 describe('kitman runner start updates herdr-core', () => {

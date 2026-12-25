@@ -72,12 +72,7 @@ describe('Settings atoms', () => {
     ],
     ['Deploy Bindings', read(deployBindingsAtom('ws-1')), ['GET /v1/workspaces/ws-1/deploy-bindings']],
     ['Workspace storage', read(workspaceStorageAtom('ws-1')), ['GET /v1/workspaces/ws-1/storage']],
-    [
-      'Team network hosts',
-      read(networkHostsAtom('ws-1')('team:p-1')),
-      ['GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow']
-    ],
-    ['no network hosts without a Team', read(networkHostsAtom('ws-1')('team:')), []]
+    ["every level's network hosts", read(networkHostsAtom('ws-1')), ['GET /v1/workspaces/ws-1/network-hosts']]
   ] as const)('reads %s where it did before', ([, readIn, expected]) =>
     Effect.gen(function* () {
       const { registry, requests } = registryWithApi()
@@ -178,10 +173,10 @@ describe('Settings atoms', () => {
     })
   )
 
-  it.effect("adding a Team's network host reads that Team's hosts again", () =>
+  it.effect("blocking a Team's network host reads the hosts again", () =>
     Effect.gen(function* () {
       const { registry, requests, bodies } = registryWithApi()
-      const hosts = networkHostsAtom('ws-1')('team:p-1')
+      const hosts = networkHostsAtom('ws-1')
 
       registry.mount(hosts)
       yield* settle(registry, hosts)
@@ -190,17 +185,18 @@ describe('Settings atoms', () => {
         kind: 'add',
         workspaceId: 'ws-1',
         scope: { teamId: 'p-1' },
+        effect: 'block',
         host: 'github.com'
       })
       yield* settle(registry, networkHostChangeAtom)
       yield* settle(registry, hosts)
 
       expect(requests).toEqual([
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow',
+        'GET /v1/workspaces/ws-1/network-hosts',
         'PUT /v1/workspaces/ws-1/network-hosts/github.com',
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1&effect=allow'
+        'GET /v1/workspaces/ws-1/network-hosts'
       ])
-      expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1' })])
+      expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1', effect: 'block' })])
     })
   )
 

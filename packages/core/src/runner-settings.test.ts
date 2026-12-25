@@ -4,8 +4,10 @@ import {
   autoComputeConcurrency,
   defaultRunnerSettings,
   poolConcurrency,
+  RunnerSettings,
   RunnerSettingsUpdate,
-  runnerSettingChanges
+  runnerSettingChanges,
+  vmWorkOf
 } from './runner'
 
 const gib = 1024 ** 3
@@ -89,5 +91,33 @@ describe('Runner settings', () => {
     expect(runnerSettingChanges(before, { ...before, priority: 'background' })).toEqual([
       { setting: 'priority', from: 'normal', to: 'background' }
     ])
+  })
+
+  it('take a sandbox for checks alone, vm included, which follows the sandbox while nobody sets it', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+
+    expect(defaultRunnerSettings(true).checkSandbox).toBeNull()
+    expect(defaultRunnerSettings(false).checkSandbox).toBeNull()
+
+    for (const checkSandbox of ['host', 'srt', 'docker', 'vm', null]) expect(valid({ checkSandbox })).toBe(true)
+
+    expect(valid({ sandbox: 'vm' })).toBe(true)
+    expect(valid({ sandbox: null })).toBe(false)
+    expect(valid({ checkSandbox: 'firecracker' })).toBe(false)
+  })
+
+  it('read as following the sandbox for checks from a control plane that keeps no such setting', () => {
+    const { checkSandbox: _, ...before } = defaultRunnerSettings(true)
+
+    expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+  })
+
+  it('name the work they run in VMs: agents and checks with sandbox, checks alone with checkSandbox', () => {
+    const settings = defaultRunnerSettings(true)
+
+    expect(vmWorkOf(settings)).toEqual([])
+    expect(vmWorkOf({ ...settings, checkSandbox: 'vm' })).toEqual(['checks'])
+    expect(vmWorkOf({ ...settings, sandbox: 'vm' })).toEqual(['agents', 'checks'])
+    expect(vmWorkOf({ ...settings, sandbox: 'vm', checkSandbox: 'srt' })).toEqual(['agents'])
   })
 })
