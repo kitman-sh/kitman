@@ -1,0 +1,27 @@
+import { runnerDataLayout } from '../runner-storage'
+
+/** Where one Runner's Engine lives. Runners on a machine share a data directory, so each Engine has its own part of it. */
+export type EngineFiles = {
+  readonly directory: string
+  /** One directory per unpacked smolvm version. */
+  readonly versions: string
+  /** smolvm's machines, images and database, apart from any smolvm the user runs. */
+  readonly state: string
+  /** The Unix socket the Engine's API answers on. */
+  readonly socket: string
+}
+
+/** The files of the Engine whose directory is `directory`. */
+export const engineFilesIn = (directory: string): EngineFiles => ({
+  directory,
+  versions: `${directory}/versions`,
+  state: `${directory}/state`,
+  socket: `${directory}/engine.sock`
+})
+
+/** The files of Runner `runnerId`'s Engine under the Runner's data directory. */
+export const engineFiles = (dataDir: string, runnerId: string) =>
+  engineFilesIn(`${runnerDataLayout(dataDir).engines}/${runnerId}`)
+
+/** The program that version `version` of the Engine starts with. */
+export const engineProgram = (files: EngineFiles, version: string) => `${files.versions}/${version}/smolvm`
