@@ -61,19 +61,19 @@ Your Runner runs each agent Step, and the checks that test its work, in `srt`, a
 
 Kitman never copies, swaps or renews a Claude subscription login. To run Claude Code Steps on your subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment. Only Claude Code Steps get it, unchanged, and in `srt` their connections to Anthropic are not opened. A check or command whose Secrets include `CLAUDE_CODE_OAUTH_TOKEN` fails before it runs. The agent can read that token, so someone who steals it can spend your subscription until the token expires, a year after you made it, or is revoked. With `ANTHROPIC_API_KEY` set, a Step gets only the API key instead, which a sandboxed agent holds as a reference and cannot read. A sandboxed agent cannot read `~/.claude/.credentials.json`, so on Linux a Runner with only that login does not offer Claude Code while its agents run in `srt`. In the `host` sandbox, and on macOS, where Claude Code keeps its login in the Keychain, a Step uses your own login in place. An OpenCode Step in the `host` sandbox also reads your own OpenCode login in place, with any Claude subscription in it. If a Step loses its login while it runs, Kitman starts it again from its last checkpoint, up to 3 times, and says why in the Run.
 
-`srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository declares in `.kitman/checks.json` (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
+`srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to one repository, in **Settings → Agent boundaries → Network hosts**, or with the CLI:
+A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team in **Settings → Agent boundaries → Network hosts**, or with the CLI:
 
 ```sh
-kitman network-host add github.com --team <team>   # or --repo, for the current checkout's repository
+kitman network-host add github.com --team <team>
 kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A repository can name its hosts itself, in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Team and repository. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
+A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Team. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
 
-A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Team's or repository's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent that declares `network: 'open'` does.
+A host is a name, `name:port` or `*.domain`. A Team's host is reached only by that Team's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts. A host never opens the network: only an Agent that declares `network: 'open'` does.
 
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
@@ -81,13 +81,16 @@ Where every check one Runner runs needs another host, add it to the Runner's che
 kitman runner settings <runner> --check-hosts github.com
 ```
 
-A repository whose tests need a Postgres says so in `.kitman/checks.json`:
+A repository whose tests need a Postgres names the checks that use it in its `kitman.config.ts`:
 
-```json
-{ "services": ["postgres"] }
+```ts
+export default defineRepository({
+  checks: { test: 'bun run test' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
+})
 ```
 
-The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each check its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
+The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each of those checks its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 

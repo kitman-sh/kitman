@@ -115,6 +115,10 @@ const stepOf = (outline: LoopOutline, { name, source }: FailedJournalEntry) => {
 
 const isErrorClass = Schema.is(Schema.Literals(kitmanErrorClasses))
 
+/** An error class the catalog no longer names, as stored or sent by an older Kitman, reads as unknown. */
+export const cataloguedErrorClass = (errorClass: string): BugFailure['errorClass'] =>
+  isErrorClass(errorClass) ? errorClass : 'unknown'
+
 const isHarnessKind = Schema.is(Schema.Literals(BugHarnessKinds))
 
 const isRunId = Schema.is(BugRunId)

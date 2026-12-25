@@ -59,8 +59,6 @@ describe('one filled button per screen', () => {
     ['components/runs/ChangeRequestApproval.vue', 'Request changes'],
     ['components/runs/ChangeRequestDiffFile.vue', 'Add to review'],
     ['components/missions/MissionPage.vue', 'Save'],
-    ['components/settings/ApprovedVerifications.vue', 'Approve'],
-    ['components/settings/StandingConstraints.vue', 'Add'],
     ['components/settings/NetworkHosts.vue', 'Allow']
   ])('%s has no filled %s beside the screen’s main action', (path, label) => {
     const controls = buttonTags(read(path)).filter(

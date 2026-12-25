@@ -13,7 +13,6 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequestReviews,
   changeRequests,
   repoBindings,
@@ -25,7 +24,7 @@ import {
   teams
 } from '@kitman/db'
 import { inRunsBelow } from '@kitman/db/runs-below'
-import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -39,6 +38,7 @@ import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
 import { announceDelivery } from '../task-delivery'
 import { requireVerificationLease, verificationChecks } from './verifications'
+import { repositoryProfileChecksOn } from '../repository-profile-checks'
 import { revertLandedIn } from './reverts'
 import {
   inheritApproval,
@@ -306,17 +306,24 @@ export interface ForgeEffectsStore {
   }) => Effect.Effect<ReportedPipeline | undefined, Error>
   /** Checks a verification's lease and gives the repository it verifies as a forge target; none on a plain git remote. */
   readonly verifiedRepository: (lease: ProgramLease) => Effect.Effect<ChangeRequestRepository | undefined, Error>
-  /** The names of the checks approved as a repository's pipeline, which a Runner runs where its forge runs none. */
-  readonly runnerPipeline: (repoBindingId: string) => Effect.Effect<readonly string[], Error>
-  /** The names of a repository's approved checks that read its target branch. */
-  readonly targetChecks: (repoBindingId: string) => Effect.Effect<readonly string[], Error>
+  /**
+   * The names of a repository's pipeline checks, which a Runner runs where its forge runs none, as the Repository Profile
+   * a Runner last read for it at the head of `branch` gives them.
+   */
+  readonly runnerPipeline: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
+  /**
+   * The names of a repository's checks that read its target branch, as the Repository Profile a Runner last read at the
+   * head of `branch` gives.
+   */
+  readonly targetChecks: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
   /**
    * Checks the lease and `verify`, and reads the Run's completed `verify` Step `step` on `repoBindingId` as a pipeline
-   * at the commit it checked: one job per check, with the end of its output.
+   * at the commit it checked: one job per check, with the end of its output. Refused unless its checks came from the
+   * Repository Profile of `branch`.
    */
   readonly verifiedPipeline: (
     lease: ProgramLease,
-    request: { readonly step: string; readonly repoBindingId: string }
+    request: { readonly step: string } & ProfileBranch
   ) => Effect.Effect<{ readonly head: string; readonly result: ReportedPipeline }, Error>
   /**
    * Checks the lease and `merge_change_request`, and records that the Run merged a ChangeRequest as `revision`, so the
@@ -357,6 +364,8 @@ export interface ForgeEffectsStore {
     milestone: RunWriteBackMilestone | undefined
   ) => Effect.Effect<void, Error>
 }
+
+export type ProfileBranch = { readonly repoBindingId: string; readonly branch: string }
 
 export type PassedReview = { readonly review: string; readonly notRun?: readonly string[] }
 
@@ -770,20 +779,14 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         return row === undefined ? undefined : forgeTarget(row)
       })
     ),
-  runnerPipeline: repoBindingId =>
-    db
-      .select({ name: approvedVerifications.name })
-      .from(approvedVerifications)
-      .where(and(eq(approvedVerifications.repoBindingId, repoBindingId), eq(approvedVerifications.pipeline, true)))
-      .orderBy(asc(approvedVerifications.name))
-      .pipe(Effect.map(rows => rows.map(row => row.name))),
-  targetChecks: repoBindingId =>
-    db
-      .select({ name: approvedVerifications.name })
-      .from(approvedVerifications)
-      .where(and(eq(approvedVerifications.repoBindingId, repoBindingId), eq(approvedVerifications.readsTarget, true)))
-      .orderBy(asc(approvedVerifications.name))
-      .pipe(Effect.map(rows => rows.map(row => row.name))),
+  runnerPipeline: on =>
+    Effect.map(repositoryProfileChecksOn(db, on), checks =>
+      checks.filter(check => check.pipeline === true).map(check => check.name)
+    ),
+  targetChecks: on =>
+    Effect.map(repositoryProfileChecksOn(db, on), checks =>
+      checks.filter(check => check.readsTarget === true).map(check => check.name)
+    ),
   verifiedPipeline: (lease, request) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -820,33 +823,32 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             `The verify Step "${request.step}" checked another repository than the ChangeRequest's`
           )
 
-        const pipeline = yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, request.repoBindingId),
-              eq(approvedVerifications.pipeline, true)
-            )
+        if (verification.profileBranch !== request.branch)
+          return yield* new ApplicationError(
+            'step_refused',
+            `The verify Step "${request.step}" took its checks from ${verification.profileBranch ?? 'no known branch'}, not from the ChangeRequest's target branch ${request.branch}`
           )
+
+        // The pipeline of the Repository Profile it ran with.
+        const pipeline = (verification.profileChecksJson ?? []).filter(check => check.pipeline === true)
 
         const ranPipeline =
           pipeline.length > 0 &&
           verification.checksJson.length === pipeline.length &&
-          pipeline.every(approved =>
+          pipeline.every(declared =>
             verification.checksJson.some(
               check =>
                 check.suggested !== true &&
-                check.name === approved.name &&
-                check.command === approved.command &&
-                (check.workingDirectory ?? null) === approved.workingDirectory
+                check.name === declared.name &&
+                check.command === declared.command &&
+                check.workingDirectory === declared.workingDirectory
             )
           )
 
         if (!ranPipeline)
           return yield* new ApplicationError(
             'step_refused',
-            `The verify Step "${request.step}" did not run exactly the repository's approved pipeline checks`
+            `The verify Step "${request.step}" did not run exactly the repository's pipeline checks`
           )
 
         const checks = yield* verificationChecks(tx, verification, verification.treeFingerprint, undefined, {

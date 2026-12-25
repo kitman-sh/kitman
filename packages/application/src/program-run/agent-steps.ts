@@ -1,5 +1,4 @@
 import {
-  afterMergeCommandName,
   harnessesThatCanRun,
   JudgementNeeds,
   choiceLaunch,
@@ -31,7 +30,6 @@ import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequests,
   questions,
   repoBindings,
@@ -209,6 +207,8 @@ export interface AgentStepsStore {
     readonly appliesChanges?: boolean
     /** The Runner reports it brings up Surfaces; otherwise it is offered no Step given one. */
     readonly bringsUpSurfaces?: boolean
+    /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+    readonly readsProfiles?: boolean
     readonly personalOwnerUserId?: string
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
@@ -318,6 +318,8 @@ type StepClaimant = TeamReach & {
   readonly appliesChanges?: boolean | undefined
   /** The Runner brings up Surfaces; otherwise it is offered no Step given one. */
   readonly bringsUpSurfaces?: boolean | undefined
+  /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+  readonly readsProfiles?: boolean | undefined
 }
 
 /**
@@ -493,7 +495,9 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
     // A Runner from before Surfaces would start the agent without them.
-    input.bringsUpSurfaces === true ? undefined : sql`${stepAttempts.launchJson}->'surfaces' IS NULL`
+    input.bringsUpSurfaces === true ? undefined : sql`${stepAttempts.launchJson}->'surfaces' IS NULL`,
+    // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
+    input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId)
   )
 }
 
@@ -604,25 +608,6 @@ export const agentStepsStore = ({
 
         const skills = [...new Set([...(agent?.skills ?? []), ...surfaceSkills.flat()])]
 
-        // The approved command as it was when the Step launched.
-        const [afterMerge] =
-          launch.mergeTarget === undefined || run.repoBindingId === null
-            ? []
-            : yield* tx
-                .select({
-                  command: approvedVerifications.command,
-                  workingDirectory: approvedVerifications.workingDirectory
-                })
-                .from(approvedVerifications)
-                .where(
-                  and(
-                    eq(approvedVerifications.repoBindingId, run.repoBindingId),
-                    eq(approvedVerifications.kind, 'command'),
-                    eq(approvedVerifications.name, afterMergeCommandName)
-                  )
-                )
-                .limit(1)
-
         yield* tx.insert(stepAttempts).values({
           id: stepAttemptId,
           workspaceId: run.workspaceId,
@@ -672,17 +657,7 @@ export const agentStepsStore = ({
             ...(applyChange === undefined ? undefined : { applyChange }),
             ...(launch.surfaces === undefined || launch.surfaces.length === 0
               ? undefined
-              : { surfaces: launch.surfaces }),
-            ...(afterMerge === undefined
-              ? undefined
-              : {
-                  afterMerge: {
-                    command: afterMerge.command,
-                    ...(afterMerge.workingDirectory === null
-                      ? undefined
-                      : { workingDirectory: afterMerge.workingDirectory })
-                  }
-                })
+              : { surfaces: launch.surfaces })
           },
           createdAt: now,
           updatedAt: now
@@ -759,6 +734,7 @@ export const agentStepsStore = ({
                   ownHolds,
                   disabledModels: input.disabledModels,
                   runId: candidateRow.attempt.runId,
+                  repoBindingId: candidateRow.attempt.repoBindingId,
                   launch: candidateLaunch,
                   now
                 })
@@ -1150,7 +1126,7 @@ export const agentStepsStore = ({
 
               const launchable = yield* launchableAt(
                 tx,
-                { runId: attempt.runId, launch: passed.launch },
+                { runId: attempt.runId, repoBindingId: attempt.repoBindingId, launch: passed.launch },
                 lease.leaseOwnerId,
                 now
               )

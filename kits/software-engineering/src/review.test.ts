@@ -1519,8 +1519,8 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           for (const reason of [
-            'The repository has no approved verifications; approve some with kitman verify add',
-            'The repository has no approved verifications; approve some with kitman verify add'
+            'kitman.config.ts declares no checks; add some to its checks',
+            'The repository has no kitman.config.ts and no conventional checks'
           ]) {
             const unverifiable = approvals({ approved: true, reviewId: 'review-1' })
 
