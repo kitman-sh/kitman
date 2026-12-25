@@ -42,7 +42,8 @@ const commandWord = (word: string) => {
   return /[\s"'\\;]/u.test(escaped) ? `"${escaped.replace(/["\\]/gu, String.raw`\$&`)}"` : escaped
 }
 
-const engineUnit = (spec: {
+/** The systemd unit of a Runner's Engine. */
+export const engineUnit = (spec: {
   readonly runnerId: string
   readonly files: EngineFiles
   readonly version: string
@@ -72,6 +73,8 @@ const engineUnit = (spec: {
     'LimitNOFILE=524288',
     // Environments run in this unit, and keep running while the Engine restarts or one of them runs out of memory.
     'KillMode=process',
+    // smolvm gives each VM a cgroup below the unit's, where systemd starts nothing again unless it is delegated.
+    'Delegate=yes',
     'OOMPolicy=continue',
     'Restart=on-failure',
     'RestartSec=5',
@@ -148,7 +151,7 @@ const portIsFree = (port: number) =>
   })
 
 /** The first free loopback port, from one that differs between Runners, so two stopped Engines rarely share one. */
-const freePort = (runnerId: string) =>
+export const freePort = (runnerId: string) =>
   Effect.gen(function* () {
     const offset = Array.from(runnerId).reduce(
       (hash, char) => (hash * 31 + (char.codePointAt(0) ?? 0)) % loopbackPorts.count,
