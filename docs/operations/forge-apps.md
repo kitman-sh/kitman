@@ -85,3 +85,10 @@ GitLab** is not offered: they connect it with a token. A connection made
 through **Connect GitLab** stores its tokens encrypted and refreshes them
 before they expire. If a refresh fails, the connection is degraded and the
 web offers **Reconnect GitLab**.
+
+On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Kitman
+makes it a fine-grained personal access token for the one repository, named
+`kitman-…`, that may only download or only push code, and revokes it when the
+work ends. This needs the connection's token to have the `api` scope and GitLab
+to let its user make personal access tokens; otherwise the transfer fails with
+GitLab's status.

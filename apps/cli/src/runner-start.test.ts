@@ -1203,6 +1203,7 @@ const fakeRunnerRpc = (
       settledRuns: () => Effect.succeed([]),
       settledRunStates: () => Effect.succeed([]),
       reportSteer: () => Effect.void,
+      reportSizes: () => Effect.void,
       appendTranscript: () => Effect.void,
       createCheckpointFile: unexpected('createCheckpointFile'),
       checkpointFileParts: unexpected('checkpointFileParts'),
@@ -3359,7 +3360,7 @@ describe('kitman runner start without HOME', () => {
 })
 
 describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engine', () => {
-  it.live('measures the Environments of its installed Engine, whoever made them', () =>
+  it.live('measures the Environments of its installed Engine, whoever made them, and sends Kitman each size', () =>
     cliTest(home =>
       Effect.gen(function* () {
         const engine = `${home}/.kitman/runner/data/engines/runner-1`
@@ -3382,6 +3383,8 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
           }
         }
 
+        let machines = [machine]
+
         yield* Effect.acquireRelease(
           Effect.sync(() =>
             createServer(({ url = '' }, response) => {
@@ -3391,7 +3394,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
                   url.endsWith('/metrics')
                     ? { state: 'running', cpuMillis: 40, memoryMb: 321 }
                     : url.endsWith('/machines')
-                      ? { machines: [machine] }
+                      ? { machines }
                       : machine
                 )
               )
@@ -3401,9 +3404,17 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
         )
 
         const rpc = yield* fakeRunnerRpc(undefined)
+        const taken = yield* Deferred.make<Parameters<RunnerRpcClient['reportSizes']>[0]>()
+
+        const taking = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            reportSizes: (input: Parameters<RunnerRpcClient['reportSizes']>[0]) =>
+              Effect.asVoid(Deferred.succeed(taken, input))
+          }))
 
         const runner = yield* Effect.forkChild(
-          start(fakeKitman().fetch, rpc.open).pipe(
+          start(fakeKitman().fetch, taking).pipe(
             onCore(makeFakeHerdrCore()),
             Effect.provideService(ServiceManager, fakeServiceManager('linux').manager)
           )
@@ -3419,10 +3430,19 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
           })
         )
 
+        machines = []
+
+        const sent = yield* Effect.raceFirst(Deferred.await(taken), Fiber.join(runner)).pipe(
+          Effect.timeout('20 seconds')
+        )
+
         yield* Fiber.interrupt(runner)
 
         expect(sizes).toContain('"environment":"env-1"')
         expect(sizes).toContain('"peakMemoryMib":321')
+        expect(sent).toMatchObject({
+          sizes: [{ environment: 'env-1', workUnitId: 'unit-1', work: { kind: 'agent' }, peakMemoryMib: 321 }]
+        })
       })
     )
   )

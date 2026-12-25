@@ -11,6 +11,8 @@ import {
   ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
+  ReportedSize,
+  reportedSizesMax,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -224,6 +226,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.Void,
     error: RunnerRpcError
   }),
+  /**
+   * What finished work used in its Environments. Each size is stored once, by its id, so resending one changes nothing.
+   * It names no lease: one can use several Environments, and a size may come after its lease ended.
+   */
+  Rpc.make('ReportSizes', {
+    payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
   /** A slot to upload the StepAttempt's compressed Harness session as its checkpoint file, under its lease; gzip unless it says zstd. */
   Rpc.make('CreateCheckpointFile', {
     payload: {
@@ -301,7 +312,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
-  /** For Runners older than the calls above: a credential as wide as the Workspace's ForgeConnection. */
+  /** For Runners older than the calls above: a credential to fetch and push, as narrow as the forge can make it. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
     success: Schema.UndefinedOr(GitCredential),
