@@ -14,7 +14,7 @@
     "./repository/evaluate": "./src/repository/evaluate.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "bun ../../scripts/with-threads.ts bun check --no-script",
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run"
   },

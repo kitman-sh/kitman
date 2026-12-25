@@ -277,8 +277,6 @@ import type {
   RunFileView,
   RunDriftDismiss,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -314,9 +312,6 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -1266,10 +1261,7 @@ export class KitmanClient {
     return this.run(this.effectClient.setSecret(workspaceId, name, input))
   }
 
-  listNetworkHosts(
-    workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
-  ): Promise<NetworkHostList> {
+  listNetworkHosts(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<NetworkHostList> {
     return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
   }
 
@@ -1395,38 +1387,6 @@ export class KitmanClient {
 
   deleteDeployBinding(workspaceId: string, bindingId: string): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.deleteDeployBinding(workspaceId, bindingId))
-  }
-
-  listApprovedVerifications(workspaceId: string, repoBindingId: string): Promise<ApprovedVerificationList> {
-    return this.run(this.effectClient.listApprovedVerifications(workspaceId, repoBindingId))
-  }
-
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Promise<ApprovedVerification> {
-    return this.run(this.effectClient.approveVerification(workspaceId, repoBindingId, check))
-  }
-
-  removeVerification(workspaceId: string, repoBindingId: string, name: string): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeVerification(workspaceId, repoBindingId, name))
-  }
-
-  listStandingConstraints(workspaceId: string, repoBindingId: string): Promise<StandingConstraintList> {
-    return this.run(this.effectClient.listStandingConstraints(workspaceId, repoBindingId))
-  }
-
-  addStandingConstraint(workspaceId: string, repoBindingId: string, text: string): Promise<StandingConstraint> {
-    return this.run(this.effectClient.addStandingConstraint(workspaceId, repoBindingId, text))
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeStandingConstraint(workspaceId, repoBindingId, constraintId))
   }
 
   listRepoBindings(workspaceId: string): Promise<RepoBindingList> {

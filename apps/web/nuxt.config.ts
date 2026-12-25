@@ -10,7 +10,7 @@ const smokeMode = process.env.KITMAN_WEB_SMOKE === '1'
 const localhostProxyMode = process.env.KITMAN_WEB_URL?.startsWith('http://localhost:') === true
 
 export default defineNuxtConfig({
-  modules: ['@nuxt/ui', '@vueuse/nuxt', '@peterbud/nuxt-query', '@vue-dnd-kit/nuxt', '@nuxt/eslint'],
+  modules: ['@nuxt/ui', '@vueuse/nuxt', '@peterbud/nuxt-query', '@vue-dnd-kit/nuxt'],
 
   devtools: {
     enabled: false

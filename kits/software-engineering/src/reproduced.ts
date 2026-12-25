@@ -27,7 +27,7 @@ const ReproducingTest = Schema.Struct({
 })
 
 const reproducingCheckGuidance =
-  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
+  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
 
 const reproducePrompt = (task: string) =>
   [
