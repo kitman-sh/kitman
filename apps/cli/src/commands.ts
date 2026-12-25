@@ -96,7 +96,8 @@ import {
   type ResourcePool,
   changeRequestReference,
   releaseDeployState,
-  releaseTasks
+  releaseTasks,
+  servesTeam
 } from '@kitman/core'
 import {
   alignCheckLogColumns,
@@ -3177,6 +3178,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcHoldConstraints,
       rpcKnownEvidence,
       rpcResolveChecks,
+      rpcRunnerCredentials,
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
@@ -3458,6 +3460,8 @@ function startCanonicalHerdrRunnerCommand(input: {
     const srtBinaries = { ...inSrt?.binaries }
 
     let reached: readonly RepositoryReached[] = []
+    // Its Teams can change while it runs; each heartbeat answers with them.
+    let teamReach: Pick<Runner, 'ownership' | 'teamGrantIds'> = runner
     const repositoryProbeInterval = '5 minutes'
     const repositoryRetryInterval = '30 seconds'
     const ownerLoginInterval = '5 minutes'
@@ -3727,8 +3731,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             cacheDir: bundleCache
           })
 
-          // Its probes and its deletions of settled Runs' checkpoint refs belong to no Work Unit.
-          const checkouts = runCheckouts(layout.root, repoBinding => rpc.gitCredential(repoBinding.id))
+          const checkouts = runCheckouts(layout.root, rpcRunnerCredentials(rpc))
           yield* checkouts.clearScratch
           yield* Effect.ignore(checkouts.warmBases.pruneStale())
           yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
@@ -3747,7 +3750,11 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.flatMap(({ items }) =>
               Effect.forEach(
                 items.filter(
-                  binding => binding.status === 'active' && (teamId === undefined || binding.teamId === teamId)
+                  binding =>
+                    binding.status === 'active' &&
+                    (teamId === undefined || binding.teamId === teamId) &&
+                    // Kitman refuses, and audits, a probe of a repository of a Team the Runner does not serve.
+                    (binding.teamId === undefined || servesTeam(teamReach, binding.teamId))
                 ),
                 repoBinding => Effect.map(checkouts.reaches(repoBinding), reachable => ({ repoBinding, reachable })),
                 { concurrency: 4 }
@@ -4282,6 +4289,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     })
                 ).pipe(
                   Effect.tap(followUpdateSettings),
+                  Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                   Effect.flatMap(() => {
                     const capacity = poolsOf(live.settings)

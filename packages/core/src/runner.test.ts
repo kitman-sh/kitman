@@ -8,6 +8,7 @@ import {
   RunnerActivityList,
   runnerTakesAgentSteps,
   runnerUpdate,
+  servesTeam,
   Runner,
   RunnerOwnership,
   RunnerTeamGrant,
@@ -1004,6 +1005,18 @@ describe('Runner core contracts', () => {
       currentBlocker: 'work_unit_blocked',
       blockers: ['work_unit_blocked']
     })
+  })
+})
+
+describe('servesTeam', () => {
+  test.each<[string, RunnerValue['ownership'], readonly string[], boolean]>([
+    ['its own Team', { kind: 'team', teamId: 'team-1' }, [], true],
+    ['not another Team', { kind: 'team', teamId: 'team-2' }, [], false],
+    ['every Team of its Workspace', { kind: 'workspace', teamAccess: 'all' }, [], true],
+    ['a Team granted to it', { kind: 'workspace', teamAccess: 'selected' }, ['team-1'], true],
+    ['not a Team it was never granted', { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' }, [], false]
+  ])('a Runner serves %s', (_name, ownership, teamGrantIds, serves) => {
+    expect(servesTeam({ ownership, teamGrantIds }, 'team-1')).toBe(serves)
   })
 })
 

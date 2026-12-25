@@ -69,6 +69,7 @@ import { insertAgentStepUnit, settleAgentStep, settleWorkUnit, type Transaction 
 import {
   forgetCheckpoints,
   forgetFailedSessions,
+  hasSettledCheckpointRef,
   recordCheckpoint,
   resumePoint,
   settledCheckpoints,
@@ -256,6 +257,8 @@ export interface AgentStepsStore {
     }[],
     Error
   >
+  /** Whether a checkpoint of these Teams' settled Runs still has its ref to delete on the RepoBinding's forge. */
+  readonly hasSettledCheckpointRef: (teamIds: readonly string[], repoBindingId: string) => Effect.Effect<boolean, Error>
   /** Deletes settled Runs' checkpoints whose refs the Runner deleted, and marks their sessions for disposal. */
   readonly forgetCheckpoints: (
     teamIds: readonly string[],
@@ -956,6 +959,7 @@ export const agentStepsStore = ({
       return { ...workspace, session: { ...session, url, ...(headers === undefined ? undefined : { headers }) } }
     }),
   settledCheckpoints: teamIds => settledCheckpoints(db, teamIds, 100),
+  hasSettledCheckpointRef: (teamIds, repoBindingId) => hasSettledCheckpointRef(db, teamIds, repoBindingId),
   forgetCheckpoints: (teamIds, stepAttemptIds) => forgetCheckpoints(db, teamIds, stepAttemptIds),
   pendingSteers: stepAttemptId => pendingSteers(db, stepAttemptId),
   recordSteerDelivery: input => recordSteerDelivery(db, input),

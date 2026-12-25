@@ -220,13 +220,19 @@ export const resumePoint = (tx: Transaction, attempt: typeof stepAttempts.$infer
   })
 
 /**
- * Checkpoints of these Teams' finished Runs, still to be deleted, with the repository each ref is on. A judge may
- * still run, and checkpoint, after its Run settled; its checkpoint waits for the judge.
+ * Checkpoints of these Teams' finished Runs, still to be deleted. A judge may still run, and checkpoint, after its Run
+ * settled; its checkpoint waits for the judge.
  */
+const settledOfTeams = (teamIds: readonly string[]) =>
+  Effect.map(doneWithCheckpoints, done =>
+    and(inArray(runs.teamId, [...teamIds]), done, inArray(stepAttempts.status, [...settled]))
+  )
+
+/** The `settledOfTeams` checkpoints, with the repository each ref is on. */
 export const settledCheckpoints = (db: KitmanDbValue, teamIds: readonly string[], limit: number) =>
   teamIds.length === 0
     ? Effect.succeed([])
-    : Effect.flatMap(doneWithCheckpoints, done =>
+    : Effect.flatMap(settledOfTeams(teamIds), ofTeams =>
         db
           .select({
             stepAttemptId: stepAttemptCheckpoints.stepAttemptId,
@@ -237,9 +243,31 @@ export const settledCheckpoints = (db: KitmanDbValue, teamIds: readonly string[]
           .innerJoin(runs, eq(runs.id, stepAttemptCheckpoints.runId))
           .innerJoin(stepAttempts, eq(stepAttempts.id, stepAttemptCheckpoints.stepAttemptId))
           .leftJoin(repoBindings, eq(repoBindings.id, stepAttemptCheckpoints.repoBindingId))
-          .where(and(inArray(runs.teamId, [...teamIds]), done, inArray(stepAttempts.status, [...settled])))
+          .where(ofTeams)
           .limit(limit)
       )
+
+/** Whether any of the `settledOfTeams` checkpoints has its ref on RepoBinding `repoBindingId`. */
+export const hasSettledCheckpointRef = (db: KitmanDbValue, teamIds: readonly string[], repoBindingId: string) =>
+  teamIds.length === 0
+    ? Effect.succeed(false)
+    : Effect.gen(function* () {
+        const found = yield* db
+          .select({ stepAttemptId: stepAttemptCheckpoints.stepAttemptId })
+          .from(stepAttemptCheckpoints)
+          .innerJoin(runs, eq(runs.id, stepAttemptCheckpoints.runId))
+          .innerJoin(stepAttempts, eq(stepAttempts.id, stepAttemptCheckpoints.stepAttemptId))
+          .where(
+            and(
+              yield* settledOfTeams(teamIds),
+              eq(stepAttemptCheckpoints.repoBindingId, repoBindingId),
+              isNotNull(stepAttemptCheckpoints.ref)
+            )
+          )
+          .limit(1)
+
+        return found.length > 0
+      })
 
 /** Deletes settled Runs' checkpoints whose refs are gone, and marks their sessions' files for disposal. */
 export const forgetCheckpoints = (db: KitmanDbValue, teamIds: readonly string[], stepAttemptIds: readonly string[]) =>
