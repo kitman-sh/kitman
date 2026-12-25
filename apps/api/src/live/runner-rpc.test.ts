@@ -1602,6 +1602,75 @@ describe('Runner RPC group', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.effect(
+    'asks through PutQuestion for a protocol-5 bundle as before, and PutDecisionQuestion for a protocol-7 one',
+    () =>
+      Effect.gen(function* () {
+        expect(servedProtocolVersions).toEqual([1, 2, 4, 5, 6, 7])
+
+        const reached: (readonly [string, unknown])[] = []
+
+        const store: Pick<ProgramRunStoreValue, 'putQuestion' | 'openQuestion'> = {
+          putQuestion: (_lease, question) =>
+            Effect.sync(() => reached.push(['putQuestion', question])).pipe(
+              // SAFETY: a partial Question; the handlers read its id and Run.
+              Effect.as({ id: 'question-1', runId: 'run-1' } as Effect.Success<
+                ReturnType<ProgramRunStoreValue['putQuestion']>
+              >)
+            ),
+          openQuestion: (_lease, step, question) =>
+            Effect.sync(() => reached.push(['openQuestion', { step, ...question }])).pipe(
+              Effect.as({ questionId: 'question-2', runId: 'run-1' })
+            )
+        }
+
+        const client = yield* runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: a store double; the two procedures call only these.
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+        }).client
+
+        const speaking = (protocol: number) => ({ ...programHeaders, 'x-kitman-rpc-protocol': String(protocol) })
+        const asking = { lease: { workUnitId: 'work-1', ...lease }, step: 'merge', prompt: 'Merge it?' }
+
+        const old = {
+          options: ['Merge it', 'Wait'],
+          recommended: 'Merge it',
+          recommendationReason: 'The checks pass.',
+          deferredName: 'ask/merge'
+        }
+
+        const decision = {
+          options: [
+            { id: 'merge', label: 'Merge it', consequence: 'It lands.' },
+            { id: 'wait', label: 'Wait', consequence: 'Nothing lands.' }
+          ],
+          recommendation: { option: 'merge', why: 'The checks pass.' },
+          holds: ['task-1']
+        }
+
+        expect(yield* RpcClient.withHeaders(client.PutQuestion({ ...asking, ...old }), speaking(5))).toEqual({
+          questionId: 'question-1'
+        })
+        expect(
+          yield* RpcClient.withHeaders(
+            client.PutDecisionQuestion({ ...asking, decision, deferredName: 'ask/merge' }),
+            speaking(7)
+          )
+        ).toEqual({ questionId: 'question-1', runId: 'run-1' })
+        expect(
+          yield* RpcClient.withHeaders(client.PutDecisionQuestion({ ...asking, decision, to: 'ada' }), speaking(7))
+        ).toEqual({ questionId: 'question-2', runId: 'run-1' })
+
+        const { lease: _lease, ...question } = asking
+
+        expect(reached).toEqual([
+          ['putQuestion', { ...question, ...old }],
+          ['putQuestion', { ...question, decision, deferredName: 'ask/merge' }],
+          ['openQuestion', { ...question, decision, to: 'ada' }]
+        ])
+      }).pipe(Effect.scoped)
+  )
+
   it.live('refuses an unserved protocol over the WebSocket before it looks the call up or decodes it', () =>
     Effect.gen(function* () {
       const claims: string[] = []

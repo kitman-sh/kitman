@@ -8,6 +8,7 @@ import {
   type SurfaceRef,
   type SurfaceStage
 } from '@kitman/core/surface'
+import * as Clock from 'effect/Clock'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -16,6 +17,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import type * as Scope from 'effect/Scope'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
 import { DeliveryBaseStep, hostSteps, keptFiles, type RecordedEvent } from './activities'
 import { captureDeferred, type CaptureResult, captureVariants } from './capture'
@@ -23,11 +25,13 @@ import {
   type ChildRun,
   childRunsOfJournal,
   type ScriptedSettlement,
+  testParentRunId,
   testRunEvents,
   type TestRunEvents
 } from './child-runs'
 import { startedRunsOfJournal } from './started-runs'
 import { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
+import { decideInTest, type DecisionSettlement } from './decision-double'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
@@ -82,6 +86,7 @@ import type { ResourceClass } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
+import type { DecisionDeclaration } from '@kitman/core/decision-question'
 import type { VerifyResult } from './evidence'
 import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
@@ -99,6 +104,7 @@ import {
   answerDeferred,
   structuredAnswerDeferred,
   childDeferred,
+  decisionDeferred,
   ChildFailed,
   eventDeferred,
   InputInvalid,
@@ -119,6 +125,7 @@ import {
   type ConversationLaunch,
   type EventWaitLaunch,
   type QuestionLaunch,
+  type DecisionLaunch,
   type LoopEvent,
   type ScriptedVisit,
   type StepRecord,
@@ -307,6 +314,10 @@ export type TestLoopScript = {
   readonly outputs?: { readonly [step: string]: ScriptedRound }
   /** The Outputs an agent submits each time one is sent back, in order, by Step name; past them, its `outputs` again. */
   readonly sentBack?: { readonly [step: string]: readonly ScriptedRound[] }
+  /**
+   * Answers by Step name: a decision's by option id, or its `answer` schema's JSON, and any other Question's as a person
+   * gives it. One its decision does not take fails the test, naming the option ids.
+   */
   readonly answers?: { readonly [step: string]: string }
   /** How each `converse` Step settles, by Step name: the Output its session submits, or `{ ended: true }`; one left out fails. */
   readonly conversations?: { readonly [step: string]: ConversationSettled }
@@ -314,7 +325,9 @@ export type TestLoopScript = {
   readonly fullAuto?: boolean
   /**
    * Runs as a Run a person started: an unscripted Question takes only its `auto` answer, and otherwise waits for them,
-   * which fails its Step here since no time passes. Unattended by default.
+   * which fails its Step here since no time passes. Unattended by default. A decision nobody answers waits on the Effect
+   * `Clock` instead, attended or not: its `unanswered` rule applies once its time passes, and without one it waits
+   * forever.
    */
   readonly attended?: boolean
   readonly children?: { readonly [step: string]: Scripted }
@@ -456,12 +469,24 @@ export type TestLoopResult<Out, E> = {
   readonly childRuns: readonly ChildRun[]
   /** Every Question `openQuestion` opened, with what it asked and whether its `question.settled` was recorded. */
   readonly openedQuestions: readonly OpenedInTest[]
+  /** Every decision `openQuestion` opened, with what it asked and whether its `question.settled` was recorded. */
+  readonly openedDecisions: readonly {
+    readonly questionId: string
+    readonly step: string
+    readonly prompt: string
+    readonly decision: DecisionDeclaration
+    readonly humanOnly?: true
+    readonly to?: string
+    readonly settled: boolean
+  }[]
 }
 
 type AnswerRecord = {
   readonly step: string
   readonly value: string
   readonly byAuto?: true
+  /** A decision's `unanswered` rule applied it. */
+  readonly byUnanswered?: true
   readonly evidence?: QuestionLaunch['evidence']
 }
 
@@ -513,6 +538,8 @@ const untagged = (launch: VersionsLaunch): TagVersions => {
 type QuestionRecord = {
   readonly step: string
   readonly prompt: string
+  /** What it asked, when asked in the decision schema, which then holds its answer schema and full-auto options. */
+  readonly decision?: DecisionDeclaration
   /** The schema a structured answer is checked against. */
   readonly answerSchema?: AnswerSchema
   /** What the host takes when nobody answers. */
@@ -764,28 +791,96 @@ const scriptedHost = (
   conversations: ConversationRecord[],
   stopped: StoppedLaunch[],
   launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
+  runEvents: TestRunEvents,
+  scope: Scope.Scope,
   /** Holds each launch's settling here by its deferred's name, as for an entry scripted to lose a `first`. */
   held?: Map<string, Effect.Effect<void>>
 ): LoopHost['Service'] => {
   const resolve = <Success extends Schema.Constraint, Error extends Schema.Constraint>(
     deferred: DurableDeferred.DurableDeferred<Success, Error>,
     token: DurableDeferred.Token,
-    exit: Exit.Exit<Success['Type'], Error['Type']>
+    exit: Exit.Exit<Success['Type'], Error['Type']>,
+    settling: (done: Effect.Effect<void>) => Effect.Effect<void> = done => done
   ) =>
     Effect.suspend(() => {
-      const done = DurableDeferred.done(deferred, { token, exit }).pipe(
-        Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
-        outsideVisits,
-        outsideRun
+      const done = settling(
+        withoutServices(
+          DurableDeferred.done(deferred, { token, exit }).pipe(
+            Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
+            outsideVisits,
+            outsideRun
+          )
+        )
       )
 
       if (held === undefined) return done
-      held.set(deferred.name, withoutServices(done))
+      held.set(deferred.name, done)
 
       return Effect.void
     })
 
+  const answered = (step: string, { answer, by }: DecisionSettlement) =>
+    Effect.sync(() =>
+      answers.push({
+        step,
+        value: answer,
+        ...(by === 'auto' ? { byAuto: true } : undefined),
+        ...(by === 'unanswered' ? { byUnanswered: true } : undefined)
+      })
+    )
+
+  /** Settles a decision once its unanswered rule's time passes, unless a `first` withdrew it. */
+  const onceDue =
+    (launch: DecisionLaunch, settlement: DecisionSettlement, at: number) =>
+    (done: Effect.Effect<void>): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* Effect.sleep(at - (yield* Clock.currentTimeMillis))
+
+        if (stopped.some(({ deferredName }) => deferredName === decisionDeferred(launch.step).name)) return
+        yield* answered(launch.step, settlement)
+        yield* done
+      }).pipe(outsideRun, Effect.forkIn(scope), Effect.asVoid)
+
   return launchedOnce(launched, {
+    putDecision: launch =>
+      Effect.gen(function* () {
+        const settlement = yield* decideInTest(runEvents, launch)
+
+        questions.push({
+          step: launch.step,
+          prompt: launch.prompt,
+          decision: launch.decision,
+          ...(launch.humanOnly === true ? { humanOnly: true } : undefined),
+          ...(launch.to === undefined ? undefined : { to: launch.to })
+        })
+
+        if (settlement === undefined) return
+        const { answer, by, at } = settlement
+
+        if (at === undefined) yield* answered(launch.step, settlement)
+
+        yield* resolve(
+          decisionDeferred(launch.step),
+          launch.token,
+          Exit.succeed(launch.decision.answerSchema === undefined ? answer : { answer, by }),
+          at === undefined ? undefined : onceDue(launch, settlement, at)
+        )
+      }),
+    openDecision: asked =>
+      Effect.gen(function* () {
+        const settlement = yield* decideInTest(runEvents, asked)
+        const questionId = `test-question/${asked.step}`
+
+        if (!runEvents.decisions.has(questionId))
+          runEvents.decisions.set(questionId, {
+            questionId,
+            asked,
+            ...(settlement === undefined ? undefined : { settlement }),
+            settled: false
+          })
+
+        return { questionId, runId: testParentRunId }
+      }),
     stopLaunches: stop => Effect.sync(() => stopped.push(...stop.launches)),
     startAgentWork: launch => {
       const broughtUp = (launch.surfaces ?? []).map(ref => ({ ref, came: script.broughtUp?.[ref.name] }))
@@ -1271,6 +1366,8 @@ const launchedOnce = (
     stopLaunches: host.stopLaunches,
     startAgentWork: once(host.startAgentWork),
     putQuestion: once(host.putQuestion),
+    putDecision: once(host.putDecision),
+    openDecision: host.openDecision,
     admitChild: once(host.admitChild),
     awaitEvent: once(host.awaitEvent),
     startVerification: once(host.startVerification),
@@ -1486,8 +1583,11 @@ export const testLoopTaking =
       started: startedRunsOfJournal(journal.activities),
       settlements: script.childSettlements ?? {},
       questions: new Map(),
+      decisions: new Map(),
       answers: script.answers ?? {},
-      attended: script.attended === true
+      attended: script.attended === true,
+      fullAuto: script.fullAuto === true,
+      scriptProblems: []
     }
 
     const sharedState = new Map<object, unknown>([
@@ -1508,7 +1608,7 @@ export const testLoopTaking =
 
     const workflow = loopWorkflow(loop)
 
-    const execute = (payload: { readonly input: Schema.Json }) =>
+    const executeIn = (scope: Scope.Scope) => (payload: { readonly input: Schema.Json }) =>
       Effect.gen(function* () {
         const engine = yield* WorkflowEngine.WorkflowEngine
 
@@ -1536,6 +1636,8 @@ export const testLoopTaking =
             conversations,
             stopped,
             launched,
+            runEvents,
+            scope,
             holding
           )
 
@@ -1562,12 +1664,16 @@ export const testLoopTaking =
         })(payload).pipe(Effect.provideService(WorkflowEngine.WorkflowEngine, journaled(engine, journal, ran)))
       })
 
-    return Effect.gen(function* () {
+    const run = Effect.gen(function* () {
       const result = yield* Effect.exit(
         workflow
           .execute({ input: script.input })
           .pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(script.secrets ?? {})))
       )
+
+      const [scriptProblem] = runEvents.scriptProblems
+
+      if (scriptProblem !== undefined) return yield* Effect.die(new Error(scriptProblem))
 
       return {
         result,
@@ -1597,7 +1703,22 @@ export const testLoopTaking =
           step,
           request,
           settled
+        })),
+        openedDecisions: [...runEvents.decisions.values()].map(({ questionId, asked, settled }) => ({
+          questionId,
+          step: asked.step,
+          prompt: asked.prompt,
+          decision: asked.decision,
+          ...(asked.humanOnly === true ? { humanOnly: true as const } : undefined),
+          ...(asked.to === undefined ? undefined : { to: asked.to }),
+          settled
         }))
       }
-    }).pipe(Effect.provide(workflow.toLayer(execute).pipe(Layer.provideMerge(WorkflowEngine.layerMemory))))
+    })
+
+    return Effect.scoped(
+      Effect.flatMap(Effect.scope, scope =>
+        Effect.provide(run, workflow.toLayer(executeIn(scope)).pipe(Layer.provideMerge(WorkflowEngine.layerMemory)))
+      )
+    )
   }

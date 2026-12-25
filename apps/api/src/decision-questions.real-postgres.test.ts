@@ -1,3 +1,4 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   ApplicationError,
@@ -11,12 +12,14 @@ import { deployedLoop } from '@kitman/application/deployed-loop'
 import {
   createId,
   journalSuccess,
+  ProgramWorkUnit,
   QuestionList,
   type DecisionDeclaration,
   type PmQuestionKind,
   type ReadQuestion
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { mintProgramCredential } from '@kitman/core/program-credential'
 import { questionSettledEvent, runQuestionAskedEvent } from '@kitman/core/event-reads'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -56,11 +59,14 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Record from 'effect/Record'
 import * as Schema from 'effect/Schema'
+import * as Stream from 'effect/Stream'
 import * as Tracer from 'effect/Tracer'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { tmpdir } from 'node:os'
 import { createApp } from './app'
 import { AppConfig, AppConfigLive } from './infra/config'
 import { AppLayer } from './layer'
+import { stepCredentialSecret } from './services/runner.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -297,9 +303,35 @@ const leaseOf = (claimed: ClaimedOrchestration): ProgramLease => ({
   capacitySlot: claimed.lease.capacitySlot
 })
 
+const claimOf = (runId: string) =>
+  Effect.gen(function* () {
+    let claimed: ClaimedOrchestration | undefined
+
+    for (let slot = 0; slot < 8 && claimed?.runId !== runId; slot += 1)
+      claimed = yield* inApp(
+        ProgramRunStore.use(store =>
+          store.claimOrchestration({
+            workspaceId,
+            teamIds: [teamId],
+            runnerId,
+            runnerReplicaId: `${runnerId}-replica`,
+            capacitySlot: `slot-${createId()}`,
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+    return claimed?.runId === runId ? claimed : yield* Effect.die('the Run was not claimed')
+  })
+
 /** A running Run, a Build when it has a Task, which Ada started unless `unattended`, and the lease it asks with. */
 const asking = (
-  options: { readonly unattended?: boolean; readonly taskId?: string; readonly missionId?: string } = {}
+  options: {
+    readonly unattended?: boolean
+    readonly taskId?: string
+    readonly missionId?: string
+    readonly input?: { readonly holds: string }
+  } = {}
 ) =>
   Effect.gen(function* () {
     const admitted = yield* inApp(
@@ -309,7 +341,7 @@ const asking = (
           teamId,
           loop: options.taskId === undefined ? loopId : 'build',
           ...(options.taskId === undefined ? undefined : { taskId: options.taskId }),
-          input: {},
+          input: options.input ?? {},
           actor: { actorType: 'human', actorId: ada },
           requestedByUserId: ada,
           ...(options.missionId === undefined ? undefined : { missionId: options.missionId })
@@ -332,26 +364,38 @@ const asking = (
           .where(eq(runs.id, admitted.id))
       )
 
-    let claimed: ClaimedOrchestration | undefined
+    const claimed = yield* claimOf(admitted.id)
 
-    for (let slot = 0; slot < 8 && claimed?.runId !== admitted.id; slot += 1)
-      claimed = yield* inApp(
-        ProgramRunStore.use(store =>
-          store.claimOrchestration({
-            workspaceId,
-            teamIds: [teamId],
-            runnerId,
-            runnerReplicaId: `${runnerId}-replica`,
-            capacitySlot: `slot-${createId()}`,
-            idempotencyKey: createId()
-          })
-        )
-      )
-
-    if (claimed?.runId !== admitted.id) return yield* Effect.die('the Run was not claimed')
-
-    return { runId: admitted.id, lease: leaseOf(claimed) }
+    return { runId: admitted.id, claimed, lease: leaseOf(claimed) }
   })
+
+/** What the `ask-holding` Kit exits with once its program ran, or replayed, the claimed Run against the served API. */
+const programRan = (claimed: ClaimedOrchestration) =>
+  Effect.gen(function* () {
+    const api = yield* started
+
+    const served = yield* Effect.acquireRelease(
+      Effect.sync(() => api.listen({ port: 0, hostname: '127.0.0.1' })),
+      listening => Effect.promise(() => Promise.resolve(listening.stop(true)))
+    )
+
+    const { kitLoop, ...work } = claimed
+    const stdin = yield* Schema.encodeEffect(Schema.fromJsonString(ProgramWorkUnit))(work)
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+    return yield* spawner.exitCode(
+      ChildProcess.make('bun', [`${import.meta.dirname}/../../../packages/sdk/fixtures/ask-holding.ts`], {
+        env: {
+          KITMAN_LOOP_ID: kitLoop,
+          KITMAN_API_URL: `http://127.0.0.1:${served.server?.port}`,
+          KITMAN_PROGRAM_CREDENTIAL: mintProgramCredential(yield* inApp(stepCredentialSecret), leaseOf(claimed))
+        },
+        extendEnv: true,
+        stdin: Stream.make(stdin).pipe(Stream.encodeText),
+        stderr: 'inherit'
+      })
+    )
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
 
 /** A Run File of the Run, made by its program. */
 const runFile = (runId: string, contentType: string) =>
@@ -1306,6 +1350,28 @@ contract('Questions in the decision schema, against Postgres', () => {
 
       expect(yield* heldAs(asAda, naming.runId)).toEqual({ heldTasks: [], heldCount: 0 })
     })
+  )
+
+  it.live(
+    "reads the Task a Loop's ask names as held, and gives the Loop the option chosen",
+    () =>
+      Effect.gen(function* () {
+        const named = yield* newTask()
+        const { runId, claimed } = yield* asking({ input: { holds: named.id } })
+
+        expect(yield* programRan(claimed)).toBe(0)
+        expect(yield* heldAs(asAda, runId)).toEqual({ heldTasks: [named], heldCount: 1 })
+
+        const [asked] = (yield* Effect.orDie(asAda.showRun(runId))).questions
+        yield* inApp(answer(asked?.id ?? '', 'wait'))
+
+        expect(yield* programRan(yield* claimOf(runId))).toBe(0)
+        expect((yield* Effect.orDie(asAda.showRun(runId))).run).toMatchObject({
+          status: 'completed',
+          output: { chosen: 'wait' }
+        })
+      }),
+    60_000
   )
 
   it.live('reads what a page of 20 decisions holds in one query', () =>

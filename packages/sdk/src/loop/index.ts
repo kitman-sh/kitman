@@ -77,6 +77,16 @@ export {
 } from './child-runs'
 
 export {
+  type BeforeAfter,
+  blocks,
+  type DecisionDrafts,
+  DraftedDecision,
+  type OptionsDecision,
+  type StructuredDecision,
+  type UnansweredDecision
+} from './decision'
+
+export {
   OpenedQuestion,
   openQuestion,
   type OpenQuestion,

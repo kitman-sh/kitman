@@ -10,9 +10,22 @@ import {
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import type { DecisionOption } from '@kitman/core/decision-question'
+import { Activity } from 'effect/workflow'
 import { testParentRunId, testRunEvents, type TestRunEvents } from './child-runs'
+import type { AnyDecision, DecisionDrafts, OptionsDecision, StructuredDecision } from './decision'
 import { defineStep } from './host-step'
-import { AnswerTakenBy, StepFailed } from './steps'
+import {
+  AnswerTakenBy,
+  type CapabilityDenied,
+  decisionAsked,
+  type DuplicateStep,
+  LoopHost,
+  namedActivity,
+  questionsPolicy,
+  StepFailed,
+  takeStep
+} from './steps'
 
 export { questionRepliedEvent, questionSettledEvent, type QuestionOption }
 
@@ -88,8 +101,11 @@ export type OpenedInTest = {
   settled: boolean
 }
 
-const recordSettled = (test: TestRunEvents, question: OpenedInTest, settled: Record<string, string>) => {
-  question.settled = true
+const recordSettled = (
+  test: TestRunEvents,
+  question: { readonly questionId: string; readonly step: string; readonly missionId?: string | undefined },
+  settled: Record<string, string>
+) =>
   test.recorded.push({
     sequence: Math.max(0, ...test.recorded.map(event => event.sequence)) + 1,
     id: `${questionSettledEvent}:${testParentRunId}:${question.questionId}`,
@@ -97,26 +113,61 @@ const recordSettled = (test: TestRunEvents, question: OpenedInTest, settled: Rec
     occurredAt: '1970-01-01T00:00:00.000Z',
     correlation: {
       runId: testParentRunId,
-      ...(question.request.pm?.missionId === undefined ? undefined : { missionId: question.request.pm.missionId })
+      ...(question.missionId === undefined ? undefined : { missionId: question.missionId })
     },
     data: { questionId: question.questionId, runId: testParentRunId, name: question.step, ...settled }
   })
+
+/** What settles an open Question of a test Run, if anything does. */
+const scriptedAnswer = (test: TestRunEvents, { step, request }: OpenedInTest) => {
+  const scripted = test.answers[step]
+
+  if (scripted !== undefined) return { status: 'answered', answer: scripted, by: 'person' }
+
+  return !test.attended && request.humanOnly !== true && request.default !== undefined
+    ? { status: 'defaulted', answer: request.default, by: 'default' }
+    : undefined
 }
 
 /**
  * Settles each open Question of a test Run that has an answer scripted by its Step, or, while nobody attends the Run,
- * a default, as time passes on a read.
+ * a default, as time passes on a read; and each open decision whose settlement is due by `now`.
  */
-export const settleScriptedQuestions = (test: TestRunEvents) => {
+export const settleScriptedQuestions = (test: TestRunEvents, now: number) => {
   for (const question of test.questions.values()) {
     if (question.settled) continue
 
-    const scripted = test.answers[question.step]
+    const settled = scriptedAnswer(test, question)
 
-    if (scripted !== undefined) recordSettled(test, question, { status: 'answered', answer: scripted, by: 'person' })
-    else if (!test.attended && question.request.humanOnly !== true && question.request.default !== undefined)
-      recordSettled(test, question, { status: 'defaulted', answer: question.request.default, by: 'default' })
+    if (settled === undefined) continue
+    question.settled = true
+    recordSettled(test, { ...question, missionId: question.request.pm?.missionId }, settled)
   }
+
+  for (const opened of test.decisions.values()) {
+    const { settlement } = opened
+
+    if (opened.settled || settlement === undefined || (settlement.at ?? now) > now) continue
+    opened.settled = true
+    recordSettled(
+      test,
+      { questionId: opened.questionId, step: opened.asked.step },
+      {
+        status: settlement.by === 'person' ? 'answered' : 'defaulted',
+        answer: settlement.answer,
+        by: settlement.by
+      }
+    )
+  }
+}
+
+/** When the next unanswered rule of a test Run's open decisions applies, if one will. */
+export const nextDecisionDue = (test: TestRunEvents) => {
+  const due = [...test.decisions.values()].flatMap(({ settled, settlement }) =>
+    settled || settlement?.at === undefined ? [] : [settlement.at]
+  )
+
+  return due.length === 0 ? undefined : Math.min(...due)
 }
 
 export const OpenQuestionStep = defineStep({
@@ -156,13 +207,25 @@ export type OpenQuestion = {
     | { readonly informationOnly: true; readonly recommendationReason: string; readonly recommended?: never }
   )
 
-/**
- * Opens a Question and returns its id at once, journaled by `name`, without waiting for its answer: the Run goes on
- * handling other Events. When it settles, answered, defaulted, or canceled with its Run, Kitman records a
- * `question.settled` correlated by the Run's id, which the Loop reads with `nextEvents`. It takes `ask`'s options,
- * `to` among them, but not a structured answer.
- */
-export const openQuestion = (name: string, question: OpenQuestion) =>
+const openDecision = (name: string, asked: AnyDecision) =>
+  takeStep(name, OpenQuestionStep.kind, OpenQuestionStep.capability, step =>
+    Effect.gen(function* () {
+      const questions = yield* questionsPolicy(undefined)
+
+      return yield* namedActivity(
+        Activity.make({
+          name: OpenQuestionStep.journalName(step),
+          success: OpenedQuestion,
+          error: StepFailed,
+          execute: Effect.gen(function* () {
+            return yield* (yield* LoopHost).openDecision(yield* decisionAsked(step, asked, questions))
+          })
+        })
+      )
+    })
+  )
+
+const openPromptQuestion = (name: string, question: OpenQuestion) =>
   Effect.gen(function* () {
     const split = question.options === undefined ? undefined : splitQuestionOptions(question.options)
 
@@ -204,3 +267,30 @@ export const openQuestion = (name: string, question: OpenQuestion) =>
       ...(question.pm === undefined ? undefined : { pm: question.pm })
     })
   })
+
+type OpenQuestionEffect = Effect.Effect<
+  OpenedQuestion,
+  StepFailed | DuplicateStep | CapabilityDenied,
+  Effect.Services<ReturnType<typeof openDecision>> | Effect.Services<ReturnType<typeof openPromptQuestion>>
+>
+
+/**
+ * Opens a Question and returns its id at once, journaled by `name`, without waiting for its answer: the Run goes on
+ * handling other Events. When it settles, answered, defaulted, or canceled with its Run, Kitman records a
+ * `question.settled` correlated by the Run's id, which the Loop reads with `nextEvents`. It takes a decision as `ask`
+ * does, whose settled `answer` is an option's id, a drafted option's, or its `answer` schema's JSON; or a `prompt` with
+ * `options` or `freeText`.
+ */
+export function openQuestion<
+  const Options extends readonly DecisionOption[],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(name: string, decision: OptionsDecision<Options, Drafts>): OpenQuestionEffect
+export function openQuestion<
+  A,
+  const Options extends readonly DecisionOption[] = readonly [],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(name: string, decision: StructuredDecision<A, Options, Drafts>): OpenQuestionEffect
+export function openQuestion(name: string, question: OpenQuestion): OpenQuestionEffect
+export function openQuestion(name: string, question: OpenQuestion | AnyDecision): OpenQuestionEffect {
+  return 'question' in question ? openDecision(name, question) : openPromptQuestion(name, question)
+}
