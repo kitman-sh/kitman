@@ -1797,9 +1797,12 @@ export const repositoryNamed = (client: KitmanEffectClient, workspaceId: string,
   Effect.gen(function* () {
     const wanted = named.toLowerCase()
 
-    const matches = (yield* client.listRepoBindings(workspaceId)).items.filter(
+    const bindings = (yield* client.listRepoBindings(workspaceId)).items.filter(
       binding => `${binding.owner}/${binding.name}`.toLowerCase() === wanted || binding.name.toLowerCase() === wanted
     )
+
+    const active = bindings.filter(binding => binding.status === 'active')
+    const matches = active.length === 0 ? bindings : active
 
     const [binding, ...others] = matches
 
