@@ -16,7 +16,7 @@ import {
 } from '../build/fetch'
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
-import type { RepositoryCheck, RepositoryConfigFile, RepositoryProfile } from './schema'
+import type { RepositoryCheck, RepositoryConfigFile, RepositoryProfile, RepositorySandbox } from './schema'
 
 /** Where an extends entry's files come from: the repository's checkout, or a fetched npm package or git source. */
 export type ExtendsEntry =
@@ -259,6 +259,28 @@ const withoutRemoved = (checks: NonNullable<Layer['checks']>) => {
   return kept
 }
 
+/** `top` over `below`: an `image` or `dockerfile` replaces whichever of the two is below, and services merge by kind. */
+const overlaySandbox = (top: RepositorySandbox, below: RepositorySandbox): RepositorySandbox => {
+  const { image, dockerfile } = top.image === undefined && top.dockerfile === undefined ? below : top
+  const platform = top.platform ?? below.platform
+  const topServices = top.services ?? []
+
+  const services =
+    top.services === undefined && below.services === undefined
+      ? undefined
+      : [
+          ...topServices,
+          ...(below.services ?? []).filter(service => !topServices.some(own => own.kind === service.kind))
+        ]
+
+  return {
+    ...(image === undefined ? undefined : { image }),
+    ...(dockerfile === undefined ? undefined : { dockerfile }),
+    ...(platform === undefined ? undefined : { platform }),
+    ...(services === undefined ? undefined : { services })
+  }
+}
+
 /** `top` over `below`: named checks and commands from `top` replace below's whole, and lists keep both. */
 const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
   const checks =
@@ -272,18 +294,11 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
   const constraints = union(top.constraints, below.constraints)
   const network = union(top.network, below.network)
   const signOff = top.signOff ?? below.signOff
-  const topServices = top.sandbox?.services ?? []
-
-  const services =
-    top.sandbox?.services === undefined && below.sandbox?.services === undefined
-      ? undefined
-      : [
-          ...topServices,
-          ...(below.sandbox?.services ?? []).filter(service => !topServices.some(own => own.kind === service.kind))
-        ]
 
   const sandbox =
-    top.sandbox === undefined && below.sandbox === undefined ? undefined : services === undefined ? {} : { services }
+    top.sandbox === undefined && below.sandbox === undefined
+      ? undefined
+      : overlaySandbox(top.sandbox ?? {}, below.sandbox ?? {})
 
   return {
     ...(checks === undefined ? undefined : { checks }),
@@ -305,6 +320,8 @@ export type RepositoryProfileSources = {
   readonly settings: Readonly<Record<string, string>>
   /** By the service's kind. */
   readonly services: Readonly<Record<string, string>>
+  /** By the key: `image`, `dockerfile` or `platform`. */
+  readonly sandbox: Readonly<Record<string, string>>
 }
 
 export type ResolvedRepositoryConfig = {
@@ -313,6 +330,9 @@ export type ResolvedRepositoryConfig = {
 }
 
 const settingsOf = (profile: RepositoryProfile) => (profile.signOff === undefined ? [] : ['signOff'])
+
+const sandboxKeys = ({ sandbox }: RepositoryProfile) =>
+  (['image', 'dockerfile', 'platform'] as const).filter(key => sandbox?.[key] !== undefined)
 
 const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
@@ -323,7 +343,8 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     constraints: all(profile.constraints ?? []),
     network: all(profile.network ?? []),
     settings: all(settingsOf(profile)),
-    services: all((profile.sandbox?.services ?? []).map(service => service.kind))
+    services: all((profile.sandbox?.services ?? []).map(service => service.kind)),
+    sandbox: all(sandboxKeys(profile))
   }
 }
 
@@ -350,7 +371,8 @@ const sourcesIn = (
     services: pick(
       'services',
       (profile.sandbox?.services ?? []).map(service => service.kind)
-    )
+    ),
+    sandbox: pick('sandbox', sandboxKeys(profile))
   }
 }
 

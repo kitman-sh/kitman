@@ -1,5 +1,10 @@
 import type { KitBuild, buildKit } from '@kitman-sh/sdk/build'
-import type { RepositoryCheck, RepositoryCommand, RepositoryStartCommand } from '@kitman-sh/sdk/repository'
+import type {
+  RepositoryCheck,
+  RepositoryCommand,
+  RepositoryPlatform,
+  RepositoryStartCommand
+} from '@kitman-sh/sdk/repository'
 import type { ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
@@ -87,8 +92,13 @@ const commandLine = (command: RepositoryCommand | RepositoryStartCommand | Repos
 const section = (heading: string, lines: readonly string[]) =>
   lines.length === 0 ? [`${heading} none`] : [heading, ...lines.map(line => `  ${line}`)]
 
-const repositoryLines = (file: string, { profile, sources }: ResolvedRepositoryConfig) => {
+const repositoryLines = (
+  file: string,
+  { profile, sources }: ResolvedRepositoryConfig,
+  platform: RepositoryPlatform
+) => {
   const from = (source: string | undefined) => (source === undefined ? '' : `  from ${source}`)
+  const { image, dockerfile } = profile.sandbox ?? {}
 
   return [
     `${file} is a valid repository config`,
@@ -115,6 +125,9 @@ const repositoryLines = (file: string, { profile, sources }: ResolvedRepositoryC
     ...(profile.signOff === undefined
       ? []
       : [`Signs off Kitman's commits: ${profile.signOff ? 'yes' : 'no'}${from(sources.settings.signOff)}`]),
+    ...(image === undefined ? [] : [`Image: ${image}${from(sources.sandbox.image)}`]),
+    ...(dockerfile === undefined ? [] : [`Dockerfile: ${dockerfile}${from(sources.sandbox.dockerfile)}`]),
+    `Platform: ${platform}${sources.sandbox.platform === undefined ? '  by default' : from(sources.sandbox.platform)}`,
     ...section(
       'Sandbox services:',
       (profile.sandbox?.services ?? []).map(
@@ -221,6 +234,6 @@ export const validateCommand = (
 
     return yield* print(
       { kind: 'repository', file: located.config, profile: resolved.profile, sources: resolved.sources },
-      repositoryLines(located.file, resolved)
+      repositoryLines(located.file, resolved, evaluator.profilePlatform(resolved.profile))
     )
   })
