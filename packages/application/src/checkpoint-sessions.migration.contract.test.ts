@@ -35,6 +35,8 @@ const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
 
 const resourceClasses = '20261224093630_resource_classes'
 
+const workUnitHostCause = '20261225175131_work_unit_host_cause'
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -184,7 +186,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
 
             const migrations = yield* Migrations
             yield* Effect.forEach(
-              [workUnitsOverdueSince, verifyRequest, runnerReplicaClaimTurn, resourceClasses],
+              [workUnitsOverdueSince, verifyRequest, runnerReplicaClaimTurn, resourceClasses, workUnitHostCause],
               name => migrations.apply(name)
             )
 

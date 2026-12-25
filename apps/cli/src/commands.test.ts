@@ -4652,6 +4652,24 @@ describe('agentStepRunOutcome', () => {
     ).toEqual({ status: 'failed', summary: 'The pane never settled.', failureClass: 'HerdrCoreRpcError' })
   })
 
+  test.each(['sandbox_unavailable', 'sandbox_container_unavailable', 'secret_proxy_unavailable'])(
+    'names its sandbox as the host cause of a Step that ended in %s',
+    reason => {
+      expect(agentStepRunOutcome({ status: 'failed', reason, summary: 'No sandbox.' }, unsandboxed)).toEqual({
+        status: 'failed',
+        summary: 'No sandbox.',
+        hostCause: 'sandbox'
+      })
+    }
+  )
+
+  test('names its sandbox as the host cause of a Step whose herdr-core went away', () => {
+    expect(agentStepRunOutcome({ status: 'unreported', reason: 'herdr_unavailable' }, unsandboxed)).toMatchObject({
+      status: 'failed',
+      hostCause: 'sandbox'
+    })
+  })
+
   test('starts the Step again when the Harness lost its login', () => {
     expect(
       agentStepRunOutcome(
@@ -4696,7 +4714,7 @@ describe('agentStepRunOutcome', () => {
     })
   })
 
-  test.each([['sandbox_unavailable'], ['kitman_mcp_unreachable'], ['output_missing'], [undefined]])(
+  test.each([['kitman_mcp_unreachable'], ['output_missing'], [undefined]])(
     'holds nothing for a failure with reason %s',
     reason => {
       expect(

@@ -254,6 +254,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
 import { sizeRows } from './runner-sizes'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
@@ -3240,6 +3241,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       lacksLoginSecret,
       listenForSignals,
       failedWhenUnrun,
+      onRunnerHost,
       makeReplicaSignals,
       makeChecksUnderWay,
       makeCheckHistory,
@@ -3577,9 +3579,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
     const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
+    const hostDisks = measureDiskSpace(diskPaths)
     let diskLow = false
 
-    const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
+    const initialDiskProblems = Effect.map(hostDisks, disks => {
       const assessed = assessDiskSpace(disks, currentPools().compute)
       diskLow = assessed.tier === 'disk_low'
 
@@ -4082,7 +4085,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const diskProblems = Effect.suspend(() =>
             retention
               .checkDiskSpace({
-                measure: measureDiskSpace(diskPaths),
+                measure: hostDisks,
                 concurrency: currentPools().compute,
                 activeRunIds: activeRunIds(),
                 reclaim: reclaimUnderDiskPressure
@@ -4364,7 +4367,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                      Effect.catch(refusal =>
+                        Effect.succeed({
+                          status: 'failed' as const,
+                          summary: refusal.summary,
+                          ...hostCauseOfReason(refusal.reason)
+                        })
+                      )
                     )
               )
           })
@@ -4423,6 +4432,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
 
             const execution = verificationExecutor({
+              disks: hostDisks,
               rootDir: layout.root,
               packageCacheDir: layout.cache,
               known: rpcKnownEvidence(rpc),
@@ -4562,10 +4572,13 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
+          const onHost = onRunnerHost(hostDisks)
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
-                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform))
+                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform), onHost)
               case 'agent_step':
                 return updater
                   .handsOver(
@@ -4584,7 +4597,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
-                    failedWhenUnrun('agent Step')
+                    failedWhenUnrun('agent Step'),
+                    onHost
                   )
               case 'verification':
                 return runVerification(work).pipe(
@@ -4596,7 +4610,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       Effect.succeed(deferredStalledVerification(stalled))
                     )
                   ),
-                  failedWhenUnrun('verification')
+                  failedWhenUnrun('verification'),
+                  onHost
                 )
             }
           }
@@ -9053,7 +9068,7 @@ export function agentStepRunOutcome(
     case 'canceled':
       return { status: 'canceled' as const, summary: outcome.reason }
     case 'unreported':
-      return { status: 'failed' as const, summary: outcome.reason }
+      return { status: 'failed' as const, summary: outcome.reason, ...hostCauseOfReason(outcome.reason) }
     case 'blocked':
       return { status: 'failed' as const, summary: outcome.summary }
     case 'failed':
@@ -9073,7 +9088,8 @@ export function agentStepRunOutcome(
       if (outcome.reason === 'harness_interactive_prompt')
         return { status: 'failed' as const, summary: outcome.summary, harnessStarted: false as const }
 
-      if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
+      if (!failedToStart(outcome.reason))
+        return { status: 'failed' as const, summary: outcome.summary, ...hostCauseOfReason(outcome.reason) }
 
       return {
         status: 'failed' as const,

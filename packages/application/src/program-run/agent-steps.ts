@@ -84,6 +84,7 @@ import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../pro
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   staleLease,
@@ -105,6 +106,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
@@ -304,6 +306,8 @@ export interface AgentStepsStore {
           readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
@@ -1026,6 +1030,13 @@ export const agentStepsStore = ({
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
 
+          const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
+
+          const recordHostCause =
+            hostCause === undefined
+              ? Effect.void
+              : recordHostCauseIn(tx, { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause })
+
           const outcome =
             reported.status === 'completed'
               ? reported
@@ -1136,7 +1147,9 @@ export const agentStepsStore = ({
                 now
               )
 
-              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt))
+              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt)) {
+                yield* recordHostCause
+
                 return yield* Effect.flatMap(earlierFailures(tx, attempt), earlier =>
                   settleAgentStep(
                     tx,
@@ -1151,6 +1164,7 @@ export const agentStepsStore = ({
                     now
                   )
                 )
+              }
 
               const summary = !passed.untried
                 ? clipped(
@@ -1166,6 +1180,7 @@ export const agentStepsStore = ({
           }
 
           if (outcome.status !== 'completed') {
+            yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
 
             return yield* settleAgentStep(

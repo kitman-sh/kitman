@@ -83,6 +83,7 @@ import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
 import { personalDeployRunnerOnline } from '../run-displays'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   heartbeatLease,
@@ -107,6 +108,7 @@ import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { declaredSecrets, runManifest } from '../loop-catalog'
 
 type Verification = typeof runVerifications.$inferSelect
@@ -269,6 +271,8 @@ export interface VerificationsStore {
       | {
           readonly status: 'failed' | 'canceled'
           readonly failureSummary: string
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
         }
@@ -1159,6 +1163,13 @@ export const verificationsStore = ({
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
 
+        if (outcome.status === 'failed' && outcome.hostCause !== undefined)
+          yield* recordHostCauseIn(tx, {
+            workUnitId: verification.id,
+            runnerId: lease.leaseOwnerId,
+            hostCause: outcome.hostCause
+          })
+
         if (outcome.status !== 'completed') {
           const failureSummary = yield* storedFailureSummary(verification.runId, outcome.failureSummary)
 
@@ -1519,6 +1530,13 @@ const giveBackUnrun = (
 
     if (failure !== undefined) {
       const reason = yield* storedFailureSummary(verification.runId, `${failure}. The last time: ${crashed.reason}`)
+
+      if (crashed.hostCause !== undefined)
+        yield* recordHostCauseIn(tx, {
+          workUnitId: verification.id,
+          runnerId: lease.leaseOwnerId,
+          hostCause: crashed.hostCause
+        })
 
       return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
     }

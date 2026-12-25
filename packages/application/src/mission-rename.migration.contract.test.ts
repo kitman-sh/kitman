@@ -121,7 +121,9 @@ const verifyRequestMigration = '20261209164702_verify_request'
 
 const resourceClassesMigration = '20261224093630_resource_classes'
 
-const projectPlatformMigration = '20261225173140_repo_bindings_active_unique'
+const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
+
+const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -322,7 +324,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes and project platforms. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes and project platforms. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -334,6 +336,7 @@ contract('the Mission rename runbook', () => {
     runnerReplicaClaimTurnMigration,
     verifyRequestMigration,
     resourceClassesMigration,
+    workUnitHostCauseMigration,
     projectPlatformMigration
   ]
 

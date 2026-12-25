@@ -24,6 +24,7 @@ import {
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
@@ -2069,6 +2070,7 @@ export type AgentStepRun = (
       readonly harnessStarted?: false
       readonly restart?: StepRestart
       readonly failureClass?: WorkUnitFailureClass
+      readonly hostCause?: RunnerHostCause
     },
   Error
 >
@@ -2865,6 +2867,7 @@ const stepAttempt =
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
           ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
+          ...('hostCause' in ran && ran.hostCause !== undefined ? { hostCause: ran.hostCause } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
       }
