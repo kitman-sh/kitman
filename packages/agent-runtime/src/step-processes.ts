@@ -126,6 +126,14 @@ const startingLooks = 10
 
 const startingWaitMs = 10
 
+/** Waits in real time, as the process does not start any sooner on a test's clock. */
+const startingWait = Effect.callback<void>(resume => {
+  // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- the process starts in real time, whatever clock the Effect runs on
+  const timer = setTimeout(() => resume(Effect.void), startingWaitMs)
+
+  return Effect.sync(() => clearTimeout(timer))
+})
+
 /** `PF_KTHREAD`, in the flags `/proc/<pid>/stat` gives. */
 const kernelThreadFlag = 0x00200000
 
@@ -154,22 +162,26 @@ export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Ef
 
     const ended = (stat: readonly string[] | undefined) => stat !== undefined && /^[ZX]/.test(stat[0] ?? '')
 
-    /** Whether its `exec` is under way: Linux then shows it with neither an environment nor a command line. */
+    /** Whether its `exec` is under way; a kernel thread, which never has an environment either, runs none. */
     const isStarting = (pid: string) => {
-      if (files.read(`/proc/${pid}/cmdline`)?.length !== 0) return false
       const stat = statOf(pid)
 
-      // A kernel thread never has either.
       return stat !== undefined && !ended(stat) && (Number(stat[6]) & kernelThreadFlag) === 0
     }
 
     /** Adds the process if a marker matches; whether it is still starting, so its environment cannot be read yet. */
     const inspect = (pid: string) => {
-      const environ = files.read(`/proc/${pid}/environ`)
+      let environ = files.read(`/proc/${pid}/environ`)
+
+      // Linux shows a process whose `exec` is under way with neither an environment nor a command line.
+      if (environ?.length === 0) {
+        if (files.read(`/proc/${pid}/cmdline`)?.length === 0) return isStarting(pid)
+
+        // It started with no environment, or finished starting between the two reads.
+        environ = files.read(`/proc/${pid}/environ`)
+      }
 
       if (environ === undefined) return false
-
-      if (environ.length === 0) return isStarting(pid)
 
       const bytes = Buffer.from(environ.buffer, environ.byteOffset, environ.byteLength)
 
@@ -199,7 +211,7 @@ export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Ef
     }
 
     for (let look = 0; look < startingLooks && starting.length > 0; look += 1) {
-      yield* Effect.sleep(startingWaitMs)
+      yield* startingWait
       starting = starting.filter(inspect)
     }
 

@@ -123,7 +123,7 @@ describe('Looking for processes in /proc', () => {
   const starting = { environ: '', cmdline: '' }
   const started = { environ: 'HOME=/\0KITMAN_WORK_UNIT=work-1:check-1\0', cmdline: 'sleep\x00300\0' }
 
-  it.live('finds a process that was still starting at the first look', () =>
+  it.effect('finds a process that was still starting at the first look', () =>
     Effect.gen(function* () {
       const { files } = fakeProc({ 7: [starting, starting, started], 8: [started] })
       const found = yield* scanProcMarked(files, [marker])
@@ -132,6 +132,14 @@ describe('Looking for processes in /proc', () => {
         { pid: 7, command: 'sleep 300' },
         { pid: 8, command: 'sleep 300' }
       ])
+    })
+  )
+
+  it.live('finds a process that finished starting between two reads', () =>
+    Effect.gen(function* () {
+      const { files } = fakeProc({ 7: [{ environ: '', cmdline: started.cmdline }, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
     })
   )
 
@@ -144,15 +152,15 @@ describe('Looking for processes in /proc', () => {
     })
   )
 
-  it.live('looks once at a process started with no environment, a zombie and a kernel thread', () =>
+  it.live('does not wait for a process with no environment, a zombie or a kernel thread', () =>
     Effect.gen(function* () {
-      const bare = fakeProc({ 7: [{ environ: '', cmdline: 'sleep\x00300\0' }] })
-      const zombie = fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304')
-      const kernelThread = fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984')
+      const bare = { ...fakeProc({ 7: [{ environ: '', cmdline: started.cmdline }] }), expected: 2 }
+      const zombie = { ...fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304'), expected: 1 }
+      const kernelThread = { ...fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984'), expected: 1 }
 
-      for (const { files, looks } of [bare, zombie, kernelThread]) {
+      for (const { files, looks, expected } of [bare, zombie, kernelThread]) {
         expect(yield* scanProcMarked(files, [marker])).toEqual([])
-        expect(looks.get('7')).toBe(1)
+        expect(looks.get('7')).toBe(expected)
       }
     })
   )
