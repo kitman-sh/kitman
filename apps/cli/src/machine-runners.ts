@@ -15,6 +15,7 @@ import {
   removeRunnerService,
   restartRunnerService,
   runnerService,
+  runnerServiceChangedElsewhere,
   runnerServiceCommandInDropIn,
   runnerServiceDefinition,
   runnerServiceFile,
@@ -57,7 +58,9 @@ const machineRunnerServices = Effect.gen(function* () {
 
         if (start?.runnerId !== runnerId || (yield* foreignRunnerServiceFile(runnerId)) !== undefined) return []
 
-        return [start]
+        return [
+          { ...start, apiUrlUnread: start.apiUrlUnread || (yield* runnerServiceChangedElsewhere(runnerId, file)) }
+        ]
       })
   )
 
@@ -173,8 +176,13 @@ export const adoptRunnerServices = (apiUrl: string) =>
         !(yield* runnerServiceCommandInDropIn(yield* runnerServiceFile(platform, name))) &&
         (yield* storedHerdrRunnerCredential(url, service.runnerId)) !== undefined
       ) {
-        yield* runnerService(yield* managedRunnerService(service.runnerId, url))
-        yield* Console.log(`Runner service: moved ${name} onto ${managed}`)
+        const moved = yield* runnerService(yield* managedRunnerService(service.runnerId, url))
+
+        yield* Console.log(
+          moved.state === 'foreign'
+            ? `Runner service: ${foreignRunnerServiceNote(moved.file, service.runnerId)}`
+            : `Runner service: moved ${name} onto ${managed}`
+        )
       }
     }
 

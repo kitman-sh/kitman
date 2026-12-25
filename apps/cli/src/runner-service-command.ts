@@ -151,7 +151,7 @@ const shellStarts = (args: readonly string[]): readonly Started[] => {
 
 /** The Runner `kitman` starts when given `args`, read as it reads them. */
 const kitmanStarts = (args: readonly string[]): readonly Started[] => {
-  if (args[0] !== 'runner' || args[1] !== 'start') return []
+  if (args[0] !== 'runner' || args[1] !== 'start' || args.includes('-h')) return []
 
   return Result.match(
     Result.try(() => parseCommand(args)),
@@ -251,16 +251,28 @@ const systemdCommand = (definition: string) => {
 
 const unescapeXml = (text: string) =>
   text
+    .replace(/&#(?:x([\da-f]+)|(\d+));/giu, (_, hex: string | undefined, decimal = '') =>
+      String.fromCodePoint(hex === undefined ? Number(decimal) : Number.parseInt(hex, 16))
+    )
     .replace(/&lt;/gu, '<')
     .replace(/&gt;/gu, '>')
     .replace(/&quot;/gu, '"')
     .replace(/&apos;/gu, "'")
     .replace(/&amp;/gu, '&')
 
+/** A plist without the dictionaries inside its own, such as its environment, whose keys are not its settings. */
+const topLevelKeys = (definition: string): string => {
+  const outer = definition.replace(/^.*?<dict>/su, '')
+  const without = outer.replace(/<dict>(?:(?!<dict>).)*?<\/dict>/gsu, '')
+
+  return without === outer ? outer : topLevelKeys(`<dict>${without}`)
+}
+
 /** The command of a plist; its `Program`, if set, is run in place of the first of its `ProgramArguments`. */
 const launchdCommand = (definition: string) => {
-  const program = /<key>Program<\/key>\s*<string>(.*?)<\/string>/su.exec(definition)?.[1]
-  const programArguments = /<key>ProgramArguments<\/key>\s*<array>(.*?)<\/array>/su.exec(definition)?.[1] ?? ''
+  const settings = topLevelKeys(definition.replace(/<string\s*\/>/gu, '<string></string>'))
+  const program = /<key>Program<\/key>\s*<string>(.*?)<\/string>/su.exec(settings)?.[1]
+  const programArguments = /<key>ProgramArguments<\/key>\s*<array>(.*?)<\/array>/su.exec(settings)?.[1] ?? ''
 
   const words = Array.from(programArguments.matchAll(/<string>(.*?)<\/string>/gsu), ([, word = '']) =>
     unescapeXml(word)

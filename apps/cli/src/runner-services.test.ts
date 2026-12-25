@@ -675,6 +675,68 @@ describe('a unit that starts a Runner Kitman no longer has, by its file', () => 
   )
 })
 
+describe('a unit that starts a Runner Kitman no longer has, by what systemd loaded', () => {
+  const loadedName = 'kitman-runner-runner-2.service'
+
+  it.live.each([
+    {
+      dropIn: 'in a directory with a space runs another program',
+      name: 'my drop-ins/other.conf',
+      text: '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n',
+      removed: false
+    },
+    { dropIn: 'is gone from disk', name: 'gone.conf', text: undefined, removed: false },
+    {
+      dropIn: 'names another control plane',
+      name: 'url.conf',
+      text: `[Service]\nEnvironment=KITMAN_API_URL=${otherApiUrl}\n`,
+      removed: false
+    },
+    { dropIn: 'sets something else', name: 'memory.conf', text: '[Service]\nMemoryMax=8G\n', removed: true }
+  ])('with a drop-in from elsewhere that $dropIn: removed is $removed', ({ name, text, removed }) =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const file = unitPath(home, 'runner-2')
+        const dropIn = `${home}/${name}`
+        yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+        yield* makeDir(`${home}/my drop-ins`, { recursive: true })
+
+        if (text !== undefined) yield* writeText(dropIn, text)
+        const { services, kitman } = setup([])
+        services.shown.set(loadedName, `FragmentPath=${file}\nDropInPaths=${file}.d/50 own.conf ${dropIn}\n`)
+        yield* makeDir(`${file}.d`, { recursive: true })
+        yield* writeText(`${file}.d/50 own.conf`, '[Service]\nNice=5\n')
+        const fs = yield* FileSystem.FileSystem
+
+        yield* kitman(['runner', 'status'])
+
+        expect(yield* fs.exists(file)).toBe(!removed)
+        expect(changes(services.calls).length > 0).toBe(removed)
+      })
+    )
+  )
+
+  it.live.each([{ action: 'status' }, { action: 'restart' }, { action: 'install' }, { action: 'remove' }])(
+    'is left as it is by kitman runner $action while a service with no file runs under its name',
+    ({ action }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-2'])
+          const file = unitPath(home, 'runner-2')
+          yield* writeText(file, unit(managedCommand(home, 'runner-2')))
+          const { services, kitman } = setup([])
+          services.shown.set(loadedName, 'ActiveState=active\nFragmentPath=\nDropInPaths=\n')
+
+          yield* Effect.ignore(kitman(['runner', action, '--runner', 'runner-2']))
+
+          expect(yield* readText(file)).toContain('kitman runner start')
+          expect(changes(services.calls)).toEqual([])
+        })
+      )
+  )
+})
+
 describe('a unit whose command a systemd drop-in sets, for a Runner Kitman still has', () => {
   const nice = (home: string) => `/usr/bin/nice -n 5 ${managedCommand(home, 'runner-2')}`
 

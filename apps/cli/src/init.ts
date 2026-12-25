@@ -770,8 +770,12 @@ export const runnerServiceCommandInDropIn = (file: string) =>
     Effect.orElseSucceed(() => true)
   )
 
-/** The files the service manager loaded a service from. */
-type LoadedFiles = { readonly fragment: string | undefined; readonly dropIns: readonly string[] }
+/** The files the service manager loaded a service from; `held` when it holds a service of that name at all. */
+type LoadedFiles = {
+  readonly held: boolean
+  readonly fragment: string | undefined
+  readonly dropIns: readonly string[]
+}
 
 const startsRunner = (platform: NodeJS.Platform, definition: string, runnerId: string) =>
   serviceRunnerStart(platform, definition)?.runnerId === runnerId
@@ -791,14 +795,17 @@ const foreignInstalledFile = (runnerId: string) =>
   })
 
 /**
- * The file the service manager loaded the service of Runner `runnerId`'s name from, in whichever directory, when it is
- * unreadable or does not start the Runner. One since deleted from where Kitman writes it is not foreign, so that
- * Kitman can write it again.
+ * The file the service manager loaded the service of Runner `runnerId`'s name from, in whichever directory, when it or
+ * a drop-in it loaded is unreadable or gone, or it does not start the Runner; the service's name when it has no file,
+ * as one started with `systemd-run`. One since deleted from where Kitman writes it is not foreign, so that Kitman can
+ * write it again.
  */
 const foreignLoadedFile = (runnerId: string, loaded: LoadedFiles | undefined) =>
   Effect.gen(function* () {
-    if (loaded?.fragment === undefined) return undefined
+    if (loaded === undefined) return undefined
     const { fragment, dropIns } = loaded
+
+    if (fragment === undefined) return loaded.held ? runnerServiceName(runnerId) : undefined
     const { platform } = yield* ServiceManager
     const installed = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
 
@@ -806,15 +813,10 @@ const foreignLoadedFile = (runnerId: string, loaded: LoadedFiles | undefined) =>
       const definition = yield* readIfPresent(fragment)
 
       if (definition === undefined) return fragment === installed
-      const texts = yield* Effect.forEach(dropIns, readIfPresent)
+      const texts = (yield* Effect.forEach(dropIns, readIfPresent)).filter(text => text !== undefined)
 
-      return startsRunner(
-        platform,
-        definitionWithDropIns(
-          definition,
-          texts.map(text => text ?? '')
-        ),
-        runnerId
+      return (
+        texts.length === dropIns.length && startsRunner(platform, definitionWithDropIns(definition, texts), runnerId)
       )
     }).pipe(Effect.orElseSucceed(() => false))
 
@@ -842,6 +844,24 @@ export const foreignRunnerServiceFile = (runnerId: string) =>
 
     return yield* foreignLoadedFile(runnerId, loaded)
   })
+
+/**
+ * Whether a drop-in systemd loaded for the unit `file` from outside its own drop-in directory may change its command or
+ * control plane, neither of which `runnerServiceDefinition` then shows; so too when systemd cannot be asked.
+ */
+export const runnerServiceChangedElsewhere = (runnerId: string, file: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return false
+    const { dropIns } = yield* loadedRunnerService(runnerServiceName(runnerId))
+    const elsewhere = dropIns.filter(dropIn => !dropIn.startsWith(`${file}.d/`))
+    const texts = yield* Effect.forEach(elsewhere, readIfPresent)
+
+    return texts.some(
+      text =>
+        text === undefined ||
+        unitLines(text, ['ExecStart', 'Environment', 'EnvironmentFile', 'PassEnvironment']).some(line => line.assigns)
+    )
+  }).pipe(Effect.orElseSucceed(() => true))
 
 export const foreignRunnerServiceNote = (file: string, runnerId: string) =>
   `${file} is not a service Kitman recognises as starting Runner ${runnerId}, so it is left as it is`
@@ -918,6 +938,7 @@ const loadedLaunchAgent = (name: string) =>
     return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
       Effect.map(printed => ({
         state: /^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded',
+        held: true,
         fragment: /^\s*path = (.+)$/mu.exec(printed)?.[1]?.trim(),
         dropIns: []
       })),
@@ -1075,11 +1096,16 @@ const loadedRunnerService = (name: string) =>
 
     return {
       active: property('ActiveState') === 'active',
+      held: !['inactive', 'failed', '', undefined].includes(property('ActiveState')),
       needsReload: property('NeedDaemonReload') === 'yes',
       slice: property('Slice'),
       runsIn: property('ControlGroup')?.split('/').at(-2),
       fragment: property('FragmentPath') || undefined,
-      dropIns: property('DropInPaths')?.split(' ').filter(Boolean) ?? [],
+      // A path may itself hold spaces, but each is absolute.
+      dropIns:
+        property('DropInPaths')
+          ?.split(/ (?=\/)/u)
+          .filter(Boolean) ?? [],
       mainPid: property('MainPID')
     }
   })

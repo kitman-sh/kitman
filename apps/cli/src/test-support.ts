@@ -12,6 +12,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
@@ -203,12 +204,14 @@ export function readJsonFile<FileContent>(path: string) {
 
 /**
  * systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. `shown`: what
- * `systemctl show` or `launchctl print` prints for a service beside its state.
+ * `systemctl show` or `launchctl print` prints for a service before its state, and before the file under HOME that Kitman
+ * writes a loaded one to, which it is loaded from unless `shown` names another.
  */
 export function fakeServiceManager(platform: 'linux' | 'darwin') {
   const calls: string[] = []
   const loaded = new Set<string>()
   const shown = new Map<string, string>()
+  const home = Config.String('HOME').pipe(Effect.orElseSucceed(() => ''))
   const service = (target: string) => target.replace(/^gui\/501\//u, '').replace(/^.*\/(.+)\.plist$/u, '$1')
 
   const run = (command: string, args: readonly string[]) =>
@@ -229,11 +232,21 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
       if (verb === 'is-active') return loaded.has(target) ? Effect.succeed('active\n') : notLoaded
 
       if (verb === 'show')
-        return Effect.succeed(`ActiveState=${loaded.has(target) ? 'active' : 'inactive'}\n${shown.get(target) ?? ''}`)
+        return Effect.map(home, root =>
+          [
+            shown.get(target) ?? '',
+            `ActiveState=${loaded.has(target) ? 'active' : 'inactive'}`,
+            loaded.has(target) ? `FragmentPath=${root}/.config/systemd/user/${target}` : 'FragmentPath='
+          ].join('\n')
+        )
 
       if (verb === 'print')
         return loaded.has(service(target))
-          ? Effect.succeed(`${shown.get(service(target)) ?? ''}\tstate = running\n`)
+          ? Effect.map(
+              home,
+              root =>
+                `${shown.get(service(target)) ?? ''}\tpath = ${root}/Library/LaunchAgents/${service(target)}.plist\n\tstate = running\n`
+            )
           : notLoaded
 
       return Effect.succeed('')
