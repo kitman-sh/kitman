@@ -95,6 +95,20 @@ A repository names its own hosts in the `network` list of the `kitman.config.ts`
 
 A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
 
+#### Switch web search off
+
+A Workspace, a Team, a repository or a Run can switch off web search for the agents of its own Runs. One that blocks it is enough, and nothing below can switch it on again:
+
+```sh
+kitman policy block webSearch --workspace   # or --team <team>, or --run <run>
+kitman policy show --run <run>              # each level that blocks it
+kitman policy unblock webSearch --workspace # lifts the Workspace's own block only
+```
+
+The Workspace's takes an owner or admin, a Team's whoever may change its network hosts, and a Run's whoever may answer its Questions. Only a person can change them, never an agent, and each change is in the audit log. A change holds from each Run's next Step on, and a Team's or a Run's block holds for the Runs that its Runs start too, in any Team. A repository sets `sandbox: { webSearch: 'blocked' }` in its `kitman.config.ts`, which Kitman reads from the head of the Run's base branch, so a branch neither adds nor lifts the block until it merges. `kitman policy show` does not list a repository's block; `kitman validate` prints it. For a block of a Team or Run you can't see, it names only the level. An Agent declared with `webSearch: 'blocked'` has none in its own Steps.
+
+The Runner switches off the search built into Claude Code, Codex or Antigravity with that Harness's own setting. Pi and OpenCode have none, so their Steps start as before and the Run's Transcript says so. An agent can still open pages on the hosts its sandbox reaches: block those as network hosts. A Runner too old to know policies ignores them, so update your Runners first. In `kitman run attach`, your own session follows the Workspace's, Team's, Run's and Agent's blocks, but not a repository's.
+
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
 ```sh

@@ -12,6 +12,7 @@ import {
   KitStoreLive,
   ApplicationError,
   NetworkHostStoreLive,
+  PolicyStoreLive,
   ProgramRunStore,
   ProgramRunStoreLive,
   runFileStoreLayer,
@@ -51,6 +52,7 @@ import {
   members,
   missions,
   networkHosts,
+  policyBlocks,
   questions,
   repoBindings,
   resourceClaims,
@@ -530,6 +532,7 @@ contract('Runner RPC group against Postgres', () => {
         runFiles,
         secrets,
         NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
         Layer.succeed(Notifications, silentNotifications),
@@ -4529,6 +4532,82 @@ contract('Runner RPC group against Postgres', () => {
             { host: 'team-only.example', level: 'team' }
           ]
         })
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live.each([
+    ['nothing', [], 'agent-implementer', undefined],
+    ['its Agent alone', [], 'agent-offline', 'agent'],
+    ['its Run', ['run'], 'agent-offline', 'run'],
+    ['its Team', ['run', 'team'], 'agent-implementer', 'team'],
+    ['its Workspace', ['run', 'team', 'workspace'], 'agent-implementer', 'workspace']
+  ] as const)(
+    'hands a claimed agent Step web search blocked by %s, with the highest level that blocks',
+    ([name, levels, agentId, level]) =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-policy-${name.replaceAll(' ', '-')}`)
+        const { workspaceId, runnerId, replicaId } = mine.runner
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+
+            const scopes = { workspace: {}, team: { teamId: `${workspaceId}-team` }, run: { runId: mine.run.id } }
+
+            for (const blocking of levels)
+              yield* db.insert(policyBlocks).values({
+                id: createId(),
+                workspaceId,
+                ...scopes[blocking],
+                policy: 'webSearch',
+                blockedByActorType: 'human',
+                blockedByActorId: 'user-1',
+                blockedAt: toDate(wallClockMillis())
+              })
+
+            yield* Effect.provide(
+              deployedLoop({
+                workspaceId,
+                digest: digestSha256(`${workspaceId}:agents`, 'hex'),
+                loopSlug: 'agents',
+                manifest: { id: 'agents', capabilities: [], checkout: 'none' },
+                bundle: 'fixture',
+                agents: { 'agent-offline': { webSearch: 'blocked' } }
+              }),
+              kitmanDb
+            )
+            yield* db
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.id, runnerId))
+            yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId,
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const { workUnit } = yield* mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: `${runnerId}-policy`,
+            leaseDurationSeconds: 60
+          })
+        )
+
+        expect(workUnit?.kind).toBe('agent_step')
+        expect(workUnit?.kind === 'agent_step' ? workUnit.policies : null).toEqual(
+          level === undefined ? undefined : { webSearch: { level } }
+        )
       }).pipe(Effect.scoped),
     30_000
   )
