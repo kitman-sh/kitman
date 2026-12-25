@@ -45,6 +45,8 @@ import {
   type RunnerSettings,
   type RunnerSettingsUpdate,
   type RunnerSettingsHistory,
+  type RunnerSizes,
+  type ReportedSize,
   type RunnerSettingChange,
   RunnerCredentialProvisionInput as RunnerCredentialProvisionInputSchema,
   RunnerEnvironmentMatchInput as RunnerEnvironmentMatchInputSchema,
@@ -208,6 +210,8 @@ import {
   NetworkHostStore,
   type NetworkHostStoreValue,
   TranscriptStore,
+  recordSizes,
+  sizesOf,
   type SecretStoreValue,
   type HostEffect,
   type OpenedChangeRequest,
@@ -428,6 +432,8 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<Runner, Error>
   /** Each change to a Runner's settings, newest first: for its operators or the Runner itself. */
   readonly settingsHistory?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSettingsHistory, Error>
+  /** What it learned that work needs, in the repositories the actor may read: for its operators or the Runner itself. */
+  readonly sizes?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSizes, Error>
   /** Sets the owner's default Harness: a personal Runner's owner, or a Workspace admin for any other. */
   readonly setDefaultHarness?: (
     actor: ActorContext,
@@ -566,6 +572,12 @@ export interface RunnerServiceValue {
     actor: ActorContext,
     runnerId: string,
     input: { readonly workUnitId: string; readonly entries: readonly TranscriptAppendEntry[] }
+  ) => Effect.Effect<void, Error>
+  /** Stores what work on this Runner used, each size once. */
+  readonly reportSizes?: (
+    actor: ActorContext,
+    runnerId: string,
+    sizes: readonly ReportedSize[]
   ) => Effect.Effect<void, Error>
   /** Replaces an agent Step's checkpoint under its lease; its session names the attempt's checkpoint file. */
   readonly saveCheckpoint?: (
@@ -1354,8 +1366,11 @@ function reportedProblems(
 /** Whether a heartbeat's `next` value differs from the stored one; an absent value keeps it. */
 const differs = <Value>(next: Value | undefined, stored: Value) => next !== undefined && !Equal.equals(next, stored)
 
+const isRunnerItself = (actor: ActorContext, runner: RunnerRow) =>
+  actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id
+
 function requireRunnerActor(actor: ActorContext, runner: RunnerRow) {
-  if (actor.actorType !== 'agent' || actor.agentId !== runner.agentIdentityId || actor.runnerId !== runner.id) {
+  if (!isRunnerItself(actor, runner)) {
     throw new ForbiddenError('Runner credential required')
   }
 }
@@ -1985,8 +2000,7 @@ export const RunnerServiceLive = Layer.effect(
 
     const requireOperatorOrRunner = (actor: ActorContext, runner: RunnerRow) =>
       Effect.gen(function* () {
-        if (actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id)
-          return yield* requireRunnerCredential(actor, runner)
+        if (isRunnerItself(actor, runner)) return yield* requireRunnerCredential(actor, runner)
 
         const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
         const ownership = runnerOwnershipFromStorage(runner)
@@ -2113,6 +2127,10 @@ export const RunnerServiceLive = Layer.effect(
             .where(eq(runnerWorkspaceAttachments.runnerId, runner.id))
             .orderBy(asc(runnerWorkspaceAttachments.workspaceId))
             .pipe(Effect.map(rows => rows.map(row => row.workspaceId)))
+
+    /** The Workspaces the Runner works in: its own, and those its owner attached it to. */
+    const workspaceIdsOf = (runner: RunnerRow) =>
+      Effect.map(attachedWorkspaceIdsOf(runner), attached => [runner.workspaceId, ...attached])
 
     /** Whether the Runner works in Workspace `workspaceId`: its own, or one its owner attached it to. */
     const servesWorkspace = (runner: RunnerRow, workspaceId: string) =>
@@ -3639,6 +3657,27 @@ export const RunnerServiceLive = Layer.effect(
 
           return { items: rows.flatMap(toRunnerSettingChange) }
         }),
+      sizes: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+
+          const served = yield* workspaceIdsOf(runner)
+
+          const workspaceIds = isRunnerItself(actor, runner)
+            ? served
+            : yield* Effect.filter(served, workspaceId =>
+                workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
+                  Effect.as(true),
+                  Effect.catchIf(
+                    error => error instanceof ForbiddenError,
+                    () => Effect.succeed(false)
+                  )
+                )
+              )
+
+          return yield* sizesOf(db, { runnerId, workspaceIds })
+        }),
       addTeamGrant: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = yield* parseInput(parseTeamGrantCreate, candidate)
@@ -5144,6 +5183,12 @@ export const RunnerServiceLive = Layer.effect(
 
           if (transcripts !== undefined)
             yield* transcripts.append({ stepAttemptId: input.workUnitId, entries: input.entries })
+        }),
+      reportSizes: (actor, runnerId, sizes) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+          yield* recordSizes(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), sizes })
         }),
       saveCheckpoint: (actor, runnerId, { lease, checkpoint }) =>
         Effect.gen(function* () {

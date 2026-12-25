@@ -18,6 +18,7 @@ import {
   RunServiceLive,
   SecretKeyringLive,
   SecretStore,
+  sizesOf,
   type StepQuestion,
   TranscriptStoreLive,
   WorkspaceStorage
@@ -29,6 +30,7 @@ import {
   LiveEventTypes,
   mintProgramCredential,
   mintStepCredential,
+  type ReportedSize,
   type RunnerCapabilities
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
@@ -1293,6 +1295,52 @@ contract('Runner RPC group against Postgres', () => {
         // A new minute: both; the same minute, nothing new: none; a drain: the replica's; the next minute: both.
         expect(appended).toEqual([0, 2, 2, 3, 5])
       })
+  )
+
+  it.live('takes the sizes a Runner reports, each once, whatever lease they came from', () =>
+    Effect.gen(function* () {
+      const repoBindingId = `${id}-sized`
+
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db.insert(repoBindings).values({
+            id: repoBindingId,
+            workspaceId,
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: repoBindingId,
+            defaultTargetBranch: 'main',
+            createdAt: toDate(wallClockMillis()),
+            updatedAt: toDate(wallClockMillis())
+          })
+        )
+      )
+
+      const rpc = yield* rpcClient
+
+      const size = (sizeId: string, environment: string): ReportedSize => ({
+        id: `${id}-${sizeId}`,
+        environment,
+        repoBindingId,
+        workUnitId: 'unit-1',
+        work: { kind: 'agent' },
+        peakMemoryMib: 900,
+        cpuMillis: 1000,
+        durationMillis: 2000,
+        partial: false,
+        endedAt: toDate(wallClockMillis()).toISOString()
+      })
+
+      const report = (sizes: readonly ReportedSize[]) => RpcClient.withHeaders(rpc.ReportSizes({ sizes }), headers)
+
+      yield* report([size('one', 'lost')])
+      yield* report([size('one', 'lost'), size('two', 'fresh')])
+
+      const stored = yield* inRuntime(Effect.flatMap(Db, db => sizesOf(db, { runnerId, workspaceIds: [workspaceId] })))
+
+      expect(stored.items).toMatchObject([{ repository: { repoBindingId }, work: { kind: 'agent' }, sizes: 2 }])
+    }).pipe(Effect.scoped)
   )
 
   it.live(

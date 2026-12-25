@@ -130,6 +130,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -4113,6 +4114,12 @@ export class KitmanEffectClient {
 
   listRunnerSettingsHistory(runnerId: string): Effect.Effect<RunnerSettingsHistory, KitmanClientError> {
     return this.request('listRunnerSettingsHistory', `/runners/${segment(runnerId)}/settings/history`, {
+      headers: this.headers()
+    })
+  }
+
+  listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
+    return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
       headers: this.headers()
     })
   }
