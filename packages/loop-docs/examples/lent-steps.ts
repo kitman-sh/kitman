@@ -4,6 +4,7 @@ import {
   agent,
   artifact,
   ask,
+  blocks,
   capture,
   changedSurfaces,
   command,
@@ -18,6 +19,7 @@ import {
   recordDeploy,
   releasesOn,
   runContext,
+  type RunFile,
   runDeploy,
   StepFailed,
   surface,
@@ -41,14 +43,41 @@ export const agents = (prompt: string) =>
     const verdict = yield* reviewer('review', { prompt: fixed.summary, output: Verdict })
 
     const answer = yield* ask('approve', {
-      prompt: `Merge it? The reviewer says ${verdict.approve ? 'yes' : 'no'}.`,
-      options: ['Merge', 'Wait'],
-      recommended: verdict.approve ? 'Merge' : 'Wait',
-      recommendationReason: 'The reviewer read the change.'
+      question: `Merge it? The reviewer says ${verdict.approve ? 'yes' : 'no'}.`,
+      options: [
+        { id: 'merge', label: 'Merge', consequence: 'The change lands on the target branch.' },
+        { id: 'wait', label: 'Wait', consequence: 'Nothing lands.' }
+      ],
+      recommendation: { option: verdict.approve ? 'merge' : 'wait', why: 'The reviewer read the change.' }
     })
     // #endregion
 
     return answer
+  })
+
+export const decided = (changeRequestId: string, screenshot: RunFile, launchTaskId: string) =>
+  Effect.gen(function* () {
+    // #region decision
+    const chosen = yield* ask('merge', {
+      question: 'Merge the search rewrite?',
+      options: [
+        { id: 'merge', label: 'Merge it', consequence: 'It ships in the next release.', action: 'Merge' },
+        { id: 'wait', label: 'Wait', consequence: 'It stays open until you say so.' }
+      ],
+      recommendation: { option: 'merge', why: 'Review approved it and the checks pass.' },
+      body: [blocks.diff(changeRequestId, ['src/search.ts']), blocks.image(screenshot, 'The results page')],
+      unanswered: { applies: 'wait', on: '2 days' },
+      auto: 'merge',
+      holds: [launchTaskId]
+    })
+
+    switch (chosen) {
+      case 'merge':
+        return { status: 'merging' }
+      case 'wait':
+        return { status: 'waiting' }
+    }
+    // #endregion
   })
 
 export const phases = (prompt: string) =>

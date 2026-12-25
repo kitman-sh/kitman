@@ -5,6 +5,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { ReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
+import * as Clock from 'effect/Clock'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -28,7 +29,7 @@ import {
 } from './child-runs'
 import { RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
-import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
+import { nextDecisionDue, OpenQuestionStep, questionSettledEvent, settleScriptedQuestions } from './open-question'
 
 import { ProposalStep } from './mission-proposal'
 import {
@@ -1547,7 +1548,8 @@ export const nextEventsDeferredName = (step: string) => `next_events/${step}`
 /**
  * `nextEvents`' read; `testLoop` reads its scripted `recordedEvents` and the `run.settled` of the test Run's Child
  * Runs, which settle as scripted on each read, as Kitman reads recorded Events: matching, after the cursor, in sequence
- * order, at most `max`.
+ * order, at most `max`. With none, a read of `question.settled` waits for the next open decision's unanswered rule due
+ * by its `until`.
  */
 export const ReadEventsStep = defineStep({
   id: 'nextEvents',
@@ -1556,22 +1558,35 @@ export const ReadEventsStep = defineStep({
   request: ReadEventsRequest,
   result: EventBatch,
   doubleEachRun: shared => request =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       const test = shared(testRunEvents)
 
-      settleScriptedChildren(test)
-      settleScriptedQuestions(test)
+      const read = Effect.map(Clock.currentTimeMillis, now => {
+        settleScriptedChildren(test)
+        settleScriptedQuestions(test, now)
 
-      const matching = test.recorded
-        .filter(
-          event =>
-            request.types.includes(event.type) &&
-            event.sequence > request.after &&
-            event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
-            Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
-        )
-        .toSorted((a, b) => a.sequence - b.sequence)
-        .slice(0, request.max)
+        return test.recorded
+          .filter(
+            event =>
+              request.types.includes(event.type) &&
+              event.sequence > request.after &&
+              event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
+              Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
+          )
+          .toSorted((a, b) => a.sequence - b.sequence)
+          .slice(0, request.max)
+      })
+
+      const until = request.until === undefined ? Number.POSITIVE_INFINITY : Date.parse(request.until)
+      let matching = yield* read
+
+      while (matching.length === 0 && request.wait === true && request.types.includes(questionSettledEvent)) {
+        const due = nextDecisionDue(test)
+
+        if (due === undefined || due > until) break
+        yield* Effect.sleep(due - (yield* Clock.currentTimeMillis))
+        matching = yield* read
+      }
 
       return { events: matching, cursor: matching.at(-1)?.sequence ?? request.after }
     })
