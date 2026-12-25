@@ -109,9 +109,29 @@ const newSessionId = SecureRandom.SecureRandom.pipe(
  */
 const transfer = { timeout: '30 minutes' } as const
 
+/** What git says when the forge answers 401 to the credential it was given: it would ask for another one. */
+const credentialRefused = /could not read (?:Username|Password)|Authentication failed/i
+
+/** Whether the forge refused a credential of Kitman's, not the Runner's own git auth. */
+const kitmanCredentialRefused = (env: TransferEnv, error: Error) =>
+  env.GIT_CONFIG_VALUE_0 !== undefined && credentialRefused.test(error.message)
+
+/**
+ * Tries a transfer again while the forge refuses Kitman's credential: GitLab may not know a token yet in the second
+ * after it made it. Without a credential of Kitman's the Runner's own git auth is refused, and that does not pass.
+ */
+export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('1 second'),
+      times: 4,
+      while: error => kitmanCredentialRefused(env, error)
+    })
+  )
+
 /** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
-const gitTransfer = (args: readonly string[], env: TransferEnv) =>
-  preparing(runCommand('git', args, { ...transfer, env }))
+export const gitTransfer = (args: readonly string[], env: TransferEnv) =>
+  preparing(pastNewCredential(env, runCommand('git', args, { ...transfer, env })))
 
 /**
  * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
@@ -122,8 +142,18 @@ const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60
 /** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
 export const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
 
-/** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
-const pushRetry = Schedule.exponential('2 seconds')
+/**
+ * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
+ * `gitTransfer` has already retried a refused credential of Kitman's.
+ */
+const pushTransfer = (args: readonly string[], env: TransferEnv) =>
+  gitTransfer(args, env).pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('2 seconds'),
+      times: 3,
+      while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
+    })
+  )
 
 /** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
 const forgeHiccup =
@@ -610,7 +640,10 @@ export const runCheckouts = (
   const reaches = (repoBinding: RepoBinding) =>
     remote(repoBinding, 'fetch').pipe(
       Effect.flatMap(({ url, env }) =>
-        runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        pastNewCredential(
+          env,
+          runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+        )
       ),
       Effect.exit,
       Effect.map(Exit.isSuccess)
@@ -726,7 +759,7 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
 
     const onOrigin = Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
       Effect.map(
-        runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env }),
+        pastNewCredential(env, runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env })),
         listed => listed.trim() !== ''
       )
     )
@@ -986,7 +1019,7 @@ export const pushWork = (
         `Step ${step}`
       )
 
-    const push = gitTransfer(
+    const push = pushTransfer(
       [
         '-C',
         worktree,
@@ -999,11 +1032,19 @@ export const pushWork = (
         `HEAD:refs/heads/${branch}`
       ],
       env
-    ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
+    )
+
+    const pushed = push.pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        error => !kitmanCredentialRefused(env, error),
+        () => Effect.succeed(false)
+      )
+    )
 
     // The Run's own branch belongs to the Run, and a retried Step starts again from the Step's base.
     if (!shared) yield* push
-    else if (Exit.isFailure(yield* Effect.exit(push))) {
+    else if (!(yield* pushed)) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
       // A credential to push need not read.
       yield* gitTransfer(
@@ -1030,7 +1071,7 @@ export const pushWork = (
 
 /** Puts the worktree's head on `branch`, replacing what it held; only for a branch that is Kitman's alone. */
 export const replaceBranch = (worktree: string, branch: string, env: TransferEnv) =>
-  gitTransfer(
+  pushTransfer(
     [
       '-C',
       worktree,
@@ -1043,7 +1084,7 @@ export const replaceBranch = (worktree: string, branch: string, env: TransferEnv
       `HEAD:refs/heads/${branch}`
     ],
     env
-  ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
+  )
 
 /** A Run that continues a branch started its first Step from the branch's head on the forge. */
 const sharedBranch = (work: AgentStepWorkUnit) =>
@@ -1964,6 +2005,16 @@ const runAfterMerge = (
     ].join('\n')
   })
 
+/** Pushes to an attempt's hidden ref: `refspec` is what git push takes after the remote. */
+const pushCheckpointRef = (worktree: string, refspec: readonly string[], env: TransferEnv) =>
+  pastNewCredential(
+    env,
+    runCommand('git', ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', ...refspec], {
+      ...checkpointTransfer,
+      env
+    })
+  )
+
 /** Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref. */
 const pushCheckpoint = (worktree: string, ref: string, previousTree: string | undefined, env: TransferEnv) =>
   Effect.gen(function* () {
@@ -2001,14 +2052,7 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
           'Kitman checkpoint'
         )).trim()
 
-        yield* runCommand(
-          'git',
-          ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', '--force', 'origin', `${revision}:${ref}`],
-          {
-            ...checkpointTransfer,
-            env
-          }
-        )
+        yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], env)
 
         return { tree, ref, revision }
       }),
@@ -2018,22 +2062,10 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
 
 /** Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. */
 const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpointed, env: TransferEnv) =>
-  runCommand(
-    'git',
-    recorded.revision === undefined
-      ? ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref]
-      : [
-          '-C',
-          worktree,
-          ...noHooks,
-          ...stallLimit,
-          'push',
-          '--no-verify',
-          '--force',
-          'origin',
-          `${recorded.revision}:${ref}`
-        ],
-    { ...checkpointTransfer, env }
+  pushCheckpointRef(
+    worktree,
+    recorded.revision === undefined ? ['--delete', ref] : ['--force', `${recorded.revision}:${ref}`],
+    env
   )
 
 type CheckpointedSession = { harness: string; id: string; name: string; content: Uint8Array }

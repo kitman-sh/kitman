@@ -42,8 +42,10 @@ import {
   agentStepExecutor as stepExecutorOf,
   clearSettledCheckpoints,
   gitRemote,
+  gitTransfer,
   listenForSignals,
   pushWork,
+  replaceBranch,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
@@ -235,6 +237,46 @@ const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): Agent
   branch: 'kitman/run/run-1',
   ...overrides
 })
+
+const forgeCredential = { username: 'oauth2', password: 'secret-token' }
+
+/** Serves `origin` as the forge `work` names, answering 401 to the first `refusals` transfers `refuses` picks. */
+const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonly string[]) => boolean) =>
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    let asked = 0
+
+    const spawner = ChildProcessSpawner.make(command => {
+      if (!Predicate.isTagged(command, 'StandardCommand') || command.options.env?.['GIT_CONFIG_VALUE_0'] === undefined)
+        return real.spawn(command)
+
+      if (refuses(command.args.filter(Predicate.isString))) {
+        asked += 1
+
+        if (asked <= refusals)
+          return real.spawn(
+            ChildProcess.make('sh', [
+              '-c',
+              `echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2; exit 128`
+            ])
+          )
+      }
+
+      return real.spawn(
+        ChildProcess.make(command.command, command.args, {
+          ...command.options,
+          env: {
+            ...command.options.env,
+            GIT_CONFIG_COUNT: '2',
+            GIT_CONFIG_KEY_1: `url.${origin}.insteadOf`,
+            GIT_CONFIG_VALUE_1: 'https://github.com/kitman/demo.git'
+          }
+        })
+      )
+    })
+
+    return { asked: () => asked, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
+  })
 
 const submitted: WorkUnitHeartbeatResult = { settled: false, outputSubmitted: true }
 
@@ -5233,6 +5275,151 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('deletes a checkpoint ref once the forge knows the token it is looked up with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.includes('ls-remote'))
+      const forgotten: string[][] = []
+
+      yield* clearSettledCheckpoints(
+        {
+          settledCheckpoints: Effect.succeed([
+            { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+          ]),
+          forgetCheckpoints: ids => Effect.sync(() => void forgotten.push([...ids]))
+        },
+        runCheckouts(rootDir, () => Effect.succeed(forgeCredential))
+      ).pipe(Effect.provide(layer))
+
+      expect(asked()).toBe(2)
+      expect(forgotten).toEqual([['attempt-1']])
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('keeps a checkpoint once the forge knows the token it is pushed with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved, sessionUpdate } = yield* kitman
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.some(arg => arg.endsWith(`:${ref}`)))
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints,
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.succeed(forgeCredential),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* sessionUpdate
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.provide(layer))
+
+      expect(asked()).toBe(2)
+      expect(saved[0]?.revision).toBe((yield* runCommand('git', ['-C', origin, 'rev-parse', ref])).trim())
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('takes back an unrecorded checkpoint when the forge first refuses the token it is deleted with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const updates = yield* Queue.unbounded<void>()
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.includes('--delete'))
+      let saves = 0
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints: {
+          ...checkpoints,
+          sessionUpdated: () => Queue.take(updates),
+          save: () =>
+            Effect.suspend(() => {
+              saves += 1
+
+              return Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+            })
+        },
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.succeed(forgeCredential),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* Queue.offer(updates, undefined)
+            yield* Effect.sync(() => saves).pipe(
+              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+            )
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.exit, Effect.provide(layer))
+
+      expect(asked()).toBeGreaterThanOrEqual(2)
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect('gives up a push after one round of tries while the forge keeps refusing its token', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      yield* runCommand('git', ['clone', '--quiet', origin, worktree])
+
+      const { env } = gitRemote(
+        {
+          id: 'repo-1',
+          provider: 'github',
+          host: 'github.com',
+          owner: 'kitman',
+          name: 'demo',
+          defaultTargetBranch: 'main'
+        },
+        forgeCredential
+      )
+
+      const triesOf = <A>(
+        push: Effect.Effect<A, Error, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem>
+      ) =>
+        Effect.gen(function* () {
+          const transfers = yield* forgeRefusing(
+            origin,
+            Number.POSITIVE_INFINITY,
+            args => args.includes('push') || args.includes('fetch')
+          )
+
+          const pushing = yield* Effect.forkChild(Effect.flip(push).pipe(Effect.provide(transfers.layer)))
+
+          yield* TestClock.adjust('1 second').pipe(
+            Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
+            Effect.repeat({ until: () => pushing.pollUnsafe() !== undefined })
+          )
+
+          expect((yield* Fiber.join(pushing)).message).toContain('could not read Username')
+
+          return transfers.asked()
+        })
+
+      const transferEnv = () => Effect.succeed(env)
+
+      expect({
+        own: yield* triesOf(pushWork(worktree, 'kitman/run/run-1', 'build', false, false, transferEnv)),
+        shared: yield* triesOf(pushWork(worktree, 'fix/theirs', 'build', true, false, transferEnv)),
+        replaced: yield* triesOf(replaceBranch(worktree, 'kitman/train', env))
+      }).toEqual({ own: 5, shared: 5, replaced: 5 })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   const sweepOneCheckpoint = (rejection: 'after another sweep deleted the ref' | 'outright') =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -6851,6 +7038,60 @@ describe('gitRemote', () => {
 
   it("keeps the binding's own URL and the host's git auth without a credential", () => {
     expect(gitRemote(binding, undefined)).toEqual({ url: binding.repositoryUrl, env: { GIT_TERMINAL_PROMPT: '0' } })
+  })
+
+  describe('a transfer whose credential the forge refuses', () => {
+    /** Answers 401 to its first `refusals` requests, then as an empty repository; tells how many it got. */
+    const refusingForge = (refusals: number) =>
+      Effect.acquireRelease(
+        Effect.callback<{ readonly url: string; readonly asked: () => number; readonly close: () => void }>(resume => {
+          let asked = 0
+
+          const server = createServer((_request, response) => {
+            asked += 1
+
+            if (asked <= refusals) response.writeHead(401, { 'www-authenticate': 'Basic realm="GitLab"' }).end()
+            else
+              response
+                .writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+                .end('001e# service=git-upload-pack\n00000000')
+          })
+
+          // SAFETY: a server listening on a TCP port has an AddressInfo address.
+          server.listen(0, '127.0.0.1', () =>
+            resume(
+              Effect.succeed({
+                url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/repo.git`,
+                asked: () => asked,
+                close: () => server.close()
+              })
+            )
+          )
+        }),
+        ({ close }) => Effect.sync(close)
+      )
+
+    const noPrompt = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ASKPASS: '', SSH_ASKPASS: '' }
+
+    it.live('goes through once GitLab knows the token it just made', () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const { env } = gitRemote(binding, { username: 'oauth2', password: 'secret-token' })
+
+        yield* gitTransfer(['ls-remote', url], { ...env, ...noPrompt })
+        expect(asked()).toBe(2)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live("fails at once with the Runner's own git auth", () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const failed = yield* Effect.flip(gitTransfer(['ls-remote', url], noPrompt))
+
+        expect(failed.message).toContain('could not read Username')
+        expect(asked()).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
   })
 })
 
