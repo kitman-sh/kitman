@@ -12,7 +12,8 @@ export const Usage = [
   '  kitman runner settings <runner> [--io-concurrency auto|<n>] [--compute-concurrency auto|<n>] [--priority normal|background]',
   '    [--sandbox srt|docker|vm|host] [--check-sandbox srt|docker|vm|host|none] [--docker-image <image@sha256:…>|none]',
   '    [--check-hosts <host,…>|none] [--check-docker-image <image@sha256:…>|none] [--check-registry-image <image@sha256:…>|none]',
-  '    [--failed-workspace-retention-hours <hours>|none]',
+  '    [--failed-workspace-retention-hours <hours>|none] [--memory auto|<GiB>] [--cpu auto|<cores>]',
+  "    (--memory and --cpu: how much of its machine the Runner may use; auto leaves room for the machine's other users. They change nothing about what it starts yet)",
   '  kitman runner settings history <runner>   (each change: who, when, old and new value)',
   '',
   "Kitman's docs, as this version ships them and offline: Kits, Agents and their layers, Loops, Runners and the CLI:",
@@ -202,7 +203,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
     'Runners:',
     [
       '  kitman runner list',
-      '  kitman runner show <runner>   (its state, and while it drains to update: since when, until when, and the Runs it waits on)',
+      '  kitman runner show <runner>   (its state, how much memory and processor it may use now and what others on its machine use, and while it drains to update: since when, until when, and the Runs it waits on)',
       '  kitman runner status|logs|restart|remove <runner> [--follow]   (--follow keeps printing logs)',
       "  kitman runner install [<runner>]   (moves this machine's service for the Runner into its slice, keeping the rest of it, and restarts it)",
       "  kitman runner engine install|status|remove [<runner>]   (the Engine, a service of its own that runs the Runner's Environments; Linux only)",

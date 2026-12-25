@@ -48,6 +48,8 @@ export * from './resource-budget'
 
 export * from './host-pressure'
 
+export * from './runner-room'
+
 export * from './agent-backend'
 
 export * from './sandbox-host'
