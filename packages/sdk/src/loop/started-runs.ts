@@ -1,7 +1,7 @@
 import { RunStatuses } from '@kitman/core/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents } from './child-runs'
+import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents, type TestRunEvents } from './child-runs'
 import { defineStep } from './host-step'
 import { type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
 
@@ -13,8 +13,10 @@ export const StartRunRequest = Schema.Struct({
   purpose: Schema.optionalKey(Schema.String),
   idempotencyKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
   taskId: Schema.optionalKey(Schema.String),
+  teamId: Schema.optionalKey(Schema.String),
   missionId: Schema.optionalKey(Schema.String),
-  visionId: Schema.optionalKey(Schema.String)
+  visionId: Schema.optionalKey(Schema.String),
+  defaultRepository: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The Run started, or found by its idempotency key, and the Run that started it, which its `run.settled` is correlated by. */
@@ -26,6 +28,15 @@ export const StartedRun = Schema.Struct({
 
 export type StartedRun = typeof StartedRun.Type
 
+/** What a Release Run, or the Release it continued, published; `runId` names the Run that did. */
+export const PublishedByRun = Schema.Struct({
+  runId: Schema.String,
+  tag: Schema.String,
+  revision: Schema.optionalKey(Schema.String),
+  previousTag: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String)
+})
+
 /** A Run as `runResult` reads it: its Output or failure once it settled. */
 export const RunResult = Schema.Struct({
   runId: Schema.String,
@@ -33,6 +44,16 @@ export const RunResult = Schema.Struct({
   status: Schema.Literals(RunStatuses),
   parentRunId: Schema.optionalKey(Schema.String),
   startedByRunId: Schema.optionalKey(Schema.String),
+  taskId: Schema.optionalKey(Schema.String),
+  teamId: Schema.optionalKey(Schema.String),
+  /** The Input it was started with. */
+  input: Schema.optionalKey(Schema.Json),
+  /** The repository it works in, also when its Input names none. */
+  repoBindingId: Schema.optionalKey(Schema.String),
+  /** For a Release Run, however it ended. */
+  published: Schema.optionalKey(PublishedByRun),
+  /** It published, in a Team the Delivery Owner may not see. */
+  publishedHidden: Schema.optionalKey(Schema.Literal(true)),
   output: ChildSettled.fields.output,
   outputTooLarge: ChildSettled.fields.outputTooLarge,
   failure: ChildSettled.fields.failure
@@ -62,11 +83,23 @@ export const startedRunsOfJournal = (activities: { readonly [key: string]: Schem
     const runId = isJournaledStart(recorded) ? recorded.value.runId : undefined
     const loop = runId === undefined ? undefined : loopOfTestStarted(runId)
 
-    if (step !== undefined && runId !== undefined)
-      started.set(runId, { runId, loop: loop ?? 'unknown', step, status: 'running' })
+    if (step !== undefined && runId !== undefined && isJournaledStart(recorded))
+      started.set(runId, { runId, loop: loop ?? 'unknown', step, status: recorded.value.status })
   }
 
   return started
+}
+
+/** Records a Run a test scripted `startRun` to start or find, as the double records one it starts. */
+export const recordScriptedStart = (
+  test: TestRunEvents,
+  step: string,
+  request: typeof StartRunRequest.Type,
+  result: StartedRun
+) => {
+  if (test.started.has(result.runId)) return
+
+  test.started.set(result.runId, { runId: result.runId, loop: request.loop, step, status: result.status, request })
 }
 
 export const StartRunStep = defineStep({
@@ -89,7 +122,7 @@ export const StartRunStep = defineStep({
 
       const runId = testStartedId(request, step)
 
-      test.started.set(runId, { runId, loop: request.loop, step, status: 'running' })
+      test.started.set(runId, { runId, loop: request.loop, step, status: 'running', request })
 
       return { runId, status: 'running' as const, startedByRunId: testParentRunId }
     })
@@ -116,6 +149,7 @@ export const RunResultStep = defineStep({
         status: started.status,
         startedByRunId: testParentRunId,
         ...(settlement?.output === undefined ? undefined : { output: settlement.output }),
+        ...(settlement?.outputTooLarge === true ? { outputTooLarge: true } : undefined),
         ...(settlement?.failure === undefined ? undefined : { failure: settlement.failure })
       }
     })
@@ -128,8 +162,12 @@ export type StartRunOptions = {
   readonly idempotencyKey?: string
   /** The Task the Run is for. */
   readonly taskId?: string
+  /** The Team a Run with no Task is in, whose privacy it takes, as when it takes on another Run's work; this Run's when left out. */
+  readonly teamId?: string
   /** The Mission or Vision a Run with no Task works for. */
   readonly scope?: { readonly missionId: string } | { readonly visionId: string }
+  /** Refuses the start with `repo_binding_not_found` unless its Team has an active default repository. */
+  readonly defaultRepository?: boolean
 }
 
 /**
@@ -172,6 +210,8 @@ export function startRun<In, Out>(
       ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
       ...(options?.idempotencyKey === undefined ? undefined : { idempotencyKey: options.idempotencyKey }),
       ...(options?.taskId === undefined ? undefined : { taskId: options.taskId }),
+      ...(options?.teamId === undefined ? undefined : { teamId: options.teamId }),
+      ...(options?.defaultRepository === undefined ? undefined : { defaultRepository: options.defaultRepository }),
       ...options?.scope
     })
   })

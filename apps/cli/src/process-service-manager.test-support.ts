@@ -95,6 +95,8 @@ export const makeProcessServiceManager = (home: string) =>
     const run = (command: string, args: readonly string[]) =>
       Effect.gen(function* () {
         calls.push([command, ...args].join(' '))
+
+        if (command === 'launchctl') return yield* new CommandFailed({ command, reason: 'No such service.' })
         const [, verb = '', ...rest] = args
         const name = rest.find(arg => arg.endsWith('.service'))
 
@@ -117,6 +119,7 @@ export const makeProcessServiceManager = (home: string) =>
 
           return [
             `ActiveState=${pid(name) === undefined ? 'inactive' : 'active'}`,
+            `FragmentPath=${units.has(name) || file !== undefined ? `${directory}/${name}` : ''}`,
             `NeedDaemonReload=${loaded !== undefined && loaded !== file ? 'yes' : 'no'}`,
             `UnitFileState=${enabled.has(name) ? 'enabled' : 'disabled'}`,
             ''

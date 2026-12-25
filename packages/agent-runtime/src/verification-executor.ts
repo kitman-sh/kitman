@@ -45,6 +45,8 @@ import {
   type WorkUnitOutcome,
   missingDirectoryOutput
 } from '@kitman/core'
+import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
+import type { DiskSpace } from './step-containers'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -67,13 +69,14 @@ import {
   noHooks,
   pushWork,
   replaceBranch,
+  workUnitCredentials,
   unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
   holdProfileConstraints,
   type AfterMergeRun,
-  type GitCredentials,
+  type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
@@ -94,6 +97,7 @@ import {
   checkDockerClientConfig,
   checkDockerPort,
   type CheckDocker,
+  type CheckDockerNetwork,
   type StartCheckDocker
 } from './check-docker'
 import {
@@ -111,7 +115,7 @@ import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { runCommand, runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
-import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
+import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -141,6 +145,7 @@ import {
   profileChecks,
   profileConstraints,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -350,6 +355,7 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
 
 /** What a check's sandbox reads of the work it runs for. */
 type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
+  readonly blockedHosts?: readonly { readonly host: string }[]
   /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
   readonly repoBinding: { readonly id: string; readonly host: string | undefined }
 }
@@ -384,13 +390,28 @@ const checkSandboxPolicy = (
     apiUrl: sandbox.apiUrl,
     storageOrigin: work.storageOrigin,
     repoBindingHost: work.repoBinding.host,
-    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts]
+    hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts],
+    blocked: blockedHostNames(work)
   }),
+  blockedHosts: blockedHostNames(work),
   environment: {
     ...srtCacheEnvironment(cache),
     ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir))
   }
 })
+
+/** Where a pipeline check's daemon lets its containers connect: where the check itself may, so anywhere on the host. */
+const checkDaemonNetwork = (
+  work: SandboxedWork,
+  sandbox: VerificationSandbox | undefined,
+  checkout: string,
+  cache: string
+): CheckDockerNetwork => {
+  if (sandbox === undefined || sandbox.backend === undefined) return 'open'
+  const { blockedHosts, network } = checkSandboxPolicy(work, sandbox, checkout, cache, [cache], [])
+
+  return network === 'open' ? 'open' : { hosts: network.hosts, blockedHosts }
+}
 
 /**
  * A check answers for the repository, not for the Runner user's dotfiles: an operator's `url.<ssh>.insteadOf https://…`
@@ -742,7 +763,11 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
   }).pipe(Effect.orElseSucceed(() => ({ tests: checkTests([], printed), statuses: testOutcomes([]) })))
 
 /** Fails the verification: the checks cannot run as the repository declares them. */
-class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{ readonly reason: string }> {
+class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{
+  readonly reason: string
+  /** The Runner's own Docker could not start what the checks need. */
+  readonly hostCause?: 'docker'
+}> {
   override get message() {
     return this.reason
   }
@@ -763,7 +788,7 @@ const checkoutPostgres = (services: CheckServices) =>
 
     return yield* services
       .postgres(services.id)
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
   })
 
 type CheckServices = {
@@ -773,7 +798,7 @@ type CheckServices = {
   readonly postgres: StartCheckPostgres | undefined
   readonly docker: StartCheckDocker | undefined
   /** Where a pipeline check's daemon lets its containers connect: the check's own allowlist. */
-  readonly network: 'open' | { readonly hosts: readonly string[] }
+  readonly network: CheckDockerNetwork
   /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[]
   readonly secrets?: CheckSecrets
@@ -809,7 +834,7 @@ export const pipelineDaemon = (services: CheckServices, check: string) =>
     const fs = yield* FileSystem.FileSystem
 
     const started = yield* preparing(services.docker({ id: services.id, network: services.network })).pipe(
-      Effect.mapError(error => new ServicesUnavailable({ reason: error.message }))
+      Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' }))
     )
 
     const clientDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-docker-' })
@@ -1392,6 +1417,8 @@ export const runLocalChecks = (input: {
   readonly postgresChecks?: readonly string[] | undefined
   /** The hosts the Repository Profile lets its checks reach beyond the default. */
   readonly network: readonly string[]
+  /** The hosts the Workspace and Team of the Step that asked for the checks block. */
+  readonly blockedHosts?: readonly string[]
   readonly secrets: Readonly<Record<string, string>>
   /** The host of the repository's git remote, which a sandboxed check may reach; none without one. */
   readonly repositoryHost: string | undefined
@@ -1412,7 +1439,13 @@ export const runLocalChecks = (input: {
     const id = `verify-run-${SecureRandom.uuidV4Unsafe()}`
     const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-verify-cache-' })
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
-    const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
+
+    const work = {
+      id,
+      repoBinding: { id: 'local', host: input.repositoryHost },
+      hosts: input.network,
+      blockedHosts: (input.blockedHosts ?? []).map(host => ({ host }))
+    }
 
     const reapProcesses = input.reapProcesses ?? (yield* reapByEnvironment)
 
@@ -1460,20 +1493,13 @@ export const runLocalChecks = (input: {
 
     const { sandbox } = input
 
-    const checkNetwork =
-      sandbox === undefined || sandbox.backend === undefined
-        ? 'open'
-        : checkSandboxPolicy(work, sandbox, input.checkout, cache, [cache], []).network
-
-    const network = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
-
     const services: CheckServices = {
       id,
       backend: sandbox?.backend,
       platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
       postgres: input.postgres,
       docker: undefined,
-      network,
+      network: checkDaemonNetwork(work, sandbox, input.checkout, cache),
       secrets: { values: input.secrets, fromEnvironment: true },
       ...(input.postgresChecks === undefined ? undefined : { postgresChecks: input.postgresChecks })
     }
@@ -1960,7 +1986,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       'git',
       ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
       {
-        env: yield* checkouts.transferEnv(work.repoBinding),
+        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
         timeout: '5 minutes'
       }
     )
@@ -2054,7 +2080,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
           runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], {
-            env: yield* checkouts.transferEnv(work.repoBinding),
+            env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
             timeout: '5 minutes'
           })
         ))
@@ -2091,7 +2117,8 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
 
     const revision = yield* at
 
-    if (cars.length > 0) yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding))
+    if (cars.length > 0)
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -2217,7 +2244,8 @@ export const afterMergeRunner =
           id: work.id,
           repoBinding,
           ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-          ...(work.hosts === undefined ? undefined : { hosts: work.hosts })
+          ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
+          ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
         },
         sandbox,
         cache,
@@ -2491,13 +2519,21 @@ const keepCommandLog = (
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
  * in. Undefined when it changed nothing.
  */
-const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, worktree: string, branch: string) =>
+const pushCommandChange = (
+  checkouts: RunCheckouts,
+  work: VerificationWorkUnit,
+  worktree: string,
+  branch: string,
+  signOff: boolean
+) =>
   Effect.gen(function* () {
     const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
 
     if (!changed) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+    return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+      checkouts.transferEnv(work.repoBinding, purpose)
+    )
   })
 
 const treeOf = (worktree: string) =>
@@ -2535,7 +2571,7 @@ const commitsOfTree = (
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
         yield* runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
+          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
           timeout: '1 minute'
         }).pipe(Effect.ignore)
 
@@ -2612,6 +2648,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
           network: config === undefined ? [] : profileNetwork(config.profile),
+          signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2656,7 +2693,7 @@ export const verificationExecutor =
     ) => Effect.Effect<readonly KnownEvidence[], Error>
     readonly sandbox?: VerificationSandbox
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
-    readonly gitCredentials?: GitCredentials
+    readonly forgeAccess?: ForgeAccess
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2685,13 +2722,16 @@ export const verificationExecutor =
     readonly reapProcesses?: ReapProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
+    /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
+    readonly disks?: Effect.Effect<readonly DiskSpace[]>
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
       if (input.sandbox !== undefined && input.sandbox.backend === undefined)
         return {
           status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
+          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
         } satisfies WorkUnitOutcome
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
@@ -2721,7 +2761,7 @@ export const verificationExecutor =
           input.reapProcesses
         )
 
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 
@@ -2840,7 +2880,7 @@ export const verificationExecutor =
               const pushed =
                 command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
                   ? undefined
-                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, atBase.signOff))
 
               if (pushed !== undefined && Result.isFailure(pushed))
                 return {
@@ -2907,7 +2947,11 @@ export const verificationExecutor =
             const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
             if ('refused' in resolved)
-              return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+              return {
+                status: 'failed',
+                failureSummary: resolved.refused,
+                ...(resolved.failureClass === undefined ? undefined : { failureClass: resolved.failureClass })
+              } satisfies WorkUnitOutcome
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
@@ -2983,12 +3027,7 @@ export const verificationExecutor =
 
             const sandbox = input.sandbox
 
-            const checkNetwork =
-              sandbox === undefined || sandbox.backend === undefined
-                ? 'open'
-                : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
-
-            const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
+            const daemonNetwork = checkDaemonNetwork(checkedWork, sandbox, head, cache)
 
             const services = (id: string): CheckServices => ({
               id,
@@ -3236,18 +3275,26 @@ export const verificationExecutor =
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>
-          Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message })
+          Effect.succeed<WorkUnitOutcome>({
+            status: 'failed',
+            failureSummary: error.message,
+            ...(error.hostCause === undefined ? undefined : { hostCause: error.hostCause })
+          })
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
-      Effect.catch(error =>
-        work.command === undefined
-          ? Effect.fail(error)
-          : Effect.succeed<WorkUnitOutcome>({
-              status: 'failed',
-              failureSummary: redactCommandError(work.command, error.message)
-            })
+      Effect.catch(error => {
+        if (work.command === undefined) return Effect.fail(error)
+        const hostCause = hostCauseOfError(error)
+
+        return Effect.succeed<WorkUnitOutcome>({
+          status: 'failed',
+          failureSummary: redactCommandError(work.command, error.message),
+          ...(hostCause === undefined ? undefined : { hostCause })
+        })
+      }),
+      Effect.flatMap((outcome: WorkUnitOutcome) =>
+        Effect.map(input.disks ?? Effect.succeed([]), disks => verifiedOnHost(outcome, disks))
       ),
-      Effect.map((outcome): WorkUnitOutcome => outcome),
       Effect.scoped
     )
 

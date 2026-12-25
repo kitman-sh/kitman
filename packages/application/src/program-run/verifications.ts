@@ -79,6 +79,7 @@ import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
 import { personalDeployRunnerOnline } from '../run-displays'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   heartbeatLease,
@@ -103,6 +104,7 @@ import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { declaredSecrets, runManifest } from '../loop-catalog'
 
 type Verification = typeof runVerifications.$inferSelect
@@ -252,7 +254,7 @@ export interface VerificationsStore {
   readonly resolveChecks: (
     lease: ProgramLease,
     profile: ProfileChecks | undefined
-  ) => Effect.Effect<{ readonly checks: readonly SelectedCheck[] } | { readonly refused: string }, Error>
+  ) => Effect.Effect<CheckSelection, Error>
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -261,11 +263,18 @@ export interface VerificationsStore {
       | {
           readonly status: 'failed' | 'canceled'
           readonly failureSummary: string
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
         }
   ) => Effect.Effect<void, Error>
 }
+
+/** The checks a `verify` runs, or why it is refused; `NoChecks` when the base branch declares none and it was given none. */
+type CheckSelection =
+  | { readonly checks: readonly SelectedCheck[] }
+  | { readonly refused: string; readonly failureClass?: 'NoChecks' }
 
 const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
 
@@ -321,7 +330,7 @@ export const selectChecks = (
   checks: readonly RepositoryCheck[],
   request: VerifyRequest,
   source: CheckSource
-): { readonly checks: readonly SelectedCheck[] } | { readonly refused: string } => {
+): CheckSelection => {
   const tier = request.tier ?? 'all'
   const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
 
@@ -396,7 +405,8 @@ export const selectChecks = (
             : `Not a check of ${source}: ${missing.join(', ')}`
           : source === undefined
             ? `${noChecks}; add them to its kitman.config.ts or as conventional tasks`
-            : `${source} declares no checks; add some to its checks`
+            : `${source} declares no checks; add some to its checks`,
+      ...(nothingToRun && checks.length === 0 ? { failureClass: 'NoChecks' as const } : undefined)
     }
 
   const selected = [
@@ -1114,6 +1124,13 @@ export const verificationsStore = ({
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
 
+        if (outcome.status === 'failed' && outcome.hostCause !== undefined)
+          yield* recordHostCauseIn(tx, {
+            workUnitId: verification.id,
+            runnerId: lease.leaseOwnerId,
+            hostCause: outcome.hostCause
+          })
+
         if (outcome.status !== 'completed') {
           const failureSummary = yield* storedFailureSummary(verification.runId, outcome.failureSummary)
 
@@ -1474,6 +1491,13 @@ const giveBackUnrun = (
 
     if (failure !== undefined) {
       const reason = yield* storedFailureSummary(verification.runId, `${failure}. The last time: ${crashed.reason}`)
+
+      if (crashed.hostCause !== undefined)
+        yield* recordHostCauseIn(tx, {
+          workUnitId: verification.id,
+          runnerId: lease.leaseOwnerId,
+          hostCause: crashed.hostCause
+        })
 
       return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
     }

@@ -114,6 +114,24 @@ describe('land', () => {
     expect(run.childLaunches).toEqual([{ step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9' } }])
   })
 
+  it.each(['mission', 'drain', 'manual'] as const)(
+    'passes its %s release trigger to Conductor, so the merge starts no Release of its own',
+    async releaseTrigger => {
+      const run = await Effect.runPromise(
+        testLoop(land, {
+          context,
+          input: { source: 'integration/drive-qa', releaseTrigger },
+          children: { conductor: conducted('merged', 'Merged at m1', 'm1') },
+          activities: forge(() => open).activities
+        })
+      )
+
+      expect(run.childLaunches).toEqual([
+        { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9', releaseTrigger } }
+      ])
+    }
+  )
+
   it('opens into the given target, else the branch the source delivers into, with a title of its own', async () => {
     const { asked, activities } = forge(() => open)
     const children = { conductor: conducted('merged', 'Merged at m2', 'm2') }
@@ -274,6 +292,23 @@ describe('land', () => {
     expect(output(closed.result)).toMatchObject({ status: 'nothing' })
   })
 
+  it('waits for the Run on the branch when its Input says so, as a PM landing a finished Mission does', async () => {
+    const landed = await Effect.runPromise(
+      testLoop(land, {
+        context,
+        input: { source: 'release/next-beta', target: 'release/next', waitForBranch: true },
+        refusedChildren: {
+          conductor: { code: 'task_branch_busy', reason: 'Run run-7 is still working on the branch release/next-beta' }
+        },
+        children: { 'conductor:1': conducted('ready', 'Level, green and approved') },
+        ...forge(() => open)
+      })
+    )
+
+    expect(output(landed.result)).toMatchObject({ status: 'ready' })
+    expect(landed.waits.map(wait => wait.step)).toEqual(['branch-free:1'])
+  })
+
   it('waits for the Run on the branch to leave it before settling a conflict, and tells the lead once it never did', async () => {
     const busy = { code: 'task_branch_busy', reason: 'Run run-7 is still working on the branch release/next-beta' }
     const startedBy = deliveryStart('delivery.conflicted')
@@ -382,6 +417,21 @@ describe('land', () => {
       team: 'Payments'
     })
     expect([...nothing.childLaunches, ...elsewhere.childLaunches]).toEqual([])
+  })
+
+  it('reads partial when it must deliver the branch and another Team holds the ChangeRequest', async () => {
+    const run = await Effect.runPromise(
+      testLoop(land, {
+        context,
+        input: { source: 'integration/drive-qa', waitForBranch: true },
+        ...forge(() => ({ status: 'elsewhere', team: 'a private Team' }))
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'elsewhere',
+      unsettled: ['a private Team holds the ChangeRequest from integration/drive-qa into master, so nothing merged']
+    })
   })
 
   it('reads the merge revision when a person or another Run merged the ChangeRequest Conductor waited on', async () => {
