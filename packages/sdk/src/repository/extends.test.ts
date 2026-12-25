@@ -155,14 +155,15 @@ describe('extends', () => {
           "{ extends: ['./shared/kitman.config.ts'], checks: { test: 'go test ./...', lint: false }, constraints: ['own'] }"
         ),
         'shared/kitman.config.ts': config(
-          "{ checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' }, constraints: ['shared', 'own'] }"
+          "{ checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' }, constraints: ['shared', 'own'], signOff: true }"
         )
       })
 
       expect(yield* evaluate(root, { cache })).toEqual({
         checks: { test: 'go test ./...', vet: 'go vet ./...' },
         commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' },
-        constraints: ['own', 'shared']
+        constraints: ['own', 'shared'],
+        signOff: true
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -222,9 +223,11 @@ describe('extends', () => {
 
       const root = yield* tree(base, 'checkout', {
         'kitman.config.ts': config(
-          "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
+          "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }, signOff: false }"
         ),
-        'shared/kitman.config.ts': config("{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' } }")
+        'shared/kitman.config.ts': config(
+          "{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' }, signOff: true }"
+        )
       })
 
       const resolved = yield* resolveRepositoryConfig(root, 'kitman.config.ts').pipe(
@@ -243,6 +246,7 @@ describe('extends', () => {
         lint: 'golangci-lint run',
         race: 'go test -race ./...'
       })
+      expect(resolved.profile.signOff).toBe(false)
       expect(resolved.sources).toEqual({
         checks: {
           test: 'kitman.config.ts',
@@ -261,6 +265,7 @@ describe('extends', () => {
           'From git.': 'github:acme/presets/go#v2.1.0'
         },
         network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
+        settings: { signOff: 'kitman.config.ts' },
         services: { postgres: 'kitman.config.ts' },
         sandbox: {}
       })

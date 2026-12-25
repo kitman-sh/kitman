@@ -127,6 +127,9 @@ const repositoryLines = (
       'Network hosts:',
       (profile.network ?? []).map(host => `${host}${from(sources.network[host])}`)
     ),
+    ...(profile.signOff === undefined
+      ? []
+      : [`Signs off Kitman's commits: ${profile.signOff ? 'yes' : 'no'}${from(sources.settings.signOff)}`]),
     ...(image === undefined ? [] : [`Image: ${image}${from(sources.sandbox.image)}`]),
     ...(dockerfile === undefined ? [] : [`Dockerfile: ${dockerfile}${from(sources.sandbox.dockerfile)}`]),
     `Platform: ${platform}${sources.sandbox.platform === undefined ? '  by default' : from(sources.sandbox.platform)}`,
