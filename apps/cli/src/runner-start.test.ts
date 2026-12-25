@@ -54,6 +54,7 @@ import {
   RunnerKvmDevice,
   RunnerProcCgroupFile,
   RunnerMachine,
+  RunnerMachineSizeReader,
   type RunnerMachineValue,
   RunnerStepContainers,
   RunningKitmanVersion,
@@ -111,7 +112,9 @@ const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
-  checkRegistryImage: null
+  checkRegistryImage: null,
+  memoryGib: 'auto',
+  cpuCores: 'auto'
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */
@@ -2667,7 +2670,117 @@ describe('a Runner set to vm that cannot run it', () => {
     )
   )
 
-  it.live('names the sandboxes it reads on every heartbeat, so Kitman sends it vm', () =>
+  describe('what it may use of its machine', () => {
+    const gib = 1024 ** 3
+    const machine = { cores: 24, memoryBytes: 64 * gib, machineCores: 24, machineMemoryBytes: 64 * gib }
+
+    /** Starts a Runner on a 64 GiB machine where others and its own slice use so much; `beat` is its next heartbeat. */
+    const running = (kitman: ReturnType<typeof fakeKitman>, used: { othersGib: number; runnerGib: number }) =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+
+        const fiber = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerMachineSizeReader, () => machine),
+            Effect.provideService(RunnerHostPressureReader, () => ({
+              memory: {
+                totalBytes: 64 * gib,
+                availableBytes: (64 - used.othersGib - used.runnerGib) * gib,
+                swapTotalBytes: 0,
+                swapFreeBytes: 0
+              },
+              runnerMemoryBytes: used.runnerGib * gib
+            }))
+          )
+        )
+
+        const beat = Effect.gen(function* () {
+          const seen = heartbeatsOf(kitman.calls).length
+
+          for (let seconds = 0; seconds <= 60; seconds += 1) {
+            yield* settle
+            const sent = heartbeatsOf(kitman.calls)[seen]
+
+            if (sent !== undefined) return sent
+            yield* TestClock.adjust('1 second')
+          }
+
+          return yield* Effect.die('no heartbeat came')
+        })
+
+        return { beat, stop: Fiber.interrupt(fiber) }
+      })
+
+    it.effect('on auto, falls by the 10 GiB another process takes in the next heartbeat, and rises again after', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const used = { othersGib: 4, runnerGib: 1 }
+          const runner = yield* running(fakeKitman(withSettings(() => ({}))), used)
+          const reports = (memoryGib: number) => ({ appliedSettings: { memoryGib } })
+
+          // Its first heartbeat, before it knows its settings, reports none.
+          yield* runner.beat
+          expect(yield* runner.beat).toMatchObject(reports(53.6))
+
+          used.othersGib += 10
+          expect(yield* runner.beat).toMatchObject(reports(43.6))
+
+          // Its own Environments take 20 GiB, which counts as no one else's.
+          used.runnerGib += 20
+          expect(yield* runner.beat).toMatchObject({
+            appliedSettings: { memoryGib: 43.6, othersUse: { memoryGib: 14 } }
+          })
+
+          used.othersGib -= 10
+          expect(yield* runner.beat).toMatchObject(reports(53.6))
+          yield* runner.stop
+        })
+      )
+    )
+
+    it.effect('takes a number at its next heartbeat, never above its machine, and offers the same slots', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          let settings: Partial<typeof defaultSettings> = {}
+          const kitman = fakeKitman((route, nth) => withSettings(() => settings)(route, nth))
+          const runner = yield* running(kitman, { othersGib: 60, runnerGib: 1 })
+
+          yield* runner.beat
+          yield* runner.beat
+          settings = { memoryGib: 100, cpuCores: 2 }
+          yield* runner.beat
+
+          expect(yield* runner.beat).toMatchObject({ appliedSettings: { memoryGib: 64, cpuCores: 2 } })
+          yield* runner.stop
+          expect(new Set(replicaCapacities(kitman.calls))).toEqual(new Set([1]))
+        })
+      )
+    )
+
+    it.effect('reports none to a control plane from before these settings, which would refuse them', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const { memoryGib: _memory, cpuCores: _cores, ...before } = defaultSettings
+
+          const kitman = fakeKitman(route =>
+            route === 'POST /v1/runners/runner-1/heartbeat'
+              ? Response.json({ ...personalRunner, settings: before })
+              : undefined
+          )
+
+          const runner = yield* running(kitman, { othersGib: 4, runnerGib: 1 })
+
+          for (let beats = 0; beats < 3; beats += 1)
+            expect(encodeUnknownJsonStringSync(yield* runner.beat)).not.toMatch(/memoryGib|cpuCores|othersUse/u)
+          yield* runner.stop
+        })
+      )
+    )
+  })
+
+  it.live('names the sandboxes and settings it reads on every heartbeat, so Kitman sends it vm and its room', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const kitman = fakeKitman()
@@ -2677,7 +2790,10 @@ describe('a Runner set to vm that cannot run it', () => {
           const request = new Request(url, init)
 
           if (request.url.endsWith('/runners/runner-1/heartbeat'))
-            sent.push(request.headers.get('x-kitman-runner-sandboxes'))
+            sent.push(
+              request.headers.get('x-kitman-runner-sandboxes'),
+              request.headers.get('x-kitman-runner-settings')?.includes('memoryGib,cpuCores') === true ? 'room' : null
+            )
 
           return kitman.fetch(request)
         })
@@ -2685,7 +2801,7 @@ describe('a Runner set to vm that cannot run it', () => {
         yield* storeRunnerCredential
         yield* failureMessage(start(recording))
 
-        expect(sent).toEqual(['host,srt,docker,vm', 'host,srt,docker,vm'])
+        expect(sent).toEqual(['host,srt,docker,vm', 'room', 'host,srt,docker,vm', 'room'])
       })
     )
   )

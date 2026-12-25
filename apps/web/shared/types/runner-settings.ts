@@ -42,17 +42,21 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   checkDockerImage: "Checks' Docker image",
   checkRegistryImage: "Checks' registry image",
   failedWorkspaceRetentionHours: 'Failed workspace retention (hours)',
+  memoryGib: 'Memory in GiB',
+  cpuCores: 'Processor cores',
   disabledHarnesses: 'Disabled harnesses',
   disabledModels: 'Disabled models'
 }
 
-/** A setting's label inside a sentence, which keeps IO in capitals. */
+/** A setting's label inside a sentence, which keeps IO and GiB as they are. */
 const settingInSentence = (setting: RunnerSettingName) =>
   setting === 'ioConcurrency'
     ? runnerSettingLabels[setting]
-    : setting === 'checkSandbox'
-      ? 'where checks run'
-      : runnerSettingLabels[setting].toLowerCase()
+    : setting === 'memoryGib'
+      ? 'memory in GiB'
+      : setting === 'checkSandbox'
+        ? 'where checks run'
+        : runnerSettingLabels[setting].toLowerCase()
 
 /** A setting's value inside a sentence, a sandbox by the name its choice has. */
 const valueInSentence = (setting: RunnerSettingName, value: RunnerSettingValue) => {
@@ -166,7 +170,9 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     checkDockerImage: image(form.checkDockerImage),
     checkRegistryImage: image(form.checkRegistryImage),
     failedWorkspaceRetentionHours:
-      nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) ?? settings.failedWorkspaceRetentionHours
+      nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) ?? settings.failedWorkspaceRetentionHours,
+    memoryGib: settings.memoryGib,
+    cpuCores: settings.cpuCores
   }
 
   const update: RunnerSettingsDraft = {}
@@ -259,6 +265,9 @@ export function runnerSettingsNotApplied(
 
     if (setting === 'priority' && appliedValue === undefined && settings.priority === 'background')
       return [`Priority: not applied, because ${applied.priorityNotApplied ?? priorityBeforeItsKitman}.`]
+
+    // The page shows neither: at `auto` or above what the machine has, what the Runner may use differs by design.
+    if (setting === 'memoryGib' || setting === 'cpuCores') return []
 
     // A Runner from before a setting reports none for it; at auto, the number it applies shows beside the setting.
     if (
