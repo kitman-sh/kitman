@@ -3429,7 +3429,8 @@ describe('verificationExecutor', () => {
 
         expect(outcome).toEqual({
           status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
+          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

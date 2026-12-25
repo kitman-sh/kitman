@@ -45,6 +45,7 @@ import {
   type WorkUnitOutcome,
   missingDirectoryOutput
 } from '@kitman/core'
+import { hostCauseOfError } from './runner-host-cause'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -2712,7 +2713,8 @@ export const verificationExecutor =
       if (input.sandbox !== undefined && input.sandbox.backend === undefined)
         return {
           status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
+          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
         } satisfies WorkUnitOutcome
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
@@ -3264,14 +3266,16 @@ export const verificationExecutor =
           })
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
-      Effect.catch(error =>
-        work.command === undefined
-          ? Effect.fail(error)
-          : Effect.succeed<WorkUnitOutcome>({
-              status: 'failed',
-              failureSummary: redactCommandError(work.command, error.message)
-            })
-      ),
+      Effect.catch(error => {
+        if (work.command === undefined) return Effect.fail(error)
+        const hostCause = hostCauseOfError(error)
+
+        return Effect.succeed<WorkUnitOutcome>({
+          status: 'failed',
+          failureSummary: redactCommandError(work.command, error.message),
+          ...(hostCause === undefined ? undefined : { hostCause })
+        })
+      }),
       Effect.map((outcome): WorkUnitOutcome => outcome),
       Effect.scoped
     )

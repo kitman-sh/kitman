@@ -80,6 +80,7 @@ import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix 
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   staleLease,
@@ -101,7 +102,6 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
-import { runHostFailedIn } from '../run-events'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
@@ -985,12 +985,14 @@ export const agentStepsStore = ({
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
 
-          if (reported.status === 'failed' && reported.hostCause !== undefined)
-            yield* runHostFailedIn(
-              tx,
-              { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause: reported.hostCause },
-              now
-            )
+          const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
+          // A refused login leaves the Agent's other choices; any other host failure fails a new attempt the same way.
+          const hostStopped = hostCause !== undefined && hostCause !== 'credentials'
+
+          const recordHostCause =
+            hostCause === undefined
+              ? Effect.void
+              : recordHostCauseIn(tx, { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause })
 
           const outcome =
             reported.status === 'completed'
@@ -1000,7 +1002,7 @@ export const agentStepsStore = ({
                   failureSummary: yield* storedFailureSummary(attempt.runId, reported.failureSummary)
                 }
 
-          const restart = outcome.status === 'failed' ? outcome.restart : undefined
+          const restart = outcome.status === 'failed' && !hostStopped ? outcome.restart : undefined
           const plan = restart === undefined ? undefined : restartPlan(restart, attempt.launchJson)
 
           if (outcome.status === 'failed' && plan?.again !== undefined) {
@@ -1022,11 +1024,16 @@ export const agentStepsStore = ({
           }
 
           const harnessHold =
-            outcome.status !== 'failed' ? undefined : plan === undefined ? outcome.harnessHold : plan.exhausted.hold
+            outcome.status !== 'failed' || hostStopped
+              ? undefined
+              : plan === undefined
+                ? outcome.harnessHold
+                : plan.exhausted.hold
 
           // A Harness that failed to start never ran the session, so the next attempt may still resume it.
           if (
             outcome.status === 'failed' &&
+            !hostStopped &&
             harnessHold?.reason !== 'failed_to_start' &&
             outcome.harnessStarted !== false
           )
@@ -1097,7 +1104,9 @@ export const agentStepsStore = ({
                 now
               )
 
-              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt))
+              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt)) {
+                yield* recordHostCause
+
                 return yield* Effect.flatMap(earlierFailures(tx, attempt), earlier =>
                   settleAgentStep(
                     tx,
@@ -1112,6 +1121,7 @@ export const agentStepsStore = ({
                     now
                   )
                 )
+              }
 
               const summary = !passed.untried
                 ? clipped(
@@ -1127,6 +1137,7 @@ export const agentStepsStore = ({
           }
 
           if (outcome.status !== 'completed') {
+            yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
 
             return yield* settleAgentStep(

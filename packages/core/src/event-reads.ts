@@ -23,12 +23,6 @@ export type ReadableEventType = { readonly subjects: readonly EventSubject[] }
 /** A Run in a Mission or Vision ended failed; only Kitman records it. */
 export const runFailedEvent = 'run.failed'
 
-/**
- * A Step or program of a Run in a Mission or Vision failed for a cause on its Runner's own host, whether or not the Run
- * then failed; only Kitman records it.
- */
-export const runHostFailedEvent = 'run.host_failed'
-
 /** A Run in a Mission or Vision completed partial, with why and the ChangeRequest it left open; only Kitman records it. */
 export const runPartialEvent = 'run.partial'
 
@@ -92,7 +86,6 @@ const readableEventTypes = {
   'vision.shape_requested': ofVision,
   'vision.mission_accepted': { subjects: [{ kind: 'vision', key: 'visionId' }, mission] },
   [runFailedEvent]: { subjects: runInMission },
-  [runHostFailedEvent]: { subjects: runInMission },
   [runPartialEvent]: { subjects: runInMission },
   [runQuestionAskedEvent]: { subjects: runInMission },
   [runIdleEvent]: { subjects: runInMission },

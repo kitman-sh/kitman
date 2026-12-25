@@ -5549,6 +5549,19 @@
                 },
                 "occurredAt": {
                   "type": "string"
+                },
+                "hostCause": {
+                  "type": "string"
+                },
+                "restricted": {
+                  "type": "boolean",
+                  "enum": [true]
+                },
+                "runnerId": {
+                  "type": "string"
+                },
+                "runnerName": {
+                  "type": "string"
                 }
               },
               "required": ["runId", "loop", "attempt", "stepKind", "errorClass", "occurredAt"],

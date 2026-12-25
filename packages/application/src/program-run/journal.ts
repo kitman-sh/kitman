@@ -35,7 +35,7 @@ import { occupationEnded } from '../run-idle'
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
-import { runHostFailedIn, runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
+import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
@@ -192,10 +192,16 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         Effect.gen(function* () {
           const { run, unit } = yield* requireRunLease(tx, lease, true)
           const now = yield* currentDate
-          yield* tx.update(workUnits).set({ status, settledAt: now, updatedAt: now }).where(eq(workUnits.id, unit.id))
-
-          if (hostCause !== undefined)
-            yield* runHostFailedIn(tx, { workUnitId: unit.id, runnerId: lease.leaseOwnerId, hostCause }, now)
+          yield* tx
+            .update(workUnits)
+            .set({
+              status,
+              hostCause: hostCause ?? null,
+              hostRunnerId: hostCause === undefined ? null : lease.leaseOwnerId,
+              settledAt: now,
+              updatedAt: now
+            })
+            .where(eq(workUnits.id, unit.id))
           yield* afterwards(tx, run, now)
         })
       )

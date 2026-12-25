@@ -241,6 +241,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -3153,7 +3154,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       lacksLoginSecret,
       listenForSignals,
       failedWhenUnrun,
-      withHostCause,
+      onRunnerHost,
       makeReplicaSignals,
       makeChecksUnderWay,
       makeCheckHistory,
@@ -4139,7 +4140,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                      Effect.catch(refusal =>
+                        Effect.succeed({
+                          status: 'failed' as const,
+                          summary: refusal.summary,
+                          ...hostCauseOfReason(refusal.reason)
+                        })
+                      )
                     )
               )
           })
@@ -4331,14 +4338,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
 
           // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
-          const onHost = <Outcome extends Parameters<typeof withHostCause>[0], E, R>(
-            execution: Effect.Effect<Outcome, E, R>
-          ) =>
-            Effect.filterOrElse(
-              execution,
-              outcome => outcome.status !== 'failed',
-              outcome => Effect.map(measureDiskSpace(diskPaths), disks => withHostCause(outcome, disks))
-            )
+          const onHost = onRunnerHost(measureDiskSpace(diskPaths))
 
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
@@ -8652,7 +8652,7 @@ export function agentStepRunOutcome(
     case 'canceled':
       return { status: 'canceled' as const, summary: outcome.reason }
     case 'unreported':
-      return { status: 'failed' as const, summary: outcome.reason }
+      return { status: 'failed' as const, summary: outcome.reason, ...hostCauseOfReason(outcome.reason) }
     case 'blocked':
       return { status: 'failed' as const, summary: outcome.summary }
     case 'failed':
@@ -8672,7 +8672,8 @@ export function agentStepRunOutcome(
       if (outcome.reason === 'harness_interactive_prompt')
         return { status: 'failed' as const, summary: outcome.summary, harnessStarted: false as const }
 
-      if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
+      if (!failedToStart(outcome.reason))
+        return { status: 'failed' as const, summary: outcome.summary, ...hostCauseOfReason(outcome.reason) }
 
       return {
         status: 'failed' as const,

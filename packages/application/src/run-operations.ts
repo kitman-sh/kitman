@@ -630,6 +630,23 @@ const resumeRunIn = (
   { retry, below = false }: { readonly retry?: RunRetry | undefined; readonly below?: boolean }
 ): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
+    // Before the Run, as "Row lock order" says. A command or deploy runs once for its Step name, so only checks and
+    // reads are offered again.
+    const failedVerifications = yield* tx
+      .select({ id: runVerifications.id, deferredName: runVerifications.deferredName })
+      .from(runVerifications)
+      .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+      .where(
+        and(
+          eq(runVerifications.runId, runId),
+          inArray(runVerifications.status, ['failed', 'canceled']),
+          isNull(runVerifications.commandJson),
+          isNull(runVerifications.deployJson)
+        )
+      )
+      .orderBy(asc(runVerifications.id))
+      .for('update')
+
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
 
     if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
@@ -818,19 +835,6 @@ const resumeRunIn = (
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
     }
-
-    // A command or deploy runs once for its Step name, so only checks and reads are offered again.
-    const failedVerifications = yield* tx
-      .select({ id: runVerifications.id, deferredName: runVerifications.deferredName })
-      .from(runVerifications)
-      .where(
-        and(
-          eq(runVerifications.runId, runId),
-          inArray(runVerifications.status, ['failed', 'canceled']),
-          isNull(runVerifications.commandJson),
-          isNull(runVerifications.deployJson)
-        )
-      )
 
     // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
     for (const verification of failedVerifications) {

@@ -515,6 +515,82 @@ contract('Evidence against Postgres', () => {
       })
   )
 
+  it.live('resumes a failed Run while its verification is locked, taking the verification and then the Run', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      const { verificationId } = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'gone',
+            deferredName: 'compare/gone',
+            compare: { base: 'origin/main', head: 'origin/gone' }
+          })
+        )
+      )
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.all([
+            db.update(runVerifications).set({ status: 'failed' }).where(eq(runVerifications.id, verificationId)),
+            db.update(workUnits).set({ status: 'failed' }).where(eq(workUnits.id, verificationId))
+          ])
+        )
+      )
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.finish(lease, { status: 'failed', failureSummary: 'Step gone failed' })
+        )
+      )
+
+      const holderPid = yield* Deferred.make<number>()
+      const resumeWaits = yield* Deferred.make<void>()
+      const ofRun = eq(runs.id, admitted.id)
+
+      const holding = yield* Effect.forkChild(
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const [backend] = yield* tx
+                  .select({ pid: sql<number>`pg_backend_pid()` })
+                  .from(runVerifications)
+                  .where(eq(runVerifications.id, verificationId))
+                  .for('update')
+
+                yield* Deferred.succeed(holderPid, backend?.pid ?? 0)
+                yield* Deferred.await(resumeWaits)
+                yield* tx.execute(sql`set local lock_timeout = '500ms'`)
+                yield* tx.select({ id: runs.id }).from(runs).where(ofRun).for('no key update')
+              })
+            )
+          )
+        )
+      )
+
+      const pid = yield* Deferred.await(holderPid)
+
+      const resuming = yield* Effect.forkChild(
+        run(Effect.flatMap(RunOperations, operations => operations.resume(admitted.id)))
+      )
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
+            })
+            .from(runs)
+            .where(ofRun)
+        )
+      ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
+      yield* Deferred.succeed(resumeWaits, undefined)
+
+      yield* Fiber.join(holding)
+      yield* Fiber.join(resuming)
+    })
+  )
+
   it.live('stops a Run while its verification settles, each taking the verification and then the Run', () =>
     Effect.gen(function* () {
       const { run: admitted, lease } = yield* run(orchestrate())

@@ -5061,7 +5061,12 @@ export const RunnerServiceLive = Layer.effect(
 
             // Kitman refused its program, or it crashed every time it ran: the Run fails, and its Delivery Owner is told.
             if (failureSummary !== undefined)
-              yield* programs.finish(lease, { status: 'failed', failureSummary, died: true })
+              yield* programs.finish(lease, {
+                status: 'failed',
+                failureSummary,
+                died: true,
+                ...(input.crashed?.hostCause === undefined ? undefined : { hostCause: input.crashed.hostCause })
+              })
 
             return
           }

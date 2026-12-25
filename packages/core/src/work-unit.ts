@@ -808,7 +808,9 @@ export const ProgramCrash = Schema.Struct({
   /** `output` starts partway through what the program wrote. */
   outputCut: Schema.optionalKey(Schema.Boolean),
   /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type

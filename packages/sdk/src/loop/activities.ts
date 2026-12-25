@@ -1900,6 +1900,12 @@ export const CaughtUpFailure = Schema.Struct({
   failedChildRunId: Schema.optionalKey(Schema.String),
   failedChildErrorClass: Schema.optionalKey(Schema.String),
   failureSummary: Schema.optionalKey(Schema.String),
+  /** The cause on its Runner's own host that failed it, such as `disk_full`, with that Runner. */
+  hostCause: Schema.optionalKey(Schema.String),
+  runnerId: Schema.optionalKey(Schema.String),
+  runnerName: Schema.optionalKey(Schema.String),
+  /** Someone who may read the PM's Run may not read this one, so the PM names it nowhere. */
+  restricted: Schema.optionalKey(Schema.Literal(true)),
   occurredAt: Schema.String
 })
 

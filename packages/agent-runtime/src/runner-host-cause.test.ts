@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { AgentStepFailure } from './agent-step-attempt'
 import { CheckDockerUnavailable } from './check-docker'
 import { CheckPostgresUnavailable } from './check-postgres'
+import { ContainerError } from './docker-sandbox'
+import { SecretProxyUnavailable } from './docker-secret-proxy'
 import { HerdrCoreMissing } from './herdr-core-connection'
 import { CommandFailed } from './command'
 import { fullDiskBytes, hostCauseOfError, withHostCause } from './runner-host-cause'
@@ -15,6 +17,8 @@ describe('hostCauseOfError', () => {
   it.each([
     [new CheckDockerUnavailable({ reason: 'timed out' }), 'docker'],
     [new CheckPostgresUnavailable({ reason: 'docker published no port' }), 'docker'],
+    [new ContainerError({ message: 'Cannot connect to the Docker daemon' }), 'docker'],
+    [new SecretProxyUnavailable({ cause: 'in use' }), 'sandbox'],
     [new HerdrCoreMissing(), 'sandbox'],
     [new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`docker` is not available.' }), 'sandbox'],
     [new AgentStepFailure({ reason: 'secret_proxy_unavailable', summary: 'The egress container failed' }), 'sandbox']
@@ -58,6 +62,19 @@ describe('withHostCause', () => {
     expect(
       withHostCause({ ...failed, harnessHold: { reason: 'out_of_quota' } }, [disk(200 * gib)]).hostCause
     ).toBeUndefined()
+  })
+
+  it("names a login the Runner's own Harness lost while it ran", () => {
+    const lost: WorkUnitOutcome = { ...failed, restart: { reason: 'login_revoked' } }
+
+    expect(withHostCause(lost, [disk(200 * gib)]).hostCause).toBe('credentials')
+  })
+
+  it('names a full disk on work given back because it crashed', () => {
+    const crashed = { status: 'deferred', crashed: { reason: 'it exited with code 1' } }
+
+    expect(withHostCause(crashed, [disk(0)]).crashed).toEqual({ ...crashed.crashed, hostCause: 'disk_full' })
+    expect(withHostCause(crashed, [disk(200 * gib)])).toEqual(crashed)
   })
 
   it('keeps the cause the failure named, and leaves an outcome that did not fail as it is', () => {

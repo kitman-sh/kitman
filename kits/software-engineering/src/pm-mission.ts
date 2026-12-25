@@ -5,8 +5,6 @@ import {
   defineLoop,
   type CaughtUpFailure,
   type CaughtUpQuestion,
-  failureStanding,
-  type FailureStanding,
   getMission,
   handOn,
   missionCatchUp,
@@ -35,6 +33,14 @@ import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import { pmAsk, PmQuestionKind } from './pm-ask'
 import conductor from './conductor'
+import {
+  conductorLoop,
+  pmConductorAgainPurpose,
+  pmConductorPurpose,
+  pmConductorPurposes,
+  settledWords,
+  standingOf
+} from './pm-stalled-work'
 
 /** The Events about its Mission a PM's Child Run reads. */
 export const missionEventTypes = [
@@ -127,8 +133,6 @@ export const retryRunReason = (reason: string, data: RecordedEvent['data']) => {
   return clamped(failure === undefined ? reason : `${reason}. ${failureWords(failure)}`, retryReasonLimit)
 }
 
-const conductorLoop = { id: conductor.id }
-
 /** Failures of the infrastructure a Run ran on, not of its work: one more attempt may well succeed. */
 const infrastructure: ReadonlySet<string> = new Set([
   'ForgeProviderError',
@@ -163,13 +167,6 @@ const infrastructure: ReadonlySet<string> = new Set([
 
 /** The Loops whose failed Run the PM replaces with a new Conductor on its ChangeRequest. */
 const landingLoops: ReadonlySet<string> = new Set([conductor.id, 'land'])
-
-const pmConductorPurpose = 'pm:conductor'
-
-/** A Conductor the PM started once after a Conductor or Land failed on its infrastructure. */
-const pmConductorAgainPurpose = 'pm:conductor-again'
-
-const pmConductorPurposes: ReadonlySet<string> = new Set([pmConductorPurpose, pmConductorAgainPurpose])
 
 type Stalled = {
   readonly missionId: string
@@ -341,27 +338,6 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         )
       })
   })
-
-/** Whether stalled work still needs the PM; needed when Kitman cannot tell. */
-const standingOf = (name: string, failure: Parameters<typeof failureStanding>[1]) =>
-  failureStanding(name, failure).pipe(
-    Effect.catchTag('StepFailed', () => Effect.succeed<FailureStanding>({ needed: true }))
-  )
-
-const settledWords = ({ why, byRunId }: FailureStanding) => {
-  switch (why) {
-    case 'task_done':
-      return 'its Task is Done'
-    case 'task_canceled':
-      return 'its Task is canceled'
-    case 'superseded':
-      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
-    case 'before_version':
-      return 'it failed before this PM moved to its Loop version, and the version before had read it'
-    case undefined:
-      return 'it needs nothing'
-  }
-}
 
 type FailedRun = {
   readonly stalled: Stalled
@@ -883,10 +859,19 @@ const recoverIdle = (missionId: string, event: RecordedEvent) =>
 /** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
 const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
 
+/** Follows a failed Run of the Mission; one its Runner's host failed is recorded, not retried. */
+const followFailure = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) => {
+  const hostFailure = hostFailureOf(data, 'failed')
+
+  return hostFailure === undefined ? followFailedRun(missionId, data, at, asked) : recordHostFailure(hostFailure, at)
+}
+
 /** A failed Run from before the Child Run started, followed as its `run.failed` would be. */
 const catchUpFailure = (missionId: string, failed: CaughtUpFailure, asked: Asked) =>
   Effect.gen(function* () {
     const { occurredAt, ...data } = failed
+
+    if (failed.restricted === true) return
 
     yield* action(`caught_up:${failed.runId}:${failed.attempt}`, {
       v: 1,
@@ -895,7 +880,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure, asked: Asked
       subject: { type: 'run', id: failed.runId },
       reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
     })
-    yield* followFailedRun(missionId, data, occurredAt, asked)
+    yield* followFailure(missionId, data, occurredAt, asked)
   })
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
@@ -1378,7 +1363,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    'Drives one Mission for its PM until it completes: retries a failed Build and recovers an idle Run once, lands stalled ChangeRequests or asks a person.',
+    'Drives one Mission for its PM: retries a failed Build once unless its Runner host failed it, recovers idle Runs, lands stalled ChangeRequests or asks a person.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -1490,13 +1475,15 @@ export default defineLoop({
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
-            const hostFailure = hostFailureOf(event)
-
-            if (hostFailure === undefined) yield* followFailedRun(missionId, event.data, event.occurredAt, asked)
-            else yield* recordHostFailure(hostFailure, event.occurredAt)
+            yield* followFailure(missionId, event.data, event.occurredAt, asked)
           }
 
-          if (event.type === 'run.partial') yield* followPartialRun(missionId, event, actedOnPartial, asked)
+          if (event.type === 'run.partial') {
+            const hostFailure = hostFailureOf(event.data, 'partial')
+
+            if (hostFailure === undefined) yield* followPartialRun(missionId, event, actedOnPartial, asked)
+            else yield* recordHostFailure(hostFailure, event.occurredAt)
+          }
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
 

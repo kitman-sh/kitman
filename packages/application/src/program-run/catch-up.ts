@@ -1,5 +1,6 @@
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { RunStatus } from '@kitman/core'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { decodeJournalExit } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { missions, questions, runJournalActivities, runs, tasks } from '@kitman/db'
@@ -12,7 +13,7 @@ import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
-import { runFailureCauseIn } from '../run-events'
+import { failedHostFactsIn, runFailureCauseIn, runSubjectsIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
@@ -31,6 +32,10 @@ export type CaughtUpFailure = {
   readonly failedChildRunId?: string
   readonly failedChildErrorClass?: string
   readonly failureSummary?: string
+  readonly hostCause?: RunnerHostCause
+  readonly runnerId?: string
+  readonly runnerName?: string
+  readonly restricted?: true
   readonly occurredAt: string
 }
 
@@ -162,6 +167,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
             ...step,
             ...(failed.retriedByRunId === null ? undefined : { retriedByRunId: failed.retriedByRunId }),
             ...(yield* runFailureCauseIn(tx, failed, step)),
+            ...(yield* failedHostFactsIn(tx, failed, yield* runSubjectsIn(tx, failed))),
             occurredAt: (failed.completedAt ?? failed.updatedAt).toISOString()
           })
         }
