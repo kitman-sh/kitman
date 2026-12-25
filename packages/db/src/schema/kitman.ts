@@ -2597,7 +2597,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, and the PM Run that asked it. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2618,6 +2618,7 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),

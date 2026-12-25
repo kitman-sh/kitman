@@ -1,17 +1,18 @@
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { RunStatus } from '@kitman/core'
-import { decodeJournalExit } from '@kitman/core'
+import { decodeJournalExit, isReleaseRun, releaseSetLoop } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { missions, questions, runJournalActivities, runs, tasks } from '@kitman/db'
+import { missions, questions, releases, runJournalActivities, runs, tasks } from '@kitman/db'
 import { parseDate } from '@kitman/core/time'
-import { readableRun } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { continuedRunId, isReleaseRunRow, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
 import { runFailureCauseIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
@@ -65,7 +66,7 @@ export interface CatchUpStore {
   /**
    * What of the Mission waits on its PM, as the Run's Delivery Owner may see it: each of its Tasks' latest top-level
    * Run that is failed, with what its `run.failed` carried, and each open Question in a Run of one of its Tasks, with
-   * whether the PM's turn on it is open.
+   * whether the PM's turn on it is open. A Release Run is not its Task's work, so it is never the latest.
    */
   readonly missionCatchUp: (
     lease: ProgramLease,
@@ -75,13 +76,15 @@ export interface CatchUpStore {
    * Whether a failed or partial Run of the Mission still needs its PM, as the Run's Delivery Owner may see it: always
    * once the leased Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, when it or a
    * later top-level Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or when it failed
-   * before the leased Run, moved to the Loop version it runs, last read Events on the version before.
+   * before the leased Run, moved to the Loop version it runs, last read Events on the version before. A Release's Task
+   * does not settle it: only itself settling again after `failedAt`, or a later Release of its scope in its repository
+   * that is running or released, supersedes it.
    */
   readonly failureStanding: (
     lease: ProgramLease,
     failure: {
       readonly runId: string
-      readonly attempt: number
+      readonly attempt?: number
       readonly failedAt: string
       readonly missionId: string
       readonly askedAs?: string
@@ -114,6 +117,143 @@ const readUntilBeforeMove = (tx: Transaction, run: { readonly id: string; readon
     return RuntimeType.isString(readUntil) ? Date.parse(readUntil) : undefined
   })
 
+/** The Run that took a failed Run's work on: a later attempt of it, or a later Run of its Loop on its Task or on its ChangeRequest. */
+const workTakenOnBy = (
+  tx: Transaction,
+  failed: typeof runs.$inferSelect,
+  {
+    attempt,
+    failedAt,
+    readable
+  }: { readonly attempt: number | undefined; readonly failedAt: string; readonly readable: SQL | undefined }
+) =>
+  Effect.gen(function* () {
+    if (attempt !== undefined && failed.attempt > attempt && runTakingWorkOn.includes(failed.status)) return failed.id
+
+    const named = RuntimeType.isJsonObject(failed.inputJson) ? failed.inputJson.changeRequestId : undefined
+    const changeRequestId = RuntimeType.isString(named) ? named : yield* openChangeRequestOf(tx, failed)
+
+    if (failed.taskId === null && changeRequestId === undefined) return undefined
+
+    const reported = parseDate(failedAt)
+    const failedOn = reported !== undefined && reported > failed.createdAt ? reported : failed.createdAt
+
+    const [later] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, failed.workspaceId),
+          ne(runs.id, failed.id),
+          isNull(runs.parentRunId),
+          gt(runs.createdAt, failedOn),
+          inArray(runs.status, runTakingWorkOn),
+          or(
+            failed.taskId === null ? undefined : and(eq(runs.taskId, failed.taskId), eq(runs.loopId, failed.loopId)),
+            changeRequestId === undefined ? undefined : sql`${runs.inputJson}->>'changeRequestId' = ${changeRequestId}`
+          ),
+          readable
+        )
+      )
+      .orderBy(desc(runs.createdAt), desc(runs.id))
+      .limit(1)
+
+    return later?.id
+  })
+
+/** Ends of a Release or Release Set Run that put a version out in place of an earlier failed one. */
+const releasedStatuses = ['deployed', 'published', 'released']
+
+const unsettledRun: readonly RunStatus[] = ['pending', 'running', 'blocked']
+
+/**
+ * The Run that took a failed Release's work on: itself, running or settled again after `failedAt`, or a later one of the
+ * same scope in the same repository that is running, released, or published its tag before it failed. A Release with no
+ * scope is told apart by the branch, prerelease and prefix it releases, a Release Set by its repositories, and a Release
+ * that continues the failed one's tag, or the tag that one continued, takes it over whatever else its Input names.
+ */
+const releaseTakingOver = (
+  tx: Transaction,
+  failed: typeof runs.$inferSelect,
+  failedAt: string,
+  reader: TeamReaderValue
+) =>
+  Effect.gen(function* () {
+    const reported = parseDate(failedAt)
+
+    if (
+      unsettledRun.includes(failed.status) ||
+      (reported !== undefined && failed.completedAt !== null && failed.completedAt > reported)
+    )
+      return failed.id
+
+    const [scope] = yield* tx
+      .select({ key: releaseScopeKey, missionId: releaseScopeMissionId, set: releaseSetKey, continued: continuedRunId })
+      .from(runs)
+      .where(eq(runs.id, failed.id))
+      .limit(1)
+
+    if (scope === undefined) return undefined
+
+    const input = RuntimeType.isJsonObject(failed.inputJson) ? failed.inputJson : {}
+
+    const sameField = (field: 'branch' | 'prerelease' | 'prefix') => {
+      const value = input[field]
+
+      return sql`${runs.inputJson} ->> ${field} is not distinct from ${RuntimeType.isString(value) ? value : null}::text`
+    }
+
+    const sameUnscoped =
+      failed.loopId === releaseSetLoop
+        ? eq(releaseSetKey, scope.set)
+        : and(sameField('branch'), sameField('prerelease'), sameField('prefix'))
+
+    const sameScope =
+      scope.missionId === null
+        ? and(isNull(releaseScopeMissionId), sameUnscoped)
+        : and(eq(releaseScopeMissionId, scope.missionId), eq(releaseScopeKey, scope.key))
+
+    const publishers = [failed.id, ...(scope.continued === null ? [] : [scope.continued])]
+
+    const [later] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, failed.workspaceId),
+          ne(runs.id, failed.id),
+          isNull(runs.parentRunId),
+          gt(runs.createdAt, failed.createdAt),
+          failed.loopId === releaseSetLoop
+            ? eq(runs.loopId, releaseSetLoop)
+            : or(eq(runs.role, 'release'), eq(runs.loopId, failed.loopId)),
+          failed.repoBindingId === null ? isNull(runs.repoBindingId) : eq(runs.repoBindingId, failed.repoBindingId),
+          or(inArray(continuedRunId, publishers), sameScope),
+          or(
+            inArray(runs.status, unsettledRun),
+            and(eq(runs.status, 'completed'), inArray(sql`${runs.outputJson} ->> 'status'`, releasedStatuses)),
+            exists(
+              tx
+                .select({ id: releases.id })
+                .from(releases)
+                .where(
+                  and(
+                    eq(releases.runId, runs.id),
+                    eq(releases.workspaceId, failed.workspaceId),
+                    readableTeam(releases.teamId, reader)
+                  )
+                )
+            )
+          ),
+          readableRun(reader)
+        )
+      )
+      .orderBy(desc(runs.createdAt), desc(runs.id))
+      .limit(1)
+
+    return later?.id
+  })
+
 export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
   missionCatchUp: (lease, { missionId }) =>
     db.transaction(tx =>
@@ -138,6 +278,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
               eq(tasks.missionId, missionId),
               eq(runs.workspaceId, run.workspaceId),
               isNull(runs.parentRunId),
+              not(isReleaseRunRow),
               readable
             )
           )
@@ -219,8 +360,11 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
           .where(and(eq(runs.id, runId), eq(runs.workspaceId, run.workspaceId), readable))
           .limit(1)
 
+        const release = failed !== undefined && isReleaseRun(failed)
+
+        // A Release ships Tasks that are Done already, and each Mission it ships asks about it.
         const [task] =
-          failed?.taskId == null
+          failed?.taskId == null || release
             ? []
             : yield* tx
                 .select({ stateCategory: tasks.stateCategory, missionId: tasks.missionId })
@@ -246,42 +390,11 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
         if (task !== undefined && canceledCategories.includes(task.stateCategory))
           return { needed: false, why: 'task_canceled' } as const
 
-        if (failed.attempt > attempt && runTakingWorkOn.includes(failed.status))
-          return { needed: false, why: 'superseded', byRunId: failed.id } as const
+        const takenBy = yield* release
+          ? releaseTakingOver(tx, failed, failedAt, { person: reader.person })
+          : workTakenOnBy(tx, failed, { attempt, failedAt, readable })
 
-        const named = RuntimeType.isJsonObject(failed.inputJson) ? failed.inputJson.changeRequestId : undefined
-        const changeRequestId = RuntimeType.isString(named) ? named : yield* openChangeRequestOf(tx, failed)
-        const reported = parseDate(failedAt)
-        const failedOn = reported !== undefined && reported > failed.createdAt ? reported : failed.createdAt
-
-        const [later] =
-          failed.taskId === null && changeRequestId === undefined
-            ? []
-            : yield* tx
-                .select({ id: runs.id })
-                .from(runs)
-                .where(
-                  and(
-                    eq(runs.workspaceId, run.workspaceId),
-                    ne(runs.id, failed.id),
-                    isNull(runs.parentRunId),
-                    gt(runs.createdAt, failedOn),
-                    inArray(runs.status, runTakingWorkOn),
-                    or(
-                      failed.taskId === null
-                        ? undefined
-                        : and(eq(runs.taskId, failed.taskId), eq(runs.loopId, failed.loopId)),
-                      changeRequestId === undefined
-                        ? undefined
-                        : sql`${runs.inputJson}->>'changeRequestId' = ${changeRequestId}`
-                    ),
-                    readable
-                  )
-                )
-                .orderBy(desc(runs.createdAt), desc(runs.id))
-                .limit(1)
-
-        if (later !== undefined) return { needed: false, why: 'superseded', byRunId: later.id } as const
+        if (takenBy !== undefined) return { needed: false, why: 'superseded', byRunId: takenBy } as const
 
         const readUntil = yield* readUntilBeforeMove(tx, run)
 

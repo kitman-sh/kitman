@@ -2938,7 +2938,11 @@ export const verificationExecutor =
             const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
             if ('refused' in resolved)
-              return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+              return {
+                status: 'failed',
+                failureSummary: resolved.refused,
+                ...(resolved.failureClass === undefined ? undefined : { failureClass: resolved.failureClass })
+              } satisfies WorkUnitOutcome
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
