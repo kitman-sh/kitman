@@ -278,6 +278,8 @@ export default defineLoop({
 
           if (mission === undefined) return
 
+          if (result.loop !== plan.id) return yield* failed(`its Run ${runId} is no Plan Run`)
+
           if (result.status !== 'completed') {
             const code = result.failure?.code
 
@@ -330,7 +332,7 @@ export default defineLoop({
 
           if (result === undefined) return
 
-          if (settledStatuses.has(result.status)) return yield* planSettled(accepted, result)
+          if (result.loop !== plan.id || settledStatuses.has(result.status)) return yield* planSettled(accepted, result)
 
           planning.set(runId, accepted)
         })

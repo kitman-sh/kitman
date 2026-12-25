@@ -16824,7 +16824,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         it.live(
-          "names a Mission's latest top-level Plan Run its PM's Delivery Owner may read, whoever started it",
+          "names a Mission's latest top-level Plan Run a PM of it or its Vision started, that its Delivery Owner may read",
           () =>
             Effect.gen(function* () {
               const pm = yield* run(admit())
@@ -16832,17 +16832,38 @@ contract('ProgramRunStore journal against Postgres', () => {
               const visionId = yield* run(visionOf('Planned'))
               const missionId = yield* run(missionOf('Planned', { visionId }))
               const hiddenTeam = yield* run(privateTeam('TPH'))
+              const otherVisionId = yield* run(visionOf('Elsewhere'))
               let minute = 0
 
+              const pmRunOf = (subject: { readonly visionId: string } | { readonly missionId: string }) =>
+                Effect.gen(function* () {
+                  const { id: runId } = yield* releaseRun({ loopId: 'pm', status: 'completed' })
+
+                  yield* withDb(db =>
+                    db
+                      .insert(pmRuns)
+                      .values({ runId, workspaceId, ...subject, startedBy: 'user-2', idempotencyKey: `${runId}-key` })
+                  )
+
+                  return runId
+                })
+
+              const visionPm = yield* run(pmRunOf({ visionId }))
+              const missionPm = yield* run(pmRunOf({ missionId }))
+              const otherPm = yield* run(pmRunOf({ visionId: otherVisionId }))
+              const { id: noPm } = yield* run(releaseRun({ loopId: 'dev', status: 'running' }))
+
               const planRun = (more: {
+                readonly loopId?: string
                 readonly purpose?: string
                 readonly parentRunId?: string
+                readonly startedByRunId?: string | null
                 readonly teamId?: string
                 readonly missionId?: string
               }) =>
                 Effect.gen(function* () {
                   const row = yield* releaseRun({
-                    loopId: 'plan',
+                    loopId: more.loopId ?? 'plan',
                     status: 'running',
                     ...(more.parentRunId === undefined ? undefined : { parentRunId: more.parentRunId })
                   })
@@ -16854,6 +16875,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                       .update(runs)
                       .set({
                         purpose: more.purpose ?? pmPlanPurpose,
+                        startedByRunId: more.startedByRunId === undefined ? visionPm : more.startedByRunId,
                         contextJson: sql`${JSON.stringify({ mission: { id: more.missionId ?? missionId, name: 'Planned' } })}::jsonb`,
                         createdAt: toDate(Date.parse('2026-01-01T00:00:00Z') + minute * 60_000),
                         triggerJson: { ...row.triggerJson, metadata: { requestedByUserId: 'user-2' } },
@@ -16872,8 +16894,16 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               expect(yield* run(planRunIdOf())).toBeUndefined()
 
-              yield* run(planRun({}))
+              const byMissionPm = yield* run(planRun({ startedByRunId: missionPm }))
+
+              expect(yield* run(planRunIdOf())).toBe(byMissionPm)
+
               const latest = yield* run(planRun({}))
+
+              yield* run(planRun({ loopId: 'dev' }))
+              yield* run(planRun({ startedByRunId: noPm }))
+              yield* run(planRun({ startedByRunId: otherPm }))
+              yield* run(planRun({ startedByRunId: null }))
 
               yield* run(planRun({ purpose: 'pm:other' }))
               yield* run(planRun({ parentRunId: pm.id }))

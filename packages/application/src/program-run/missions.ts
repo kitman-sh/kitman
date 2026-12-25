@@ -99,14 +99,20 @@ const missionColumns = {
 /** Why a PM starts the Run that plans an accepted Mission. */
 export const pmPlanPurpose = 'pm:plan'
 
+/** The Loop a PM plans an accepted Mission with. */
+const pmPlanLoop = 'plan'
+
 // Drizzle leaves a one-table select's columns unqualified, which inside this subquery would name plan_run's.
 const missionColumn = (column: string) => sql`${missions}.${sql.identifier(column)}`
 
-/** The latest top-level Run started for the Mission to plan it that `person` may read. */
+/**
+ * The latest top-level Plan Run a PM Run of the Mission or its Vision started for the Mission that `person` may read. Any
+ * Loop may start a Run with the PM's purpose, so the purpose alone does not make it the PM's.
+ */
 const planRunIdOf = (person: string | undefined) =>
   sql<
     string | null
-  >`(SELECT plan_run.id FROM ${runs} AS plan_run WHERE plan_run.workspace_id = ${missionColumn('workspace_id')} AND plan_run.parent_run_id IS NULL AND plan_run.purpose = ${pmPlanPurpose} AND plan_run.context_json -> 'mission' ->> 'id' = ${missionColumn('id')} AND ${readableRunAs('plan_run', { person })} ORDER BY plan_run.created_at DESC, plan_run.id DESC LIMIT 1)`
+  >`(SELECT plan_run.id FROM ${runs} AS plan_run WHERE plan_run.workspace_id = ${missionColumn('workspace_id')} AND plan_run.parent_run_id IS NULL AND plan_run.loop_id = ${pmPlanLoop} AND plan_run.purpose = ${pmPlanPurpose} AND plan_run.context_json -> 'mission' ->> 'id' = ${missionColumn('id')} AND EXISTS (SELECT 1 FROM ${pmRuns} AS pm_run WHERE pm_run.run_id = plan_run.started_by_run_id AND (pm_run.mission_id = ${missionColumn('id')} OR pm_run.vision_id = ${missionColumn('vision_id')})) AND ${readableRunAs('plan_run', { person })} ORDER BY plan_run.created_at DESC, plan_run.id DESC LIMIT 1)`
 
 type MissionRow = {
   readonly id: string
@@ -138,8 +144,8 @@ const pmMissionOf = (row: MissionRow): PmMission => ({
   ...(row.planRunId === null ? undefined : { planRunId: row.planRunId })
 })
 
-const notThePm = (missionId: string) =>
-  new ApplicationError('not_the_pm', `Only the current PM Run of Mission ${missionId} may change who drives it`)
+const notThePm = (missionId: string, what: string) =>
+  new ApplicationError('not_the_pm', `Only the current PM Run of Mission ${missionId} may ${what}`)
 
 /** The Run's Delivery Owner, when they are still in its Workspace; a former member reads nothing. */
 export const readerOf = (
@@ -194,7 +200,28 @@ export const requireReadableRun = (tx: Transaction, caller: typeof runs.$inferSe
     return { target, reader }
   })
 
+const visibleTo = (workspaceId: string, person: string | undefined, where: SQL | undefined) =>
+  and(
+    eq(missions.workspaceId, workspaceId),
+    where,
+    readableMission(missions.id, { person }),
+    or(isNull(missions.visionId), readableVision(missions.visionId, { person }))
+  )
+
 export const visibleMissions = (
+  tx: Transaction,
+  workspaceId: string,
+  person: string | undefined,
+  where: SQL | undefined
+) =>
+  tx
+    .select(missionColumns)
+    .from(missions)
+    .where(visibleTo(workspaceId, person, where))
+    .orderBy(missions.createdAt, missions.id)
+
+/** `visibleMissions`, each with its Plan Run. */
+const visibleMissionsWithPlan = (
   tx: Transaction,
   workspaceId: string,
   person: string | undefined,
@@ -203,21 +230,15 @@ export const visibleMissions = (
   tx
     .select({ ...missionColumns, planRunId: planRunIdOf(person).as('plan_run_id') })
     .from(missions)
-    .where(
-      and(
-        eq(missions.workspaceId, workspaceId),
-        where,
-        readableMission(missions.id, { person }),
-        or(isNull(missions.visionId), readableVision(missions.visionId, { person }))
-      )
-    )
+    .where(visibleTo(workspaceId, person, where))
     .orderBy(missions.createdAt, missions.id)
 
-/** Locks the Mission and checks `run` is its current PM Run. */
+/** Locks the Mission and checks `run` is its current PM Run, which alone may do `what`. */
 export const lockMissionAsPm = (
   tx: Transaction,
   run: { readonly id: string; readonly workspaceId: string },
-  missionId: string
+  missionId: string,
+  what: string
 ) =>
   Effect.gen(function* () {
     const [mission] = yield* tx
@@ -228,11 +249,11 @@ export const lockMissionAsPm = (
       .for('no key update', { of: missions })
       .limit(1)
 
-    if (mission === undefined) return yield* notThePm(missionId)
+    if (mission === undefined) return yield* notThePm(missionId, what)
 
     const pmRunId = mission.visionId === null ? mission.pmRunId : mission.visionPmRunId
 
-    if (pmRunId !== run.id) return yield* notThePm(missionId)
+    if (pmRunId !== run.id) return yield* notThePm(missionId, what)
   })
 
 /** Locks the Mission and checks the leased Run is its current PM Run. */
@@ -240,7 +261,7 @@ const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
   Effect.gen(function* () {
     const { run } = yield* requireRunLease(tx, lease)
 
-    yield* lockMissionAsPm(tx, run, missionId)
+    yield* lockMissionAsPm(tx, run, missionId, 'change who drives it')
 
     return run
   })
@@ -310,7 +331,7 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
 
         if (!reader.member) return { missions: [], cursor }
 
-        const rows = yield* visibleMissions(
+        const rows = yield* visibleMissionsWithPlan(
           tx,
           run.workspaceId,
           reader.person,
@@ -327,7 +348,7 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
         const reader = yield* readerOf(tx, run)
 
         const [row] = reader.member
-          ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+          ? yield* visibleMissionsWithPlan(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
           : []
 
         if (row === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
@@ -361,7 +382,11 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
           .where(and(eq(missions.id, missionId), eq(missions.workspaceId, caller.workspaceId)))
           .limit(1)
 
-        if (mission?.pmChildRunId !== caller.id) return yield* notThePm(missionId)
+        if (mission?.pmChildRunId !== caller.id)
+          return yield* new ApplicationError(
+            'not_the_pm',
+            `Only the Child Run driving Mission ${missionId} may recover its Runs`
+          )
 
         const { target } = yield* requireReadableRun(tx, caller, runId)
 

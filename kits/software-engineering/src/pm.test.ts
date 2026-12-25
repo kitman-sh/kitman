@@ -949,6 +949,26 @@ describe('pm planning an accepted Mission', () => {
     expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
   })
 
+  it.each(['running', 'completed'])(
+    'asks the lead and activates nothing when the %s Run it finds is of another Loop than Plan',
+    async status => {
+      const ran = await run({
+        input: { visionId },
+        attended: true,
+        hostSteps: {
+          ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+          'plan_run:plan-run-1': { ...planResult(status, filed.output), loop: 'dev' },
+          ...withGate('plan-run-1'),
+          ...endingAt(1)
+        }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(activations(ran)).toEqual([])
+      expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+    }
+  )
+
   it('starts at start the Plan Run of a Mission accepted while no PM was on', async () => {
     const ran = await run({
       input: { visionId },

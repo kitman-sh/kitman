@@ -1575,7 +1575,7 @@ export const PmMission = Schema.Struct({
   proposalId: Schema.optionalKey(Schema.String),
   /** The revision of that Proposal a person accepted. */
   proposalRevision: Schema.optionalKey(Schema.Int),
-  /** The latest top-level Run started for the Mission with purpose `pm:plan`, whichever PM Run started it. */
+  /** The latest top-level Plan Run a PM Run of the Mission or its Vision started for it with purpose `pm:plan`. */
   planRunId: Schema.optionalKey(Schema.String)
 })
 

@@ -44,7 +44,7 @@ export const missionActivationStore = ({ db, noticed }: StoreContext): MissionAc
 
         if (visible === undefined) return yield* notFound(missionId)
 
-        yield* lockMissionAsPm(tx, run, missionId)
+        yield* lockMissionAsPm(tx, run, missionId, 'set it active')
 
         const activation = yield* noticed(
           activatePlannedMissionIn(tx, run.workspaceId, missionId, deliveryOwnerOf(run))
