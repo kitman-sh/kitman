@@ -33,7 +33,7 @@ import { Db } from '../infra/db'
 import { CredentialEncryptionService, type EncryptedCredentialPayload } from './credential-encryption.service'
 import { forgeApiBase, forgeProvider } from '../forge-gateway/provider'
 import { eventIngress, reportedCapabilities } from '../forge-gateway/capabilities'
-import { fullySupported } from '../forge-gateway/errors'
+import { fullySupported, tokenRequestFailure } from '../forge-gateway/errors'
 import {
   discoverGroups,
   discoverRepositories,
@@ -321,15 +321,6 @@ export type ProviderAccess = { readonly token: string; readonly scopes: readonly
 const installationTokens = new Map<string, { readonly access: ProviderAccess; readonly expiresAt: number }>()
 
 const InstallationTokenMargin = 5 * 60 * 1_000
-
-/** A forge that is down or busy fails as unavailable, not as a refusal, so a Runner may still use its own git auth. */
-const tokenRequestFailure = (request: string, status: number) => {
-  const message = `${request} failed with status ${status}`
-
-  return status === 429 || status >= 500
-    ? new HttpError(503, 'forge_unavailable', message)
-    : new BadRequestError(message)
-}
 
 export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject, repository?: RepositoryAccess) {
   return Effect.gen(function* () {

@@ -53,6 +53,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/runners/{}/harness-holds": {"operation":"runners.listHarnessHolds","readOnly":true},
   "GET /v1/runners/{}/replicas": {"operation":"runnerReplicas.list","readOnly":true},
   "GET /v1/runners/{}/settings/history": {"operation":"runners.settingsHistory","readOnly":true},
+  "GET /v1/runners/{}/sizes": {"operation":"runners.sizes","readOnly":true},
   "GET /v1/runners/{}/state": {"operation":"runners.get","readOnly":true},
   "GET /v1/runners/{}/team-grants": {"operation":"runners.listTeamGrants","readOnly":true},
   "GET /v1/runners/{}/workspace-attachments": {"operation":"runners.listWorkspaceAttachments","readOnly":true},

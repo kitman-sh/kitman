@@ -102,8 +102,15 @@ While it runs, a Runner whose Engine was installed when it started measures its
 Environments once a second: the highest memory in use, the processor time and the
 duration of each Work Unit's work in an Environment, and of its setup and each
 check. It keeps these sizes in `sizes/<runner-id>.json` of its data directory,
-through restarts. A size whose Environment was lost, or went unsampled for over 10
-seconds, is marked `partial`. Nothing takes the sizes yet
+through restarts, until Kitman has taken them. A size whose Environment was lost,
+or went unsampled for over 10 seconds, is marked `partial` and not counted.
+
+Kitman keeps sizes for 90 days and learns from them what work is expected to need
+on that Runner, by repository and kind of work or by check: the 90th percentile of
+the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
+`kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
+what is expected and the highest seen, for the repositories you may read. Nothing
+starts by it yet
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
 Without a systemd user manager it can reach, install fails and says so. The

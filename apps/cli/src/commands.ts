@@ -244,6 +244,7 @@ import {
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
+import { sizeRows } from './runner-sizes'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
@@ -2590,6 +2591,18 @@ function runnerCommand(args: readonly string[]) {
       return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
     }
 
+    if (command.action === 'sizes') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const sizes = yield* client.listRunnerSizes(runner.id)
+
+      return yield* command.flags.json ? printJson(sizes) : printRows(sizeRows(sizes))
+    }
+
     if (command.action === 'rescope') {
       const runnerRef = command.flags.runnerId ?? requiredArg(command, 'Runner')
       const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
@@ -3461,7 +3474,13 @@ function startCanonicalHerdrRunnerCommand(input: {
     const path = yield* Path.Path
     const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
-    const runnerEngine = yield* openMeasuredEngine(input.runnerId)
+    // It measures from here on; what it finished waits for the connection to Kitman.
+    const sizeReports = yield* Deferred.make<RunnerRpcClient>()
+
+    const runnerEngine = yield* openMeasuredEngine(input.runnerId, size =>
+      Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
+    )
+
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
@@ -3749,6 +3768,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           )
 
+          yield* Deferred.succeed(sizeReports, rpc)
           const signals = yield* makeReplicaSignals
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)

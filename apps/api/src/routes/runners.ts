@@ -42,6 +42,7 @@ import {
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
   RunnerSettingsUpdate,
+  RunnerSizes,
   RunnerRescope,
   RunnerUpdate,
   RunnerUpdateRequested,
@@ -494,6 +495,27 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       response: { 200: standardResponse(RunnerSettingsHistory) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/sizes',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.sizes === undefined) return yield* new InternalError({ message: 'Runner sizes are unavailable' })
+
+          return yield* service.sizes(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerSizes) }
     }
   )
   .post(

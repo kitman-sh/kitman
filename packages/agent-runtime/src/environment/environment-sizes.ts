@@ -39,7 +39,11 @@ const measured = {
 }
 
 /** What one Work Unit used in one Environment, or one setup or check while it ran. */
-export const EnvironmentSize = Schema.Struct(measured)
+export const EnvironmentSize = Schema.Struct({
+  ...measured,
+  /** Absent from a size an earlier version of the Runner finished. */
+  endedAtMillis: Schema.optionalKey(Schema.Finite)
+})
 
 export type EnvironmentSize = typeof EnvironmentSize.Type
 
@@ -139,6 +143,7 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
       ...ending.map(({ command: _command, sampled, ...size }) => ({
         ...size,
         durationMillis: size.durationMillis + Math.min(running, Math.max(0, at - size.startedAtMillis)),
+        endedAtMillis: at,
         partial:
           size.partial || !sampled || at - Math.max(environment.sampledAtMillis, size.startedAtMillis) > maxGapMillis
       }))
