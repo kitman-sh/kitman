@@ -41,6 +41,8 @@ const checkout = (files: Readonly<Record<string, string>>, links: Readonly<Recor
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
+const pinnedImage = `ghcr.io/acme/dev:1.4.0@sha256:${'a'.repeat(64)}`
+
 const failure = (files: Readonly<Record<string, string>>, links: Readonly<Record<string, string>> = {}) =>
   checkout(files, links).pipe(
     Effect.flatMap(root => Effect.flip(evaluateRepositoryConfig(root, 'kitman.config.ts'))),
@@ -324,6 +326,75 @@ describe('evaluateRepositoryConfig', () => {
 
       expect(tooMany.reason).toMatch(/^constraints: Expected a value with a length of at most 100$/u)
       expect(tooLong.reason).toMatch(/^constraints\[0\]: Expected a value with a length of at most 1000$/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('accepts an image pinned by digest, a Dockerfile and each platform', () =>
+    Effect.gen(function* () {
+      const sandboxOf = (sandbox: string) =>
+        Effect.gen(function* () {
+          const root = yield* checkout({
+            'kitman.config.ts': `${sdkImport}export default defineRepository({ sandbox: ${sandbox} })`
+          })
+
+          return (yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).sandbox
+        })
+
+      expect(yield* sandboxOf(`{ image: "${pinnedImage}", platform: "linux" }`)).toEqual({
+        image: pinnedImage,
+        platform: 'linux'
+      })
+      expect(yield* sandboxOf('{ dockerfile: "docker/dev.Dockerfile" }')).toEqual({
+        dockerfile: 'docker/dev.Dockerfile'
+      })
+      expect(yield* sandboxOf('{ platform: "macos" }')).toEqual({ platform: 'macos' })
+      expect(yield* sandboxOf('{ platform: "windows" }')).toEqual({ platform: 'windows' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'an image without a digest',
+      '{ image: "ghcr.io/acme/dev:1.4.0" }',
+      /^sandbox\.image: Expected an image pinned by digest/u
+    ],
+    [
+      'an image with a short digest',
+      '{ image: "ghcr.io/acme/dev@sha256:abc" }',
+      /^sandbox\.image: Expected an image pinned by digest/u
+    ],
+    [
+      'both an image and a Dockerfile',
+      `{ image: "${pinnedImage}", dockerfile: "Dockerfile" }`,
+      /^sandbox: names both image and dockerfile/u
+    ],
+    ['an empty Dockerfile path', '{ dockerfile: "" }', /^sandbox\.dockerfile: /u],
+    ['an absolute Dockerfile path', '{ dockerfile: "/srv/Dockerfile" }', /^sandbox\.dockerfile: /u],
+    [
+      'a Dockerfile outside the checkout',
+      '{ dockerfile: "../Dockerfile" }',
+      /^sandbox\.dockerfile: \.\.\/Dockerfile leads outside the checkout$/u
+    ],
+    ['an unknown platform', '{ platform: "freebsd" }', /^sandbox\.platform: Expected "linux" \| "macos" \| "windows"/u]
+  ])('refuses %s, naming its key path', ([, sandbox, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ sandbox: ${sandbox} })`
+      })
+
+      expect(error.reason).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("takes a Dockerfile above a package's config, inside the checkout", () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'packages/api/kitman.config.ts': `${sdkImport}export default defineRepository({ sandbox: { dockerfile: "../../Dockerfile" } })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(root, 'packages/api/kitman.config.ts')).sandbox).toEqual({
+        dockerfile: '../../Dockerfile'
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

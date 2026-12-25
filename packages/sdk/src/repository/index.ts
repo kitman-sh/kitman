@@ -8,7 +8,9 @@ export type {
   RepositoryCommandsConfig,
   RepositoryConfig,
   RepositoryImageBuild,
+  RepositoryPlatform,
   RepositoryProfile,
+  RepositorySandbox,
   RepositoryStartCommand
 } from './schema'
 

@@ -9,6 +9,8 @@ import { cliTest, exists, failureMessage, logged, makeDir, writeText } from './t
 const repositoryConfig = (value: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${value})\n`
 
+const pinnedImage = `ghcr.io/acme/dev@sha256:${'a'.repeat(64)}`
+
 /** Writes `files` under `root`. */
 const files = (root: string, written: Readonly<Record<string, string>>) =>
   Effect.forEach(
@@ -100,9 +102,53 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
-            services: {}
+            services: {},
+            sandbox: {}
           }
         })
+      })
+    )
+  )
+
+  it.live('prints the image or Dockerfile and the platform with the config each comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig(`{ extends: ['./shared'], sandbox: { image: '${pinnedImage}' } }`),
+          'shared/kitman.config.ts': repositoryConfig("{ sandbox: { dockerfile: 'Dockerfile', platform: 'macos' } }")
+        })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain(`Image: ${pinnedImage}  from kitman.config.ts`)
+        expect(output).toContain('Platform: macos  from shared/kitman.config.ts')
+        expect(output).not.toContain('Dockerfile')
+      })
+    )
+  )
+
+  it.live('prints a Dockerfile, and linux as the platform when no config names one', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, { 'kitman.config.ts': repositoryConfig("{ sandbox: { dockerfile: 'Dockerfile' } }") })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain('Dockerfile: Dockerfile  from kitman.config.ts')
+        expect(output).toContain('Platform: linux  by default')
+        expect(output).not.toContain('Image:')
+      })
+    )
+  )
+
+  it.live('fails naming sandbox.image when its digest is missing', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, { 'kitman.config.ts': repositoryConfig("{ sandbox: { image: 'node:24' } }") })
+
+        expect(yield* failureMessage(validate([root]))).toContain('sandbox.image: Expected an image pinned by digest')
       })
     )
   )
