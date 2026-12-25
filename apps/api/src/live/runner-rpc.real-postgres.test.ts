@@ -331,8 +331,8 @@ const TokenRequest = Schema.fromJsonString(
   })
 )
 
-/** The status GitLab refuses a token's making or its revocation with, when it does. */
-type GitlabRefusals = { make?: number | undefined; revoke?: number | undefined }
+/** The status GitLab refuses a token's making, its check or its revocation with, when it does. */
+type GitlabRefusals = { make?: number | undefined; check?: number | undefined; revoke?: number | undefined }
 
 type MadeToken = {
   readonly id: string
@@ -392,7 +392,9 @@ const fakeGitlab = () => {
     const revoked = tokens.find(token => url.pathname === `/api/v4/personal_access_tokens/${token.id}`)
 
     if (method === 'GET' && revoked !== undefined)
-      return Response.json({ id: Number(revoked.id), active: !revoked.revoked })
+      return refuses.check === undefined
+        ? Response.json({ id: Number(revoked.id), active: !revoked.revoked })
+        : Response.json({ message: 'refused' }, { status: refuses.check })
 
     if (method === 'DELETE' && revoked !== undefined) {
       if (refuses.revoke !== undefined) return Response.json({ message: 'refused' }, { status: refuses.revoke })
@@ -3667,7 +3669,12 @@ contract('Runner RPC group against Postgres', () => {
         )
       )
 
-    const refusing = (refusal: 'make' | 'revoke', status: number) =>
+    const removed = (runnerId: string) =>
+      inRuntime(
+        Effect.flatMap(Db, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, runnerId)))
+      )
+
+    const refusing = (refusal: 'make' | 'check' | 'revoke', status: number) =>
       Effect.acquireRelease(
         Effect.sync(() => void (gitlab.refuses[refusal] = status)),
         () => Effect.sync(() => void (gitlab.refuses[refusal] = undefined))
@@ -3755,6 +3762,48 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'is made anew when GitLab refuses to check it, and given out unchecked while GitLab is down',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-check-refused')
+          const { runnerId } = mine.runner
+          const ask = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
+          const first = yield* ask
+
+          yield* Effect.scoped(
+            Effect.andThen(
+              refusing('check', 500),
+              Effect.map(ask, given => expect(given).toEqual(first))
+            )
+          )
+
+          const second = yield* Effect.scoped(Effect.andThen(refusing('check', 401), ask))
+
+          expect(second).not.toEqual(first)
+          expect(yield* ask).toEqual(second)
+          expect(yield* storedFor(runnerId)).toHaveLength(1)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is still revoked with its Runner until a day past its expiry, as a GitLab west of UTC ends it later',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-midnight')
+          const { runnerId } = mine.runner
+          yield* mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
+
+          yield* expiring(runnerId, -23 * 60)
+          yield* removed(runnerId)
+          yield* sweep
+          expect(madeFor(runnerId).map(token => token.revoked)).toEqual([true])
+          expect(yield* storedFor(runnerId)).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'is left to expire and then forgotten, never revoked for its age',
       () =>
         Effect.gen(function* () {
@@ -3781,9 +3830,7 @@ contract('Runner RPC group against Postgres', () => {
           const mine = yield* heldVerification('token-removed')
           const { runnerId } = mine.runner
           yield* mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
-          yield* inRuntime(
-            Effect.flatMap(Db, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, runnerId)))
-          )
+          yield* removed(runnerId)
 
           yield* Effect.scoped(
             Effect.gen(function* () {

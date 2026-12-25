@@ -89,10 +89,16 @@ web offers **Reconnect GitLab**.
 On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Kitman
 makes it a fine-grained personal access token for the one repository, named
 `kitman-…`, that may only download or only push code. All the Runner's work in
-that repository shares it until it expires, at the next midnight UTC; Kitman revokes it sooner when the Runner is removed. GitLab emails
-the connected account about each token made and each one revoked, and has no
+that repository shares it until it expires, at the next midnight UTC; Kitman revokes it sooner when the Runner is removed. After
+GitLab is disconnected or the Workspace is deleted, the tokens made that day
+live until the next midnight UTC, unless someone revokes them at GitLab.
+
+GitLab emails the connected account about each token made and each one revoked, and has no
 setting against it, so expect one email a day for each Runner, repository and
-purpose, and one about the tokens that expire. To keep them out of a person's
-mailbox, connect GitLab with an account of its own. This needs the connection's token to have the `api` scope and GitLab
+purpose. GitLab also sends one email a day about the tokens that are about to
+expire, which all of these are, and one a day about those that expired. To keep
+them out of a person's mailbox, connect GitLab with an account of its own.
+
+Making these tokens needs the connection's token to have the `api` scope and GitLab
 to let its user make personal access tokens; otherwise the transfer fails with
 GitLab's status.

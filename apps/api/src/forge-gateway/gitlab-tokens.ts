@@ -137,13 +137,18 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
 
         return { id, token: made.token }
       }),
-    /** Whether GitLab still takes the token: not once it is revoked, has expired or is gone. */
+    /**
+     * Whether the token is still good to give out: not once it is revoked, has expired or is gone, or when GitLab
+     * refuses to say, as after a reconnect as another account. Fails when GitLab cannot answer.
+     */
     usable: (id: string) =>
       read(TokenState, 'GitLab token check', () =>
         provider
           .request<unknown>('GET', `/personal_access_tokens/${encodeURIComponent(id)}`)
           .catch((cause: unknown) =>
-            cause instanceof ForgeApiError && cause.status === 404 ? { data: { active: false } } : Promise.reject(cause)
+            cause instanceof ForgeApiError && cause.status < 500 && cause.status !== 429
+              ? { data: { active: false } }
+              : Promise.reject(cause)
           )
       ).pipe(Effect.map(({ active }) => active)),
     /** Revokes the token, or finds that GitLab no longer has it. */
