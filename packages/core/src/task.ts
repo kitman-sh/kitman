@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { ActorType, Id, Timestamp } from './common'
 import { WorkDomain } from './model-routing'
+import { TaskProjectedStatus } from './projected-status'
 import { TaskKey } from './task-key'
 
 export const TaskStateCategories = [
@@ -63,6 +64,7 @@ export const Task = Schema.Struct({
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
   domain: Schema.optionalKey(WorkDomain),
   state: TaskState,
+  projectedStatus: TaskProjectedStatus,
   priority: Schema.Literals(TaskPriorities),
   assigneeId: Schema.optionalKey(Id),
   creator: Schema.Struct({ type: Schema.Literals(['human', 'agent', 'system']), id: Schema.String }),

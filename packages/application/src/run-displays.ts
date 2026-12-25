@@ -44,6 +44,9 @@ import { ownDisplayKind, programClaimed } from './run-display-record'
 import { eligiblePresences, onlineRunnersIn, onlineRunnersOf, runnerPresencesIn, servesRun } from './runner-fit'
 import { liveReplica } from './runner-presence'
 
+/** What reads what Runs wait on, as `ProgramRunStore` does. */
+export type RunWaits = Pick<ProgramRunStore['Service'], 'waitingOf'>
+
 /** Whether a personal Runner of `ownerUserId` that runs deploy scripts, or commands, is online for the Workspace. */
 export const personalDeployRunnerOnline = (
   db: KitmanDb['Service'] | Transaction,
@@ -450,12 +453,7 @@ const rowsFor = <Row, E>(runIds: readonly string[], read: (runIds: readonly stri
  * as queued when it, and every running Run below it the reader may read, waits for nothing but a slot; its places are
  * named from it down, such as `review › pin`. `displayFacts` in run-list.ts reads the same.
  */
-export const slotWaitsOf = (
-  db: KitmanDb['Service'],
-  store: ProgramRunStore['Service'],
-  runIds: readonly string[],
-  now: Date
-) =>
+export const slotWaitsOf = (db: KitmanDb['Service'], store: RunWaits, runIds: readonly string[], now: Date) =>
   Effect.gen(function* () {
     const reader = yield* TeamReader
 
@@ -525,6 +523,13 @@ type ShownRun = {
   readonly projectedStatus: RunProjectedStatus
 }
 
+/** What else the reads say of a Run, for a caller that asks. */
+type RunFacts = {
+  readonly waitsOnlyForSlot: boolean
+  /** Of the Run and the Runs below it, while it is unsettled. */
+  readonly openQuestions: number
+}
+
 /**
  * A paused Run, or a failed program Run with no recorded reason against resuming. `resume` may still refuse one whose
  * branch a later Run took, or whose Task has another Build.
@@ -540,10 +545,10 @@ const isResumable = (run: Run, refused: ReadonlySet<string>) =>
  */
 export const runDisplaysWithSlots = (
   db: KitmanDb['Service'],
-  store: ProgramRunStore['Service'],
+  store: RunWaits,
   shown: readonly Run[],
   now: Date
-): Effect.Effect<(run: Run) => ShownRun & { readonly waitsOnlyForSlot: boolean }, Error> =>
+): Effect.Effect<(run: Run) => ShownRun & RunFacts, Error> =>
   Effect.gen(function* () {
     const runIds = shown.map(run => run.id)
     const workingRuns = shown.filter(run => working.includes(run.status))
@@ -690,14 +695,15 @@ export const runDisplaysWithSlots = (
       return {
         display,
         projectedStatus: projectRunStatus({ ...input, resumable: isResumable(run, refused) }, display, since),
-        waitsOnlyForSlot: waitsOnlyForSlot(wait)
+        waitsOnlyForSlot: waitsOnlyForSlot(wait),
+        openQuestions: input.questions.length + input.questionsBelow.length
       }
     }
   })
 
 export const runDisplays = (
   db: KitmanDb['Service'],
-  store: ProgramRunStore['Service'],
+  store: RunWaits,
   shown: readonly Run[],
   now: Date
 ): Effect.Effect<(run: Run) => ShownRun, Error> =>
@@ -710,7 +716,7 @@ export const runDisplays = (
 /** The projected status of each of these Runs the reader may read, by its id. */
 export const runProjectedStatuses = (
   db: KitmanDb['Service'],
-  store: ProgramRunStore['Service'],
+  store: RunWaits,
   runIds: readonly string[],
   now: Date
 ): Effect.Effect<ReadonlyMap<string, RunProjectedStatus>, Error> =>

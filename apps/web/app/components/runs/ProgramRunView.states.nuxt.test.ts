@@ -1,6 +1,7 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { RunActionSummary, RunDisplayState, RunGraphNode, RunShow } from '@kitman/core'
 import { shownRunStatus } from '@kitman/core/run-status.test-support'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -93,6 +94,7 @@ const teamTask: TeamTask = {
   title: 'Ship it',
   acceptanceCriteria: [],
   state: { id: 's1', name: 'Backlog', category: 'backlog', position: 0, color: '#94a3b8', agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

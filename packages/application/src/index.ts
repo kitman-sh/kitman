@@ -157,6 +157,8 @@ export * from './judge-agent'
 
 export * from './task-events'
 
+export { TaskRunsLive } from './task-runs'
+
 export { taskEvent } from './task-event-envelope'
 
 export { runEvent } from './run-events'

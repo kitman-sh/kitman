@@ -544,6 +544,8 @@ export const tasks = pgTable(
       .references(() => taskTypes.id),
     stateId: text('state_id').notNull(),
     stateCategory: text('state_category').$type<StateCategoryColumn>().notNull(),
+    /** When the Task entered `stateCategory`; null when no state change recorded it. */
+    categorySince: timestamp('category_since'),
     priority: integer('priority').default(0).notNull(),
     assigneeId: text('assignee_id').references(() => users.id, { onDelete: 'set null' }),
     creatorActorType: text('creator_actor_type').$type<'human' | 'agent' | 'system'>().notNull(),

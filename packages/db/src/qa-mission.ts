@@ -3,7 +3,7 @@ import type { Event, PmFact } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { runEvent, storeEventIn, taskEvent } from '@kitman/application'
 import { TasksDb } from '@kitman/tasks/infrastructure'
-import { and, asc, eq, inArray, lt } from 'drizzle-orm'
+import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { activeMission, id, missionId, owner, platform, runId, taskId, visionId, workspaceId } from './qa-fixtures'
 import { evidenceTask, failureReason, questionId, unsettledFinding } from './qa-runs'
@@ -155,6 +155,12 @@ export const seedMissionActivity = Effect.gen(function* () {
         causeJson: pass.cause,
         occurredAt: when
       })
+
+      if (from.category !== to.category)
+        yield* db
+          .update(tasks)
+          .set({ categorySince: when, updatedAt: sql`${tasks.updatedAt}` })
+          .where(eq(tasks.id, task.id))
 
       if (pass.actor === byPm.actor)
         yield* journal(

@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { AsyncResult, type Atom, AtomRegistry } from '@effect/atom-vue'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
@@ -31,6 +32,7 @@ const task: TeamTask = {
   description: 'All of it',
   acceptanceCriteria: [],
   state: { id: 's2', name: 'Backlog', category: 'backlog', position: 1, color: '#94a3b8', agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none',
   assigneeId: 'user-1',
   creator: { type: 'human', id: 'user-1' },

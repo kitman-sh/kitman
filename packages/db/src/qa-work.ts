@@ -206,6 +206,10 @@ export const seedWork = (now: Date) =>
         const state = states.find(s => s.name === stateName)
 
         if (!state) return yield* Effect.die('Unknown workflow state ' + stateName)
+
+        const createdAt = toDate(now.getTime() - 10 * 86400000)
+        const madeHere = ['triage', 'backlog', 'unstarted'].includes(state.category)
+
         yield* tasks.insert(
           new Task({
             id: taskId(number),
@@ -219,13 +223,14 @@ export const seedWork = (now: Date) =>
             typeId,
             stateId: state.id,
             stateCategory: state.category,
+            categorySince: madeHere ? createdAt : now,
             priority: priorities[number % priorities.length] ?? 'none',
             creator,
             origin,
             labelIds: labels.flatMap((label, i) => (number % 3 === i ? [label.id] : [])),
             projectId: missionId(project),
             sortKey: String(number) + 'V',
-            createdAt: toDate(now.getTime() - 10 * 86400000),
+            createdAt,
             updatedAt: now,
             revision: 1,
             ...(project === 'Speed up search' ? { milestoneId: milestone.id } : undefined),

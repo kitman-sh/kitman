@@ -1,4 +1,5 @@
 import type { Task } from '@kitman/core'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { toDate } from '@kitman/core/time'
 import type { tasks } from '@kitman/db'
 
@@ -19,6 +20,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   typeId: 'type-feature',
   stateId: 'team-1:Backlog',
   stateCategory: 'backlog',
+  categorySince: null,
   priority: 0,
   assigneeId: null,
   creatorActorType: 'human',
@@ -53,6 +55,7 @@ export const taskFixture = (overrides: Partial<Task> = {}): Task => ({
   title: 'Task',
   acceptanceCriteria: [],
   state: { id: 'team-1:Backlog', name: 'Backlog', category: 'backlog' },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },
