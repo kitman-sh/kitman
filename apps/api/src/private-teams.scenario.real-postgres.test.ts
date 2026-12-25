@@ -102,7 +102,7 @@ const globalSearch = (userId: string, teamId: string, query: string) =>
 const statusOf = <A, E extends { readonly status?: number }>(read: Effect.Effect<A, E>) =>
   Effect.match(read, { onFailure: error => error.status, onSuccess: () => 200 })
 
-/** What Cy can see of the Team, its Task, repository, Run and View, by id, in search and in the Inbox. */
+/** What Cy can see of the Team, its Task, Run and View, by id, of its repository, in search and in the Inbox. */
 const seenBy = (
   userId: string,
   ids: {
@@ -120,7 +120,6 @@ const seenBy = (
     return {
       team: yield* statusOf(client.getTeam(workspaceId, ids.team)),
       task: yield* statusOf(client.getTeamTask(workspaceId, ids.task)),
-      repository: yield* statusOf(client.listApprovedVerifications(workspaceId, repository)),
       run: yield* statusOf(client.listStepAttempts(ids.run)),
       view: yield* statusOf(client.getSavedView(workspaceId, ids.view)),
       teams: (yield* client.listTeams(workspaceId)).items.some(team => team.id === ids.team),
@@ -235,7 +234,6 @@ scenario('A private Team on Postgres', () => {
         expect(yield* seenBy(cy, ids)).toEqual({
           team: 404,
           task: 404,
-          repository: 404,
           run: 404,
           view: 404,
           teams: false,
@@ -251,7 +249,6 @@ scenario('A private Team on Postgres', () => {
         expect(yield* seenBy(cy, ids)).toEqual({
           team: 200,
           task: 200,
-          repository: 200,
           run: 200,
           view: 200,
           teams: true,

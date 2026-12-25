@@ -239,6 +239,7 @@ const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 /** Their launch is an Activity too, and all of it when it fails. */
 const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
 
+/** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
 
 const launchedKinds = new Set<RunGraphNode['kind']>(['agent', 'question', 'child'])
