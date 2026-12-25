@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  actionsOfJournal,
   capabilitiesOf,
   type DiagnosisGrounds,
   type RecordedEvent,
@@ -14,6 +13,7 @@ import build from './build'
 import standingPm from './pm'
 import pmMission from './pm-mission'
 import { PmDiagnosis } from './pm-nonconvergence'
+import { workActionsOf, workLaunchesOf } from './pm-update.test-support'
 
 const missionId = 'mission-1'
 
@@ -170,7 +170,7 @@ const answered = (
 }
 
 const actions = (ran: Ran) =>
-  actionsOfJournal(ran.journal.activities)
+  workActionsOf(ran.journal.activities)
     .filter(({ entry }) => !entry.kind.includes('.'))
     .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, reason: entry.reason }))
 
@@ -228,9 +228,11 @@ describe('a Task whose Build failed again after its retry', () => {
 
   it('shows its diagnose Step the Task, the Mission scope and its Runs, and no person is asked', async () => {
     const ran = await diagnosed(narrow, grounds({ labels: ['release-blocker'] }))
-    const [launch] = ran.agentLaunches
+    const [launch] = workLaunchesOf(ran.agentLaunches)
 
-    expect(ran.agentLaunches.map(({ agent, step }) => [agent, step])).toEqual([['pm', `diagnose:${again}`]])
+    expect(workLaunchesOf(ran.agentLaunches).map(({ agent, step }) => [agent, step])).toEqual([
+      ['pm', `diagnose:${again}`]
+    ])
 
     for (const shown of [...criteria, ...outOfScope, 'release-blocker', 'build-1', 'OutputInvalid in implement'])
       expect(launch?.prompt).toContain(shown)
@@ -305,7 +307,7 @@ describe('a Task whose Build failed again after its retry', () => {
   ])('is left alone, undiagnosed, when it is %s', async (_, read) => {
     const ran = await diagnosed(narrow, read)
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(starts(ran)).toEqual([])
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'not_needed'])
@@ -343,7 +345,7 @@ describe('a narrowed rebuild that failed', () => {
     ])
     expect(ran.childRuns.map(({ loop, step }) => [loop, step])).toEqual([['build', `take_over:${key}`]])
     expect(ran.startedRuns).toEqual([])
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['took_over'])
   })
@@ -428,7 +430,7 @@ describe('a take-over that failed', () => {
       hostSteps: { [`pm_parent:${key}`]: { pm: true }, [`diagnosis_grounds:${key}`]: read }
     })
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(starts(ran)).toEqual([])
     expect(parks(ran)).toHaveLength(1)
     expect(kinds(ran)).toEqual(['parked'])
@@ -464,7 +466,7 @@ describe('a diagnosis that asks', () => {
   it('asks instead of parking a Task a standing order keeps out of Backlog', async () => {
     const ran = await diagnosed(askLead, grounds({ labels: ['release-blocker'] }))
 
-    expect(ran.agentLaunches[0]?.prompt).toContain('Follow the standing orders in your brief')
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('Follow the standing orders in your brief')
     expect(ran.openedQuestions[0]?.request).toMatchObject({ recommendationReason: askLead.reason })
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
@@ -476,7 +478,7 @@ describe('a diagnosis that asks', () => {
   ])('tells the agent that a standing order against parking takes %s', async (_name, read, told) => {
     const ran = await diagnosed(askLead, read)
 
-    expect(ran.agentLaunches[0]?.prompt).toContain(told)
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(told)
     expect(parks(ran)).toEqual([])
   })
 
@@ -681,7 +683,7 @@ describe('a Task whose Team not every reader of the PM Run may read', () => {
       ]
     })
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: 'Park', pm: { kind: 'person_approval' } })
     expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
     expect(parks(ran)).toEqual([])
@@ -702,7 +704,7 @@ describe('a Task whose Team not every reader of the PM Run may read', () => {
       ]
     })
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })

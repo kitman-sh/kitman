@@ -1,0 +1,414 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  actionsOfJournal,
+  type DraftUpdateRequest,
+  type MissionHealth,
+  type MissionStanding,
+  type MissionWorkTask,
+  type RecordedEvent,
+  StepFailed,
+  testLoop
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import pmMission from './pm-mission'
+import { doneReport, withReport } from './pm-update'
+
+const missionId = 'mission-1'
+
+const event = (sequence: number, type: string, data: RecordedEvent['data'] = {}): RecordedEvent => ({
+  sequence,
+  id: `${type}:${sequence}`,
+  type,
+  occurredAt: '2026-12-10T10:00:00.000Z',
+  correlation: { missionId },
+  data: { missionId, ...data }
+})
+
+const completed = event(900, 'mission.completed')
+
+const leadChanged = (sequence: number) => event(sequence, 'mission.lead_changed', { to: 'user-2' })
+
+const milestoneClosed = event(101, 'milestone.closed', { milestoneId: 'milestone-1' })
+
+const parked = [{ id: 'task-1', key: 'KIT-1' }]
+
+const task = (key: string, fields: Partial<MissionWorkTask> = {}): MissionWorkTask => ({
+  id: key,
+  key,
+  title: `Title of ${key}`,
+  stateCategory: 'completed',
+  releaseTags: [],
+  ...fields
+})
+
+/** The Mission as Kitman keeps it across the PM Runs of a test: its facts, and its drafts by key. */
+const missionHost = (fields: Partial<MissionStanding> = {}) => {
+  const facts: MissionStanding = {
+    at: '2026-12-10T10:00:00.000Z',
+    status: 'active',
+    openTasks: 2,
+    parked: [],
+    leadTimes: {},
+    ...fields
+  }
+
+  const drafts = new Map<string, DraftUpdateRequest & { readonly id: string }>()
+  const refusals: string[] = []
+  let latest = facts.reported
+
+  return {
+    facts,
+    drafts,
+    refusals,
+    discard: () => {
+      latest = undefined
+    },
+    activities: {
+      missionStanding: {
+        run: () => Effect.sync(() => ({ ...facts, ...(latest === undefined ? undefined : { reported: latest }) }))
+      },
+      missionWork: {
+        run: () =>
+          Effect.succeed({
+            tasks: [task('KIT-1', { delivery: 'released', releaseTags: ['1.2.0'] })],
+            milestones: [{ id: 'milestone-1', name: 'Beta' }]
+          })
+      },
+      draftUpdate: {
+        run: (request: DraftUpdateRequest, step: string) =>
+          Effect.suspend(() => {
+            const refusal = refusals.shift()
+
+            if (refusal !== undefined) return Effect.fail(new StepFailed({ step, reason: refusal }))
+            const key = request.draftKey ?? step
+            const kept = drafts.get(key)
+
+            if (kept !== undefined) return Effect.succeed({ id: kept.id })
+            const id = `update-${drafts.size + 1}`
+
+            drafts.set(key, { ...request, id })
+            latest = { updateId: id, health: request.health }
+
+            return Effect.succeed({ id })
+          })
+      }
+    }
+  }
+}
+
+type Script = Omit<Parameters<typeof testLoop>[1], 'input'>
+
+const run = (host: ReturnType<typeof missionHost>, script: Script) =>
+  Effect.runPromise(testLoop(pmMission, { input: { missionId }, activities: host.activities, ...script }))
+
+const updates = (journal: Parameters<typeof actionsOfJournal>[0]) =>
+  actionsOfJournal(journal).flatMap(({ entry }) =>
+    entry.kind.startsWith('update_') ? [[entry.kind, entry.reason]] : []
+  )
+
+const drafted = (host: ReturnType<typeof missionHost>): [string, MissionHealth][] =>
+  [...host.drafts].map(([key, { health }]) => [key, health])
+
+const onTrack = { updateId: 'update-0', health: 'on_track' } as const
+
+const writeAt = (cause: string) => `reported[${cause}]/written/write`
+
+const prose = { note: 'KIT-1 waits on a licence.' }
+
+describe('a Mission Update on a change of health', () => {
+  it('is drafted once, and not again by later unrelated Events while it waits for approval', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+
+    const script = {
+      recordedEvents: [leadChanged(101), leadChanged(102), leadChanged(103), completed],
+      outputs: { [writeAt('101:mission.lead_changed')]: prose }
+    }
+
+    const ran = await run(host, script)
+
+    expect(drafted(host)).toEqual([
+      ['101:mission.lead_changed', 'at_risk'],
+      ['900:mission.completed', 'at_risk']
+    ])
+    expect(host.drafts.get('101:mission.lead_changed')?.note).toBe(prose.note)
+    expect(updates(ran.journal.activities)[0]).toEqual([
+      'update_drafted',
+      'Health moved from on track to at risk: the PM parked KIT-1.'
+    ])
+    expect(ran.agentLaunches.filter(launch => launch.agent === 'writer')).toHaveLength(2)
+
+    const replayed = await run(host, { ...script, journal: ran.journal })
+
+    expect(replayed.activities).toEqual([])
+    expect(host.drafts.size).toBe(2)
+  })
+
+  it('is not drafted again by this Run once a person discards it', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+    const { draftUpdate } = host.activities
+
+    await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        draftUpdate: {
+          run: (request, step) => draftUpdate.run(request, step).pipe(Effect.tap(() => Effect.sync(host.discard)))
+        }
+      }
+    })
+
+    expect([...host.drafts.keys()]).toEqual(['101:mission.lead_changed', '900:mission.completed'])
+  })
+
+  it('is the first one after an Event when the PM reported none yet', async () => {
+    const host = missionHost()
+    const ran = await run(host, { recordedEvents: [leadChanged(101), leadChanged(102), completed] })
+
+    expect(drafted(host)[0]).toEqual(['101:mission.lead_changed', 'on_track'])
+    expect(host.drafts.get('101:mission.lead_changed')?.note).toBe('It is on track: no Task is parked.')
+    expect(host.drafts.size).toBe(2)
+    expect(updates(ran.journal.activities)[0]?.[1]).toBe('First health reported, on track: no Task is parked.')
+  })
+
+  it('is tried again at the next Event when Kitman refused it, journaling the refusal once and writing it once', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+
+    host.refusals.push('Nobody can approve it', 'Nobody can approve it')
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), leadChanged(103), completed],
+      outputs: { [writeAt('101:mission.lead_changed')]: prose }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities).map(([kind]) => kind)).toEqual([
+      'update_not_drafted',
+      'update_drafted',
+      'update_drafted'
+    ])
+    expect(host.drafts.get('103:mission.lead_changed')?.note).toBe(prose.note)
+  })
+})
+
+describe('a Mission Update on an occasion', () => {
+  it('is drafted once when a Milestone closes and once when the Mission completes, and never again for the same Event', async () => {
+    const host = missionHost({ reported: onTrack })
+
+    const script = {
+      recordedEvents: [milestoneClosed, completed],
+      outputs: {
+        [writeAt('101:milestone.closed')]: { note: 'Beta is out.' },
+        [writeAt('900:mission.completed')]: { note: 'All of it shipped.' }
+      }
+    }
+
+    const ran = await run(host, script)
+
+    const both = [
+      ['101:milestone.closed', 'on_track'],
+      ['900:mission.completed', 'on_track']
+    ] as const
+
+    expect(drafted(host)).toEqual(both.map(pair => [...pair]))
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_drafted', 'Milestone Beta closed.'],
+      ['update_drafted', 'Its Mission completed.']
+    ])
+    expect(host.drafts.get('900:mission.completed')?.note).toBe(
+      'All of it shipped.\n\nReleased:\n- KIT-1 Title of KIT-1: released in 1.2.0'
+    )
+
+    expect((await run(host, { ...script, journal: ran.journal })).activities).toEqual([])
+    // A PM Run started later, with no journal of the first, reads the same Events again.
+    await run(host, script)
+
+    expect(host.drafts.size).toBe(2)
+  })
+
+  it('is one draft when the health changed on that Event too', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+    const ran = await run(host, { recordedEvents: [milestoneClosed, completed] })
+
+    expect(drafted(host)[0]).toEqual(['101:milestone.closed', 'at_risk'])
+    expect(host.drafts.size).toBe(2)
+    expect(updates(ran.journal.activities)[0]?.[1]).toBe(
+      'Milestone Beta closed; health moved from on track to at risk: the PM parked KIT-1.'
+    )
+  })
+})
+
+describe('a Mission Update when time alone changes health', () => {
+  const deadline = '2026-12-21T00:00:00.000Z'
+
+  /** Reads as Kitman does with no Event recorded: nothing until `until`, which the clock then stands at. */
+  const quietReads = (host: ReturnType<typeof missionHost>, rounds: number) => {
+    const untils: (string | undefined)[] = []
+
+    return {
+      untils,
+      nextEvents: {
+        run: ({ until }: { readonly until?: string | undefined }) =>
+          Effect.sync(() => {
+            untils.push(until)
+
+            if (untils.length > rounds) return { events: [completed], cursor: completed.sequence }
+
+            if (until !== undefined) Object.assign(host.facts, { at: until })
+
+            return { events: [], cursor: 0 }
+          })
+      }
+    }
+  }
+
+  it('wakes when the target date passes, with no lead time to forecast by and no Events, and drafts off track once', async () => {
+    const host = missionHost({ reported: onTrack, targetDate: '2026-12-20' })
+    const { untils, nextEvents } = quietReads(host, 3)
+
+    const ran = await run(host, { activities: { ...host.activities, nextEvents } })
+
+    expect(untils).toEqual([deadline, undefined, undefined, undefined])
+    expect(drafted(host)).toEqual([
+      [`time:${deadline}`, 'off_track'],
+      ['900:mission.completed', 'off_track']
+    ])
+    expect(updates(ran.journal.activities)[0]).toEqual([
+      'update_drafted',
+      'Health moved from on track to off track: its target date 2026-12-20 passed before it was completed.'
+    ])
+  })
+
+  it('wakes first when the forecast passes the target date', async () => {
+    const day = 24 * 60 * 60 * 1000
+    const host = missionHost({ reported: onTrack, targetDate: '2026-12-20', leadTimes: { mission: 2 * day } })
+    const { untils, nextEvents } = quietReads(host, 2)
+
+    await run(host, { activities: { ...host.activities, nextEvents } })
+
+    expect(untils).toEqual(['2026-12-17T00:00:00.000Z', deadline, undefined])
+    expect(drafted(host).slice(0, 2)).toEqual([
+      ['time:2026-12-17T00:00:00.000Z', 'at_risk'],
+      [`time:${deadline}`, 'off_track']
+    ])
+  })
+
+  it('reports at once a target date that passed while no PM ran', async () => {
+    const at = '2026-12-24T08:00:00.000Z'
+    const host = missionHost({ reported: onTrack, targetDate: '2026-12-20', at })
+    const { untils, nextEvents } = quietReads(host, 1)
+
+    await run(host, { activities: { ...host.activities, nextEvents } })
+
+    expect(untils).toEqual([at, undefined])
+    expect(drafted(host)[0]).toEqual([`time:${at}`, 'off_track'])
+  })
+
+  it('never wakes a Mission with no target date', async () => {
+    const host = missionHost({ reported: onTrack })
+    const { untils, nextEvents } = quietReads(host, 1)
+
+    await run(host, { activities: { ...host.activities, nextEvents } })
+
+    expect(untils).toEqual([undefined, undefined])
+  })
+})
+
+describe('a Run moved to a newer version, which reads its Events again', () => {
+  const beforeMove = ({ activities, deferreds }: Awaited<ReturnType<typeof run>>['journal']) => {
+    const kept = ([name]: readonly [string, unknown]) => !name.startsWith('next_events')
+
+    return {
+      activities: Object.fromEntries(Object.entries(activities).filter(kept)),
+      deferreds: Object.fromEntries(Object.entries(deferreds).filter(kept))
+    }
+  }
+
+  it('drafts what it had not, whatever it drafted before in other batches', async () => {
+    const host = missionHost({ reported: onTrack, targetDate: '2026-12-20' })
+    let reads = 0
+
+    const first = await run(host, {
+      activities: {
+        ...host.activities,
+        nextEvents: {
+          run: () =>
+            Effect.suspend(() => {
+              reads += 1
+
+              if (reads > 1) return Effect.die('its Runner stopped')
+              Object.assign(host.facts, { at: '2026-12-21T00:00:00.000Z' })
+
+              return Effect.succeed({ events: [], cursor: 0 })
+            })
+        }
+      }
+    })
+
+    expect(host.drafts.size).toBe(1)
+
+    await run(host, { journal: beforeMove(first.journal), recordedEvents: [milestoneClosed, completed] })
+
+    expect([...host.drafts.keys()]).toEqual([
+      'time:2026-12-21T00:00:00.000Z',
+      '101:milestone.closed',
+      '900:mission.completed'
+    ])
+  })
+
+  it('drafts nothing for a Milestone the version before already read the closing of', async () => {
+    const host = missionHost({ reported: onTrack, handledUntil: '2026-12-10T10:00:00.001Z' })
+
+    await run(host, { recordedEvents: [milestoneClosed, completed] })
+
+    expect([...host.drafts.keys()]).toEqual(['900:mission.completed'])
+  })
+})
+
+describe('the done report', () => {
+  it('names every Task as released, done but not released, or not done with its reason', () => {
+    expect(
+      doneReport({
+        milestones: [],
+        tasks: [
+          task('KIT-1', { delivery: 'released', releaseTags: ['1.2.0', '1.3.0'] }),
+          task('KIT-2', { delivery: 'unreleased' }),
+          task('KIT-3'),
+          task('KIT-4', { stateCategory: 'canceled' }),
+          task('KIT-5', { stateCategory: 'duplicate' }),
+          task('KIT-6', { stateCategory: 'backlog', parked: { note: 'It waits\non a licence.' } }),
+          task('KIT-7', { stateCategory: 'started' }),
+          task('KIT-8', { delivery: 'reverted' }),
+          task('task-9', { title: 'task-9', stateCategory: 'backlog', parked: {}, withheld: true })
+        ]
+      })
+    ).toBe(
+      [
+        'Released:',
+        '- KIT-1 Title of KIT-1: released in 1.2.0, 1.3.0',
+        '',
+        'Done, not released:',
+        '- KIT-2 Title of KIT-2: landed, unreleased',
+        '- KIT-3 Title of KIT-3: completed with no change to release',
+        '',
+        'Not done:',
+        '- KIT-4 Title of KIT-4: canceled',
+        '- KIT-5 Title of KIT-5: duplicate',
+        '- KIT-6 Title of KIT-6: parked by the PM: It waits on a licence.',
+        '- KIT-7 Title of KIT-7: still in started',
+        '- KIT-8 Title of KIT-8: its change was reverted',
+        '- task-9 (in a private Team): parked by the PM'
+      ].join('\n')
+    )
+  })
+
+  it('stays whole in a note at its longest, which gives way to it', () => {
+    const tasks = Array.from({ length: 200 }, (_, at) => task(`KIT-${at}`, { title: 'Long '.repeat(30) }))
+    const report = doneReport({ tasks, milestones: [] })
+    const note = withReport('Prose. '.repeat(2000), report)
+
+    expect(note.length).toBeLessThanOrEqual(10_000)
+
+    for (const { key } of tasks) expect(note).toContain(`- ${key}: `)
+  })
+})

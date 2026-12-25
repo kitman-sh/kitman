@@ -2315,6 +2315,9 @@
             },
             "required": ["runs", "taskChanges"],
             "additionalProperties": true
+          },
+          "draftKey": {
+            "type": "string"
           }
         },
         "required": ["missionId", "health", "note", "writtenFrom"],
@@ -6284,6 +6287,184 @@
           }
         },
         "required": ["status", "jobs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "missionStanding": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "targetDate": {
+            "type": "string"
+          },
+          "openTasks": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "parked": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "key"],
+              "additionalProperties": true
+            }
+          },
+          "leadTimes": {
+            "type": "object",
+            "properties": {
+              "mission": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "teams": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": true
+          },
+          "reported": {
+            "type": "object",
+            "properties": {
+              "updateId": {
+                "type": "string"
+              },
+              "health": {
+                "type": "string",
+                "enum": ["on_track", "at_risk", "off_track"]
+              }
+            },
+            "required": ["updateId", "health"],
+            "additionalProperties": true
+          },
+          "handledUntil": {
+            "type": "string"
+          }
+        },
+        "required": ["at", "status", "openTasks", "parked", "leadTimes"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "missionWork": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "stateCategory": {
+                  "type": "string"
+                },
+                "delivery": {
+                  "type": "string",
+                  "enum": ["unreleased", "unknown", "released", "reverted"]
+                },
+                "releaseTags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "parked": {
+                  "type": "object",
+                  "properties": {
+                    "note": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "withheld": {
+                  "type": "boolean",
+                  "enum": [true]
+                }
+              },
+              "required": ["id", "key", "title", "stateCategory", "releaseTags"],
+              "additionalProperties": true
+            }
+          },
+          "milestones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "name"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["tasks", "milestones"],
         "additionalProperties": true
       },
       "definitions": {}

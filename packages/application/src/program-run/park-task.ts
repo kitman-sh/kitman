@@ -115,7 +115,12 @@ export const parkTaskStore = ({ db, taskCommands, redactorFor }: StoreContext): 
         if (note !== undefined) {
           const redact = yield* redactorFor(run.id)
 
-          yield* postRunNoteOnce(tx, { run, task, content: redact(note), metadata: { runId: run.id, step } })
+          yield* postRunNoteOnce(tx, {
+            run,
+            task,
+            content: redact(note),
+            metadata: { runId: run.id, step, parked: true }
+          })
         }
 
         return { taskId: task.id, stateId: backlog.id }

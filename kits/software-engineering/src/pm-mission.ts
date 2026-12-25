@@ -54,6 +54,7 @@ import {
   releaseQuestionStep
 } from './pm-release-failure'
 import { settledWords, standingOf } from './pm-standing'
+import { reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
   conductorLoop,
@@ -1512,8 +1513,9 @@ const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
 /**
  * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events, journals what it does
  * about them, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers
- * once, and hands on to diagnosis when it goes idle again. Pausing the Mission pauses it, with the Events it has not
- * read yet left for when it resumes.
+ * once, and hands on to diagnosis when it goes idle again. It drafts a Mission Update once the Mission's health, after an
+ * Event or by time alone, is no longer the one it last reported, a Milestone closes, or the Mission completes. Pausing the
+ * Mission pauses it, with the Events it has not read yet left for when it resumes.
  */
 export default defineLoop({
   id: 'pm-mission',
@@ -1527,9 +1529,9 @@ export default defineLoop({
   },
   input: Input,
   output: Output,
-  agents: { pm: 'pm' },
+  agents: { pm: 'pm', writer: 'writer' },
   checkout: 'none',
-  capabilities: ['agent_work', 'ask', 'call'],
+  capabilities: ['agent_work', 'ask', 'call', 'read_mission', 'draft_update'],
   lends: [...new Set([...capabilitiesOf(conductor), ...capabilitiesOf(land), ...capabilitiesOf(build)])],
   run: input =>
     Effect.gen(function* () {
@@ -1667,32 +1669,22 @@ export default defineLoop({
           }
         })
 
-      for (let round = 1; ; round++) {
-        yield* releaseUnblocked(missionId, round, refusal)
+      const reporting = yield* startReporting(missionId)
 
-        const read = yield* nextEvents(`events:${round}`, {
-          types: missionEventTypes,
-          correlate: { missionId },
-          after,
-          steered: true
-        })
-
-        after = read.cursor
-
-        // First, so its agent Step is the next one, which a queued steer goes to.
-        if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
-
-        for (const event of read.events) {
+      const handleEvent = (event: RecordedEvent) =>
+        Effect.gen(function* () {
           if (event.type === 'run.idle') {
             yield* recoverIdle(missionId, event, asked)
-            continue
+
+            return
           }
 
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
             yield* followAnswer(event, asked)
             yield* followReleaseAnswer(event)
-            continue
+
+            return
           }
 
           yield* classifyEvent(event)
@@ -1702,7 +1694,7 @@ export default defineLoop({
             releasesInHand.has(text(event.data.runId) ?? '') &&
             (event.type === 'run.failed' || event.type === 'run.partial')
           )
-            continue
+            return
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
@@ -1728,6 +1720,35 @@ export default defineLoop({
               branch._tag === 'Done' ? branch.round : undefined,
               event.occurredAt
             )
+        })
+
+      for (let round = 1; ; round++) {
+        yield* releaseUnblocked(missionId, round, refusal)
+
+        const read = yield* nextEvents(`events:${round}`, {
+          types: missionEventTypes,
+          correlate: { missionId },
+          after,
+          ...(reporting.until === undefined ? undefined : { until: reporting.until }),
+          steered: true
+        })
+
+        after = read.cursor
+
+        // First, so its agent Step is the next one, which a queued steer goes to.
+        if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
+
+        if (read.events.length === 0 && read.steered !== true && reporting.until !== undefined)
+          yield* reportHealth(
+            `time:${round}:${reporting.until}`,
+            missionId,
+            { _tag: 'Time', due: reporting.until },
+            reporting
+          )
+
+        for (const event of read.events) {
+          yield* handleEvent(event)
+          yield* reportHealth(`${event.sequence}:${event.type}`, missionId, { _tag: 'Event', event }, reporting)
 
           if (event.type === 'mission.completed')
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }

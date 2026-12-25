@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  actionsOfJournal,
   capabilitiesOf,
   defineLoop,
   type CaughtUpFailure,
@@ -36,6 +35,7 @@ import land from './land'
 import { handleIt } from './pm-release-failure'
 import release from './release'
 import conductor from './conductor'
+import { workActionsOf, workStepsOf, workLaunchesOf } from './pm-update.test-support'
 
 const missionId = 'mission-1'
 
@@ -100,8 +100,8 @@ const gateStarts = (ran: { readonly steps: readonly { readonly name: string; rea
 const run = (script: Omit<Parameters<typeof testLoop>[1], 'input'>) =>
   Effect.runPromise(testLoop(pmMission, { input: { missionId }, ...script }))
 
-const actions = (journal: Parameters<typeof actionsOfJournal>[0]) =>
-  actionsOfJournal(journal)
+const actions = (journal: Parameters<typeof workActionsOf>[0]) =>
+  workActionsOf(journal)
     .filter(({ entry }) => !entry.kind.includes('.'))
     .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject, reason: entry.reason }))
 
@@ -203,7 +203,7 @@ describe('pm-mission and a failed Build', () => {
       ]
     })
 
-    const [retried] = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
+    const [retried] = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
     const carried = JSON.stringify(retried?.entry)
 
     expect(carried).toContain('review-child-1')
@@ -695,7 +695,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       ['not_retried', missionId],
       ['not_retried', 'build-1']
     ])
-    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-2')
+    expect(JSON.stringify(workActionsOf(ran.journal.activities))).not.toContain('build-2')
   })
 
   it('records, and does not retry, a Run some reader of its own may not read, and does not name it', async () => {
@@ -710,7 +710,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
           'Not retried: a Run that not every reader here may open failed on Runner mk-desktop, whose disk is full, until a person fixes it'
       }
     ])
-    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-1')
+    expect(JSON.stringify(workActionsOf(ran.journal.activities))).not.toContain('build-1')
   })
 })
 
@@ -721,14 +721,14 @@ describe('pm-mission and the Events it only reads', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(actionsOfJournal(ran.journal.activities)).toEqual([])
+    expect(workActionsOf(ran.journal.activities)).toEqual([])
   })
 
   it('still journals an action it takes, with its reason', async () => {
     const ran = await run({ recordedEvents: [buildFailed(), completed()] })
 
     expect(
-      actionsOfJournal(ran.journal.activities).map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
+      workActionsOf(ran.journal.activities).map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
     ).toEqual([{ kind: 'retried', reason: 'Retried once after AgentBackendRefusal in implement' }])
   })
 })
@@ -739,7 +739,7 @@ const recoveries = (ran: { readonly steps: readonly { readonly name: string; rea
   ran.steps.filter(step => step.kind === 'recover_run').map(step => step.name)
 
 const agentSteps = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
-  ran.steps.filter(step => step.kind === 'agent_work')
+  workStepsOf(ran.steps).filter(step => step.kind === 'agent_work')
 
 describe('pm-mission and an idle Run', () => {
   it('recovers an idle Run of its Mission once through runs.recover, and records nothing for one no longer idle', async () => {
@@ -1132,7 +1132,7 @@ describe("pm-mission and a work Run's Question", () => {
     const ran = await run(script)
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['answer:question-1'])
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['answer:question-1'])
     expect(kinds(ran, 'pm_answer')).toEqual(['decide:question-1'])
     expect(passes(ran)).toEqual([])
     expect(actions(ran.journal.activities)).toEqual([
@@ -1224,7 +1224,7 @@ describe("pm-mission and a work Run's Question", () => {
       }
     })
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(passes(ran)).toEqual([])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['skipped'])
   })
@@ -1289,7 +1289,7 @@ describe("pm-mission and a work Run's Question", () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(kinds(ran, 'pm_answer')).toEqual([])
     expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
     expect(actions(ran.journal.activities)).toEqual([
@@ -1359,7 +1359,7 @@ describe("pm-mission and a work Run's Question", () => {
     const ran = await askedToMerge(mergeGrounds(changeRequest, releaseTrigger))
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(kinds(ran, 'pm_answer')).toEqual([])
     expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on'])
@@ -1368,7 +1368,7 @@ describe("pm-mission and a work Run's Question", () => {
   it("lets its answer Step decide a Merge Question into the Mission's integration branch, even under a manual release", async () => {
     const ran = await askedToMerge(mergeGrounds(intoIntegration, 'manual'))
 
-    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['answer:merge-1'])
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['answer:merge-1'])
     expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
     expect(kinds(ran, 'hand_on')).toEqual([])
   })
@@ -1395,7 +1395,7 @@ describe("pm-mission and a work Run's Question", () => {
     const ran = await run(script)
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(passes(ran)).toEqual([])
     expect(ran.steps.filter(step => step.kind === 'pm_answer')).toEqual([])
     expect(ran.steps.filter(step => step.kind === 'hand_on').map(step => step.name)).toEqual(['hand_on:review-1'])
@@ -1459,7 +1459,7 @@ describe("pm-mission and a work Run's Question", () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(ran.steps.filter(step => step.name === 'grounds:question-1')).toEqual([])
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(actions(ran.journal.activities)).toEqual([])
   })
 
@@ -1594,7 +1594,7 @@ describe('pm-mission turned on mid-Mission', () => {
       }
     })
 
-    const [retried] = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
+    const [retried] = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
 
     expect(retried?.entry).toMatchObject({
       reason: 'Retried once after ChildFailed in rallied/reviewed/review',
@@ -1667,7 +1667,7 @@ describe('pm-mission turned on mid-Mission', () => {
 
     expect(retries(ran)).toEqual([])
     expect(
-      actionsOfJournal(ran.journal.activities)
+      workActionsOf(ran.journal.activities)
         .filter(({ entry }) => entry.kind !== 'mission.completed')
         .map(({ entry }) => [entry.kind, entry.subject])
     ).toEqual([
@@ -2323,10 +2323,10 @@ describe('pm-mission steered while it waits on Events', () => {
     const ran = await run(script)
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
-    expect(ran.agentLaunches[0]?.prompt).toContain('- Question question-1, asked by Run build-1')
-    expect(ran.agentLaunches[0]?.prompt).not.toContain('question-2')
-    expect(ran.agentLaunches[1]?.prompt).toContain(
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('- Question question-1, asked by Run build-1')
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).not.toContain('question-2')
+    expect(workLaunchesOf(ran.agentLaunches)[1]?.prompt).toContain(
       "## A person's steer\n\nAnswer both standing Questions: take them over."
     )
     expect(kinds(ran, 'hand_on')).toEqual(['decide:question-1'])
@@ -2365,7 +2365,7 @@ describe('pm-mission steered while it waits on Events', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches.find(launch => launch.step === 'answer:question-1')?.prompt).not.toContain(
+    expect(workLaunchesOf(ran.agentLaunches).find(launch => launch.step === 'answer:question-1')?.prompt).not.toContain(
       "A person's steer"
     )
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['steered', 'answered'])
@@ -2447,8 +2447,8 @@ describe('pm-mission and a failed Release', () => {
   ])('asks the lead about %s, irreversible, with a recommendation and reason', async (_, failure, retry) => {
     const { ran, key } = await failing(failure())
 
-    expect(ran.agentLaunches.map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
-    expect(ran.agentLaunches[0]?.prompt).toContain('r-1')
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('r-1')
     expect(ran.openedQuestions).toHaveLength(1)
     expect(ran.openedQuestions[0]?.request).toMatchObject({
       options: [retry, handleIt],
@@ -2697,7 +2697,7 @@ describe('pm-mission and a failed Release', () => {
       hostSteps: { [`release_standing:${key}`]: standing }
     })
 
-    expect(ran.agentLaunches).toEqual([])
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(ran.openedQuestions).toEqual([])
     expect(actions(ran.journal.activities).at(-1)).toMatchObject({
       kind: 'not_needed',

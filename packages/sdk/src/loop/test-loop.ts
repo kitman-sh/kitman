@@ -38,6 +38,9 @@ import type {
   MergedChangeRequestStep,
   DraftUpdateStep,
   RecordMeasureStep,
+  MissionStandingStep,
+  MissionWorkStep,
+  ReadEventsStep,
   FileStep,
   IntegrationBranchStep,
   MergeChangeRequestStep,
@@ -214,6 +217,9 @@ export type HostActivities = {
     readonly target: RunOf<typeof DeployTargetStep>
   }
   readonly startRun: { readonly run: RunOf<typeof StartRunStep> }
+  readonly missionStanding: { readonly run: RunOf<typeof MissionStandingStep> }
+  readonly missionWork: { readonly run: RunOf<typeof MissionWorkStep> }
+  readonly nextEvents: { readonly run: RunOf<typeof ReadEventsStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -262,7 +268,10 @@ const overriddenSteps = (
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
     liveBranches: overrides.changeRequestRead?.liveBranches,
-    startRun: overrides.startRun?.run
+    startRun: overrides.startRun?.run,
+    missionStanding: overrides.missionStanding?.run,
+    missionWork: overrides.missionWork?.run,
+    nextEvents: overrides.nextEvents?.run
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
