@@ -237,9 +237,8 @@ contract('QA seed', () => {
         const kinds = pm.actions.items.map(action => action.kind)
         expect(pm.state).toBe('running')
         expect(kinds).toEqual(expect.arrayContaining(['released', 'loop_moved', 'asked']))
-        const activity = pm.actions.items.filter(action => action.fact?.kind === 'read')
-        expect(activity.length).toBeGreaterThan(50)
-        expect(new Set(activity.map(event => event.kind)).size).toBeGreaterThan(1)
+        // The Events an older PM journaled as read are seeded too, and are no actions of its.
+        expect(pm.actions.items.filter(action => action.fact?.kind === 'read')).toEqual([])
 
         const inbox = (yield* owner.listInbox(workspace)).items
         const notifications = inbox.flatMap(item => item.notifications)
