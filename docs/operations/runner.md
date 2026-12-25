@@ -79,7 +79,46 @@ On a machine:
 - `kitman runner remove [--runner <id>]` removes the Runner from Kitman, if it
   still exists there, then stops and deletes its service and stored credential.
 
+- `kitman runner engine install|status|remove [--runner <id>]` installs, shows
+  and removes the Runner's [Engine](#the-engine) on Linux.
+
 `--runner` can be left out when the machine runs one Runner.
+
+### The Engine
+
+The Engine is smolvm, the program that runs a Runner's Environments
+([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Nothing
+starts an Environment through it yet. `kitman runner engine install` downloads
+the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
+checks its sha256 and unpacks it beside earlier versions. Run again, it changes
+nothing while that version runs and answers; otherwise it repairs what is wrong.
+A download with another hash is deleted, and the error names both hashes.
+
+Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
+data directory, which only the Runner's user can open:
+
+- `versions/<version>`: each unpacked smolvm.
+- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
+  path to 107 bytes, so install refuses a data directory that is too deep.
+- `state`: its machines, images and database, apart from any smolvm you run.
+
+It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
+[Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
+Runner's unit, so restarting or updating the Runner leaves it running. systemd
+restarts it on failure, and `KillMode=process` keeps its Environments running
+meanwhile. smolvm also binds a loopback port for its guests, 10081 unless told
+otherwise; install picks a free one from 20000 to 29999, so several Engines fit
+on one machine.
+
+Without a systemd user manager it can reach, install fails and says so. The
+service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
+Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
+Runner's service, if it sets one.
+
+`kitman runner engine remove` stops it, ends any Environment it left running,
+and deletes its unit, socket, state and every version. `kitman runner remove`
+leaves the Engine and prints this command, which still works once the Runner is
+gone.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -146,11 +185,11 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `ioConcurrency`           | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                       | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `computeConcurrency`      | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                | For the Steps it starts after the next heartbeat; a running Step keeps its own |
-| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                               | When the Runner starts                                                         |
-| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                            | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                      | When the Runner starts                                                         |
-| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                | When the Runner starts                                                         |
+| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                                            | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
+| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
+| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
+| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
 
 ### Resource classes
 
@@ -618,8 +657,9 @@ herdr-core's environment does not reach the agent. It reaches only:
 - npm, PyPI, crates.io, the Go module proxy, RubyGems and Maven Central;
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
-- the network hosts the Run's Team and RepoBinding allow in Kitman (`kitman network-host`, the API, the SDK, or
-  Settings → Agent boundaries), which Kitman sends with each of that Team's and repository's Work Units.
+- the network hosts the Run's Team allows in Kitman (`kitman network-host`, the API, the SDK, or Settings → Agent
+  boundaries), which Kitman sends with each of that Team's Work Units;
+- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
 
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
@@ -908,20 +948,19 @@ add a Runner polling timer.
 ## Verifications
 
 A program's `verify` Step is claimed as a `verification` Work Unit by any Replica. The claim carries the
-revision and the repository's approved checks as Kitman held them when the Step launched; nothing in the
-checkout adds to them. The Replica checks out the revision and the head of the baseline under
+revision; the Replica reads the checks from the kitman.config.ts at the head of the base branch, or the
+conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the head of the baseline under
 `runs/<runId>/`, asks Kitman (`KnownEvidence`) which checks those trees already have evidence for, and runs
 the rest, and again those whose evidence is of a check that could not start or of a checkout set up by another
 `setup` command. They run with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches
-Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Team and RepoBinding allow in
-Kitman, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
+Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Team allows in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
 fetch pinned Kit sources from `github.com`). A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
 its backend, so a repository's tests can skip what needs the operator's own machine; Kitman's skip the real
-herdr-core and the installed Pi and Codex. A repository whose `.kitman/checks.json` is `{"services": ["postgres"]}`
-gets a disposable Postgres per checkout: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as
+herdr-core and the installed Pi and Codex. A repository whose kitman.config.ts declares `sandbox: { services: [{ kind: 'postgres', checks: [...] }] }`
+gets a disposable Postgres per checkout for the checks it names: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as
 CI pins it, with docker on its host, published on a random `127.0.0.1` port, and removes it once that
 checkout's checks have run. The checks connect as a role that owns the `kitman` database but is not a superuser, so
 they cannot run programs or open connections from the database's container; the Replica makes `vector` first, as
@@ -935,9 +974,8 @@ checks run, srt's route must reach Postgres itself, so a tunnel that cannot open
 socat's reason, instead of every check. A Replica removes the check databases of Replicas that are stopped or have
 not beaten within 120 seconds when it starts and every 2 minutes after, never those of a live Replica of the same
 Runner. A Runner without docker fails
-such a verification and says why. A check the file names under `"checks"` (`{"services": ["postgres"], "checks":
-["test"]}`) that fails at the head on that Postgres, with each failed test passing at the baseline, runs once more in a
-clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
+such a verification and says why. A check `sandbox.services` names that fails at the head on that Postgres, with
+each failed test passing at the baseline, runs once more in a clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
 its JUnit report shows it passed there, or, named only in output, when that run passed with no report. When every one
 did, the evidence passes and keeps the first run's exit code, output end and those tests as `tests.environmentFailure`,
 with any test that failed only the second time after passing the first as `retryFailedTests`; otherwise the tests that
@@ -994,7 +1032,7 @@ check's verification and says why.
 
 The pipeline check's allowlist is the check's own, so the hosts its jobs reach must be on it. This repository's
 CI installs Debian packages and herdr, and its tests build Kits whose skills come from GitHub, so its
-Team or RepoBinding allows `deb.debian.org`, `security.debian.org`, `releases.herdr.dev` and `github.com`. The job's
+Team or its `kitman.config.ts` allows `deb.debian.org`, `security.debian.org`, `releases.herdr.dev` and `github.com`. The job's
 containers reach the internet only through the check's egress proxy, so a test there must not look up a public name
 itself. The opt-in
 `packages/agent-runtime/src/platform-quality.test.ts` runs it at the checkout's `HEAD` in real srt through

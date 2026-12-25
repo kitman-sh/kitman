@@ -10,6 +10,7 @@ import {
 } from './agent-environment'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
+import { PinnedImage } from './pinned-image'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -431,13 +432,13 @@ export const RunnerCapabilities = Schema.Struct({
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
+  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
-  /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
+  /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
    * It reads checks and commands from the Repository Profile at a Run's base branch head; a Runner without it is offered
@@ -484,12 +485,6 @@ export const poolConcurrency = (
       ? autoComputeConcurrency(cores, totalMemoryBytes)
       : settings.computeConcurrency
 })
-
-/** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
-export const PinnedImage = Schema.String.check(
-  Schema.isMaxLength(500),
-  Schema.isPattern(new RegExp('^[^\\s@]+@sha256:[a-f0-9]{64}$', 'u'))
-)
 
 export const RunnerPriorities = ['normal', 'background'] as const
 

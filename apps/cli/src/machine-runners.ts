@@ -25,6 +25,7 @@ import {
   showRunnerServiceLog
 } from './init'
 import { installedKitmanVersion, managedKitmanPath } from './managed-install'
+import { type EngineAction, engineInstalled, runnerEngineCommand } from './runner-engine'
 import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
 import { runnerSliceName, runnerSliceTitle } from '@kitman/agent-runtime/runner-slice'
 
@@ -121,6 +122,15 @@ const removeAsItself = (apiUrl: string, runnerId: string) =>
     )
   })
 
+/** Says how to remove the Engine a removed Runner leaves, which is a service of its own. */
+const noteEngineLeft = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform === 'linux' && (yield* engineInstalled(runnerId)))
+      yield* Console.log(
+        `Its Engine still runs here; remove it with \`kitman runner engine remove --runner ${runnerId}\``
+      )
+  })
+
 /**
  * Moves this user's Runner services onto the managed `kitman`, and removes the service and stored credential of each
  * Runner Kitman no longer has. A service is removed only when the Runners of every control plane a service names
@@ -153,6 +163,7 @@ export const adoptRunnerServices = (apiUrl: string) =>
         yield* removeRunnerService(name)
         yield* removeAgentCredential(url, `herdr-runner:${service.runnerId}`)
         yield* Console.log(`Runner service: removed ${name} (Kitman no longer has Runner ${service.runnerId})`)
+        yield* noteEngineLeft(service.runnerId)
       } else if (
         installed &&
         service.program !== managed &&
@@ -251,6 +262,25 @@ const reinstallRunnerService = (runnerId: string | undefined, apiUrl: string) =>
     return yield* Console.log(`Runner ${service.runnerId}: ${said[outcome]}`)
   })
 
+const engineActions: readonly string[] = ['install', 'status', 'remove'] satisfies EngineAction[]
+
+const isEngineAction = (action: string | undefined): action is EngineAction =>
+  action !== undefined && engineActions.includes(action)
+
+/** `kitman runner engine <action>`: the Engine of a Runner this machine runs, or, but for install, of one it ran. */
+export const machineEngineCommand = (action: string | undefined, apiUrl: string, runnerId: string | undefined) =>
+  Effect.gen(function* () {
+    if (!isEngineAction(action))
+      return yield* new CliError({ message: 'runner engine requires install, status or remove' })
+
+    const outlivedRunner = action !== 'install' && runnerId !== undefined && (yield* engineInstalled(runnerId))
+
+    return yield* runnerEngineCommand(
+      action,
+      outlivedRunner ? runnerId : (yield* serviceFor(runnerId, apiUrl)).runnerId
+    )
+  })
+
 /** `kitman runner status | logs | restart | remove | install`: the Runners this machine runs as services. */
 export const machineRunnerCommand = (
   action: 'status' | 'logs' | 'restart' | 'remove' | 'install',
@@ -302,6 +332,7 @@ export const machineRunnerCommand = (
 
       if (service !== undefined) yield* removeRunnerService(runnerServiceName(runnerId))
       yield* removeAgentCredential(url, `herdr-runner:${runnerId}`)
+      yield* noteEngineLeft(runnerId)
 
       const here =
         foreign === undefined
