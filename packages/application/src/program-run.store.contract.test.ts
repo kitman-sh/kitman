@@ -10688,21 +10688,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         { id: 'pause', kind: 'pause', title: 'Pause the Run' }
       ])
 
-      const lease = leaseOf(
-        yield* run(
-          Effect.gen(function* () {
-            for (let tries = 0; tries < 20; tries++) {
-              const claimed = yield* claim(replicaA)
-
-              if (claimed?.runId === started.run.id) return claimed
-
-              if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-            }
-
-            return yield* Effect.die('greeter not claimed')
-          })
-        )
-      )
+      const lease = leaseOf(yield* run(claimRun(started.run.id)))
 
       yield* run(withDb(db => db.update(runs).set({ headRevision: 'greeted-head' }).where(eq(runs.id, started.run.id))))
       yield* run(withStore(store => store.finish(lease, { status: 'completed', output: { greeting: 'hi' } })))
@@ -10754,21 +10740,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       const taskId = started.task?.id ?? (yield* Effect.die('greeter has no Task'))
       const hidden = `${id}-offer-hidden`
 
-      const lease = leaseOf(
-        yield* run(
-          Effect.gen(function* () {
-            for (let tries = 0; tries < 20; tries++) {
-              const claimed = yield* claim(replicaA)
-
-              if (claimed?.runId === started.run.id) return claimed
-
-              if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-            }
-
-            return yield* Effect.die('greeter not claimed')
-          })
-        )
-      )
+      const lease = leaseOf(yield* run(claimRun(started.run.id)))
 
       yield* run(withStore(store => store.finish(lease, { status: 'completed', output: { greeting: 'hi' } })))
       yield* run(
@@ -10809,17 +10781,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         Effect.gen(function* () {
           const started = yield* start('Grace', { teamId })
 
-          const lease = yield* Effect.gen(function* () {
-            for (let tries = 0; tries < 20; tries++) {
-              const claimed = yield* claim(replicaA)
-
-              if (claimed?.runId === started.run.id) return leaseOf(claimed)
-
-              if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-            }
-
-            return yield* Effect.die('greeter not claimed')
-          })
+          const lease = yield* Effect.map(claimRun(started.run.id), leaseOf)
 
           yield* withDb(db => db.update(runs).set(unpushed).where(eq(runs.id, started.run.id)))
           yield* withStore(store =>
@@ -10897,21 +10859,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     Effect.gen(function* () {
       const started = yield* run(start('Grace', { teamId }))
 
-      const lease = leaseOf(
-        yield* run(
-          Effect.gen(function* () {
-            for (let tries = 0; tries < 20; tries++) {
-              const claimed = yield* claim(replicaA)
-
-              if (claimed?.runId === started.run.id) return claimed
-
-              if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-            }
-
-            return yield* Effect.die('greeter not claimed')
-          })
-        )
-      )
+      const lease = leaseOf(yield* run(claimRun(started.run.id)))
 
       yield* run(
         withStore(store =>
@@ -10942,18 +10890,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
   it.live('admits a retry of a failed Child Run under its parent only while that parent awaits it', () =>
     Effect.gen(function* () {
-      const claimedLease = (runId: string) =>
-        Effect.gen(function* () {
-          for (let tries = 0; tries < 20; tries++) {
-            const claimed = yield* claim(replicaA)
-
-            if (claimed?.runId === runId) return leaseOf(claimed)
-
-            if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-          }
-
-          return yield* Effect.die(`${runId} not claimed`)
-        })
+      const claimedLease = (runId: string) => Effect.map(claimRun(runId), leaseOf)
 
       const parent = yield* run(start('Ada', { teamId }))
       const parentLease = yield* run(claimedLease(parent.run.id))
@@ -11132,21 +11069,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     Effect.gen(function* () {
       const started = yield* run(start('Linus', { teamId }))
 
-      const lease = leaseOf(
-        yield* run(
-          Effect.gen(function* () {
-            for (let tries = 0; tries < 20; tries++) {
-              const claimed = yield* claim(replicaA)
-
-              if (claimed?.runId === started.run.id) return claimed
-
-              if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
-            }
-
-            return yield* Effect.die('greeter not claimed')
-          })
-        )
-      )
+      const lease = leaseOf(yield* run(claimRun(started.run.id)))
 
       yield* run(
         withStore(store =>
