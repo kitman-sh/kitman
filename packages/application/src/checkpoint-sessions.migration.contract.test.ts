@@ -35,7 +35,7 @@ const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
 
 const resourceClasses = '20261224093630_resource_classes'
 
-const workUnitHostCause = '20261224174737_work_unit_host_cause'
+const workUnitHostCause = '20261225104509_work_unit_host_cause'
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
