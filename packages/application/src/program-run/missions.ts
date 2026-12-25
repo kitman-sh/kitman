@@ -213,11 +213,13 @@ export const visibleMissions = (
     )
     .orderBy(missions.createdAt, missions.id)
 
-/** Locks the Mission and checks the leased Run is its current PM Run. */
-export const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
+/** Locks the Mission and checks `run` is its current PM Run. */
+export const lockMissionAsPm = (
+  tx: Transaction,
+  run: { readonly id: string; readonly workspaceId: string },
+  missionId: string
+) =>
   Effect.gen(function* () {
-    const { run } = yield* requireRunLease(tx, lease)
-
     const [mission] = yield* tx
       .select({ pmRunId: missions.pmRunId, visionId: missions.visionId, visionPmRunId: visions.pmRunId })
       .from(missions)
@@ -231,6 +233,14 @@ export const requirePm = (tx: Transaction, lease: ProgramLease, missionId: strin
     const pmRunId = mission.visionId === null ? mission.pmRunId : mission.visionPmRunId
 
     if (pmRunId !== run.id) return yield* notThePm(missionId)
+  })
+
+/** Locks the Mission and checks the leased Run is its current PM Run. */
+const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
+  Effect.gen(function* () {
+    const { run } = yield* requireRunLease(tx, lease)
+
+    yield* lockMissionAsPm(tx, run, missionId)
 
     return run
   })

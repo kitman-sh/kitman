@@ -17124,6 +17124,52 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         it.live(
+          'answers activateMission alike for a missing Mission and one its Delivery Owner cannot see, whoever is its PM',
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const drivenVisionId = yield* run(visionOf('Driven'))
+              const otherVisionId = yield* run(visionOf('Undriven'))
+              const privateVisionId = yield* run(visionOf('UndrivenUnseen', 'private'))
+
+              yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, drivenVisionId))))
+
+              const missing = `${id}-mission-missing-${createId()}`
+              const driven = yield* run(missionOf('DrivenHidden', { visionId: drivenVisionId, visibility: 'private' }))
+              const undriven = yield* run(missionOf('OtherHidden', { visionId: otherVisionId, visibility: 'private' }))
+              const underHidden = yield* run(missionOf('OtherUnderHidden', { visionId: privateVisionId }))
+              const drivenOpen = yield* run(missionOf('DrivenOpen', { visionId: drivenVisionId }))
+              const undrivenOpen = yield* run(missionOf('OtherOpen', { visionId: otherVisionId }))
+
+              const refusals = (missionIds: readonly string[]) =>
+                Effect.forEach(missionIds, missionId =>
+                  failure(withStore(store => store.activateMission(lease, { missionId })))
+                )
+
+              expect(yield* refusals([missing, driven, undriven, underHidden])).toEqual(
+                Array.from({ length: 4 }, () => 'not_found')
+              )
+              expect(yield* refusals([undrivenOpen])).toEqual(['not_the_pm'])
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({
+                      triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${`${id}-former-member`}::text))`
+                    })
+                    .where(eq(runs.id, pm.id))
+                )
+              )
+
+              expect(yield* refusals([missing, drivenOpen, undrivenOpen])).toEqual(
+                Array.from({ length: 3 }, () => 'not_found')
+              )
+            })
+        )
+
+        it.live(
           'tells a person outside a private Mission or Vision, or the Workspace, nothing of a Mission it cannot set active',
           () =>
             Effect.gen(function* () {

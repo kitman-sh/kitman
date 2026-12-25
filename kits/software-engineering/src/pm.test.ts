@@ -447,6 +447,13 @@ describe('pm planning an accepted Mission', () => {
   const accepted = (missionId = 'm-1') =>
     event('vision.mission_accepted', { visionId, missionId, proposalId: 'p-1', revision: 2, teamId: 'team-1' })
 
+  const acceptance = accepted()
+
+  const planSettles = (status: string) =>
+    event('run.settled', { runId: 'plan-run-1', startedByRunId: 'earlier-pm', loop: 'plan', status })
+
+  const planSettlement = planSettles('completed')
+
   const revision = {
     proposalId: 'p-1',
     visionId,
@@ -472,7 +479,7 @@ describe('pm planning an accepted Mission', () => {
   })
 
   /** The Mission as the PM reads it on acceptance: planned, with no Plan Run yet. */
-  const onAcceptance = { 'accepted:m-1': read('m-1') }
+  const onAcceptance = { [`accepted:m-1:${acceptance.sequence}`]: read('m-1') }
 
   const withGate = (runId: string, gateTaskId: string | null = 'gate-1') => ({
     [`planned:${runId}`]: read('m-1', gateTaskId === null ? {} : { gateTaskId })
@@ -512,7 +519,7 @@ describe('pm planning an accepted Mission', () => {
         ...endingAt(3)
       },
       childSettlements: { 'plan:m-1#1': filed },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     }
 
     const ran = await run(script)
@@ -552,7 +559,7 @@ describe('pm planning an accepted Mission', () => {
       attended: true,
       hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
       childSettlements: { 'plan:m-1#1': filed },
-      recordedEvents: [accepted(), accepted()]
+      recordedEvents: [acceptance, accepted()]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -578,7 +585,7 @@ describe('pm planning an accepted Mission', () => {
       attended: true,
       hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...gate, ...endingAt(3) },
       childSettlements: { 'plan:m-1#1': settlement },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -594,7 +601,7 @@ describe('pm planning an accepted Mission', () => {
       childSettlements: {
         'plan:m-1#1': { status: 'failed', failure: { summary: 'The repository could not be read', code: 'clone' } }
       },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     const failedActions = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'plan_failed')
@@ -623,7 +630,7 @@ describe('pm planning an accepted Mission', () => {
         ...endingAt(3)
       },
       childSettlements: { 'plan:m-1#1': { status: 'failed' } },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -643,7 +650,7 @@ describe('pm planning an accepted Mission', () => {
         ...endingAt(3)
       },
       childSettlements: { 'plan:m-1#1': filed },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
   it('asks the lead, saying its Plan Run filed its Tasks, when Kitman refuses to set the planned Mission active', async () => {
@@ -674,7 +681,7 @@ describe('pm planning an accepted Mission', () => {
       attended: true,
       hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
       childSettlements: { 'plan:m-1#1': { status: 'completed', outputTooLarge: true } },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -692,7 +699,7 @@ describe('pm planning an accepted Mission', () => {
         'plan:m-1#1': scriptedFailure('Team team-1 has no active default RepoBinding', 'repo_binding_not_found'),
         ...endingAt(2)
       },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -730,13 +737,11 @@ describe('pm planning an accepted Mission', () => {
       hostSteps: {
         ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
         'plan_run:plan-run-1': planResult('running'),
-        'plan_result:plan-run-1': scriptedFailure('Run plan-run-1 not found', 'not_found'),
+        [`plan_result:plan-run-1:${planSettlement.sequence}`]: scriptedFailure('Run plan-run-1 not found', 'not_found'),
         'gone:plan-run-1': read('m-1'),
         ...endingAt(2)
       },
-      recordedEvents: [
-        event('run.settled', { runId: 'plan-run-1', startedByRunId: 'earlier-pm', loop: 'plan', status: 'completed' })
-      ]
+      recordedEvents: [planSettlement]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -780,7 +785,7 @@ describe('pm planning an accepted Mission', () => {
       },
       answers: { 'plan_again:m-1#1': 'Plan again' },
       childSettlements: { 'plan:m-1#2': filed },
-      recordedEvents: [accepted()]
+      recordedEvents: [acceptance]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -788,12 +793,19 @@ describe('pm planning an accepted Mission', () => {
     expect(activations(ran)).toEqual([`activate:m-1:${retryRunId}`])
   })
 
-  it('plans nothing for an acceptance of a Mission no longer planned', async () => {
+  it('plans nothing for an acceptance of a Mission no longer planned, however often it is read', async () => {
+    const again = accepted()
+
     const ran = await run({
       input: { visionId },
       attended: true,
-      hostSteps: { ...listed(), 'accepted:m-1': read('m-1', { status: 'canceled' }), ...endingAt(2) },
-      recordedEvents: [accepted()]
+      hostSteps: {
+        ...listed(),
+        [`accepted:m-1:${acceptance.sequence}`]: read('m-1', { status: 'canceled' }),
+        [`accepted:m-1:${again.sequence}`]: read('m-1', { status: 'canceled' }),
+        ...endingAt(3)
+      },
+      recordedEvents: [acceptance, again]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -807,7 +819,7 @@ describe('pm planning an accepted Mission', () => {
       hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
       childSettlements: { 'plan:m-1#1': filed },
       recordedEvents: [
-        accepted(),
+        acceptance,
         event('mission.vision_changed', { missionId: 'm-1', from: visionId, to: 'vision-2' })
       ]
     })
@@ -822,7 +834,7 @@ describe('pm planning an accepted Mission', () => {
       input: { visionId },
       attended: true,
       hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId) },
-      recordedEvents: [accepted(), visionStatus('active', 'completed')]
+      recordedEvents: [acceptance, visionStatus('active', 'completed')]
     })
 
     expect(ran.result).toEqual(
@@ -850,18 +862,57 @@ describe('pm planning an accepted Mission', () => {
       hostSteps: {
         ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
         'plan_run:plan-run-1': planResult('running'),
-        'plan_result:plan-run-1': planResult('completed', filed.output),
+        [`plan_result:plan-run-1:${planSettlement.sequence}`]: planResult('completed', filed.output),
         ...withGate('plan-run-1'),
         ...endingAt(2)
       },
-      recordedEvents: [
-        event('run.settled', { runId: 'plan-run-1', startedByRunId: 'earlier-pm', loop: 'plan', status: 'completed' })
-      ]
+      recordedEvents: [planSettlement]
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(starts(ran)).toEqual([])
     expect(activations(ran)).toEqual(['activate:m-1:plan-run-1'])
+  })
+
+  it('goes on following a failed Plan Run resumed before its settlement was read, until it settles again', async () => {
+    const failed = planSettles('failed')
+    const completed = planSettles('completed')
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('running'),
+        [`plan_result:plan-run-1:${failed.sequence}`]: planResult('running'),
+        [`plan_result:plan-run-1:${completed.sequence}`]: planResult('completed', filed.output),
+        ...withGate('plan-run-1'),
+        ...endingAt(2)
+      },
+      recordedEvents: [failed, completed]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(asks(ran)).toEqual([])
+    expect(activations(ran)).toEqual(['activate:m-1:plan-run-1'])
+  })
+
+  it('journals no activation of its own when a person set the Mission active first, and still drives it', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('completed', filed.output),
+        ...withGate('plan-run-1'),
+        'activate:m-1:plan-run-1': { missionId: 'm-1', activated: false },
+        ...endingAt(1)
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedSteps(ran)).toEqual(['mission:m-1'])
+    expect(actionKinds(ran.journal.activities)).not.toContain('mission_activated m-1')
   })
 
   it("acts at start on an earlier PM's Plan Run that already succeeded", async () => {

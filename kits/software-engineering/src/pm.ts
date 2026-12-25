@@ -302,12 +302,13 @@ export default defineLoop({
               : failed(`Kitman refused to set it active (${activated.code ?? 'refused'})`, activationRefused)
           }
 
-          yield* journal(
-            `mission_activated:${accepted.missionId}`,
-            'mission_activated',
-            { type: 'mission', id: accepted.missionId },
-            `Its Plan Run ${runId} filed its Tasks and gate Task`
-          )
+          if (activated.activated)
+            yield* journal(
+              `mission_activated:${accepted.missionId}`,
+              'mission_activated',
+              { type: 'mission', id: accepted.missionId },
+              `Its Plan Run ${runId} filed its Tasks and gate Task`
+            )
 
           if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'Its Mission was planned', cursor)
         })
@@ -531,7 +532,7 @@ export default defineLoop({
 
               ours.add(id)
 
-              const mission = yield* stillPlanned(id, `accepted:${id}`)
+              const mission = yield* stillPlanned(id, `accepted:${id}:${event.sequence}`)
 
               if (mission === undefined) return
 
@@ -560,13 +561,16 @@ export default defineLoop({
               const planned = planning.get(settledRunId)
 
               if (planned !== undefined) {
-                planning.delete(settledRunId)
-
                 const result = yield* unlessGone(
                   planned,
                   settledRunId,
-                  runResult(`plan_result:${settledRunId}`, settledRunId)
+                  runResult(`plan_result:${settledRunId}:${event.sequence}`, settledRunId)
                 )
+
+                // A failed Plan Run may be resumed before its settlement is read, and settles again.
+                if (result !== undefined && !settledStatuses.has(result.status)) return
+
+                planning.delete(settledRunId)
 
                 return result === undefined ? undefined : yield* planSettled(planned, result)
               }
