@@ -650,7 +650,7 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
 - the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
-  Agent boundaries for a Team's), which Kitman sends with each of their Work Units;
+  Agent boundaries), which Kitman sends with each of their Work Units;
 - the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
 
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's

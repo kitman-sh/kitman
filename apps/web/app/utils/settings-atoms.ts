@@ -1,9 +1,10 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanClientError } from '@kitman-sh/sdk/effect'
-import type { DeployBindingCreate } from '@kitman/core'
+import type { DeployBindingCreate, NetworkHostEffect, NetworkHostScope, RepositoryReadiness } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { repositoryConfigLink } from './repository-config'
 
 const scopeOptions = (teamId: string | undefined) => (teamId ? { teamId } : {})
 
@@ -16,17 +17,7 @@ const deployTargetsKey = (repoBindingId: string) => `repo-binding:${repoBindingI
 
 const storageKey = (workspaceId: string) => `workspace:${workspaceId}:storage`
 
-/** Where network hosts apply: a Team; a repository names its own in its kitman.config.ts. */
-export type NetworkHostScope = { readonly teamId: string }
-
-const networkHostsKey = (scope: NetworkHostScope) => `team:${scope.teamId}:network-hosts`
-
-/** `team:<id>` as a scope; none for anything else. */
-const networkHostScopeOf = (key: string): NetworkHostScope | undefined => {
-  const [kind, id] = key.split(':')
-
-  return kind === 'team' && id ? { teamId: id } : undefined
-}
+const networkHostsKey = (workspaceId: string) => `workspace:${workspaceId}:network-hosts`
 
 type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
 
@@ -135,33 +126,71 @@ export const repositoryReadinessAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-/** The hosts a Team's (`team:<id>`) agent Steps and checks may also reach. */
-export const networkHostsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((scopeKey: string) => {
-    const scope = networkHostScopeOf(scopeKey)
+const configFile = 'kitman.config.ts'
 
-    return kitmanRuntime
-      .atom(
-        scope === undefined
-          ? Effect.succeed({ items: [] })
-          : withApi(api => api.listNetworkHosts(workspaceId, { ...scope, effect: 'allow' }))
-      )
-      .pipe(Atom.withReactivity(scope === undefined ? [] : [networkHostsKey(scope)]))
-  })
+/**
+ * The active repositories that may name network hosts, each with a link to its kitman.config.ts; without those known to
+ * have none. Kitman does not know the hosts themselves: only a Runner evaluates the file.
+ */
+export const repositoryConfigsAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.atom(
+    withApi(api =>
+      Effect.gen(function* () {
+        const { items } = yield* api.listRepoBindings(workspaceId)
+
+        const read = yield* Effect.forEach(
+          items.filter(binding => binding.status === 'active'),
+          binding =>
+            api.getRepositoryReadiness(workspaceId, binding.id).pipe(
+              Effect.orElseSucceed((): RepositoryReadiness => ({ checks: 'unknown', sources: [] })),
+              Effect.map(({ checks, sources }) => {
+                const file = sources.find(source => source === configFile || source.endsWith(`/${configFile}`))
+
+                return checks !== 'unknown' && file === undefined
+                  ? []
+                  : [
+                      {
+                        id: binding.id,
+                        teamId: binding.teamId,
+                        repository: `${binding.owner}/${binding.name}`,
+                        link: repositoryConfigLink(binding, file)
+                      }
+                    ]
+              })
+            ),
+          { concurrency: 8 }
+        )
+
+        return read.flat()
+      })
+    )
+  )
 )
 
+/** The hosts the Workspace and its Teams allow and block, without those of Private Teams hidden from the viewer. */
+export const networkHostsAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime
+    .atom(withApi(api => api.listNetworkHosts(workspaceId)))
+    .pipe(Atom.withReactivity([networkHostsKey(workspaceId)]))
+)
+
+/** Allows or blocks a host at one level, or takes that allowance or block away. */
 export const networkHostChangeAtom = kitmanRuntime.fn(
   (change: {
     readonly kind: 'add' | 'remove'
     readonly workspaceId: string
     readonly scope: NetworkHostScope
+    readonly effect: NetworkHostEffect
     readonly host: string
-  }) =>
-    withApi<unknown, KitmanClientError>(api =>
+  }) => {
+    const at = { ...change.scope, effect: change.effect }
+
+    return withApi<unknown, KitmanClientError>(api =>
       change.kind === 'add'
-        ? api.addNetworkHost(change.workspaceId, change.host, change.scope)
-        : api.removeNetworkHost(change.workspaceId, change.host, change.scope)
-    ).pipe(Reactivity.mutation([networkHostsKey(change.scope)]))
+        ? api.addNetworkHost(change.workspaceId, change.host, at)
+        : api.removeNetworkHost(change.workspaceId, change.host, at)
+    ).pipe(Reactivity.mutation([networkHostsKey(change.workspaceId)]))
+  }
 )
 
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */

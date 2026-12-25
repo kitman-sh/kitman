@@ -1,99 +1,287 @@
 <script setup lang="ts">
-import { useAtomValue } from '@effect/atom-vue'
+import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import type { NetworkHostEffect, NetworkHostScope, NetworkHostSummary } from '@kitman/core'
+import { isHostBlocked } from '@kitman/core/network-host'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { networkHostChangeAtom, networkHostsAtom, type NetworkHostScope } from '~/utils/settings-atoms'
+import { networkHostChangeAtom, networkHostsAtom, repositoryConfigsAtom } from '~/utils/settings-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
 
 const props = defineProps<{
   readonly workspaceId: string
+  /** A Team's page, which shows the Workspace's hosts read-only; without one or empty, the Workspace's page. */
   readonly teamId?: string
   /** Whether the actor is a Workspace owner or admin, who may change any host. */
   readonly workspaceAdmin: boolean
 }>()
 
+const pageTeam = computed(() => props.teamId || undefined)
+
+const registry = injectRegistry()
+
+const hosts = useAtomValue(() => networkHostsAtom(props.workspaceId))
+
+const view = computed(() => readView(hosts.value))
+
+const reload = () => registry.refresh(networkHostsAtom(props.workspaceId))
+
 const teams = useAtomValue(() => teamsAtom(props.workspaceId))
 
-const memberOf = computed(
-  () => new Set((readValue(readView(teams.value))?.items ?? []).filter(team => team.isMember).map(team => team.id))
-)
+const teamList = computed(() => readValue(readView(teams.value))?.items ?? [])
 
-const canChangeFor = (teamId: string) => props.workspaceAdmin || memberOf.value.has(teamId)
+const canChange = (teamId: string | undefined) =>
+  props.workspaceAdmin || (teamId !== undefined && teamList.value.some(team => team.id === teamId && team.isMember))
+
+const scopeOf = (teamId: string | undefined): NetworkHostScope =>
+  teamId === undefined ? { level: 'workspace' } : { teamId }
+
+const pageScope = computed(() => scopeOf(pageTeam.value))
+
+const teamName = (teamId: string) => teamList.value.find(team => team.id === teamId)?.name ?? 'A Team'
+
+const levelInSentence = (teamId: string | undefined) => (teamId === undefined ? 'the Workspace' : teamName(teamId))
 
 const actorName = useActorName(() => props.workspaceId)
 
-const teamHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(props.teamId ? `team:${props.teamId}` : ''))
-
-const lists = computed(() =>
-  props.teamId
-    ? [
-        {
-          id: 'team',
-          title: 'This Team',
-          inSentence: 'this Team',
-          scope: { teamId: props.teamId } satisfies NetworkHostScope,
-          canChange: canChangeFor(props.teamId),
-          items: readValue(readView(teamHosts.value))?.items ?? []
-        }
-      ]
-    : []
+const listed = computed(() =>
+  (readValue(view.value)?.items ?? []).filter(
+    item => pageTeam.value === undefined || item.teamId === undefined || item.teamId === pageTeam.value
+  )
 )
 
-const drafts = reactive<Record<string, string>>({ team: '' })
+const blocks = computed(() => listed.value.filter(item => item.effect === 'block'))
 
-const { run, pending, failure } = useAtomAction(networkHostChangeAtom)
+/** The level whose block wins over an allowance: the Workspace's, else that of the Team it is read for. */
+const blockOver = (allowed: NetworkHostSummary) => {
+  const team = allowed.teamId ?? pageTeam.value
+  const covering = blocks.value.filter(block => isHostBlocked([block.host], allowed.host))
 
-async function add(list: { readonly id: string; readonly scope: NetworkHostScope }) {
-  const host = drafts[list.id]?.trim() ?? ''
-
-  if (await run({ kind: 'add', workspaceId: props.workspaceId, scope: list.scope, host })) drafts[list.id] = ''
+  return (
+    covering.find(block => block.teamId === undefined) ??
+    covering.find(block => team !== undefined && block.teamId === team)
+  )
 }
 
-function remove(scope: NetworkHostScope, host: string) {
-  return run({ kind: 'remove', workspaceId: props.workspaceId, scope, host })
+const rows = computed(() =>
+  listed.value
+    .map(item => {
+      const block = item.effect === 'allow' ? blockOver(item) : undefined
+
+      return {
+        ...item,
+        key: [item.teamId ?? '', item.effect, item.host].join('/'),
+        blocked: item.effect === 'block' || block !== undefined,
+        blockedBy: block === undefined ? undefined : levelInSentence(block.teamId),
+        level: item.teamId === undefined ? 'Workspace' : teamName(item.teamId),
+        inSentence: levelInSentence(item.teamId),
+        removable: (pageTeam.value === undefined || item.teamId === pageTeam.value) && canChange(item.teamId)
+      }
+    })
+    .toSorted((one, other) => one.host.localeCompare(other.host))
+)
+
+const configs = useAtomValue(() => repositoryConfigsAtom(props.workspaceId))
+
+const configsView = computed(() => readView(configs.value))
+
+const repositories = computed(() =>
+  (readValue(configsView.value) ?? [])
+    .filter(
+      config => pageTeam.value === undefined || config.teamId === undefined || config.teamId === pageTeam.value
+    )
+    .toSorted((one, other) => one.repository.localeCompare(other.repository))
+)
+
+const nothingListed = computed(() => rows.value.length === 0 && repositories.value.length === 0)
+
+const reading = computed(
+  () => view.value.state === 'loading' || (rows.value.length === 0 && configsView.value.state === 'loading')
+)
+
+const allowances = computed(() =>
+  listed.value
+    .filter(item => item.effect === 'allow')
+    .map(item => ({ host: item.host, level: levelInSentence(item.teamId) }))
+)
+
+const adding = ref(false)
+
+const addedEffect = ref<NetworkHostEffect>('allow')
+
+const startAdding = (effect: NetworkHostEffect) => {
+  addedEffect.value = effect
+  adding.value = true
+}
+
+const { run, failure } = useAtomAction(networkHostChangeAtom)
+
+const { busy, send, sending, waitReason } = useSender()
+
+const removing = ref<string>()
+
+const removeButton = (row: { readonly key: string }) => `remove-${row.key}`
+
+const keep = (row: { readonly key: string }) => {
+  removing.value = undefined
+
+  return nextTick(() => document.getElementById(removeButton(row))?.focus())
+}
+
+const remove = (row: { readonly key: string } & NetworkHostSummary) => {
+  removing.value = undefined
+
+  return send(row.key, () =>
+    run({
+      kind: 'remove',
+      workspaceId: props.workspaceId,
+      scope: scopeOf(row.teamId),
+      effect: row.effect,
+      host: row.host
+    })
+  )
 }
 </script>
 
 <template>
-  <section id="network-hosts" class="kitman-settings-section" aria-labelledby="network-hosts-heading">
+  <section id="network-hosts" class="kitman-settings-section min-w-0" aria-labelledby="network-hosts-heading">
     <div class="kitman-settings-section-heading">
       <div>
         <h2 id="network-hosts-heading">Network hosts</h2>
-        <p class="text-sm text-muted">
-          Hosts a Team's agent Steps and checks may reach besides Kitman, model providers, package registries, the
-          repository's git host and the hosts its <code>kitman.config.ts</code> names. A host never opens the network:
-          only an Agent that declares <code>open</code> does. Every change is in the audit log.
+        <p>
+          Hosts agent Steps and checks may reach besides Kitman, model providers, package registries and the
+          repository's git host, and hosts they may never reach. A block wins over every allowance. A host never opens
+          the network: only an Agent that declares <code>open</code> does. Every change is in the audit log.
         </p>
       </div>
+      <div v-if="canChange(pageTeam) && (view.state === 'ready' || view.state === 'stale')" class="flex shrink-0 flex-wrap gap-2">
+        <UButton label="Allow a host" size="sm" variant="soft" icon="i-lucide-plus" @click="startAdding('allow')" />
+        <UButton
+          label="Block a host"
+          size="sm"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-ban"
+          @click="startAdding('block')"
+        />
+      </div>
     </div>
-    <p v-if="lists.length === 0" class="text-sm text-muted">Choose a Team to allow it hosts.</p>
-    <div v-for="list in lists" :key="list.id" class="mt-4">
-      <h3 class="text-sm font-semibold">{{ list.title }}</h3>
-      <ul class="kitman-settings-list" :aria-label="`Network hosts of ${list.title}`">
-        <li v-for="allowed in list.items" :key="allowed.host">
-          <div>
-            <strong class="font-mono">{{ allowed.host }}</strong>
-            <span>Added by {{ actorName(allowed.addedByActorId, allowed.addedByActorType) }} · <CommonTimestamp :at="allowed.addedAt" /></span>
-          </div>
-          <CommonConfirmAction
-            v-if="list.canChange"
-            label="Remove"
-            :aria-label="`Remove ${allowed.host}`"
-            :confirm-label="`Stop allowing ${allowed.host} for ${list.inSentence}`"
-            :loading="pending"
-            :disabled="pending"
-            @confirm="remove(list.scope, allowed.host)"
-          />
-        </li>
-        <li v-if="list.items.length === 0" class="text-sm text-muted">Only Kitman's defaults.</li>
-      </ul>
-      <form v-if="list.canChange" class="mt-3 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="add(list)">
-        <UFormField label="Host">
-          <UInput v-model="drafts[list.id]" placeholder="e.g. github.com, example.com:8443 or *.example.com" class="w-full" />
-        </UFormField>
-        <UButton type="submit" label="Allow" variant="soft" :loading="pending" :disabled="!drafts[list.id]?.trim()" :title="!drafts[list.id]?.trim() ? 'Enter a host first' : undefined" />
-      </form>
-      <p v-else class="text-sm text-muted">Only the Team's members and Workspace owners and admins change its hosts.</p>
+    <div v-if="reading && view.state !== 'failed'" class="space-y-2" role="status" aria-label="Reading the network hosts">
+      <USkeleton v-for="index in 3" :key="index" class="h-9" />
     </div>
-    <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />
+    <UAlert
+      v-if="view.state === 'failed' || view.state === 'stale'"
+      class="mb-3"
+      :color="view.state === 'failed' ? 'error' : 'warning'"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      :title="view.state === 'failed' ? 'The network hosts could not be read' : 'Showing the network hosts as last read'"
+      :description="view.message"
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
+      role="alert"
+    />
+    <template v-if="!reading && (view.state === 'ready' || view.state === 'stale')">
+      <div v-if="nothingListed" class="kitman-settings-empty">
+        <UIcon name="i-lucide-globe" aria-hidden="true" />
+        <div>
+          <strong>No hosts yet</strong>
+          <p>Agent Steps and checks reach only Kitman's defaults and the hosts a repository or an Agent names.</p>
+        </div>
+      </div>
+      <div v-else class="overflow-x-auto rounded-md border border-default">
+        <table class="w-full border-collapse text-left text-sm" aria-labelledby="network-hosts-heading">
+          <thead>
+            <tr class="border-b border-default text-xs text-muted">
+              <th scope="col" class="px-3 py-2 font-medium">Host</th>
+              <th scope="col" class="px-3 py-2 font-medium">Access</th>
+              <th scope="col" class="px-3 py-2 font-medium">Level</th>
+              <th scope="col" class="whitespace-nowrap px-3 py-2 font-medium">Approved by</th>
+              <th scope="col" class="px-3 py-2 font-medium">Date</th>
+              <th scope="col" class="px-3 py-2"><span class="sr-only">Change</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="row in rows" :key="row.key">
+              <tr class="border-b border-default last:border-b-0">
+                <th scope="row" class="px-3 py-2 font-mono text-xs font-medium">{{ row.host }}</th>
+                <td class="min-w-28 px-3 py-2">
+                  <UBadge
+                    :color="row.blocked ? 'error' : 'success'"
+                    variant="subtle"
+                    size="sm"
+                    :label="row.blocked ? 'Blocked' : 'Allowed'"
+                  />
+                  <span v-if="row.blockedBy" class="mt-1 block text-xs text-muted">
+                    Allowed here, but {{ row.blockedBy }} blocks it
+                  </span>
+                </td>
+                <td class="px-3 py-2">{{ row.level }}</td>
+                <td class="whitespace-nowrap px-3 py-2">{{ actorName(row.addedByActorId, row.addedByActorType) }}</td>
+                <td class="px-3 py-2 text-muted"><CommonTimestamp :at="row.addedAt" /></td>
+                <td class="px-3 py-2 text-right">
+                  <UButton
+                    v-if="row.removable && removing !== row.key"
+                    :id="removeButton(row)"
+                    label="Remove"
+                    size="xs"
+                    color="error"
+                    variant="ghost"
+                    :aria-label="`Remove the ${row.effect === 'block' ? 'block on' : 'allowance of'} ${row.host} of ${row.inSentence}`"
+                    :loading="sending(row.key)"
+                    :disabled="busy"
+                    :title="waitReason(row.key)"
+                    @click="removing = row.key"
+                  />
+                </td>
+              </tr>
+              <tr v-if="removing === row.key" class="border-b border-default last:border-b-0">
+                <td colspan="6" class="px-3 py-2">
+                  <CommonConfirmPrompt
+                    :confirm-label="`Stop ${row.effect === 'block' ? 'blocking' : 'allowing'} ${row.host} for ${row.inSentence}`"
+                    note="Applies from the next connection."
+                    :loading="sending(row.key)"
+                    :disabled="busy"
+                    :disabled-reason="waitReason(row.key)"
+                    @confirm="remove(row)"
+                    @keep="keep(row)"
+                  />
+                </td>
+              </tr>
+            </template>
+            <tr v-for="config in repositories" :key="config.id" class="border-b border-default last:border-b-0">
+              <th scope="row" class="px-3 py-2 text-xs font-medium">
+                Hosts in
+                <a v-if="config.link" :href="config.link" target="_blank" rel="noopener" class="font-mono text-primary underline underline-offset-2">kitman.config.ts</a>
+                <code v-else>kitman.config.ts</code>
+              </th>
+              <td class="min-w-28 px-3 py-2">
+                <UBadge color="success" variant="subtle" size="sm" label="Allowed" />
+                <span class="mt-1 block text-xs text-muted">
+                  Unless a level blocks them
+                </span>
+              </td>
+              <td class="px-3 py-2">{{ config.repository }}</td>
+              <td colspan="3" class="px-3 py-2 text-muted">Changes as its code merges</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+    <p v-if="configsView.state === 'failed'" class="mt-3 text-sm text-warning" role="status">
+      The repositories could not be read, so the hosts their kitman.config.ts names are not shown.
+    </p>
+    <p v-if="pageTeam === undefined && !workspaceAdmin" class="mt-3 text-sm text-muted">
+      Only Workspace owners and admins change the Workspace's hosts.
+    </p>
+    <p v-else-if="pageTeam !== undefined" class="mt-3 text-sm text-muted">
+      <template v-if="!canChange(pageTeam)">Only the Team's members and Workspace owners and admins change its hosts. </template>
+      The Workspace's hosts apply here too, and change in the Workspace's settings.
+    </p>
+    <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not removed" :description="failure" role="alert" />
+    <SettingsNetworkHostModal
+      v-model:open="adding"
+      :workspace-id="workspaceId"
+      :scope="pageScope"
+      :effect="addedEffect"
+      :allowances="allowances"
+    />
   </section>
 </template>
