@@ -1463,13 +1463,14 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.live('fails the verification, charging no test, when the fresh one will not start', () =>
+    it.live('fails the verification on its Runner host, charging no test, when the fresh one will not start', () =>
       Effect.gen(function* () {
         const { outcome } = yield* verifyWith(failingOn([head]), { refuses: 'verification-1-rerun-1' })
 
         expect(outcome).toEqual({
           status: 'failed',
-          failureSummary: 'The checks need a Postgres, which this Runner could not start: docker is not running'
+          failureSummary: 'The checks need a Postgres, which this Runner could not start: docker is not running',
+          hostCause: 'docker'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
@@ -3439,7 +3440,8 @@ describe('verificationExecutor', () => {
 
         expect(outcome).toEqual({
           status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
+          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

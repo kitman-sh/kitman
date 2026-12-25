@@ -11,6 +11,7 @@ import {
   ThroughputWindowHours,
   type ClaimTurn
 } from '@kitman/core/run-queue'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { currentDate } from '@kitman/core/time'
 import {
   kits,
@@ -462,6 +463,16 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       return { exhausted, refused, runId: unit.runId }
     })
   )
+
+/** Records, on a Work Unit its Runner failed for a cause on its own host, that cause and the Runner. */
+export const recordHostCauseIn = (
+  tx: Transaction,
+  failure: { readonly workUnitId: string; readonly runnerId: string; readonly hostCause: RunnerHostCause }
+) =>
+  tx
+    .update(workUnits)
+    .set({ hostCause: failure.hostCause, hostRunnerId: failure.runnerId })
+    .where(eq(workUnits.id, failure.workUnitId))
 
 /** Clears the lease of a Work Unit that never started under it, leaving its crashes in a row as they were. */
 export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind) =>

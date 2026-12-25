@@ -80,6 +80,10 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './runner-host-cause'
+
+export * from './host-cause-reasons'
+
 export * from './claim-watch'
 
 export * from './runner-environment'
