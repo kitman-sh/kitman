@@ -11,6 +11,8 @@ import {
   ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
+  ReportedSize,
+  reportedSizesMax,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -42,8 +44,15 @@ import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
 import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 
-/** The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`. */
-export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
+/**
+ * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
+ * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none.
+ */
+export const RunnerHeaders = {
+  runnerId: 'x-kitman-runner-id',
+  protocolVersion: 'x-kitman-rpc-protocol',
+  sandboxes: 'x-kitman-runner-sandboxes'
+} as const
 
 /** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
 export const RunnerRpcProtocolVersion = 6
@@ -214,6 +223,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   /** Entries of an agent StepAttempt's Transcript; each is stored once, so resending one changes nothing. */
   Rpc.make('AppendTranscript', {
     payload: { workUnitId: Schema.String, entries: Schema.Array(TranscriptAppendEntry).check(Schema.isMaxLength(100)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * What finished work used in its Environments. Each size is stored once, by its id, so resending one changes nothing.
+   * It names no lease: one can use several Environments, and a size may come after its lease ended.
+   */
+  Rpc.make('ReportSizes', {
+    payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
     success: Schema.Void,
     error: RunnerRpcError
   }),

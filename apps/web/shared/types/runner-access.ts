@@ -92,6 +92,10 @@ const sandboxFixes = new Map([
   [
     'srt',
     'Install bubblewrap, socat and ripgrep on Linux, or ripgrep on macOS, then restart the Runner. Running kitman runner doctor on the machine lists what is missing.'
+  ],
+  [
+    'vm',
+    'Follow the fix of its no_kvm Problem if it has one, install an Engine with kitman runner engine install, and update kitman on the machine. Until then its work runs in another sandbox.'
   ]
 ])
 

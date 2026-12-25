@@ -12,11 +12,12 @@ import { DeliveryBaseStep, hostSteps, type RecordedEvent } from './activities'
 import {
   type ChildRun,
   childRunsOfJournal,
+  type StartedInTest,
   type ScriptedSettlement,
   testRunEvents,
   type TestRunEvents
 } from './child-runs'
-import { type StartRunStep, startedRunsOfJournal } from './started-runs'
+import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
@@ -405,6 +406,8 @@ export type TestLoopResult<Out, E> = {
   readonly stopped: readonly StoppedLaunch[]
   /** Every Child Run `startChild` started in this test Run, with how it stands at its end. */
   readonly childRuns: readonly ChildRun[]
+  /** Every Run `startRun` started or found in this test Run, with what it asked for. */
+  readonly startedRuns: readonly StartedInTest[]
   /** Every Question `openQuestion` opened, with what it asked and whether its `question.settled` was recorded. */
   readonly openedQuestions: readonly OpenedInTest[]
 }
@@ -1234,7 +1237,12 @@ export const testLoopTaking =
           )
 
         return Schema.decodeEffect(Schema.toCodecJson(step.result))(result).pipe(
-          Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+          Effect.mapError(error => new StepFailed({ step: name, reason: error.message })),
+          Effect.tap(decoded =>
+            step.id === StartRunStep.id && Schema.is(StartRunRequest)(request) && Schema.is(StartedRun)(decoded)
+              ? Effect.sync(() => recordScriptedStart(runEvents, name, request, decoded))
+              : Effect.void
+          )
         )
       }
 
@@ -1345,6 +1353,7 @@ export const testLoopTaking =
         conversations,
         stopped,
         childRuns: [...runEvents.children.values()],
+        startedRuns: [...runEvents.started.values()],
         openedQuestions: [...runEvents.questions.values()].map(({ questionId, step, request, settled }) => ({
           questionId,
           step,
