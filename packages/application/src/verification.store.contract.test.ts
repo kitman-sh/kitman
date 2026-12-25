@@ -2686,7 +2686,8 @@ contract('Evidence against Postgres', () => {
         refused: 'Not a check of kitman.config.ts: e2e'
       })
       expect((yield* resolving('empty', {}, { file: 'kitman.config.ts', checks: [] })).resolved).toEqual({
-        refused: 'kitman.config.ts declares no checks; add some to its checks'
+        refused: 'kitman.config.ts declares no checks; add some to its checks',
+        failureClass: 'NoChecks'
       })
 
       const many: ProfileChecks = {
@@ -2700,7 +2701,8 @@ contract('Evidence against Postgres', () => {
 
       expect((yield* resolving('none', {}, undefined)).resolved).toEqual({
         refused:
-          'The repository has no kitman.config.ts and no conventional checks; add them to its kitman.config.ts or as conventional tasks'
+          'The repository has no kitman.config.ts and no conventional checks; add them to its kitman.config.ts or as conventional tasks',
+        failureClass: 'NoChecks'
       })
 
       // Conventional tasks are the checks of a repository without a kitman.config.ts.

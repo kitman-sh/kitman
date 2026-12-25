@@ -56,4 +56,6 @@ If `mise` refuses an untrusted config, run `mise trust` locally; do not commit a
 
 ## 5. Report
 
-In your Output, list each check, the command it runs and the file that declares it, and say which commands came from the repository's CI. Changing the task runner's or toolchain's files changes the repository's own gate, so say so in the ChangeRequest's summary for its reviewer.
+Kitman reads a repository's checks at the base branch, so it does not resolve the ones you added until they are merged. Name every check you added in the Output's `checks`, with its task's name and the command that runs it, such as `{ "name": "test", "command": "mise run test" }`, so Kitman can verify this change with them. For a check in `kitman.config.ts`, give the command and, as `workingDirectory`, the directory it declares.
+
+In your Output's summary, list each check, the command it runs and the file that declares it, and say which commands came from the repository's CI. Changing the task runner's or toolchain's files changes the repository's own gate, so say so in the ChangeRequest's summary for its reviewer.

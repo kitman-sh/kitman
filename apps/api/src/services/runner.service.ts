@@ -234,6 +234,7 @@ import {
   notifyRunnerPeople as notifyRunnerPeopleOf,
   runsBesideSlots,
   runsHeldBy,
+  servedRepository,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
 } from '@kitman/application'
@@ -584,13 +585,31 @@ export interface RunnerServiceValue {
     runnerId: string,
     request: { readonly lease: ProgramLease; readonly purpose: ForgeAccessPurpose }
   ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
-  /** A short-lived git credential for a RepoBinding the Runner serves, from its Workspace's ForgeConnection. */
+  /**
+   * A git credential that only reads a RepoBinding the Runner may serve, a removed one only while `settledCheckpoints`
+   * has one there for it; a refusal is audited.
+   */
+  readonly repositoryFetchAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    repoBindingId: string
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /**
+   * A git credential to delete checkpoint refs from a RepoBinding the Runner may serve, while `settledCheckpoints` has
+   * one there for it; a refusal is audited.
+   */
+  readonly checkpointCleanupAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    repoBindingId: string
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /** For older Runners: a git credential for a RepoBinding the Runner serves, as wide as its ForgeConnection. */
   readonly gitCredential?: (
     actor: ActorContext,
     runnerId: string,
     repoBindingId: string
   ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
-  /** Checkpoints of settled Runs in the Runner's Teams that are still to be deleted. */
+  /** Checkpoints of the settled Team Runs the Runner serves that are still to be deleted. */
   readonly settledCheckpoints?: (
     actor: ActorContext,
     runnerId: string
@@ -2815,42 +2834,6 @@ export const RunnerServiceLive = Layer.effect(
         return { programs, runner }
       })
 
-    /** The Teams the owner of a personal Runner can read in the Workspaces they attached it to. */
-    const attachedTeamIds = (runner: RunnerRow) =>
-      Effect.gen(function* () {
-        const workspaceIds = yield* attachedWorkspaceIdsOf(runner)
-
-        if (workspaceIds.length === 0 || runner.ownerUserId === null) return []
-
-        const rows = yield* db
-          .select({ id: teams.id })
-          .from(teams)
-          .where(
-            and(
-              inArray(teams.organizationId, [...workspaceIds]),
-              readableTeam(teams.id, { person: runner.ownerUserId })
-            )
-          )
-
-        return rows.map(row => row.id)
-      })
-
-    /** The Teams whose settled checkpoints the Runner may see. */
-    const checkpointTeamIds = (runner: RunnerRow) =>
-      Effect.gen(function* () {
-        const selected = servesSelectedTeams(runnerOwnershipFromStorage(runner))
-
-        const own = yield* runnerTeamIds(
-          yield* runnerView(
-            db,
-            runner,
-            selected ? yield* teamGrantIdsForRunner(runner.id, runner.workspaceId) : undefined
-          )
-        )
-
-        return [...own, ...(yield* attachedTeamIds(runner))]
-      })
-
     /** The binding's git credential from its Workspace's ForgeConnection, narrowed to `purpose` where the forge can. */
     const bindingCredential = (binding: typeof repoBindings.$inferSelect, purpose?: ForgeAccessPurpose) =>
       Effect.gen(function* () {
@@ -2870,30 +2853,56 @@ export const RunnerServiceLive = Layer.effect(
         return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
       })
 
+    const findRepoBinding = (repoBindingId: string) =>
+      Effect.map(db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)), ([binding]) => binding)
+
+    /** `servedRepository`; a Runner that may not serve the RepoBinding is told no more than that it isn't there. */
+    const requireServedRepository = (runner: RunnerRow, repoBindingId: string) =>
+      Effect.gen(function* () {
+        // PostgreSQL text holds no NUL, so no RepoBinding has such an id.
+        const served = repoBindingId.includes('\u0000')
+          ? undefined
+          : yield* servedRepository(db, runner.id, repoBindingId)
+
+        return served ?? (yield* new NotFoundError('RepoBinding not found'))
+      })
+
+    /** What a Runner names to ask for forge access. */
+    type ForgeAccessSubject = { readonly workUnitId: string } | { readonly repoBindingId: string }
+
+    const subjectWorkspaceId = (subject: ForgeAccessSubject) =>
+      'workUnitId' in subject
+        ? Effect.map(workUnitOf(storableText(subject.workUnitId)), unit => unit?.runWorkspaceId)
+        : Effect.map(findRepoBinding(storableText(subject.repoBindingId)), binding => binding?.workspaceId)
+
+    /** The Runner's own text: what the audit log does not take would keep the refusal out of it. */
+    const auditableId = (id: string) =>
+      redactDurableSurface(storableText(redactCredentials(storableText(id)).slice(0, 240))).value
+
     /**
-     * Audited in the Run's Workspace when the Runner works there, else in the Runner's own. A failure to audit is only
-     * logged: in the refusal's place it would read as an outage, and the Runner would use its own git auth.
+     * Audited in the subject's Workspace when the Runner works there, else in the Runner's own. A failure to audit is
+     * only logged: in the refusal's place it would read as an outage, and the Runner would use its own git auth.
      */
     const auditForgeRefusal = (
       actor: ActorContext,
       runner: RunnerRow,
-      refused: { readonly workUnitId: string; readonly purpose: ForgeAccessPurpose; readonly refusal: Error }
+      refused: { readonly subject: ForgeAccessSubject; readonly purpose: ForgeAccessPurpose; readonly refusal: Error }
     ) =>
       Effect.gen(function* () {
-        const workUnitId = storableText(refused.workUnitId)
-        const unit = yield* workUnitOf(workUnitId)
-        const served = unit !== undefined && (yield* servesWorkspace(runner, unit.runWorkspaceId))
+        const workspaceId = yield* subjectWorkspaceId(refused.subject)
+        const served = workspaceId !== undefined && (yield* servesWorkspace(runner, workspaceId))
 
         yield* recordAuditEvent(db, {
           actor: auditActor(actor),
-          workspaceId: served ? unit.runWorkspaceId : runner.workspaceId,
+          workspaceId: served ? workspaceId : runner.workspaceId,
           action: 'forge_access_refused',
           entityType: 'runner',
           entityId: runner.id,
           metadata: {
             runnerId: runner.id,
-            // The Runner's own text: what the audit log does not take would keep the refusal out of it.
-            workUnitId: redactDurableSurface(storableText(redactCredentials(workUnitId).slice(0, 240))).value,
+            ...('workUnitId' in refused.subject
+              ? { workUnitId: auditableId(refused.subject.workUnitId) }
+              : { repoBindingId: auditableId(refused.subject.repoBindingId) }),
             purpose: refused.purpose,
             reason:
               'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
@@ -2904,6 +2913,25 @@ export const RunnerServiceLive = Layer.effect(
           Effect.logError('forge_refusal_audit_failed', runner.id, refused.purpose, loggedFailure(cause))
         )
       )
+
+    /** The credential for `purpose` in the RepoBinding `allowed` answers, auditing whatever refuses it. */
+    const auditedForgeAccess = (
+      actor: ActorContext,
+      runnerId: string,
+      asked: { readonly subject: ForgeAccessSubject; readonly purpose: ForgeAccessPurpose },
+      allowed: (runner: RunnerRow) => Effect.Effect<typeof repoBindings.$inferSelect, Error>
+    ) =>
+      Effect.gen(function* () {
+        const runner = yield* findRunner(runnerId)
+
+        return yield* requireRunnerCredential(actor, runner).pipe(
+          Effect.andThen(allowed(runner)),
+          Effect.flatMap(binding => bindingCredential(binding, asked.purpose)),
+          Effect.tapError(refusal =>
+            errorStatus(refusal) >= 500 ? Effect.void : auditForgeRefusal(actor, runner, { ...asked, refusal })
+          )
+        )
+      })
 
     const authorizedProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.gen(function* () {
@@ -5138,47 +5166,58 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
 
-          const [binding] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId))
-
-          // A Team's repository is the Team's: a Runner outside it is told no more than that it isn't there.
-          if (
-            binding === undefined ||
-            !(yield* servesWorkspace(runner, binding.workspaceId)) ||
-            (binding.teamId !== null && !(yield* checkpointTeamIds(runner)).includes(binding.teamId))
-          )
-            return yield* new NotFoundError('RepoBinding not found')
-
-          return yield* bindingCredential(binding)
+          return yield* bindingCredential((yield* requireServedRepository(runner, repoBindingId)).repoBinding)
         }),
+      repositoryFetchAccess: (actor, runnerId, repoBindingId) =>
+        auditedForgeAccess(actor, runnerId, { subject: { repoBindingId }, purpose: 'fetch' }, runner =>
+          Effect.gen(function* () {
+            const { repoBinding, hasSettledCheckpointRef } = yield* requireServedRepository(runner, repoBindingId)
+
+            // A Runner deletes checkpoint refs from a clone, so it may still read a removed repository that has some.
+            if (repoBinding.status !== 'active' && !hasSettledCheckpointRef)
+              return yield* new NotFoundError('RepoBinding not found')
+
+            return repoBinding
+          })
+        ),
+      checkpointCleanupAccess: (actor, runnerId, repoBindingId) =>
+        auditedForgeAccess(actor, runnerId, { subject: { repoBindingId }, purpose: 'push' }, runner =>
+          Effect.gen(function* () {
+            const { repoBinding, hasSettledCheckpointRef } = yield* requireServedRepository(runner, repoBindingId)
+
+            if (!hasSettledCheckpointRef)
+              return yield* new ApplicationError(
+                'capability_denied',
+                'This repository has no settled checkpoint for the Runner to delete'
+              )
+
+            return repoBinding
+          })
+        ),
       forgeAccess: (actor, runnerId, { lease, purpose }) =>
         Effect.gen(function* () {
           if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
-          const runner = yield* findRunner(runnerId)
 
-          return yield* Effect.gen(function* () {
-            yield* requireRunnerCredential(actor, runner)
+          return yield* auditedForgeAccess(
+            actor,
+            runnerId,
+            { subject: { workUnitId: lease.workUnitId }, purpose },
+            runner =>
+              Effect.gen(function* () {
+                // PostgreSQL text holds no NUL, so such a lease is held by no Runner.
+                if (Object.values(lease).some(value => RuntimeType.isString(value) && value.includes('\u0000')))
+                  return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
+                yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
-            // PostgreSQL text holds no NUL, so such a lease is held by no Runner.
-            if (Object.values(lease).some(value => RuntimeType.isString(value) && value.includes('\u0000')))
-              return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
-            yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
-            const binding = yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
-
-            return yield* bindingCredential(binding, purpose)
-          }).pipe(
-            Effect.tapError(refusal =>
-              errorStatus(refusal) >= 500
-                ? Effect.void
-                : auditForgeRefusal(actor, runner, { workUnitId: lease.workUnitId, purpose, refusal })
-            )
+                return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
+              })
           )
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {
           const { programs, runner } = yield* checkpointRunner(actor, runnerId)
-          const teamIds = yield* checkpointTeamIds(runner)
 
-          return (yield* programs.settledCheckpoints(teamIds)).map(row => ({
+          return (yield* programs.settledCheckpoints(runner.id)).map(row => ({
             stepAttemptId: row.stepAttemptId,
             ...(row.ref === null ? undefined : { ref: row.ref }),
             ...(row.repoBinding === null ? undefined : { repoBinding: workUnitRepoBinding(row.repoBinding) })
@@ -5187,9 +5226,8 @@ export const RunnerServiceLive = Layer.effect(
       forgetCheckpoints: (actor, runnerId, stepAttemptIds) =>
         Effect.gen(function* () {
           const { programs, runner } = yield* checkpointRunner(actor, runnerId)
-          const teamIds = yield* checkpointTeamIds(runner)
 
-          yield* programs.forgetCheckpoints(teamIds, stepAttemptIds)
+          yield* programs.forgetCheckpoints(runner.id, stepAttemptIds)
         }),
       settledRuns: (actor, runnerId, runIds) =>
         Effect.gen(function* () {

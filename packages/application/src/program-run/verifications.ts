@@ -252,7 +252,7 @@ export interface VerificationsStore {
   readonly resolveChecks: (
     lease: ProgramLease,
     profile: ProfileChecks | undefined
-  ) => Effect.Effect<{ readonly checks: readonly SelectedCheck[] } | { readonly refused: string }, Error>
+  ) => Effect.Effect<CheckSelection, Error>
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -266,6 +266,11 @@ export interface VerificationsStore {
         }
   ) => Effect.Effect<void, Error>
 }
+
+/** The checks a `verify` runs, or why it is refused; `NoChecks` when the base branch declares none and it was given none. */
+type CheckSelection =
+  | { readonly checks: readonly SelectedCheck[] }
+  | { readonly refused: string; readonly failureClass?: 'NoChecks' }
 
 const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
 
@@ -321,7 +326,7 @@ export const selectChecks = (
   checks: readonly RepositoryCheck[],
   request: VerifyRequest,
   source: CheckSource
-): { readonly checks: readonly SelectedCheck[] } | { readonly refused: string } => {
+): CheckSelection => {
   const tier = request.tier ?? 'all'
   const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
 
@@ -396,7 +401,8 @@ export const selectChecks = (
             : `Not a check of ${source}: ${missing.join(', ')}`
           : source === undefined
             ? `${noChecks}; add them to its kitman.config.ts or as conventional tasks`
-            : `${source} declares no checks; add some to its checks`
+            : `${source} declares no checks; add some to its checks`,
+      ...(nothingToRun && checks.length === 0 ? { failureClass: 'NoChecks' as const } : undefined)
     }
 
   const selected = [

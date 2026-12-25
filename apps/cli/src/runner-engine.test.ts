@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { askEngine as health } from '@kitman/agent-runtime/environment/engine-health'
 import { EngineRelease, type EngineReleaseValue, pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
+import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Effect from 'effect/Effect'
@@ -152,6 +153,8 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           expect(unit).toContain(
             `ExecStart=${engineDirectory(home)}/versions/1.45.0/smolvm serve --state-dir ${engineDirectory(home)}/state start --listen unix://${socketPath(home)} `
           )
+          expect(unit).toContain(` --local-image-dir ${engineDirectory(home)}/images\n`)
+          expect(yield* exists(`${engineDirectory(home)}/images`)).toBe(true)
           expect(unit).toContain('Restart=on-failure\n')
           expect(unit).toContain('LimitNOFILE=524288\n')
           // Environments outlive a restart of the Engine.
@@ -277,7 +280,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
 
         yield* kitman(['runner', 'engine', 'install'])
 
-        expect(yield* readText(unitPath(home, engineUnit))).not.toContain(`--guest-rollout-port ${port}\n`)
+        expect(yield* readText(unitPath(home, engineUnit))).not.toContain(`--guest-rollout-port ${port} `)
         expect(yield* health(socketPath(home))).toEqual({ version: '1.45.0' })
       })
     )
@@ -300,12 +303,19 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine status', () => {
 
         expect(running).toContain('smolvm: 1.45.0')
         expect(running).toContain('service: systemd: active')
+        expect(running).toContain('Environment image: This kitman is of no release')
+        expect(running).toContain(`${engineDirectory(home)}/images/environment.tar`)
         expect(running).toContain(`socket: ${socketPath(home)} (answers)`)
 
-        yield* services.manager.run('systemctl', ['--user', 'stop', engineUnit])
-        yield* kitman(['runner', 'engine', 'status'])
+        const released = `ghcr.io/kitman-sh/environment@sha256:${'a'.repeat(64)}`
 
-        expect(yield* logged).toContain('(does not answer)')
+        yield* services.manager.run('systemctl', ['--user', 'stop', engineUnit])
+        yield* kitman(['runner', 'engine', 'status']).pipe(Effect.provideService(EnvironmentImageRelease, released))
+
+        const stopped = yield* logged
+
+        expect(stopped).toContain('(does not answer)')
+        expect(stopped).toContain(`Environment image: ${released}`)
       })
     )
   )
