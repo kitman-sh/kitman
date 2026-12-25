@@ -1,9 +1,10 @@
-import type { Task, TaskList } from '@kitman/core'
+import type { Task, TaskList, TaskProjectedStatus } from '@kitman/core'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import { parseDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { labels, teams, taskKeys, taskLabelNames, taskLabels, tasks, workflowStates } from '@kitman/db'
-import { priorityFromValue, TaskOrigin } from '@kitman/tasks/domain'
+import { TaskRelationRepository, TaskStatuses } from '@kitman/tasks/application'
+import { priorityFromValue, TaskId, TaskOrigin } from '@kitman/tasks/domain'
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -19,7 +20,12 @@ export type TaskRow = typeof tasks.$inferSelect
 export const DefaultTaskListPageLimit = 50
 
 /** A Task in its Team's workflow `state`. */
-export const toTask = (row: TaskRow, state: { readonly name: string }, labels: readonly string[]) =>
+const toTask = (
+  row: TaskRow,
+  state: { readonly name: string },
+  labels: readonly string[],
+  projectedStatus: TaskProjectedStatus
+) =>
   Schema.decodeUnknownEffect(TaskOrigin)(row.originJson).pipe(
     Effect.orDie,
     Effect.map((origin): Task => ({
@@ -36,6 +42,7 @@ export const toTask = (row: TaskRow, state: { readonly name: string }, labels: r
       ...(row.outOfScopeJson.length === 0 ? undefined : { outOfScope: row.outOfScopeJson }),
       ...(row.domain === null ? undefined : { domain: row.domain }),
       state: { id: row.stateId, name: state.name, category: row.stateCategory },
+      projectedStatus,
       priority: priorityFromValue(row.priority),
       ...(row.assigneeId === null ? undefined : { assigneeId: row.assigneeId }),
       creator: { type: row.creatorActorType, id: row.creatorActorId },
@@ -50,6 +57,12 @@ export const toTask = (row: TaskRow, state: { readonly name: string }, labels: r
       updatedAt: row.updatedAt.toISOString()
     }))
   )
+
+type ShownRow = {
+  readonly task: TaskRow
+  readonly state: Pick<typeof workflowStates.$inferSelect, 'name' | 'agentPickup'>
+  readonly labels: readonly string[]
+}
 
 type ListCursor = { readonly updatedAt: string; readonly id: string }
 
@@ -93,6 +106,32 @@ export const TaskServiceLive = Layer.effect(
   TaskService,
   Effect.gen(function* () {
     const db = yield* Db
+    const relations = yield* TaskRelationRepository
+    const statuses = yield* TaskStatuses
+
+    /** Reads what says how these rows' Tasks stand, to give each of them as a Task. */
+    const presentingOf = (rows: readonly ShownRow[]) =>
+      Effect.gen(function* () {
+        const held = rows.flatMap(row => (row.state.agentPickup ? [TaskId.make(row.task.id)] : []))
+
+        const { waiting, statusOf } = yield* Effect.all(
+          { waiting: relations.waitingOn(held), statusOf: statuses.of(rows.map(row => row.task.id)) },
+          { concurrency: 'unbounded' }
+        )
+
+        return ({ task, state, labels }: ShownRow) =>
+          toTask(
+            task,
+            state,
+            labels,
+            statusOf({
+              id: task.id,
+              state: { name: state.name, category: task.stateCategory },
+              categorySince: task.categorySince ?? undefined,
+              waitingOn: waiting.get(TaskId.make(task.id))
+            })
+          )
+      })
 
     return TaskService.of({
       list: (teamId, options = {}) =>
@@ -107,7 +146,11 @@ export const TaskServiceLive = Layer.effect(
           const containing = options.containing === undefined ? undefined : `%${escapeLike(options.containing)}%`
 
           const rows = yield* db
-            .select({ task: tasks, state: { name: workflowStates.name }, labels: taskLabelNames })
+            .select({
+              task: tasks,
+              state: { name: workflowStates.name, agentPickup: workflowStates.agentPickup },
+              labels: taskLabelNames
+            })
             .from(tasks)
             .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
             .where(
@@ -149,7 +192,7 @@ export const TaskServiceLive = Layer.effect(
           const last = page.at(-1)
 
           return {
-            items: yield* Effect.forEach(page, row => toTask(row.task, row.state, row.labels)),
+            items: yield* Effect.forEach(page, yield* presentingOf(page)),
             ...(rows.length > limit && last !== undefined
               ? { nextCursor: encodeCursor({ updatedAt: last.task.updatedAt.toISOString(), id: last.task.id }) }
               : undefined)
@@ -158,7 +201,11 @@ export const TaskServiceLive = Layer.effect(
       get: taskId =>
         Effect.gen(function* () {
           const [row] = yield* db
-            .select({ task: tasks, state: { name: workflowStates.name }, labels: taskLabelNames })
+            .select({
+              task: tasks,
+              state: { name: workflowStates.name, agentPickup: workflowStates.agentPickup },
+              labels: taskLabelNames
+            })
             .from(tasks)
             .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
             .where(eq(tasks.id, taskId))
@@ -168,7 +215,7 @@ export const TaskServiceLive = Layer.effect(
 
           yield* rememberTaskRow(row.task)
 
-          return yield* toTask(row.task, row.state, row.labels)
+          return yield* (yield* presentingOf([row]))(row)
         })
     })
   })

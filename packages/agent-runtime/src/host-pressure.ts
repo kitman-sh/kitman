@@ -40,6 +40,8 @@ export type CpuAccounting = {
 
 export type HostPressureSample = {
   readonly memory: HostMemoryInfo
+  /** The memory in use in the Runner's slices, its Environments' included; none without its slice. */
+  readonly runnerMemoryBytes?: number | undefined
   readonly memoryPsi?: MemoryPsi | undefined
   /** `some` of `/proc/pressure/cpu`. */
   readonly cpuPsi?: PsiAverages | undefined
@@ -192,6 +194,20 @@ export const parseCgroupCpuUsage = (text: string | undefined) => {
   return usage === undefined ? undefined : Number(usage)
 }
 
+/**
+ * The memory a cgroup v2 holds, from its `memory.current` and `memory.stat`, less the cache the kernel can take back,
+ * which `MemAvailable` counts as available too.
+ */
+export const cgroupMemoryInUse = (current: string | undefined, stat: string | undefined) => {
+  if (current === undefined || !/^\d+$/u.test(current.trim()) || stat === undefined) return undefined
+  const reclaimable = [...stat.matchAll(/^(?:active_file|inactive_file|slab_reclaimable) (\d+)$/gmu)]
+
+  return Math.max(
+    0,
+    reclaimable.reduce((left, [, bytes]) => left - Number(bytes), Number(current))
+  )
+}
+
 /** Linux reports `/proc/stat` in USER_HZ, 100 on every architecture it supports. */
 const usecPerTick = 10_000
 
@@ -220,6 +236,16 @@ export const readHostPressureSample = (options?: {
       ? undefined
       : parseCgroupCpuUsage(read(`/sys/fs/cgroup/${runnerSystemSliceCgroup(options.runnerId)}/cpu.stat`))
 
+  const memoryIn = (cgroup: string) =>
+    cgroupMemoryInUse(read(`/sys/fs/cgroup/${cgroup}/memory.current`), read(`/sys/fs/cgroup/${cgroup}/memory.stat`))
+
+  const sliceMemory = slice === undefined ? undefined : memoryIn(slice)
+
+  const containersMemory =
+    sliceMemory === undefined || options?.runnerId === undefined
+      ? undefined
+      : memoryIn(runnerSystemSliceCgroup(options.runnerId))
+
   const host = runnerUsec === undefined ? undefined : parseProcStat(read('/proc/stat'))
 
   const memory: HostMemoryInfo = procMemory ?? {
@@ -231,6 +257,7 @@ export const readHostPressureSample = (options?: {
 
   return {
     memory,
+    ...(sliceMemory === undefined ? undefined : { runnerMemoryBytes: sliceMemory + (containersMemory ?? 0) }),
     ...(memoryPsi === undefined ? undefined : { memoryPsi }),
     ...(cpuPsi === undefined ? undefined : { cpuPsi }),
     ...(host === undefined || runnerUsec === undefined

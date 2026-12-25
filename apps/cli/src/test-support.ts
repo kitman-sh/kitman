@@ -12,12 +12,14 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as PlatformError from 'effect/PlatformError'
 import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestConsole from 'effect/testing/TestConsole'
@@ -25,6 +27,7 @@ import {
   RunnerDiskSpaceMeter,
   RunnerHostPressureReader,
   RunnerDockerDaemon,
+  RunnerKvmDevice,
   RunnerMachine,
   type RunnerMachineValue,
   RunnerStepContainers
@@ -36,7 +39,7 @@ export type CliTestServices = BunServices.BunServices | Scope.Scope
 /**
  * Runs a CLI test in a fresh temp directory that is both HOME and XDG_CONFIG_HOME. `env` is the whole
  * environment, console output is captured by TestConsole, herdr-core is an in-memory fake that never updates, the
- * machine is `plainMachine`, no Docker is asked, and no disk is measured.
+ * machine is `plainMachine` and has a KVM device, no Docker is asked, and no disk is measured.
  */
 export function cliTest<A, E>(
   body: (root: string) => Effect.Effect<A, E, CliTestServices>,
@@ -56,6 +59,7 @@ export function cliTest<A, E>(
         RunnerDiskSpaceMeter,
         Effect.succeed(() => Effect.succeed([]))
       ),
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed({ kind: 'open' }) })),
       Effect.provideService(RunnerHostPressureReader, () => ({
         memory: {
           totalBytes: 32 * 1024 * 1024 * 1024,
@@ -202,12 +206,14 @@ export function readJsonFile<FileContent>(path: string) {
 
 /**
  * systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. `shown`: what
- * `systemctl show` prints for a unit beside its `ActiveState`.
+ * `systemctl show` or `launchctl print` prints for a service before its state, and before the file under HOME that Kitman
+ * writes a loaded one to, which it is loaded from unless `shown` names another.
  */
 export function fakeServiceManager(platform: 'linux' | 'darwin') {
   const calls: string[] = []
   const loaded = new Set<string>()
   const shown = new Map<string, string>()
+  const home = Config.String('HOME').pipe(Effect.orElseSucceed(() => ''))
   const service = (target: string) => target.replace(/^gui\/501\//u, '').replace(/^.*\/(.+)\.plist$/u, '$1')
 
   const run = (command: string, args: readonly string[]) =>
@@ -228,9 +234,22 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
       if (verb === 'is-active') return loaded.has(target) ? Effect.succeed('active\n') : notLoaded
 
       if (verb === 'show')
-        return Effect.succeed(`ActiveState=${loaded.has(target) ? 'active' : 'inactive'}\n${shown.get(target) ?? ''}`)
+        return Effect.map(home, root =>
+          [
+            shown.get(target) ?? '',
+            `ActiveState=${loaded.has(target) ? 'active' : 'inactive'}`,
+            loaded.has(target) ? `FragmentPath=${root}/.config/systemd/user/${target}` : 'FragmentPath='
+          ].join('\n')
+        )
 
-      if (verb === 'print') return loaded.has(service(target)) ? Effect.succeed('\tstate = running\n') : notLoaded
+      if (verb === 'print')
+        return loaded.has(service(target))
+          ? Effect.map(
+              home,
+              root =>
+                `${shown.get(service(target)) ?? ''}\tpath = ${root}/Library/LaunchAgents/${service(target)}.plist\n\tstate = running\n`
+            )
+          : notLoaded
 
       return Effect.succeed('')
     })
@@ -241,6 +260,26 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
     manager: { platform, run, attach: (command: string, args: readonly string[]) => Effect.asVoid(run(command, args)) }
   }
 }
+
+/** Runs `effect` as a user who may not read the file `path`. */
+export const withUnreadable =
+  (path: string) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    Effect.flatMap(FileSystem.FileSystem, fs =>
+      Effect.provideService(effect, FileSystem.FileSystem, {
+        ...fs,
+        readFileString: (file, encoding) =>
+          file === path
+            ? Effect.fail(
+                PlatformError.badArgument({
+                  module: 'FileSystem',
+                  method: 'readFileString',
+                  description: `EACCES: ${path}`
+                })
+              )
+            : fs.readFileString(file, encoding)
+      })
+    )
 
 /** This host's architecture as the Runner release names it. */
 export const hostArchitecture = process.arch === 'arm64' ? 'arm64' : 'amd64'

@@ -31,11 +31,13 @@ import {
   type TaskQuery,
   type PlannedTask,
   type RelationEdge,
+  type StateCategory,
   type SavedView,
   type SavedViewId,
   type Task,
   type TaskEvent,
   type TaskId,
+  type TaskProjectedStatus,
   type TaskRelation,
   type TaskRelationId,
   type TaskTemplate,
@@ -247,6 +249,24 @@ export class TaskDeliveryRepository extends Context.Service<
     readonly of: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, TaskDelivery>>
   }
 >()('@kitman/tasks/TaskDeliveryRepository') {}
+
+/** What a Task and its Workflow State say of its status. */
+export type TaskStanding = {
+  readonly id: string
+  readonly state: { readonly name: string; readonly category: StateCategory }
+  readonly categorySince?: Date | undefined
+  /** The open blockers holding a Task in a pickup state. */
+  readonly waitingOn?: TaskWaitingOn | undefined
+}
+
+/** The one status every surface shows for a Task (ADR-0117). */
+export class TaskStatuses extends Context.Service<
+  TaskStatuses,
+  {
+    /** Reads what the reader may see of these Tasks' Runs, to project each of them with. */
+    readonly of: (taskIds: readonly string[]) => Effect.Effect<(task: TaskStanding) => TaskProjectedStatus>
+  }
+>()('@kitman/tasks/TaskStatuses') {}
 
 /**
  * Task Relations, and the Workspace's Task graph: blocks relations and parents. Reading the graph locks it until the

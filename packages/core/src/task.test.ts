@@ -21,6 +21,7 @@ import {
   TaskLinkCreate,
   TaskLinkList
 } from './task'
+import { shownTaskStatus } from './task-status.test-support'
 
 type SchemaProperties = { readonly [field: string]: JsonValue }
 
@@ -43,6 +44,7 @@ const task = {
   title: 'Fix login',
   acceptanceCriteria: ['Users with SSO can log in'],
   state: { id: 'state-1', name: 'In Progress', category: 'started' },
+  projectedStatus: shownTaskStatus({ name: 'In Progress', category: 'started' }),
   priority: 'high',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'launch', runId: 'run-1' },

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   defineLoop,
   loopManifest,
+  mergeFindings,
   scriptedFailure,
   StepFailed,
   testLoop,
@@ -23,6 +24,7 @@ import review, {
   Done,
   Fixed,
   followedUp,
+  groundedSeat,
   judged,
   Posted,
   Ranged,
@@ -4055,7 +4057,11 @@ describe("the length limits on a review's agent-written text", () => {
     expect(schema).toMatchObject({
       properties: {
         summary: { maxLength: 300 },
-        findings: { items: { properties: { detail: { maxLength: 1200 } } } }
+        findings: {
+          items: {
+            anyOf: [{ properties: { detail: { maxLength: 1200 } } }, { properties: { detail: { maxLength: 1200 } } }]
+          }
+        }
       }
     })
   })
@@ -5115,3 +5121,145 @@ const promptOf = (run: { readonly agentLaunches: readonly { readonly step: strin
   run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')?.prompt ?? ''
 
 const earlierPromptOf = promptOf
+
+describe('a finding on a Surface', () => {
+  const page = { kind: 'surface', surface: 'web', target: 'settings', variant: 'phone-dark' } as const
+
+  const observed = (severity: Finding['severity'], check: 'tool_failed' | 'not_found', variant: string) => ({
+    severity,
+    subject: { ...page, variant, check },
+    detail: `The capture ended in ${check}`,
+    basis: { kind: 'observed' as const, surface: 'web', target: 'settings', variant, cause: check, runFiles: [] }
+  })
+
+  const clipped = (severity: Finding['severity'], name: string) => ({
+    severity,
+    subject: {
+      ...page,
+      check: 'judged' as const,
+      defect: { kind: 'clipping' as const, element: { role: 'button', name } }
+    },
+    detail: `${name} is clipped`,
+    ...based
+  })
+
+  const idOf = (name: string) => `surface:web/settings/phone-dark/judged/clipping/button/${name}`
+
+  /** A Review of findings the program gives beside its reviewers', as `judged` merges them. */
+  const looking = (findings: readonly Finding[]) =>
+    defineLoop({
+      id: 'looking',
+      title: 'Looking',
+      input: Schema.Struct({}),
+      output: Reviewed,
+      agents: {},
+      checkout: 'none',
+      capabilities: ['approve_change_request'],
+      run: () =>
+        judged({
+          input: range,
+          range: new Ranged(range),
+          checks: new Checked({ failing: [], notRun: [] }),
+          outputs: [
+            { seat: 'code-review', output: quiet },
+            { seat: 'look', output: { summary: 'Looked.', findings } }
+          ]
+        })
+    })
+
+  const lookedAt = (findings: readonly Finding[]) =>
+    Effect.map(testLoop(looking(findings), { input: {} }), run => value(run.result))
+
+  const severities = (findings: readonly MergedFinding[]) => findings.map(({ id, severity }) => [id, severity])
+
+  it('stays its own finding at its severity in the review merge, by variant, check and element', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const result = yield* lookedAt([
+          observed('major', 'tool_failed', 'phone-dark'),
+          observed('blocker', 'not_found', 'desktop'),
+          clipped('major', 'Save'),
+          clipped('minor', 'Cancel')
+        ])
+
+        expect(severities(result.findings)).toEqual([
+          ['surface:web/settings/desktop/not_found', 'blocker'],
+          ['surface:web/settings/phone-dark/tool_failed', 'major'],
+          [idOf('Save'), 'major'],
+          [idOf('Cancel'), 'minor']
+        ])
+        expect(result.blocking).toBe(true)
+        expect(result.findings[1]).toEqual({
+          ...observed('major', 'tool_failed', 'phone-dark'),
+          id: 'surface:web/settings/phone-dark/tool_failed',
+          seats: ['look']
+        })
+      })
+    ))
+
+  it('keeps an observed major major, and takes a judged one no rule founds as a minor', () => {
+    const seen = observed('major', 'tool_failed', 'phone-dark')
+    const { basis: _, cites: _cites, ...unfounded } = clipped('major', 'Save')
+    const regression = { ...unfounded, basis: 'regression' as const, cites: 'It fitted before' }
+    const none = new Set<string>()
+
+    expect(groundedSeat(seen, [], none)).toEqual(seen)
+    expect(groundedSeat(clipped('major', 'Save'), [], none)).toEqual(clipped('major', 'Save'))
+    expect(groundedSeat(unfounded, [], none)).toEqual({ ...unfounded, severity: 'minor' })
+    expect(groundedSeat(regression, [], none)).toEqual({ ...unfounded, severity: 'minor' })
+  })
+
+  it('is refused from an agent with an observed basis, or with a file and line too', () => {
+    const { schema } = Schema.toJsonSchemaDocument(Schema.toCodecJson(SeatOutput))
+
+    const answer = (given: Schema.Json) =>
+      validateAgentOutput(toJsonObject(schema), toJsonObject({ summary: 'Looked.', findings: [given] })).ok
+
+    const onLine = finding('major', 'src/a.ts', 1, 'Broken')
+    const seen = observed('major', 'tool_failed', 'phone-dark')
+
+    expect(answer(onLine)).toBe(true)
+    expect(answer(clipped('major', 'Save'))).toBe(true)
+    expect(answer(seen)).toBe(false)
+    expect(answer({ ...clipped('major', 'Save'), basis: seen.basis })).toBe(false)
+    expect(answer({ ...onLine, basis: seen.basis })).toBe(false)
+    expect(answer({ ...clipped('major', 'Save'), ...onLine })).toBe(false)
+  })
+
+  it('stays open at its severity whatever a reviewer says of it, until its rebuttal is accepted', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const open = mergeFindings({ look: [clipped('major', 'Save'), observed('major', 'not_found', 'desktop')] })
+        const [save = '', missing = ''] = open.map(({ id }) => id)
+
+        const run = yield* testLoop(review, {
+          input: {
+            ...range,
+            earlier: open,
+            reviewed: 'reviewed-head',
+            rebuttals: [{ findingId: save, reason: 'It scrolls' }]
+          },
+          outputs: panel({
+            code: {
+              ...quiet,
+              followUps: open.map(({ id }) => ({
+                id,
+                status: id === save ? 'still_there' : 'fixed',
+                severity: 'minor'
+              })),
+              verdicts: [{ findingId: save, accepted: true }]
+            }
+          })
+        })
+
+        expect(severities(value(run.result).findings)).toEqual([[missing, 'major']])
+        expect(value(run.result).followUps).toEqual([])
+
+        const prompt = run.agentLaunches[0]?.prompt
+
+        expect(prompt).toContain(`- ${save} (major): Save is clipped`)
+        expect(prompt).toContain('give no `followUps` entry for one')
+        expect(prompt).not.toContain('Give each as a `followUps` entry')
+      })
+    ))
+})

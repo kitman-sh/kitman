@@ -269,6 +269,7 @@ import {
   trainVerified,
   trainWatched
 } from './train'
+import { runnerStopped } from './runner-stopped'
 import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy'
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
@@ -350,6 +351,7 @@ export const steps = {
   blockerRechecked,
   forgeRechecked,
   caughtUp,
+  runnerStopped,
   targetChecked,
   targetReread,
   waitedOut,

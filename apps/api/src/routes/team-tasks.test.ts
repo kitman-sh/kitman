@@ -1,5 +1,6 @@
 import type { TaskThreadEntryCreate, TaskThreadReactionSet } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { toDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -106,6 +107,7 @@ const task: TaskView = {
     color: '#94a3b8',
     agentPickup: false
   },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none',
   creator: { type: 'human', id: 'user_1' },
   origin: { kind: 'manual' },

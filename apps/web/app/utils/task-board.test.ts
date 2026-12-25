@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
 import { describe, expect, it } from 'vitest'
 import { applyBoardMove, boardChange, laneLabel, laneName, moveTargets, offBoardStates } from './task-board'
@@ -26,6 +27,7 @@ const card = (id: string, on: TeamTask['state']): TeamTask => ({
   title: id,
   acceptanceCriteria: [],
   state: on,
+  projectedStatus: shownTaskStatus(on),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

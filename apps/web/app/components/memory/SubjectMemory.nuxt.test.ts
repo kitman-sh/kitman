@@ -1,8 +1,8 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { Memory } from '@kitman/core'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, test } from 'vitest'
+import { enableAutoUnmount } from '@vue/test-utils'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { subjectMemoryAtom } from '~/utils/knowledge'
 import SubjectMemory from './SubjectMemory.vue'
@@ -78,7 +78,7 @@ const mountAs = async (review: { reviewer: boolean; hasReviewer: boolean }) => {
     global: { provide: { [registryKey as symbol]: registry } }
   })
 
-  await flushPromises()
+  await vi.waitFor(() => expect(wrapper.find('form').exists(), 'the Memory is read').toBe(true))
 
   return wrapper
 }
@@ -99,9 +99,9 @@ describe('Memory about a Vision or Mission', () => {
     expect(wrapper.get('ul[aria-label="Proposed Memory"]').text()).toContain('Paid ads waste money.')
 
     await wrapper.get('button[aria-label="Accept Memory: Paid ads waste money."]').trigger('click')
-    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.get('p[role="status"]').text()).toBe('Memory accepted.'))
     await wrapper.get('button[aria-label="Deprecate Memory: Grow through referrals."]').trigger('click')
-    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.get('p[role="status"]').text()).toBe('Memory deprecated.'))
 
     expect(sent.map(request => [request.method, request.path])).toEqual([
       ['POST', '/v1/memories/m-2/approve'],
@@ -115,7 +115,7 @@ describe('Memory about a Vision or Mission', () => {
     await wrapper.get('button[aria-label="Edit Memory: Grow through referrals."]').trigger('click')
     await wrapper.get('textarea#memory-edit-m-1').setValue('Grow through referrals first.')
     wrapper.get('textarea#memory-edit-m-1').element.closest('form')?.requestSubmit()
-    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.get('p[role="status"]').text()).toBe('Memory saved.'))
 
     expect(sent).toEqual([
       { method: 'PATCH', path: '/v1/memories/m-1', body: { content: 'Grow through referrals first.' } }
@@ -127,7 +127,7 @@ describe('Memory about a Vision or Mission', () => {
 
     await wrapper.get('textarea#vision-memory-new').setValue('Measure activation weekly.')
     await wrapper.get('form').trigger('submit')
-    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.get('p[role="status"]').text()).toBe('Memory added.'))
 
     expect(sent).toEqual([
       {
@@ -147,9 +147,8 @@ describe('Memory about a Vision or Mission', () => {
       .findAll('button')
       .find(button => button.text() === 'Show older Memory')
       ?.trigger('click')
-    await flushPromises()
 
-    expect(wrapper.get('ul[aria-label="Memory"]').text()).toContain('Our first note.')
+    await vi.waitFor(() => expect(wrapper.get('ul[aria-label="Memory"]').text()).toContain('Our first note.'))
     expect(wrapper.text()).not.toContain('Show older Memory')
   })
 
@@ -160,11 +159,12 @@ describe('Memory about a Vision or Mission', () => {
 
     acceptedStatus = 404
     registry?.refresh(subjectMemoryAtom('ws-1')('vision:growth'))
-    await flushPromises()
+
+    // The refused read settles over more turns than one flush waits for on a busy machine.
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Memory could not be read'))
 
     expect(wrapper.text()).not.toContain('Grow through referrals.')
     expect(wrapper.text()).not.toContain('Paid ads waste money.')
-    expect(wrapper.text()).toContain('Memory could not be read')
   })
 
   test('lets anyone else propose, shows no review actions, and says when nobody can review', async () => {

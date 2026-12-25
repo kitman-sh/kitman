@@ -321,6 +321,24 @@ describe('changing a Task', () => {
     })
   })
 
+  test('keeps when it entered its category while it moves within it, and takes the time of a move out of it', () => {
+    const movedAt = (task: ReturnType<typeof existing>, state: string, when: Date) =>
+      created(
+        Result.getOrThrow(
+          decideTask(task, new ChangeTaskState({ ...change, at: when, stateId: WorkflowStateId.make(state) }), facts)
+        )
+      )
+
+    const day = (date: number) => new Date(Date.UTC(2026, 9, date))
+    const started = movedAt(existing(), 's4', day(14))
+    const reviewed = movedAt(started, 's5', day(15))
+
+    expect(existing().categorySince).toEqual(at)
+    expect(started.categorySince).toEqual(day(14))
+    expect(reviewed).toMatchObject({ stateId: 's5', categorySince: day(14) })
+    expect(movedAt(reviewed, 's6', day(16)).categorySince).toEqual(day(16))
+  })
+
   test("refuses a state outside the Task's Team", () => {
     expect(
       decideTask(

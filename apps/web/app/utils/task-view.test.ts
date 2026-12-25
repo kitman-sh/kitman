@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask, TeamTaskList } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from '@effect/vitest'
 import {
@@ -44,6 +45,7 @@ const task = (key: string, taskState: State, sortKey: string): TeamTask => ({
   labels: [],
   type: { id: 'type-feature', name: 'Feature', color: '#5e6ad2' },
   state: taskState,
+  projectedStatus: shownTaskStatus(taskState),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

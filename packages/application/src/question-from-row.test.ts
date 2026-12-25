@@ -58,6 +58,7 @@ const row: typeof questions.$inferSelect = {
   draftedOptionsJson: null,
   draftsJson: null,
   replyAgent: null,
+  pmMissionId: null,
   status: 'open',
   answerJson: null,
   resolutionOutcome: null,

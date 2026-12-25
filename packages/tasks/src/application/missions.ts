@@ -69,7 +69,6 @@ import {
   MissionEvents,
   MissionRepository,
   LabelRepository,
-  TaskDeliveryRepository,
   TaskTypeRepository,
   TaskEventSink,
   TaskRepository,
@@ -78,7 +77,7 @@ import {
   VisionRepository,
   WorkTransaction
 } from './ports'
-import { TaskView, taskView } from './task-queries'
+import { TaskView, taskView, taskViewFacts } from './task-queries'
 
 export const MilestoneView = Schema.Struct({
   id: MilestoneId,
@@ -543,7 +542,7 @@ export const MissionQueriesLive = Layer.effect(
     const visions = yield* VisionRepository
     const labels = yield* LabelRepository
     const taskTypes = yield* TaskTypeRepository
-    const deliveryRepository = yield* TaskDeliveryRepository
+    const viewFactsOf = yield* taskViewFacts
 
     return MissionQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
@@ -582,7 +581,7 @@ export const MissionQueriesLive = Layer.effect(
         }
 
         const found = yield* tasks.ofProject(project.id)
-        const deliveries = yield* deliveryRepository.of(found.map(task => task.id))
+        const facts = yield* viewFactsOf(found.map(task => task.id))
 
         return {
           items: yield* Effect.forEach(found, task => {
@@ -590,7 +589,7 @@ export const MissionQueriesLive = Layer.effect(
 
             return team === undefined
               ? Effect.die(`Task ${task.id} has no Team`)
-              : Effect.succeed(taskView(team, task, names, undefined, deliveries))
+              : Effect.succeed(taskView(team, task, names, facts))
           })
         }
       }),

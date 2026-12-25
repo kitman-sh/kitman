@@ -120,13 +120,16 @@ export const signIn = (app: App, email: string) =>
       .join('; ')
   })
 
-export const clientOf = (app: App, headers: Record<string, string>) =>
-  new KitmanEffectClient({
-    baseUrl,
-    headers,
-    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => app.handle(new Request(input, init)), {
-      preconnect: () => {}
-    })
+/** What an SDK client needs to call `app` in this process. */
+export const connectionTo = (app: App, headers: Record<string, string>) => ({
+  baseUrl,
+  headers,
+  fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => app.handle(new Request(input, init)), {
+    preconnect: () => {}
   })
+})
+
+export const clientOf = (app: App, headers: Record<string, string>) =>
+  new KitmanEffectClient(connectionTo(app, headers))
 
 export const login = (app: App, email: string) => Effect.map(signIn(app, email), cookie => clientOf(app, { cookie }))

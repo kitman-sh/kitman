@@ -58,6 +58,8 @@ export type RunSettled = typeof RunSettled.Type
 export type ScriptedSettlement = {
   readonly status: ChildSettled['status']
   readonly output?: Schema.Json
+  /** The Output was too large to carry, so `output` is left out. */
+  readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
 }
 
@@ -91,6 +93,8 @@ export type StartedInTest = {
   readonly step: string
   readonly status: ChildRun['status']
   readonly settlement?: ScriptedSettlement
+  /** What `startRun` asked for; none for a Run a replayed journal started. */
+  readonly request?: Schema.Json
 }
 
 export const testRunEvents = (): TestRunEvents => ({
@@ -126,6 +130,7 @@ export const recordSettledInTest = (
       status: settlement.status,
       ...(run.step === undefined ? undefined : { step: run.step }),
       ...(settlement.output === undefined ? undefined : { output: settlement.output }),
+      ...(settlement.outputTooLarge === true ? { outputTooLarge: true } : undefined),
       ...(settlement.failure === undefined ? undefined : { failure: settlement.failure })
     }
   })

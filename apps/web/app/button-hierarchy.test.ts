@@ -59,7 +59,8 @@ describe('one filled button per screen', () => {
     ['components/runs/ChangeRequestApproval.vue', 'Request changes'],
     ['components/runs/ChangeRequestDiffFile.vue', 'Add to review'],
     ['components/missions/MissionPage.vue', 'Save'],
-    ['components/settings/NetworkHosts.vue', 'Allow']
+    ['components/settings/NetworkHosts.vue', 'Allow a host'],
+    ['components/settings/NetworkHosts.vue', 'Block a host']
   ])('%s has no filled %s beside the screen’s main action', (path, label) => {
     const controls = buttonTags(read(path)).filter(
       ({ tag }) => attribute(tag, 'label') === label || attribute(tag, 'aria-label') === label

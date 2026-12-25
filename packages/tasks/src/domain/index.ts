@@ -36,6 +36,8 @@ export * from './task-key'
 
 export * from './task-query'
 
+export * from './task-status'
+
 export * from './task-template'
 
 export * from './task-type'

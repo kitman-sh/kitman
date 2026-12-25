@@ -21,7 +21,8 @@ What a repository does declare is spread over five places: checks and named comm
    - `surfaces`, what people see and how to bring it up ([ADR-0116](0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md));
    - `constraints`, the repository's standing constraints;
    - `network`, the hosts its Steps and checks may reach beyond the default;
-   - `sandbox`, which holds only `services: [{ kind: 'postgres', checks, surfaces }]`, as `.kitman/checks.json` did, until the Sandboxing Mission defines the rest;
+   - `signOff`, whether Kitman adds a `Signed-off-by` line to the commits it makes, off unless the repository asks, since the line certifies something only the repository can want;
+   - `sandbox`, which holds only `services: [{ kind: 'postgres', checks, surfaces }]`, as `.kitman/checks.json` did, and `registry`, the name of the Registry Connection its pushes use, until the Sandboxing Mission defines the rest;
    - `extends`, a list of configs it builds on.
 
    The file is code because code composes, types itself and reads the checkout, and the onboarding agent writes it as easily as data. It evaluates once to a plain value: nothing in it runs per Run, and logic belongs in a Loop.

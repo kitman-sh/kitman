@@ -30,6 +30,7 @@ import {
   TaskQuery,
   TaskRelationId,
   TaskOrigin,
+  TaskProjectedStatus,
   TeamId,
   TeamKey,
   TeamNotFound,
@@ -49,10 +50,12 @@ import {
   TaskDeliveryRepository,
   TaskRelationRepository,
   TaskRepository,
+  TaskStatuses,
   TaskTypeRepository,
   TeamDirectory,
   TeamRepository,
-  type MyTasksRelation
+  type MyTasksRelation,
+  type TaskStanding
 } from './ports'
 import { NotificationRepository } from './inbox'
 import type { TaskHistory } from './task-history'
@@ -78,6 +81,7 @@ export const TaskView = Schema.Struct({
   domain: Schema.optionalKey(TaskDomain),
   type: TaskTypeSummary,
   state: WorkflowStateView,
+  projectedStatus: TaskProjectedStatus,
   priority: Priority,
   assigneeId: Schema.optionalKey(UserId),
   creator: RecordedActor,
@@ -356,23 +360,35 @@ const typeOf = (task: Task, types: ReadonlyMap<string, TaskType>) => {
   return type === undefined ? { id: task.typeId, name: 'Unknown', color: '#95a2b3' } : taskTypeSummary(type)
 }
 
-/** Why the Tasks in pickup states have not started: what they wait on, and what their Runs still need. */
-export type TaskPickups = {
+/** What Tasks' views show beside the Tasks themselves, by Task. */
+export type TaskViewFacts = {
+  /** The open blockers of the Tasks that have some. */
   readonly waiting: ReadonlyMap<TaskId, TaskWaitingOn>
-  readonly cannotStart: ReadonlyMap<TaskId, TaskCannotStart>
+  /** What Tasks' Runs still need; left out by a list that does not show why a Task has not started. */
+  readonly cannotStart?: ReadonlyMap<TaskId, TaskCannotStart>
+  readonly deliveries: ReadonlyMap<TaskId, TaskDelivery>
+  readonly statusOf: (task: TaskStanding) => TaskProjectedStatus
 }
 
-export const taskView = (
-  team: Team,
-  task: Task,
-  names: TaskViewNames,
-  pickups: TaskPickups | undefined,
-  deliveries: ReadonlyMap<TaskId, TaskDelivery>
-): TaskView => {
-  const delivery = deliveries.get(task.id)
+/** Reads the facts every Task view shows. */
+export const taskViewFacts = Effect.gen(function* () {
+  const relations = yield* TaskRelationRepository
+  const deliveries = yield* TaskDeliveryRepository
+  const statuses = yield* TaskStatuses
+
+  return (taskIds: readonly TaskId[]) =>
+    Effect.all(
+      { waiting: relations.waitingOn(taskIds), deliveries: deliveries.of(taskIds), statusOf: statuses.of(taskIds) },
+      { concurrency: 'unbounded' }
+    )
+})
+
+export const taskView = (team: Team, task: Task, names: TaskViewNames, facts: TaskViewFacts): TaskView => {
+  const state = stateView(team, task)
+  const delivery = facts.deliveries.get(task.id)
   const pickedUp = isPickupState(team, task.stateId)
-  const waitingOn = pickedUp ? pickups?.waiting.get(task.id) : undefined
-  const cannotStart = pickedUp ? pickups?.cannotStart.get(task.id) : undefined
+  const waitingOn = pickedUp ? facts.waiting.get(task.id) : undefined
+  const cannotStart = pickedUp ? facts.cannotStart?.get(task.id) : undefined
   const startedAt = iso(task.startedAt)
   const completedAt = iso(task.completedAt)
   const canceledAt = iso(task.canceledAt)
@@ -393,7 +409,8 @@ export const taskView = (
     ...(task.outOfScope.length === 0 ? undefined : { outOfScope: task.outOfScope }),
     ...(task.domain === undefined ? undefined : { domain: task.domain }),
     type: typeOf(task, names.types),
-    state: stateView(team, task),
+    state,
+    projectedStatus: facts.statusOf({ id: task.id, state, categorySince: task.categorySince, waitingOn }),
     priority: task.priority,
     ...(task.assigneeId === undefined ? undefined : { assigneeId: task.assigneeId }),
     creator: task.creator,
@@ -411,7 +428,7 @@ export const taskView = (
     ...(task.triageReason === undefined ? undefined : { triageReason: task.triageReason }),
     ...(snoozedUntil === undefined ? undefined : { snoozedUntil }),
     ...(task.snoozedBy === undefined ? undefined : { snoozedBy: task.snoozedBy }),
-    ...(waitingOn === undefined ? undefined : { waitingOn }),
+    ...(waitingOn === undefined || facts.cannotStart === undefined ? undefined : { waitingOn }),
     ...(cannotStart === undefined ? undefined : { cannotStart }),
     ...(delivery === undefined ? undefined : { delivery }),
     createdAt: task.createdAt.toISOString(),
@@ -432,17 +449,14 @@ export const TaskQueriesLive = Layer.effect(
     const relationRepository = yield* TaskRelationRepository
     const notificationRepository = yield* NotificationRepository
     const directory = yield* TeamDirectory
-    const deliveryRepository = yield* TaskDeliveryRepository
+    const viewFactsOf = yield* taskViewFacts
 
-    const pickupsOf = (taskIds: readonly TaskId[]) =>
-      Effect.all(
-        { waiting: relationRepository.waitingOn(taskIds), cannotStart: notificationRepository.cannotStart(taskIds) },
-        { concurrency: 'unbounded' }
-      )
-
-    /** What a Task's views show beside the Task itself: why it has not started, and where its changes are. */
+    /** The view facts with why a Task in a pickup state has not started. */
     const factsOf = (taskIds: readonly TaskId[]) =>
-      Effect.all([pickupsOf(taskIds), deliveryRepository.of(taskIds)], { concurrency: 'unbounded' })
+      Effect.map(
+        Effect.all([viewFactsOf(taskIds), notificationRepository.cannotStart(taskIds)], { concurrency: 'unbounded' }),
+        ([facts, cannotStart]) => ({ ...facts, cannotStart })
+      )
 
     /** The names views show; given the Labels one Task has, only those are read. */
     const namesIn = (workspaceId: string, labelIds?: readonly LabelId[]) =>
@@ -493,13 +507,11 @@ export const TaskQueriesLive = Layer.effect(
       teamsById: ReadonlyMap<string, Team>,
       names: Effect.Success<ReturnType<typeof namesIn>>
     ) =>
-      Effect.map(factsOf(found.map(task => task.id)), ([pickups, deliveries]) =>
+      Effect.map(factsOf(found.map(task => task.id)), facts =>
         found.flatMap(task => {
           const team = teamsById.get(task.teamId)
 
-          return team === undefined || task.workspaceId !== workspaceId
-            ? []
-            : [taskView(team, task, names, pickups, deliveries)]
+          return team === undefined || task.workspaceId !== workspaceId ? [] : [taskView(team, task, names, facts)]
         })
       )
 
@@ -559,12 +571,12 @@ export const TaskQueriesLive = Layer.effect(
         }
       }),
       present: Effect.fn('TaskQueries.present')(function* (task) {
-        const [team, names, [pickups, deliveries]] = yield* Effect.all(
+        const [team, names, facts] = yield* Effect.all(
           [teamOf(task), namesIn(task.workspaceId, task.labelIds), factsOf([task.id])],
           { concurrency: 'unbounded' }
         )
 
-        return taskView(team, task, names, pickups, deliveries)
+        return taskView(team, task, names, facts)
       }),
       get: Effect.fn('TaskQueries.get')(function* (input) {
         const [task, names] = yield* Effect.all(
@@ -581,9 +593,9 @@ export const TaskQueriesLive = Layer.effect(
           { concurrency: 'unbounded' }
         )
 
-        const [pickups, deliveries] = yield* factsOf([task.id])
+        const facts = yield* factsOf([task.id])
 
-        return taskView(yield* teamOf(task), task, names, pickups, deliveries)
+        return taskView(yield* teamOf(task), task, names, facts)
       }),
       resolve: Effect.fn('TaskQueries.resolve')(function* (input) {
         if (Option.isNone(parseTaskKey(input.ref.trim().toUpperCase()))) return TaskId.make(input.ref)
@@ -631,11 +643,11 @@ export const TaskQueriesLive = Layer.effect(
         if (team === undefined || team.workspaceId !== input.workspaceId)
           return yield* new TeamNotFound({ teamId: input.teamId })
 
-        const [pickups, deliveries] = yield* factsOf(page.items.map(task => task.id))
+        const facts = yield* factsOf(page.items.map(task => task.id))
 
         return {
           states: statesShown(team, input.query).map(workflowStateView),
-          items: page.items.map(task => taskView(team, task, names, pickups, deliveries)),
+          items: page.items.map(task => taskView(team, task, names, facts)),
           ...(page.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
         }
       }),
@@ -658,16 +670,14 @@ export const TaskQueriesLive = Layer.effect(
           limit: boardColumnSize
         })
 
-        const [pickups, deliveries] = yield* factsOf(
-          [...pages.values()].flatMap(page => page.items.map(task => task.id))
-        )
+        const facts = yield* factsOf([...pages.values()].flatMap(page => page.items.map(task => task.id)))
 
         const columns = states.map(state => {
           const page = pages.get(state.id)
 
           return {
             state: workflowStateView(state),
-            items: (page?.items ?? []).map(task => taskView(team, task, names, pickups, deliveries)),
+            items: (page?.items ?? []).map(task => taskView(team, task, names, facts)),
             ...(page?.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
           }
         })
@@ -684,13 +694,13 @@ export const TaskQueriesLive = Layer.effect(
           { concurrency: 'unbounded' }
         )
 
-        const [pickups, deliveries] = yield* factsOf(page.items.map(task => task.id))
+        const facts = yield* factsOf(page.items.map(task => task.id))
 
         return {
           items: page.items.flatMap(task => {
             const team = teamsById.get(task.teamId)
 
-            return team === undefined ? [] : [taskView(team, task, names, pickups, deliveries)]
+            return team === undefined ? [] : [taskView(team, task, names, facts)]
           }),
           ...(page.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
         }
@@ -740,7 +750,7 @@ export const TaskQueriesLive = Layer.effect(
           { concurrency: 'unbounded' }
         )
 
-        const deliveries = yield* deliveryRepository.of(children.map(child => child.id))
+        const facts = yield* viewFactsOf(children.map(child => child.id))
 
         const counted = children.filter(
           child => child.stateCategory !== 'canceled' && child.stateCategory !== 'duplicate'
@@ -750,7 +760,7 @@ export const TaskQueriesLive = Layer.effect(
           items: children.flatMap(child => {
             const team = teamsById.get(child.teamId)
 
-            return team === undefined ? [] : [taskView(team, child, names, undefined, deliveries)]
+            return team === undefined ? [] : [taskView(team, child, names, facts)]
           }),
           completed: counted.filter(child => child.stateCategory === 'completed').length,
           total: counted.length
@@ -784,7 +794,7 @@ export const TaskQueriesLive = Layer.effect(
 
         const names = yield* namesIn(input.workspaceId)
         const applied = yield* tasks.appliedTriageRules(found.map(task => task.id))
-        const deliveries = yield* deliveryRepository.of(found.map(task => task.id))
+        const facts = yield* viewFactsOf(found.map(task => task.id))
 
         return {
           items: found.flatMap(task => {
@@ -794,7 +804,7 @@ export const TaskQueriesLive = Layer.effect(
               ? []
               : [
                   {
-                    ...taskView(team, task, names, undefined, deliveries),
+                    ...taskView(team, task, names, facts),
                     appliedRules: applied.get(task.id) ?? []
                   }
                 ]
@@ -810,7 +820,7 @@ export const TaskQueriesLive = Layer.effect(
         const page = yield* tasks.mine({ ...input, limit: input.limit ?? 100 })
         const teamsById = new Map((yield* teams.inWorkspace(input.workspaceId)).map(team => [team.id, team]))
         const names = yield* namesIn(input.workspaceId)
-        const deliveries = yield* deliveryRepository.of(page.items.map(task => task.id))
+        const facts = yield* viewFactsOf(page.items.map(task => task.id))
 
         return {
           items: yield* Effect.forEach(page.items, task => {
@@ -818,7 +828,7 @@ export const TaskQueriesLive = Layer.effect(
 
             return team === undefined
               ? Effect.die(`Task ${task.id} has no Team`)
-              : Effect.succeed(taskView(team, task, names, undefined, deliveries))
+              : Effect.succeed(taskView(team, task, names, facts))
           }),
           ...(page.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
         }
