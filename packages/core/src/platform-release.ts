@@ -9,7 +9,7 @@ import {
   type RunnerOciIndex
 } from './runner-trust'
 
-const PlatformComponents = ['api', 'web', 'worker', 'mcp', 'runner'] as const
+const PlatformComponents = ['api', 'web', 'worker', 'mcp', 'runner', 'environment'] as const
 
 type PlatformComponent = (typeof PlatformComponents)[number]
 

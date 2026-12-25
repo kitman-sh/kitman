@@ -19,6 +19,7 @@
     "pauses and resumes an Environment, whose processor time never falls",
     "fails with EnvironmentLost once the VM is gone",
     "says that a command the VM took down with it was killed, once the Environment starts again",
+    "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
     "measures the memory and processor time a program in an Environment uses",
     "runs `docker run` inside an Environment",
     "keeps its VMs and their detached commands through a restart of its server",

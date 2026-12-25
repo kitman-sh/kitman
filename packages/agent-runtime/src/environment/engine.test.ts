@@ -4,7 +4,7 @@ import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
-import { CommandEvent, type CommandExit, Engine, type EnvironmentSpec, GiB } from './engine'
+import { CommandEvent, type CommandExit, Engine, EnvironmentImage, type EnvironmentSpec, GiB } from './engine'
 import { EngineUnderTest, engineSuite, suiteCommands } from './engine-suite.test-support'
 import { type InMemoryCommand, makeInMemoryEngine } from './in-memory-engine.test-support'
 
@@ -33,6 +33,8 @@ const answersAsAShell = ({ command, cwd, env, print }: InMemoryCommand): Effect.
   }
 }
 
+const image = EnvironmentImage.make(`registry.test/image@sha256:${'0'.repeat(64)}`)
+
 const inMemory = Layer.unwrap(
   Effect.sync(() => {
     const fake = makeInMemoryEngine({ run: answersAsAShell })
@@ -40,7 +42,7 @@ const inMemory = Layer.unwrap(
     return Layer.merge(
       fake.layer,
       Layer.succeed(EngineUnderTest, {
-        image: 'image',
+        image,
         kill: fake.kill,
         restart: Effect.gen(function* () {
           yield* fake.stopService
@@ -56,7 +58,7 @@ engineSuite('the in-memory Engine', inMemory)
 const spec: EnvironmentSpec = {
   runnerId: 'runner-1',
   work: { kind: 'agent', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
-  image: 'image',
+  image,
   cpus: 2,
   memory: GiB.make(4)
 }
@@ -103,11 +105,21 @@ describe('EnvironmentSpec', () => {
     expect(() => GiB.make(4096)).toThrow('Schema validation failed')
   })
 
+  it('takes an image only by its digest, or as an archive', () => {
+    // @ts-expect-error: a string is not known to name a digest.
+    const tagged: EnvironmentSpec = { ...spec, image: 'debian:stable' }
+
+    expect(tagged.image).toBe('debian:stable')
+    expect(() => EnvironmentImage.make('debian:stable')).toThrow('Schema validation failed')
+    expect(() => EnvironmentImage.make('images/environment.tar')).toThrow('Schema validation failed')
+    expect(EnvironmentImage.make('/images/environment.tar')).toBe('/images/environment.tar')
+  })
+
   it('is refused without its kind of work', () => {
     // @ts-expect-error: `kind` is missing.
     const kindless: EnvironmentSpec = { ...spec, work: { runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'b' } }
     // @ts-expect-error: `work` is missing.
-    const workless: EnvironmentSpec = { runnerId: 'runner-1', image: 'image', cpus: 2, memory: GiB.make(4) }
+    const workless: EnvironmentSpec = { runnerId: 'runner-1', image, cpus: 2, memory: GiB.make(4) }
     // @ts-expect-error: only `other` goes without a Run, a Work Unit and a RepoBinding.
     const bare: EnvironmentSpec = { ...spec, work: { kind: 'check' } }
 
