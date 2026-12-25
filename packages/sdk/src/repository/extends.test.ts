@@ -13,6 +13,8 @@ import { evaluateRepositoryConfig, RepositoryConfigInvalid, resolveRepositoryCon
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
+const pinnedImage = `ghcr.io/acme/dev@sha256:${'a'.repeat(64)}`
+
 const config = (value: string) => `${sdkImport}export default defineRepository(${value})\n`
 
 /** Writes `files` under a new directory in `base` and returns it. */
@@ -237,8 +239,53 @@ describe('extends', () => {
           'From git.': 'github:acme/presets/go#v2.1.0'
         },
         network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
-        services: { postgres: 'kitman.config.ts' }
+        services: { postgres: 'kitman.config.ts' },
+        sandbox: {}
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, string, string, object, object]>([
+    [
+      "the config's own image in place of an inherited Dockerfile",
+      `{ image: '${pinnedImage}' }`,
+      "{ dockerfile: 'Dockerfile', platform: 'macos' }",
+      '{}',
+      { image: pinnedImage, platform: 'macos' },
+      { image: 'kitman.config.ts', platform: 'first/kitman.config.ts' }
+    ],
+    [
+      "the config's own Dockerfile in place of an inherited image",
+      "{ dockerfile: 'Dockerfile', platform: 'linux' }",
+      `{ image: '${pinnedImage}', platform: 'macos' }`,
+      '{}',
+      { dockerfile: 'Dockerfile', platform: 'linux' },
+      { dockerfile: 'kitman.config.ts', platform: 'kitman.config.ts' }
+    ],
+    [
+      "an earlier entry's Dockerfile in place of a later one's image",
+      "{ services: [{ kind: 'postgres', checks: ['test'] }] }",
+      "{ dockerfile: 'Dockerfile' }",
+      `{ image: '${pinnedImage}', platform: 'windows' }`,
+      { services: [{ kind: 'postgres', checks: ['test'] }], dockerfile: 'Dockerfile', platform: 'windows' },
+      { dockerfile: 'first/kitman.config.ts', platform: 'second/kitman.config.ts' }
+    ]
+  ])('finds %s, and names where each comes from', ([, own, first, second, sandbox, sources]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(`{ extends: ['./first', './second'], sandbox: ${own} }`),
+        'first/kitman.config.ts': config(`{ sandbox: ${first} }`),
+        'second/kitman.config.ts': config(`{ sandbox: ${second} }`)
+      })
+
+      const resolved = yield* resolveRepositoryConfig(root, 'kitman.config.ts').pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ XDG_CACHE_HOME: cache }))
+      )
+
+      expect(resolved.profile.sandbox).toEqual(sandbox)
+      expect(resolved.sources.sandbox).toEqual(sources)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

@@ -391,43 +391,49 @@ describe('comparing', () => {
   )
 })
 
+const repositoryConfig = (body: string) =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+/** A base branch whose `kitman.config.ts` gives `checks` a Postgres. */
+const postgresFor = (checks: readonly string[]) => ({
+  'kitman.config.ts': repositoryConfig(
+    `{ sandbox: { services: [{ kind: 'postgres', checks: ${JSON.stringify(checks)} }] } }`
+  )
+})
+
+/** Kitman's selection of a verification's checks: those it was given. */
+const givenChecks = (work: VerificationWorkUnit) => Effect.succeed<ResolvedChecks>({ checks: work.checks })
+
 describe('deploying', () => {
-  /** An origin whose `main` holds `mainScript` as `.kitman/deploy` and whose tag `v2` holds `tagScript`; null holds none. */
-  const deployForge = (scripts: {
-    readonly main: string | null
-    readonly tag: string | null
-    readonly mode?: number
-    readonly mainFiles?: Readonly<Record<string, string>>
-  }) =>
+  /**
+   * An origin whose `main` holds `main` as `.kitman/deploy`, which its `kitman.config.ts` declares as its deploy command
+   * unless `declared` is false, and is tagged `v2`; null holds none.
+   */
+  const deployForge = (scripts: { readonly main: string | null; readonly declared?: boolean }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-seed-' })
       const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-origin-' })
       const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
 
-      const commitWith = (script: string | null, message: string) =>
-        Effect.gen(function* () {
-          yield* fs.remove(`${seed}/.kitman`, { recursive: true, force: true })
-
-          if (script !== null) {
-            yield* fs.makeDirectory(`${seed}/.kitman`, { recursive: true })
-            yield* fs.writeFileString(`${seed}/.kitman/deploy`, script)
-            yield* fs.chmod(`${seed}/.kitman/deploy`, scripts.mode ?? 0o755)
-          }
-
-          yield* fs.writeFileString(`${seed}/README.md`, `${message}\n`)
-          yield* git('add', '--all')
-          yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', message)
-        })
-
       yield* git('init', '--initial-branch', 'main')
-      yield* commitWith(scripts.tag, 'tagged')
+
+      if (scripts.main !== null) {
+        yield* fs.makeDirectory(`${seed}/.kitman`, { recursive: true })
+        yield* fs.writeFileString(`${seed}/.kitman/deploy`, scripts.main)
+        yield* fs.chmod(`${seed}/.kitman/deploy`, 0o755)
+
+        if (scripts.declared !== false)
+          yield* fs.writeFileString(
+            `${seed}/kitman.config.ts`,
+            repositoryConfig("{ commands: { deploy: '.kitman/deploy' } }")
+          )
+      }
+
+      yield* fs.writeFileString(`${seed}/README.md`, 'main\n')
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'main')
       yield* git('tag', 'v2')
-
-      for (const [name, content] of Object.entries(scripts.mainFiles ?? {}))
-        yield* fs.writeFileString(`${seed}/${name}`, content)
-
-      yield* commitWith(scripts.main, 'main')
       yield* runCommand('git', ['clone', '--bare', seed, origin])
 
       return origin
@@ -456,46 +462,29 @@ describe('deploying', () => {
 
   const script = (body: string) => `#!/bin/sh\n${body}\n`
 
-  it.effect('finds no deploy script on the base branch head or the tag, and runs nothing', () =>
+  it.live('finds no deploy command on the base branch head, and runs nothing', () =>
     Effect.gen(function* () {
-      const outcome = yield* deploy(yield* deployForge({ main: null, tag: null }))
+      const outcome = yield* deploy(yield* deployForge({ main: null }))
 
       expect(outcome).toMatchObject({ status: 'completed', evidence: { deployed: { status: 'none' } } })
       expect(outcome.evidence?.deployed).not.toHaveProperty('exitCode')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect("runs the tag's script ahead of a conventional deploy task when the base branch head has none", () =>
+  it.live('runs no .kitman/deploy its kitman.config.ts does not declare', () =>
     Effect.gen(function* () {
-      const origin = yield* deployForge({
-        main: null,
-        tag: script('echo "kitman-deploy: deployed $1 by its script"'),
-        mainFiles: { 'package.json': '{"scripts":{"deploy":"echo kitman-deploy: deployed by the task"}}' }
-      })
-
-      expect((yield* deploy(origin)).evidence?.deployed).toEqual({
-        status: 'deployed',
-        exitCode: 0,
-        detail: 'v2 by its script'
-      })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('counts a script that is not executable as none', () =>
-    Effect.gen(function* () {
-      const outcome = yield* deploy(yield* deployForge({ main: script('exit 0'), tag: null, mode: 0o644 }))
+      const outcome = yield* deploy(yield* deployForge({ main: script('exit 0'), declared: false }))
 
       expect(outcome.evidence?.deployed?.status).toBe('none')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect("runs the base branch head's script with the tag and previous tag, its exit code naming the outcome", () =>
+  it.live("runs the base branch head's script with the tag and previous tag, its exit code naming the outcome", () =>
     Effect.gen(function* () {
       const origin = yield* deployForge({
         main: script(
           'echo "args $1 $2"; cat README.md; echo "kitman-deploy: rolled_back v2 failed verify; rolled back to v1"; exit 2'
-        ),
-        tag: script('exit 0')
+        )
       })
 
       const outcome = yield* deploy(origin)
@@ -508,7 +497,7 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('runs the script with the thread budget over the Runner’s own values', () =>
+  it.live('runs the script with the thread budget over the Runner’s own values', () =>
     Effect.gen(function* () {
       yield* withRunnerEnv('GOMAXPROCS', '64')
 
@@ -516,8 +505,7 @@ describe('deploying', () => {
         yield* deployForge({
           main: script(
             'echo "kitman-deploy: deployed $GOMAXPROCS $RAYON_NUM_THREADS $UV_THREADPOOL_SIZE $VITEST_MAX_WORKERS"'
-          ),
-          tag: null
+          )
         })
       )
 
@@ -525,22 +513,21 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect("takes the outcome from the exit code, not from what the script's last line says", () =>
+  it.live("takes the outcome from the exit code, not from what the script's last line says", () =>
     Effect.gen(function* () {
       const outcome = yield* deploy(
-        yield* deployForge({ main: script('echo "kitman-deploy: deployed all good"; exit 1'), tag: null })
+        yield* deployForge({ main: script('echo "kitman-deploy: deployed all good"; exit 1') })
       )
 
       expect(outcome.evidence?.deployed).toMatchObject({ status: 'failed', exitCode: 1, detail: 'all good' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('names a release candidate the script published and did not deploy published', () =>
+  it.live('names a release candidate the script published and did not deploy published', () =>
     Effect.gen(function* () {
       const outcome = yield* deploy(
         yield* deployForge({
-          main: script('echo "kitman-deploy: published $1 to npm under next; production was not deployed"'),
-          tag: null
+          main: script('echo "kitman-deploy: published $1 to npm under next; production was not deployed"')
         })
       )
 
@@ -552,14 +539,13 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('names exit 4 export_failed only when the script reports it, even with stderr after its line', () =>
+  it.live('names exit 4 export_failed only when the script reports it, even with stderr after its line', () =>
     Effect.gen(function* () {
       const reported = yield* deploy(
         yield* deployForge({
           main: script(
             'echo "kitman-deploy: export_failed $1 deployed, but its export failed"; echo "push rejected" >&2; exit 4'
-          ),
-          tag: null
+          )
         })
       )
 
@@ -571,70 +557,22 @@ describe('deploying', () => {
 
       const indented = yield* deploy(
         yield* deployForge({
-          main: script('echo "  kitman-deploy: export_failed $1 deployed, but its export failed"; exit 4'),
-          tag: null
+          main: script('echo "  kitman-deploy: export_failed $1 deployed, but its export failed"; exit 4')
         })
       )
 
       expect(indented.evidence?.deployed).toEqual(reported.evidence?.deployed)
 
-      const unreported = yield* deploy(yield* deployForge({ main: script('echo "no such target"; exit 4'), tag: null }))
+      const unreported = yield* deploy(yield* deployForge({ main: script('echo "no such target"; exit 4') }))
 
       expect(unreported.evidence?.deployed).toMatchObject({ status: 'failed', exitCode: 4 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect("runs the tag's own script from the tag when the base branch head has none", () =>
+  it.live('names an unknown exit code failed, with the redacted end of its output when it printed no last line', () =>
     Effect.gen(function* () {
       const outcome = yield* deploy(
-        yield* deployForge({ main: null, tag: script('echo "kitman-deploy: deployed $1 from $(cat README.md)"') })
-      )
-
-      expect(outcome.evidence?.deployed).toEqual({ status: 'deployed', exitCode: 0, detail: 'v2 from tagged' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('fetches a tag pushed since the clone that no fetched branch reaches, and deploys from it', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const origin = yield* deployForge({ main: null, tag: null })
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-replica-' })
-
-      const executor = verificationExecutor({
-        rootDir,
-        known: () => Effect.die('no checks to look up'),
-        runsDeployScripts: true
-      })
-
-      expect((yield* executor(deploying(origin))).evidence?.deployed?.status).toBe('none')
-
-      const side = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-side-' })
-      const git = (...args: string[]) => runCommand('git', ['-C', side, ...args])
-
-      yield* runCommand('git', ['clone', '--quiet', origin, side])
-      yield* git('checkout', '--quiet', '--orphan', 'side')
-      yield* fs.makeDirectory(`${side}/.kitman`, { recursive: true })
-      yield* fs.writeFileString(`${side}/.kitman/deploy`, script('echo "kitman-deploy: deployed $1"'))
-      yield* fs.chmod(`${side}/.kitman/deploy`, 0o755)
-      yield* git('add', '--all')
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'side')
-      yield* git('tag', 'v3')
-      yield* git('push', '--quiet', 'origin', 'refs/tags/v3')
-
-      const outcome = yield* executor({
-        ...deploying(origin),
-        id: 'verification-2',
-        deploy: { tag: 'v3', runsScript: true }
-      })
-
-      expect(outcome.evidence?.deployed).toEqual({ status: 'deployed', exitCode: 0, detail: 'v3' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('names an unknown exit code failed, with the redacted end of its output when it printed no last line', () =>
-    Effect.gen(function* () {
-      const outcome = yield* deploy(
-        yield* deployForge({ main: script('echo "token=hunter22secret"; echo "it broke"; exit 7'), tag: null })
+        yield* deployForge({ main: script('echo "token=hunter22secret"; echo "it broke"; exit 7') })
       )
 
       expect(outcome.evidence?.deployed).toMatchObject({ status: 'failed', exitCode: 7 })
@@ -647,7 +585,7 @@ describe('deploying', () => {
   it.live('names a script that does not exit in time failed, with the end of what it printed before then', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const origin = yield* deployForge({ main: script('echo "backed up the database"; sleep 30'), tag: null })
+      const origin = yield* deployForge({ main: script('echo "backed up the database"; sleep 30') })
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-replica-' })
 
       const outcome = yield* verificationExecutor({
@@ -660,16 +598,16 @@ describe('deploying', () => {
       expect(outcome.evidence?.deployed).toMatchObject({ status: 'failed' })
       expect(outcome.evidence?.deployed).not.toHaveProperty('exitCode')
       expect(outcome.evidence?.deployed?.detail).toContain(
-        '.kitman/deploy did not exit in time: backed up the database'
+        'The deploy command did not exit in time: backed up the database'
       )
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('hands a found script back, running nothing, unless the deploy tells this Runner and it runs scripts', () =>
+  it.live('hands a found script back, running nothing, unless the deploy tells this Runner and it runs scripts', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const marks = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-marks-' })
-      const origin = yield* deployForge({ main: script(`touch ${marks}/ran`), tag: null })
+      const origin = yield* deployForge({ main: script(`touch ${marks}/ran`) })
 
       for (const runner of [{ toldToRun: false }, { deploys: false }]) {
         const outcome = yield* deploy(origin, runner)
@@ -682,10 +620,10 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('answers none on any Runner for a repository without one', () =>
+  it.live('answers none on any Runner for a repository without one', () =>
     Effect.gen(function* () {
       for (const runner of [{ toldToRun: false }, { deploys: false }]) {
-        const outcome = yield* deploy(yield* deployForge({ main: null, tag: null }), runner)
+        const outcome = yield* deploy(yield* deployForge({ main: null }), runner)
 
         expect(outcome.evidence?.deployed?.status).toBe('none')
       }
@@ -1238,7 +1176,7 @@ describe('verificationExecutor', () => {
   )
 
   describe('when the repository declares its checks need a Postgres', () => {
-    const declared = { '.kitman/checks.json': '{ "services": ["postgres"] }' }
+    const declared = postgresFor(['db', 'again'])
 
     /** Stands in for docker: each start is one Postgres, stopped with its scope. */
     const fakePostgres = (refuses?: string) => {
@@ -1262,7 +1200,7 @@ describe('verificationExecutor', () => {
 
     const urlCheck = { name: 'db', command: 'printf %s "$POSTGRES_URL"' }
 
-    it.effect('gives the checks of each checkout a fresh one of their own, stopped once they have run', () =>
+    it.live('gives the checks of each checkout a fresh one of their own, stopped once they have run', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* withManifest(declared)
@@ -1271,6 +1209,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres
         })({
@@ -1291,7 +1230,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('starts none for a repository that declares nothing', () =>
+    it.live('starts none for a repository that declares nothing', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* forge
@@ -1300,6 +1239,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres
         })({
@@ -1312,7 +1252,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs a failed check of a repository that declares nothing only once', () =>
+    it.live('runs a failed check of a repository that declares nothing only once', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* forge
@@ -1322,6 +1262,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres
         })({
@@ -1337,33 +1278,42 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('fails the verification, rather than skipping the tests, when the Runner cannot start one', () =>
+    it.live('fails the verification, rather than skipping the tests, when the Runner cannot start one', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* withManifest(declared)
         const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
-        const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: givenChecks
+        })({
           ...work(host.origin, host.revision),
           checks: [urlCheck]
         })
 
         expect(outcome).toEqual({
           status: 'failed',
-          failureSummary: '.kitman/checks.json asks for a Postgres, and this Runner cannot start one.'
+          failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('fails the verification on a declaration it cannot read', () =>
+    it.live('fails the verification on a declaration it cannot read', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const host = yield* withManifest({ '.kitman/checks.json': '{ "services": ["redis"] }' })
+
+        const host = yield* withManifest({
+          'kitman.config.ts': repositoryConfig("{ sandbox: { services: [{ kind: 'redis', checks: ['db'] }] } }")
+        })
+
         const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
         const fake = fakePostgres()
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres
         })({
@@ -1372,12 +1322,12 @@ describe('verificationExecutor', () => {
         })
 
         expect(outcome.status).toBe('failed')
-        expect(outcome.failureSummary).toContain('naming only "postgres"')
+        expect(outcome.failureSummary).toContain('kitman.config.ts does not evaluate to a Repository Profile')
         expect(fake.started).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    const onServices = { '.kitman/checks.json': '{ "services": ["postgres"], "checks": ["db", "db2"] }' }
+    const onServices = postgresFor(['db', 'db2'])
     const head = 15_433
     const atBaseline = 15_434
     const firstRerun = 15_435
@@ -1421,6 +1371,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed(options.known?.(host) ?? []),
           postgres: fake.postgres
         })({ ...work(host.origin, host.revision), checks: [...(options.checks ?? [check])] })
@@ -1428,7 +1379,7 @@ describe('verificationExecutor', () => {
         return { outcome, fake }
       })
 
-    it.effect(
+    it.live(
       'runs a check that failed at the head once more, in a clean checkout on a fresh one, and records the first failure as its environment’s when it passes',
       () =>
         Effect.gen(function* () {
@@ -1455,7 +1406,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('reports a check that fails again on the fresh one as it first failed', () =>
+    it.live('reports a check that fails again on the fresh one as it first failed', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head, firstRerun]))
         const [check] = outcome.evidence?.head.checks ?? []
@@ -1471,7 +1422,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs no check again that fails at the baseline too', () =>
+    it.live('runs no check again that fails at the baseline too', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head, atBaseline]))
 
@@ -1481,22 +1432,21 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs no check again that the declaration does not name, though it ran on the Postgres', () =>
+    it.live('gives no Postgres to a check the declaration does not name', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head], 'typecheck'), {
           checks: [failingOn([head], 'typecheck'), failingOn([], 'db')]
         })
 
         expect(outcome.evidence?.head.checks).toMatchObject([
-          { name: 'typecheck', status: 'failed', outputTail: '(fail) db > writes\n' },
-          { name: 'db', status: 'passed' }
+          { name: 'typecheck', status: 'passed', outputTail: '' },
+          { name: 'db', status: 'passed', outputTail: 'postgres://kitman:pw@127.0.0.1:15433/kitman' }
         ])
-        expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('environmentJudged')
         expect(fake.started).toEqual(['verification-1', 'verification-1-baseline'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('gives each check it runs again a fresh one of its own', () =>
+    it.live('gives each check it runs again a fresh one of its own', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head]), {
           checks: [failingOn([head], 'db'), failingOn([head], 'db2')]
@@ -1516,7 +1466,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('fails the verification, charging no test, when the fresh one will not start', () =>
+    it.live('fails the verification, charging no test, when the fresh one will not start', () =>
       Effect.gen(function* () {
         const { outcome } = yield* verifyWith(failingOn([head]), { refuses: 'verification-1-rerun-1' })
 
@@ -1527,7 +1477,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('charges the failed tests the run again did not show passing, and not those it did', () =>
+    it.live('charges the failed tests the run again did not show passing, and not those it did', () =>
       Effect.gen(function* () {
         const { outcome } = yield* verifyWith(
           reportingOn({
@@ -1546,7 +1496,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('passes a check whose run again fails only tests that passed on its first run', () =>
+    it.live('passes a check whose run again fails only tests that passed on its first run', () =>
       Effect.gen(function* () {
         const { outcome } = yield* verifyWith(
           reportingOn({
@@ -1563,7 +1513,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('charges a test that failed on the run again and never ran on the first', () =>
+    it.live('charges a test that failed on the run again and never ran on the first', () =>
       Effect.gen(function* () {
         const { outcome } = yield* verifyWith(
           reportingOn({
@@ -1579,7 +1529,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs a failure again whose tests pass at the baseline, though another fails there', () =>
+    it.live('runs a failure again whose tests pass at the baseline, though another fails there', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(
           reportingOn({
@@ -1594,7 +1544,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs no failure again whose test the baseline skipped, though the baseline passed', () =>
+    it.live('runs no failure again whose test the baseline skipped, though the baseline passed', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(
           reportingOn({ [head]: { a: 'failed' }, [atBaseline]: { a: 'skipped' } })
@@ -1606,7 +1556,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect(
+    it.live(
       'runs a check again whose suite setup timed out, though another failure fails at the baseline too, and judges only that suite',
       () =>
         Effect.gen(function* () {
@@ -1635,7 +1585,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect(
+    it.live(
       'runs a check again whose suite setup timed out, though the suite skips a test of its own, and when the baseline lacks it',
       () =>
         Effect.gen(function* () {
@@ -1677,7 +1627,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs no check again for a skip it shares with the baseline, or for a skip alone', () =>
+    it.live('runs no check again for a skip it shares with the baseline, or for a skip alone', () =>
       Effect.gen(function* () {
         const sharedSetupFailure = yield* verifyWith(
           reportingOn(
@@ -1734,7 +1684,7 @@ describe('verificationExecutor', () => {
         return { outcome, fake, runs: (yield* fs.readFileString(runs)).split('\n').filter(Boolean).length }
       })
 
-    it.effect(
+    it.live(
       'runs a check again whose nested suite setup timed out, with the baseline cached and no services, and clears it when its tests pass',
       () =>
         Effect.gen(function* () {
@@ -1755,7 +1705,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs a check again whose file setup timed out, and keeps the skip when it times out again', () =>
+    it.live('runs a check again whose file setup timed out, and keeps the skip when it times out again', () =>
       Effect.gen(function* () {
         const timedOut = { db: 'failed', adds: 'skipped' } as const
         const { outcome, runs } = yield* verifyInTurn([timedOut, timedOut])
@@ -1768,7 +1718,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs the baseline again when its evidence is cached, and reports that evidence no more', () =>
+    it.live('runs the baseline again when its evidence is cached, and reports that evidence no more', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head]), {
           known: ({ baselineTree }) => [{ tree: baselineTree, name: 'db', command: failingOn([head]).command }]
@@ -1780,7 +1730,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('runs a cached head failure again that no fresh one judged, and reuses one that one did', () =>
+    it.live('runs a cached head failure again that no fresh one judged, and reuses one that one did', () =>
       Effect.gen(function* () {
         const failure = (unjudgedFailure: boolean) => ({
           known: ({ tree }: { readonly tree: string }) => [
@@ -1798,7 +1748,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('in srt, lets a check reach only that Postgres’s port, through a tunnel on its own loopback', () =>
+    it.live('in srt, lets a check reach only that Postgres’s port, through a tunnel on its own loopback', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const path = yield* Path.Path
@@ -1816,6 +1766,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres,
           sandbox: {
@@ -1854,7 +1805,7 @@ describe('verificationExecutor', () => {
         }
       }))
 
-    it.effect('fails the verification once, with the tunnel’s reason, when srt cannot reach that Postgres', () =>
+    it.live('fails the verification once, with the tunnel’s reason, when srt cannot reach that Postgres', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* withManifest(declared)
@@ -1871,20 +1822,21 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres,
           sandbox: yield* fakeSrtSandbox(['sh', `${dir}/srt`], rootDir, config)
         })({ ...work(host.origin, host.revision), checks: [urlCheck] })
 
         expect(outcome.status).toBe('failed')
-        expect(outcome.failureSummary).toContain('could not reach the Postgres .kitman/checks.json asks for')
+        expect(outcome.failureSummary).toContain('could not reach the Postgres kitman.config.ts gives them')
         expect(outcome.failureSummary).toContain('Postgres did not answer through it')
         expect(outcome.evidence).toBeUndefined()
         expect(fake.stopped).toEqual(fake.started)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('in srt on macOS, lets a check reach that Postgres only by the Runner’s socket for it', ctx =>
+    it.live('in srt on macOS, lets a check reach that Postgres only by the Runner’s socket for it', ctx =>
       Effect.gen(function* () {
         if (!unixSocketsAllowed) return ctx.skip()
         const fs = yield* FileSystem.FileSystem
@@ -1902,6 +1854,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres,
           sandbox: { ...(yield* fakeSrtSandbox(['sh', `${dir}/srt`], rootDir, config)), platform: 'darwin' }
@@ -1921,7 +1874,7 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('in docker, puts that Postgres on each check’s network, where the check reaches it by name', () =>
+    it.live('in docker, puts that Postgres on each check’s network, where the check reaches it by name', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const path = yield* Path.Path
@@ -1956,6 +1909,7 @@ describe('verificationExecutor', () => {
 
         const outcome = yield* verificationExecutor({
           rootDir,
+          resolveChecks: givenChecks,
           known: () => Effect.succeed([]),
           postgres: fake.postgres,
           sandbox: {
@@ -2384,12 +2338,12 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect(
-      'rechecks a head-only pipeline failure on a fresh daemon and Postgres when .kitman/checks.json declares postgres',
+    it.live(
+      'rechecks a head-only pipeline failure on a fresh daemon and Postgres when kitman.config.ts gives a check one',
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const host = yield* withManifest({ '.kitman/checks.json': '{"services":["postgres"],"checks":["test"]}' })
+          const host = yield* withManifest(postgresFor(['test', pipelineCheck.name]))
           const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
           const marker = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-pipeline-pg-' })
           const fake = fakeDaemon()
@@ -2410,6 +2364,7 @@ describe('verificationExecutor', () => {
           const outcome = yield* verificationExecutor({
             rootDir,
             known: () => Effect.succeed([]),
+            resolveChecks: givenChecks,
             postgres,
             docker: fake.docker
           })({
@@ -3217,12 +3172,12 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect(
+    it.live(
       'in srt, opens the Postgres tunnel and then the Docker one, and runs a pipeline check needing both inside them',
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const host = yield* withManifest({ '.kitman/checks.json': '{ "services": ["postgres"] }' })
+          const host = yield* withManifest(postgresFor([pipelineCheck.name]))
           const { rootDir, runner } = yield* runnerState
           const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-fake-srt-' })
           const fake = fakeDaemon()
@@ -3253,6 +3208,7 @@ describe('verificationExecutor', () => {
 
           const outcome = yield* verificationExecutor({
             rootDir,
+            resolveChecks: givenChecks,
             known: () => Effect.succeed([]),
             postgres,
             docker: fake.docker,
@@ -3519,7 +3475,7 @@ describe('verificationExecutor', () => {
           const probed = yield* probeSandboxHost(yield* commandHostProbe)
 
           if (!probed.backends.includes('srt')) return ctx.skip()
-          const host = yield* withManifest({ '.kitman/checks.json': '{ "services": ["postgres"] }' })
+          const host = yield* withManifest(postgresFor(['reach']))
           const { rootDir, runner } = yield* runnerState
 
           // Stands in for the Postgres docker would publish on loopback: it refuses SSL, as Postgres does, and echoes.
@@ -3538,6 +3494,7 @@ describe('verificationExecutor', () => {
 
           const outcome = yield* verificationExecutor({
             rootDir,
+            resolveChecks: givenChecks,
             known: () => Effect.succeed([]),
             postgres: () => Effect.succeed({ container: 'pg', hostPort: echo.port, user: 'kitman', password: 'pw' }),
             sandbox: { backend: 'srt', apiUrl: 'https://kitman.test', runner }
@@ -3701,6 +3658,9 @@ describe("the base branch's Repository Profile", () => {
       return { origin: host.origin, revision: (yield* git('rev-parse', 'feature')).trim() }
     })
 
+  /** Read at the head of the default branch, whose commit the Runner names in full. */
+  const readAtMain = { branch: 'main', revision: expect.stringMatching(/^[0-9a-f]{40}$/u) }
+
   /** Stands in for Kitman, selecting every check it is given, and records the Profile it was given. */
   const selectingAll = (secrets?: Omit<Extract<ResolvedChecks, { readonly checks: unknown }>, 'checks'>) => {
     const given: (ProfileChecks | undefined)[] = []
@@ -3709,11 +3669,40 @@ describe("the base branch's Repository Profile", () => {
       Effect.sync((): ResolvedChecks => {
         given.push(profile)
 
-        return { checks: profile?.checks ?? work.checks, ...secrets }
+        return { checks: profile?.file === undefined ? work.checks : profile.checks, ...secrets }
       })
 
     return { resolveChecks, given }
   }
+
+  it.live('names the base branch and the commit it read the Profile at', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': config("{ checks: { greet: 'printf main' } }") },
+        feature: { 'kitman.config.ts': config("{ checks: { greet: 'printf feature' } }") }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
+
+      yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: kitman.resolveChecks
+      })({ ...work(host.origin, host.revision), baseline: 'origin/feature' })
+
+      expect(kitman.given).toEqual([
+        {
+          file: 'kitman.config.ts',
+          checks: [{ name: 'greet', command: 'printf feature' }],
+          branch: 'feature',
+          revision: host.revision
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   it.live("runs the base branch's command for a check whose command the branch changes", () =>
     Effect.gen(function* () {
@@ -3733,7 +3722,9 @@ describe("the base branch's Repository Profile", () => {
         resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), checks: [] })
 
-      expect(kitman.given).toEqual([{ file: 'kitman.config.ts', checks: [{ name: 'greet', command: 'printf base' }] }])
+      expect(kitman.given).toEqual([
+        { file: 'kitman.config.ts', checks: [{ name: 'greet', command: 'printf base' }], ...readAtMain }
+      ])
       expect(outcome.evidence?.head.checks).toMatchObject([
         { name: 'greet', command: 'printf base', status: 'passed', outputTail: 'base' }
       ])
@@ -3764,27 +3755,29 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('asks Kitman with no Profile when the base branch has no kitman.config.ts, though the branch adds one', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
+  it.live(
+    'tells Kitman the base branch declares no checks when it has no kitman.config.ts, though the branch adds one',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
 
-      const host = yield* configured({
-        main: {},
-        feature: { 'kitman.config.ts': config("{ checks: { greet: 'printf head' } }") }
-      })
+        const host = yield* configured({
+          main: {},
+          feature: { 'kitman.config.ts': config("{ checks: { greet: 'printf head' } }") }
+        })
 
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
-      const kitman = selectingAll()
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+        const kitman = selectingAll()
 
-      const outcome = yield* verificationExecutor({
-        rootDir,
-        known: () => Effect.succeed([]),
-        resolveChecks: kitman.resolveChecks
-      })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'printf approved' }] })
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: kitman.resolveChecks
+        })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'printf approved' }] })
 
-      expect(kitman.given).toEqual([undefined])
-      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'approved' }])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
+        expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'approved' }])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   /** Stand-ins for a stack's tools, first on PATH, each a shell script. */
@@ -3825,7 +3818,7 @@ describe("the base branch's Repository Profile", () => {
       })({ ...work(host.origin, host.revision), checks: [] })
 
       expect(kitman.given).toEqual([
-        { file: 'justfile', checks: [{ name: 'test', command: 'just test' }], conventional: true }
+        { file: 'justfile', checks: [{ name: 'test', command: 'just test' }], conventional: true, ...readAtMain }
       ])
       expect(outcome.evidence?.head.checks).toMatchObject([
         { name: 'test', command: 'just test', status: 'passed', outputTail: 'just test' }
@@ -3861,7 +3854,7 @@ describe("the base branch's Repository Profile", () => {
       })({ ...work(host.origin, host.revision), checks: [] })
 
       expect(kitman.given).toEqual([
-        { file: 'mise.toml', checks: [{ name: 'test', command: 'mise run test' }], conventional: true }
+        { file: 'mise.toml', checks: [{ name: 'test', command: 'mise run test' }], conventional: true, ...readAtMain }
       ])
       expect(outcome.evidence?.head.checks).toMatchObject([
         { name: 'test', status: 'passed', outputTail: 'mise run test after uv sync --frozen' }
@@ -3889,7 +3882,7 @@ describe("the base branch's Repository Profile", () => {
         resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat fetched' }] })
 
-      expect(kitman.given).toEqual([undefined])
+      expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'fetch --locked' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -3930,12 +3923,16 @@ describe("the base branch's Repository Profile", () => {
       })
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
 
       const outcome = yield* verificationExecutor({
         rootDir,
         known: () => Effect.succeed([]),
-        resolveChecks: selectingAll().resolveChecks
+        resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat prepared' }] })
+
+      // Conventional tasks without a check still say where they were read.
+      expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
 
       expect(outcome).toMatchObject({ evidence: { head: { checks: [{ name: 'approved', outputTail: 'made' }] } } })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -4097,7 +4094,9 @@ describe("the base branch's Repository Profile", () => {
         resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), baseline: 'origin/release/gone' })
 
-      expect(kitman.given).toEqual([{ file: 'kitman.config.ts', checks: [{ name: 'greet', command: 'printf main' }] }])
+      expect(kitman.given).toEqual([
+        { file: 'kitman.config.ts', checks: [{ name: 'greet', command: 'printf main' }], ...readAtMain }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -4134,7 +4133,7 @@ describe("the base branch's Repository Profile", () => {
       const executor = verificationExecutor({ rootDir, known: () => Effect.die('a command looks up no evidence') })
 
       const commanding = (id: string, run: string) =>
-        executor({ ...work(host.origin, host.revision), id, checks: [], command: { run, command: 'printf approved' } })
+        executor({ ...work(host.origin, host.revision), id, checks: [], command: { run } })
 
       expect((yield* commanding('verification-1', 'changelog')).evidence?.commanded).toMatchObject({
         status: 'exited',
@@ -4161,7 +4160,7 @@ describe("the base branch's Repository Profile", () => {
       })({
         ...work(host.origin, host.revision),
         checks: [],
-        command: { run: 'changelog', command: 'printf approved' }
+        command: { run: 'changelog' }
       })
 
       expect(outcome.status).toBe('failed')
@@ -4171,7 +4170,7 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live("deploys a tag with the base branch's deploy command in place of .kitman/deploy", () =>
+  it.live("deploys a tag with the base branch's deploy command in its directory", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
 
@@ -4696,9 +4695,37 @@ describe('running a command', () => {
     return origin
   })
 
+  /** A command as Kitman requests it, with the line the origin's `kitman.config.ts` declares for it, when it does. */
+  type DeclaredCommand = NonNullable<VerificationWorkUnit['command']> & {
+    readonly command?: string
+    readonly workingDirectory?: string
+  }
+
+  /** Commits a `kitman.config.ts` to the origin's `main` that declares `command` as its command `run`. */
+  const declaring = (origin: string, command: DeclaredCommand) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-config-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+      const declared = {
+        ...(command.command === undefined ? undefined : { command: command.command }),
+        ...(command.workingDirectory === undefined ? undefined : { directory: command.workingDirectory })
+      }
+
+      yield* runCommand('git', ['clone', '--quiet', origin, clone])
+      yield* fs.writeFileString(
+        `${clone}/kitman.config.ts`,
+        repositoryConfig(`{ commands: ${encodeJsonStringSync({ [command.run]: declared })} }`)
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'config')
+      yield* git('push', '--quiet', 'origin', 'main')
+    })
+
   const commanding = (
     origin: string,
-    command: NonNullable<VerificationWorkUnit['command']>,
+    command: DeclaredCommand,
     options: {
       readonly revision?: string
       readonly sandbox?: 'srt'
@@ -4712,6 +4739,10 @@ describe('running a command', () => {
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
       const capability = runFileCapability()
       const srt = options.sandbox === undefined ? undefined : yield* recordingSrtStep(rootDir)
+
+      if (command.command !== undefined) yield* declaring(origin, command)
+
+      const { command: _line, workingDirectory: _directory, ...requested } = command
 
       const outcome = yield* verificationExecutor({
         rootDir,
@@ -4729,7 +4760,7 @@ describe('running a command', () => {
         ...(options.revokedSecrets === undefined
           ? undefined
           : { revokedSecrets: options.revokedSecrets, revocationEvery: '20 millis' })
-      })({ ...work(origin, options.revision ?? 'origin/main'), stepKey: 'changelog', checks: [], command })
+      })({ ...work(origin, options.revision ?? 'origin/main'), stepKey: 'changelog', checks: [], command: requested })
 
       return { outcome, ...capability, srt }
     })
@@ -4741,8 +4772,8 @@ describe('running a command', () => {
       Effect.orElseSucceed(() => undefined)
     )
 
-  it.effect(
-    'runs the approved command once with each argument whole, its env and Secrets, and keeps its redacted log',
+  it.live(
+    'runs the declared command once with each argument whole, its env and Secrets, and keeps its redacted log',
     () =>
       Effect.gen(function* () {
         const { outcome, created, body } = yield* commanding(yield* commandForge, {
@@ -4774,7 +4805,7 @@ describe('running a command', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect(
+  it.live(
     "runs a personal Runner's deploy command with the Runner user's git config, which a deploy script clones with",
     () =>
       Effect.gen(function* () {
@@ -4796,7 +4827,7 @@ describe('running a command', () => {
       }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())), Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('is missing, running nothing, when the file it runs is not in the checkout', () =>
+  it.live('is missing, running nothing, when the file it runs is not in the checkout', () =>
     Effect.gen(function* () {
       const { outcome, created } = yield* commanding(yield* commandForge, {
         run: 'smoke',
@@ -4808,7 +4839,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('only looks for the file a command that finds only runs, running nothing', () =>
+  it.live('only looks for the file a command that finds only runs, running nothing', () =>
     Effect.gen(function* () {
       const forge = yield* commandForge
 
@@ -4837,7 +4868,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('keeps the TMPDIR a command declares or names as a Secret over the temp directory a check gets', () =>
+  it.live('keeps the TMPDIR a command declares or names as a Secret over the temp directory a check gets', () =>
     Effect.gen(function* () {
       const forge = yield* commandForge
 
@@ -4862,7 +4893,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('starts srt in the Runner’s TMPDIR and hands a command in it the TMPDIR it declares', () =>
+  it.live('starts srt in the Runner’s TMPDIR and hands a command in it the TMPDIR it declares', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const runnerTmp = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-runner-tmp-' })
@@ -4895,7 +4926,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('keeps a Secret that spans lines out of the log, whichever chunks the output comes in', () =>
+  it.live('keeps a Secret that spans lines out of the log, whichever chunks the output comes in', () =>
     Effect.gen(function* () {
       const key = '-----BEGIN KEY-----\nAAAA1111BBBB\nCCCC2222DDDD\n-----END KEY-----'
 
@@ -4917,7 +4948,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('fails, running nothing, a command whose Secret names no host it may go to', () =>
+  it.live('fails, running nothing, a command whose Secret names no host it may go to', () =>
     Effect.gen(function* () {
       const { outcome, created } = yield* commanding(yield* commandForge, {
         run: 'changelog',
@@ -4932,7 +4963,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect.each([
+  it.live.each([
     { named: 'variable', command: { env: { GOMAXPROCS: '64' } } },
     {
       named: 'Secret',
@@ -4956,7 +4987,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('fails, running nothing, a command whose Secret is a Claude subscription', () =>
+  it.live('fails, running nothing, a command whose Secret is a Claude subscription', () =>
     Effect.gen(function* () {
       const { outcome, created } = yield* commanding(yield* commandForge, {
         run: 'changelog',
@@ -4972,7 +5003,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('gives a command in srt its Secrets as references, which only its proxy swaps for values', () =>
+  it.live('gives a command in srt its Secrets as references, which only its proxy swaps for values', () =>
     Effect.gen(function* () {
       const { outcome, srt } = yield* commanding(
         yield* commandForge,
@@ -5025,7 +5056,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('fails, as nothing ran, a command whose revision names no commit', () =>
+  it.live('fails, as nothing ran, a command whose revision names no commit', () =>
     Effect.gen(function* () {
       const { outcome, created } = yield* commanding(
         yield* commandForge,
@@ -5039,7 +5070,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('fails, rather than leave it to be interrupted, a command its Runner could not start', () =>
+  it.live('fails, rather than leave it to be interrupted, a command its Runner could not start', () =>
     Effect.gen(function* () {
       const { outcome } = yield* commanding(
         yield* commandForge,
@@ -5059,7 +5090,7 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect(
+  it.live(
     'pushes what a command that exits 0 changed to the Run’s branch, and reports the commit and the Run’s change',
     () =>
       Effect.gen(function* () {
@@ -5082,7 +5113,7 @@ describe('running a command', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('leaves the Run’s branch as it was when a command fails, changes nothing, or has no branch', () =>
+  it.live('leaves the Run’s branch as it was when a command fails, changes nothing, or has no branch', () =>
     Effect.gen(function* () {
       const origin = yield* commandForge
 
@@ -5126,7 +5157,7 @@ describe('the file a command line runs', () => {
     expect(commandFile(line)).toBe(file)
   })
 
-  it.effect('is missing, running nothing, when an interpreter’s script is not in the checkout', () =>
+  it.live('is missing, running nothing, when an interpreter’s script is not in the checkout', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
@@ -5152,7 +5183,7 @@ describe('the file a command line runs', () => {
       const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
         ...work(origin, 'origin/main'),
         checks: [],
-        command: { run: 'smoke', command: 'bash .kitman/smoke.sh' }
+        command: { run: 'smoke' }
       })
 
       expect(outcome).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
@@ -5191,7 +5222,7 @@ describe("running a base sync's after-merge", () => {
       )
     })
 
-  it.effect('runs the approved command in its directory with each argument as one, and reports how it exited', () =>
+  it.live('runs the approved command in its directory with each argument as one, and reports how it exited', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
@@ -5227,7 +5258,7 @@ describe("running a base sync's after-merge", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('installs first, and puts back the tracked files the install changed before the command runs', () =>
+  it.live('installs first, and puts back the tracked files the install changed before the command runs', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
@@ -5273,7 +5304,7 @@ describe("running a base sync's after-merge", () => {
       return { worktree, git }
     })
 
-  it.effect('removes what the install left, and keeps what the command wrote beside it or in its place', () =>
+  it.live('removes what the install left, and keeps what the command wrote beside it or in its place', () =>
     Effect.gen(function* () {
       const { worktree, git } = yield* installing(
         'mkdir -p gen [x] && echo i > gen/installed && echo i > gen/replaced && echo i > "[x]/*" && git init -q nested && echo i > nested/file'
@@ -5297,7 +5328,7 @@ describe("running a base sync's after-merge", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('removes nothing through a link the command put in place of a directory', () =>
+  it.live('removes nothing through a link the command put in place of a directory', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const outside = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-outside-' })
@@ -5326,7 +5357,7 @@ describe("running a base sync's after-merge", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('is refused on a shared Runner without a sandbox', () =>
+  it.live('is refused on a shared Runner without a sandbox', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })

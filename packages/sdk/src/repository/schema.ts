@@ -1,4 +1,5 @@
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
+import { PinnedImage } from '@kitman/core/pinned-image'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -6,6 +7,14 @@ const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
 const isNetworkHost = Schema.is(NetworkHost)
 
 const RepositoryNetworkHost = Schema.String.check(Schema.makeFilter(host => isNetworkHost(host) || networkHostRefused))
+
+const isPinnedImage = Schema.is(PinnedImage)
+
+const RepositoryImage = Schema.String.check(
+  Schema.makeFilter(
+    image => isPinnedImage(image) || 'Expected an image pinned by digest, name@sha256: and 64 lowercase hex digits'
+  )
+)
 
 /** A path from the config's directory, where the command runs. */
 const Directory = NonEmptyString
@@ -98,7 +107,30 @@ export const RepositoryService = Schema.Struct({
   checks: Schema.Array(NonEmptyString)
 })
 
-export const RepositorySandbox = Schema.Struct({ services: Schema.optionalKey(Schema.Array(RepositoryService)) })
+const RepositoryPlatform = Schema.Literals(['linux', 'macos', 'windows'])
+
+export type RepositoryPlatform = typeof RepositoryPlatform.Type
+
+export const RepositorySandbox = Schema.Struct({
+  /** The OCI image the repository runs in, pinned by digest. */
+  image: Schema.optionalKey(RepositoryImage),
+  /** The Dockerfile of the image it runs in, in place of `image`: a path from the config's directory. */
+  dockerfile: Schema.optionalKey(
+    NonEmptyString.check(
+      Schema.makeFilter(file => !file.startsWith('/') || "Expected a path from the config's directory")
+    )
+  ),
+  /** The system the project needs; `linux` when left out. */
+  platform: Schema.optionalKey(RepositoryPlatform),
+  services: Schema.optionalKey(Schema.Array(RepositoryService))
+}).check(
+  Schema.makeFilter(
+    ({ image, dockerfile }) =>
+      image === undefined || dockerfile === undefined || 'names both image and dockerfile; keep one'
+  )
+)
+
+export type RepositorySandbox = typeof RepositorySandbox.Type
 
 const profileFields = {
   checks: Schema.optionalKey(Schema.Record(NonEmptyString, RepositoryCheck)),
@@ -119,6 +151,9 @@ const profileFields = {
 export const RepositoryProfile = Schema.Struct(profileFields)
 
 export type RepositoryProfile = typeof RepositoryProfile.Type
+
+/** The system a repository's project needs. */
+export const profilePlatform = (profile: RepositoryProfile): RepositoryPlatform => profile.sandbox?.platform ?? 'linux'
 
 /** One `kitman.config.ts` as it is written, before what it extends is merged in. */
 export const RepositoryConfigFile = Schema.Struct({

@@ -5,7 +5,9 @@ export type {
   RepositoryCommand,
   RepositoryCommandsConfig,
   RepositoryConfig,
+  RepositoryPlatform,
   RepositoryProfile,
+  RepositorySandbox,
   RepositoryStartCommand
 } from './schema'
 

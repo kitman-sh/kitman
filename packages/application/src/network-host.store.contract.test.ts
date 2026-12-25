@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, repoBindings, teamMembers, teams, users } from '@kitman/db'
+import { auditEvents, organizations, teamMembers, teams, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, asc, eq, inArray, like } from 'drizzle-orm'
@@ -22,10 +22,6 @@ const workspaceId = `${id}-workspace`
 const teamId = `${id}-team`
 
 const otherTeamId = `${id}-other-team`
-
-const teamRepository = `${id}-team-repo`
-
-const workspaceRepository = `${id}-workspace-repo`
 
 const person = (name: string, workspaceRole: string) => {
   const userId = `${id}-${name}`
@@ -57,23 +53,6 @@ const seed = Effect.gen(function* () {
     yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.com` })
 
   yield* db.insert(teamMembers).values({ id: `${id}-membership`, teamId, userId: member.userId, createdAt: now })
-
-  for (const [repository, owner] of [
-    [teamRepository, teamId],
-    [workspaceRepository, null]
-  ] as const)
-    yield* db.insert(repoBindings).values({
-      id: repository,
-      workspaceId,
-      teamId: owner,
-      provider: 'github',
-      host: 'github.com',
-      owner: 'acme',
-      name: repository,
-      defaultTargetBranch: 'main',
-      createdAt: now,
-      updatedAt: now
-    })
 })
 
 contract('Network hosts against Postgres', () => {
@@ -125,50 +104,13 @@ contract('Network hosts against Postgres', () => {
       expect(yield* audited('github.com')).toEqual([
         { action: 'network_host.added', entityId: teamId, metadata: { host: 'github.com', teamId } }
       ])
-      expect(yield* run(NetworkHostStore.use(store => store.allowed({ teamId, repoBindingId: null })))).toEqual([
-        'github.com'
-      ])
-      expect(
-        yield* run(NetworkHostStore.use(store => store.allowed({ teamId: otherTeamId, repoBindingId: null })))
-      ).toEqual([])
+      expect(yield* run(NetworkHostStore.use(store => store.allowed({ teamId })))).toEqual(['github.com'])
+      expect(yield* run(NetworkHostStore.use(store => store.allowed({ teamId: otherTeamId })))).toEqual([])
     })
   )
 
-  it.live("adds a RepoBinding's hosts to its Runs, whichever Team runs them", () =>
+  it.live("hides a Team the actor can't see", () =>
     Effect.gen(function* () {
-      yield* run(
-        NetworkHostStore.use(store =>
-          store.add({ workspaceId, repoBindingId: teamRepository, host: '*.rune.dev', actor: member })
-        )
-      )
-
-      expect(
-        yield* run(NetworkHostStore.use(store => store.allowed({ teamId: otherTeamId, repoBindingId: teamRepository })))
-      ).toEqual(['*.rune.dev'])
-      expect(
-        (yield* run(NetworkHostStore.use(store => store.list({ workspaceId, repoBindingId: teamRepository })))).map(
-          listed => listed.host
-        )
-      ).toEqual(['*.rune.dev'])
-    })
-  )
-
-  it.live("takes an owner or admin for a repository the Workspace owns, and hides a Team the actor can't see", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* refusal(
-          NetworkHostStore.use(store =>
-            store.add({ workspaceId, repoBindingId: workspaceRepository, host: 'crates.example', actor: member })
-          )
-        )
-      ).toBe('forbidden')
-
-      yield* run(
-        NetworkHostStore.use(store =>
-          store.add({ workspaceId, repoBindingId: workspaceRepository, host: 'crates.example', actor: admin })
-        )
-      )
-
       expect(
         yield* refusal(
           NetworkHostStore.use(store =>
@@ -184,18 +126,11 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
-  it.live("takes a member of the Team, or an owner or admin, for a Team's hosts and its repositories", () =>
+  it.live("takes a member of the Team, or an owner or admin, for a Team's hosts", () =>
     Effect.gen(function* () {
       expect(
         yield* refusal(
           NetworkHostStore.use(store => store.add({ workspaceId, teamId, host: 'collector.example', actor: outsider }))
-        )
-      ).toBe('forbidden')
-      expect(
-        yield* refusal(
-          NetworkHostStore.use(store =>
-            store.add({ workspaceId, repoBindingId: teamRepository, host: 'collector.example', actor: outsider })
-          )
         )
       ).toBe('forbidden')
       expect(
@@ -216,9 +151,7 @@ contract('Network hosts against Postgres', () => {
         NetworkHostStore.use(store => store.add({ workspaceId, teamId, host: 'collector.example', actor: admin }))
       )
 
-      expect(yield* run(NetworkHostStore.use(store => store.allowed({ teamId, repoBindingId: null })))).toContain(
-        'collector.example'
-      )
+      expect(yield* run(NetworkHostStore.use(store => store.allowed({ teamId })))).toContain('collector.example')
     })
   )
 
