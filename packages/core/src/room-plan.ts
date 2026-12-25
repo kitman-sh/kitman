@@ -122,21 +122,26 @@ const takingOf = ({ backend, work, expected }: Sized<RoomWork>, runningForMillis
   }
 }
 
-/** What `next` lacks to start beside `running`; nothing when nothing runs, whatever its size. */
-const lack = (
+/** What the Runner has too little of for `shares` together. */
+const shortage = (
   mayUse: RoomPlanInput['mayUse'],
-  running: readonly Taking[],
-  next: Taking
+  shares: readonly RoomShare[]
 ): 'memory' | 'processor' | undefined => {
-  if (running.length === 0) return undefined
-
-  const together = [...running, next]
-  const kept = next.keepsFree === undefined ? nothing : largest(together.map(({ keepsFree }) => keepsFree ?? nothing))
-  const { memoryMib, cores } = total([...together, kept])
+  const { memoryMib, cores } = total(shares)
 
   if (memoryMib > mayUse.memoryMib) return 'memory'
 
   return cores > mayUse.cores * mayUse.processorFactor ? 'processor' : undefined
+}
+
+/** What `next` lacks to start beside `running`; nothing when nothing runs, whatever its size. */
+const lack = (mayUse: RoomPlanInput['mayUse'], running: readonly Taking[], next: Taking) => {
+  if (running.length === 0) return undefined
+
+  const together = [...running, next]
+  const kept = next.keepsFree === undefined ? nothing : largest(together.map(({ keepsFree }) => keepsFree ?? nothing))
+
+  return shortage(mayUse, [...together, kept])
 }
 
 /** When `next` is expected to have the room it lacks, and what still runs then. */
@@ -152,18 +157,6 @@ const roomFor = (mayUse: RoomPlanInput['mayUse'], running: readonly Taking[], ne
   }
 
   return { inMillis, left }
-}
-
-/** What `first` would lack, when it has room at last, for `passing` to have started before it. */
-const lackAfterPassing = (
-  mayUse: RoomPlanInput['mayUse'],
-  running: readonly Taking[],
-  first: Taking,
-  passing: Taking
-) => {
-  const { inMillis, left } = roomFor(mayUse, running, first)
-
-  return passing.remainingMillis <= inMillis ? undefined : lack(mayUse, [...left, passing], first)
 }
 
 /** The one queue: `after_merge` as work of a Run in progress, and preparations behind all else, the oldest first. */
@@ -190,6 +183,25 @@ interface Waiting {
   readonly taking: Taking
 }
 
+const isVerification = ({ entry }: Waiting) => entry.work.kind === 'verification'
+
+/** What `first` would lack, when it has room at last, for `passing` to have started before it. */
+const lackAfterPassing = (
+  mayUse: RoomPlanInput['mayUse'],
+  running: readonly Taking[],
+  first: Taking,
+  passing: Waiting
+) => {
+  const lacksOnlyCheckRoom = shortage(mayUse, [...running, first]) === undefined
+
+  // A running agent may wait for this check, so it cannot be expected to end first.
+  if (lacksOnlyCheckRoom && isVerification(passing)) return undefined
+
+  const { inMillis, left } = roomFor(mayUse, running, first)
+
+  return passing.taking.remainingMillis <= inMillis ? undefined : lack(mayUse, [...left, passing.taking], first)
+}
+
 /** What starts next beside `running`, or why each of `queue` waits. */
 const nextStart = (mayUse: RoomPlanInput['mayUse'], queue: readonly Waiting[], running: readonly Taking[]) => {
   const reasons = new Map<string, RoomReason>()
@@ -200,7 +212,7 @@ const nextStart = (mayUse: RoomPlanInput['mayUse'], queue: readonly Waiting[], r
     const { entry, taking } = waiting
     const lacking = lack(mayUse, running, taking)
 
-    const reason = lacking ?? (first === undefined ? undefined : lackAfterPassing(mayUse, running, first, taking))
+    const reason = lacking ?? (first === undefined ? undefined : lackAfterPassing(mayUse, running, first, waiting))
 
     if (lacking !== undefined) first ??= taking
 
@@ -209,10 +221,14 @@ const nextStart = (mayUse: RoomPlanInput['mayUse'], queue: readonly Waiting[], r
       continue
     }
 
-    if (entry.work.kind === 'verification' || (entry.work.kind !== 'agent' && agent === undefined))
-      return { start: waiting, reasons }
+    if (entry.work.kind === 'agent') {
+      agent ??= waiting
+      continue
+    }
 
-    if (entry.work.kind === 'agent') agent ??= waiting
+    const passesAgent = isVerification(waiting) && shortage(mayUse, [taking]) === undefined
+
+    if (agent === undefined || passesAgent) return { start: waiting, reasons }
   }
 
   return { start: agent, reasons }
@@ -230,11 +246,7 @@ const memoryLimitMib = ({ work }: RoomQueued, { memoryMib }: Taking, mayUse: Roo
     : Math.min(Math.max(leastLimitMib, Math.ceil((2 * memoryMib) / gibMib) * gibMib), mayUse.memoryMib)
 
 /**
- * What a Runner that starts work by its size starts now, and what all other work waits for. It decides and does
- * nothing, so what is shown before work starts by it is what happens after.
- *
- * Work goes in the claim order, a Verification ahead of agent Steps when both could start. The first work without room
- * keeps its place: work behind it starts only when that work is expected to start no later for it.
+ * What a Runner that starts work by its size starts now, and what all other work waits for.
  *
  * Leave out what takes no room here: a `deploy`, a personal Runner's Loop program, and work that runs nothing of a
  * project, such as `resolveRevisions`.

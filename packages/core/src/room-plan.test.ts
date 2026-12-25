@@ -248,6 +248,42 @@ describe('the room plan', () => {
     test('gives that room to the check itself', () => {
       expect(started([verification('check', 9, size(14, 4, 30))], [first])).toEqual(['check'])
     })
+
+    test('gives it to the check however near its agent is to its end, past an agent Step that waits for that room', () => {
+      const memoryCheck = size(10, 1, 30)
+      const coresCheck = size(1, 4, 30)
+
+      const after = (minutes: number, check: Claimed['expected'], behind: typeof verification | typeof command) => {
+        const work = {
+          kind: 'agent' as const,
+          largestCheck: { backend: 'vm' as const, expected: check }
+        }
+
+        return waiting(
+          [agent('second', 9, size(5, 4, 60), work), behind('behind', 8, check)],
+          [running('first', size(2, 1, 60), minutes, { work })]
+        )
+      }
+
+      for (const minutes of [10, 31, 55, 61]) {
+        expect(after(minutes, memoryCheck, verification)).toEqual({ second: 'memory' })
+        expect(after(minutes, coresCheck, verification)).toEqual({ second: 'processor' })
+      }
+
+      expect(after(31, memoryCheck, command)).toEqual({ second: 'memory', behind: 'memory' })
+      expect(after(31, coresCheck, command)).toEqual({ second: 'processor', behind: 'processor' })
+    })
+
+    test('holds a check back for an agent Step that lacks room of its own', () => {
+      const big = agent('big', 9, size(12, 1, 60))
+      const occupied = [running('now', size(10, 1, 30))]
+
+      expect(started([big, verification('check', 8, size(6, 1, 30))], occupied)).toEqual(['check'])
+      expect(waiting([big, verification('check', 8, size(6, 1, 31))], occupied)).toEqual({
+        big: 'memory',
+        check: 'memory'
+      })
+    })
   })
 
   describe('never promises more than the Runner may use', () => {
@@ -297,6 +333,17 @@ describe('the room plan', () => {
       expect(waiting([command('wide', 9, size(1, 20, 60)), command('next', 8, size(1, 1, 1))])).toEqual({
         next: 'processor'
       })
+    })
+
+    test('starts an agent Step before a check behind it that is too big to run beside any other', () => {
+      const step = agent('step', 9, size(2, 1, 60))
+
+      expect(started([step, verification('check', 8, size(16, 1, 60))])).toEqual(['check'])
+      expect(plan([step, verification('check', 8, size(40, 1, 60))])).toEqual({
+        starts: [{ id: 'step', memoryLimitMib: 4 * 1024 }],
+        waits: [{ id: 'check', reason: 'memory' }]
+      })
+      expect(waiting([step, verification('check', 8, size(1, 20, 60))])).toEqual({ check: 'processor' })
     })
 
     test('counts neither an unused spare nor a paused Environment as running', () => {
