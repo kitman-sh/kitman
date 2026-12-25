@@ -218,7 +218,6 @@ import conductor, {
   roundAllowed,
   RoundsSpent,
   RoundTaken,
-  runnerStopped,
   Conducting,
   targetChecked,
   targetLooked,
@@ -270,6 +269,7 @@ import {
   trainVerified,
   trainWatched
 } from './train'
+import { runnerStopped } from './runner-stopped'
 import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy'
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
