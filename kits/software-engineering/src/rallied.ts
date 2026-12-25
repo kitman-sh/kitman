@@ -184,10 +184,10 @@ const given = {
     description: 'What the change is claimed to do so far, for Review to check.'
   }),
   suggested: Schema.Array(SuggestedCheck).annotate({
-    description: 'Checks to run when the repository has none approved.'
+    description: 'Checks to run when the repository resolves none.'
   }),
   extra: Schema.optional(Schema.Array(SuggestedCheck)).annotate({
-    description: "Checks to run on every head besides the approved ones, such as a bug's reproducing check."
+    description: "Checks to run on every head besides the repository's own, such as a bug's reproducing check."
   }),
   reproducing: Schema.optional(SuggestedCheck).annotate({
     description:

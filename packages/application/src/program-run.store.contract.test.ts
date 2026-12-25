@@ -44,7 +44,6 @@ import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
   admissionHolds,
   agentHosts,
-  approvedVerifications,
   agents,
   auditEvents,
   changeRequests,
@@ -313,7 +312,8 @@ const seed = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     lastHeartbeatAt: now,
     createdAt: now,
@@ -350,7 +350,8 @@ const seed = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     createdAt: now,
     updatedAt: now
@@ -1594,6 +1595,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           : { defaultHarness: (input.harnesses ?? ['pi'])[0] }),
         sandboxBackends: input.sandboxBackends ?? ['srt'],
         appliesChanges: input.appliesChanges ?? true,
+        readsProfiles: true,
         leaseDurationSeconds: 60,
         ...(input.owner === undefined ? undefined : { personalOwnerUserId: input.owner }),
         ...(input.now === undefined ? undefined : { now: input.now })
@@ -2534,85 +2536,6 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         expect(unsettled.deferred).toEqual(journalSuccess(conflict))
       })
-  )
-
-  it.live("launches a base sync with its repository's approved after-merge command, and no other Step with it", () =>
-    Effect.gen(function* () {
-      const repoBindingId = `${id}-repo-after-merge`
-      const admitted = yield* run(admit())
-
-      yield* run(
-        withDb(db =>
-          Effect.gen(function* () {
-            yield* db.insert(repoBindings).values({
-              id: repoBindingId,
-              workspaceId,
-              provider: 'gitlab',
-              host: 'gitlab.com',
-              owner: repositoryOwner,
-              name: 'after-merge-repo',
-              defaultTargetBranch: 'master'
-            })
-            yield* db.insert(approvedVerifications).values([
-              {
-                id: createId(),
-                workspaceId,
-                repoBindingId,
-                name: 'after-merge',
-                command: 'bun run db:rebase -- --target',
-                workingDirectory: 'packages/db',
-                kind: 'command',
-                approvedByUserId: 'user-1'
-              },
-              {
-                id: createId(),
-                workspaceId,
-                repoBindingId,
-                name: 'unit-tests',
-                command: 'bun run test',
-                approvedByUserId: 'user-1'
-              }
-            ])
-            yield* db.update(runs).set({ repoBindingId }).where(eq(runs.id, admitted.id))
-          })
-        )
-      )
-
-      const lease = leaseOf(yield* run(claimRun(admitted.id)))
-
-      yield* run(
-        withStore(store =>
-          store.startAgentStep(lease, {
-            step: 'sync:1',
-            deferredName: 'sync/sync:1',
-            role: 'implementer',
-            agentId: 'agent-implementer',
-            prompt: 'Sync',
-            outputSchema: { type: 'object' },
-            mergeTarget: 'master'
-          })
-        )
-      )
-      yield* run(launchStep(lease, 'draft'))
-
-      const launches = yield* run(
-        withDb(db =>
-          db
-            .select({ stepKey: stepAttempts.stepKey, launch: stepAttempts.launchJson })
-            .from(stepAttempts)
-            .where(eq(stepAttempts.runId, admitted.id))
-            .orderBy(asc(stepAttempts.stepKey))
-        )
-      )
-
-      expect(launches.map(({ stepKey, launch }) => ({ stepKey, afterMerge: launch?.afterMerge }))).toEqual([
-        { stepKey: 'draft', afterMerge: undefined },
-        {
-          stepKey: 'sync:1',
-          afterMerge: { command: 'bun run db:rebase -- --target', workingDirectory: 'packages/db' }
-        }
-      ])
-    })
   )
 
   it.live('checks rules at a write boundary with evidence, and leaves them unchecked, saying why, without it', () =>
@@ -5847,7 +5770,8 @@ contract('ProgramRunStore journal against Postgres', () => {
                   deliveryTools: [],
                   bun: { available: true },
                   secretProviderTypes: [],
-                  resourceLimits: {}
+                  resourceLimits: {},
+                  profile: true
                 },
                 createdAt: now,
                 updatedAt: now
@@ -8267,6 +8191,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             bun: { available: true },
             secretProviderTypes: [],
             resourceLimits: {},
+            profile: true,
             ...(repoBinding === undefined
               ? undefined
               : {
@@ -20086,7 +20011,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 options: ['Approve', 'Reject'],
                 recommended: 'Approve',
                 recommendationReason: 'It proves the work.',
-                verification: { name: 'lint', command: 'bun run lint' },
+                humanOnly: true,
                 deferredName: 'ask/approve-check'
               })
             )

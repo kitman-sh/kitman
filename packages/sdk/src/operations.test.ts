@@ -246,7 +246,6 @@ describe('public SDK operation descriptors', () => {
       addRegistryConnection: 'authority',
       removeRegistryConnection: 'authority',
       deleteDeployBinding: 'destructive',
-      approveVerification: 'governance',
       moveSecret: 'authority',
       updateTeamDeliverySettings: 'governance',
       approveProposal: 'governance',

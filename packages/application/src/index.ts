@@ -101,8 +101,6 @@ export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './ru
 
 export { notifyRunnerPeople } from './runner-people'
 
-export * from './verification.store'
-
 export {
   ownerChainKits,
   programAgents,
@@ -124,6 +122,8 @@ export type { TeamResourceActor } from './team-resource'
 export * from './network-host.store'
 
 export * from './registry-connection.store'
+
+export * from './repository-profile-checks'
 
 export * from './owner'
 
