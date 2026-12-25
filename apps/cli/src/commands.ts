@@ -3728,7 +3728,10 @@ function startCanonicalHerdrRunnerCommand(input: {
           })
 
           // Its probes and its deletions of settled Runs' checkpoint refs belong to no Work Unit.
-          const checkouts = runCheckouts(layout.root, repoBinding => rpc.gitCredential(repoBinding.id))
+          const checkouts = runCheckouts(layout.root, (repoBinding, purpose) =>
+            rpc.gitCredential({ repoBindingId: repoBinding.id, purpose })
+          )
+
           yield* checkouts.clearScratch
           yield* Effect.ignore(checkouts.warmBases.pruneStale())
           yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))

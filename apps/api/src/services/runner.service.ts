@@ -191,7 +191,7 @@ import { strictLiveEvent } from './live-event-builder'
 import { recordAuditEvent } from './audit.service'
 import { RunService } from './run.service'
 import { ForgeContentAccess } from './forge-content-access.service'
-import { ForgeConnectionService } from './forge-connection.service'
+import { ForgeTokens, type ForgeTokenRequest } from './forge-tokens.service'
 import { bindingForgeConnection } from './repo-binding.service'
 import { MemoryService } from './memory.service'
 import { programProposals, type ProposeInput } from './program-proposals'
@@ -587,7 +587,9 @@ export interface RunnerServiceValue {
   readonly gitCredential?: (
     actor: ActorContext,
     runnerId: string,
-    repoBindingId: string
+    repoBindingId: string,
+    /** What it is for; a Runner that does not say gets one for both. */
+    purpose?: ForgeAccessPurpose
   ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
   /** Checkpoints of settled Runs in the Runner's Teams that are still to be deleted. */
   readonly settledCheckpoints?: (
@@ -1461,7 +1463,8 @@ export const RunnerServiceLive = Layer.effect(
     const checkpoints = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
     const runFileStore = Option.getOrUndefined(yield* Effect.serviceOption(RunFileStore))
     const forgeContent = Option.getOrUndefined(yield* Effect.serviceOption(ForgeContentAccess))
-    const forgeConnections = Option.getOrUndefined(yield* Effect.serviceOption(ForgeConnectionService))
+    const forgeTokens = Option.getOrUndefined(yield* Effect.serviceOption(ForgeTokens))
+    const serviceScope = yield* Effect.scope
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
     const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
@@ -2842,24 +2845,30 @@ export const RunnerServiceLive = Layer.effect(
         return [...own, ...(yield* attachedTeamIds(runner))]
       })
 
-    /** The binding's git credential from its Workspace's ForgeConnection, narrowed to `purpose` where the forge can. */
-    const bindingCredential = (binding: typeof repoBindings.$inferSelect, purpose?: ForgeAccessPurpose) =>
+    /** The binding's git credential through its Workspace's ForgeConnection, as narrow as the forge can make it. */
+    const bindingCredential = (binding: typeof repoBindings.$inferSelect, request: ForgeTokenRequest) =>
       Effect.gen(function* () {
-        if (forgeConnections === undefined) return undefined
+        if (forgeTokens === undefined) return undefined
         const connection = yield* bindingForgeConnection(db, binding)
 
         if (connection === undefined) return undefined
 
-        const access = yield* forgeConnections.access(
-          connection,
-          purpose === undefined
-            ? undefined
-            : { owner: binding.owner, name: binding.name, contents: purpose === 'push' ? 'write' : 'read' }
-        )
-
-        // GitHub takes an installation token as the password of `x-access-token`, GitLab an OAuth token of `oauth2`.
-        return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
+        // GitHub takes an installation token as the password of `x-access-token`, GitLab any of its tokens of `oauth2`.
+        return {
+          username: binding.provider === 'github' ? 'x-access-token' : 'oauth2',
+          password: yield* forgeTokens.forRunner(connection, binding, request)
+        }
       })
+
+    /** Revokes the forge tokens of a Work Unit that ended, beside its Runner's call; the sweep takes what this misses. */
+    const revokeForgeTokens = (workUnitId: string) =>
+      forgeTokens === undefined
+        ? Effect.void
+        : forgeTokens.revokeEnded(workUnitId).pipe(
+            Effect.catchCause(cause => Effect.logWarning('forge_token_revocation_failed', loggedFailure(cause))),
+            Effect.forkIn(serviceScope),
+            Effect.asVoid
+          )
 
     /**
      * Audited in the Run's Workspace when the Runner works there, else in the Runner's own. A failure to audit is only
@@ -5019,7 +5028,7 @@ export const RunnerServiceLive = Layer.effect(
                     }
               )
           }
-        }),
+        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
       releaseWorkUnit: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = parseWorkUnitReleaseInput(candidate)
@@ -5062,7 +5071,7 @@ export const RunnerServiceLive = Layer.effect(
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
-        }),
+        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {
           yield* heldAgentStep(actor, runnerId, workUnitId)
@@ -5117,7 +5126,7 @@ export const RunnerServiceLive = Layer.effect(
             }
           }
         }),
-      gitCredential: (actor, runnerId, repoBindingId) =>
+      gitCredential: (actor, runnerId, repoBindingId, purpose) =>
         Effect.gen(function* () {
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
@@ -5132,7 +5141,7 @@ export const RunnerServiceLive = Layer.effect(
           )
             return yield* new NotFoundError('RepoBinding not found')
 
-          return yield* bindingCredential(binding)
+          return yield* bindingCredential(binding, { runnerId: runner.id, purpose })
         }),
       forgeAccess: (actor, runnerId, { lease, purpose }) =>
         Effect.gen(function* () {
@@ -5148,7 +5157,11 @@ export const RunnerServiceLive = Layer.effect(
             yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
             const binding = yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
 
-            return yield* bindingCredential(binding, purpose)
+            return yield* bindingCredential(binding, {
+              runnerId: runner.id,
+              workUnit: { id: lease.workUnitId, leaseId: lease.leaseId },
+              purpose
+            })
           }).pipe(
             Effect.tapError(refusal =>
               errorStatus(refusal) >= 500
@@ -5620,6 +5633,8 @@ export const RunnerServiceLive = Layer.effect(
             secret: yield* stepCredentialSecret,
             output
           })
+
+          yield* revokeForgeTokens(stepAttemptId)
 
           const runner = attempt.lease === undefined ? undefined : yield* findRunner(attempt.lease.ownerId)
 

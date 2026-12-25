@@ -278,10 +278,10 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   /**
    * As `ForgeAccess`, for a RepoBinding the Runner serves: for transfers that belong to no Work Unit, and for Runners
-   * older than `ForgeAccess`.
+   * older than `ForgeAccess`. A Runner that names no `purpose` gets one for both.
    */
   Rpc.make('GitCredential', {
-    payload: { repoBindingId: Schema.String },
+    payload: { repoBindingId: Schema.String, purpose: Schema.optionalKey(ForgeAccessPurpose) },
     success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),

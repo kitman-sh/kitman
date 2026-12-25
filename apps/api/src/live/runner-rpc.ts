@@ -616,12 +616,12 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(access(runner.actor, runner.runnerId, request))
       }),
-    GitCredential: ({ repoBindingId }, { client }) =>
+    GitCredential: ({ repoBindingId, purpose }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
         const credential = yield* required(runners.gitCredential)
 
-        return yield* call(credential(runner.actor, runner.runnerId, repoBindingId))
+        return yield* call(credential(runner.actor, runner.runnerId, repoBindingId, purpose))
       }),
     Bundle: ({ digest }, { client }) =>
       Effect.gen(function* () {
