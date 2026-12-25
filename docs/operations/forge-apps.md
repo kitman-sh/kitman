@@ -3,10 +3,10 @@
 A deployment registers its own applications with GitHub and GitLab. Each one
 switches on a part of onboarding:
 
-| Registered | Offers |
-| --- | --- |
-| GitHub OAuth App | **Continue with GitHub** on the sign-in page |
-| GitHub App | **Connect GitHub** for GitHub.com |
+| Registered               | Offers                                                          |
+| ------------------------ | --------------------------------------------------------------- |
+| GitHub OAuth App         | **Continue with GitHub** on the sign-in page                    |
+| GitHub App               | **Connect GitHub** for GitHub.com                               |
 | GitLab OAuth application | **Continue with GitLab** and, on GitLab.com, **Connect GitLab** |
 
 The web hides each option whose application is not configured. Without the
@@ -24,9 +24,9 @@ environment value may write its newlines as `\n`.
 Register an OAuth App under GitHub's **Settings → Developer settings → OAuth
 Apps** with the authorization callback URL `<api>/v1/auth/callback/github`.
 
-| Kitman setting | From the OAuth App |
-| --- | --- |
-| `GITHUB_CLIENT_ID` | Client ID |
+| Kitman setting         | From the OAuth App        |
+| ---------------------- | ------------------------- |
+| `GITHUB_CLIENT_ID`     | Client ID                 |
 | `GITHUB_CLIENT_SECRET` | A generated client secret |
 
 ## GitHub App (connect GitHub.com)
@@ -52,14 +52,14 @@ settings → GitHub Apps**, installable on any account:
   subscribed; uninstalling the App degrades its connection until it is connected
   again.
 
-| Kitman setting | From the GitHub App |
-| --- | --- |
-| `GITHUB_APP_SLUG` | The name in its public link, `github.com/apps/<slug>` |
-| `GITHUB_APP_ID` | App ID |
-| `GITHUB_APP_PRIVATE_KEY` | A generated private key (PEM) |
-| `GITHUB_APP_CLIENT_ID` | Client ID |
-| `GITHUB_APP_CLIENT_SECRET` | A generated client secret |
-| `GITHUB_APP_WEBHOOK_SECRET` | The webhook secret |
+| Kitman setting              | From the GitHub App                                   |
+| --------------------------- | ----------------------------------------------------- |
+| `GITHUB_APP_SLUG`           | The name in its public link, `github.com/apps/<slug>` |
+| `GITHUB_APP_ID`             | App ID                                                |
+| `GITHUB_APP_PRIVATE_KEY`    | A generated private key (PEM)                         |
+| `GITHUB_APP_CLIENT_ID`      | Client ID                                             |
+| `GITHUB_APP_CLIENT_SECRET`  | A generated client secret                             |
+| `GITHUB_APP_WEBHOOK_SECRET` | The webhook secret                                    |
 
 Each connection then uses an installation token, so it needs no personal token
 and its webhook belongs to the App.
@@ -74,11 +74,11 @@ Applications**, or a group's or the instance's:
   - `<web>/connect/gitlab`, for **Connect GitLab**.
 - **Scopes:** `read_user`, for sign-in, and `api`, for **Connect GitLab**.
 
-| Kitman setting | From the application |
-| --- | --- |
-| `GITLAB_CLIENT_ID` | Application ID |
-| `GITLAB_CLIENT_SECRET` | Secret |
-| `GITLAB_BASE_URL` | Unset for GitLab.com; a self-managed instance's URL to sign in there |
+| Kitman setting         | From the application                                                 |
+| ---------------------- | -------------------------------------------------------------------- |
+| `GITLAB_CLIENT_ID`     | Application ID                                                       |
+| `GITLAB_CLIENT_SECRET` | Secret                                                               |
+| `GITLAB_BASE_URL`      | Unset for GitLab.com; a self-managed instance's URL to sign in there |
 
 With `GITLAB_BASE_URL` set, people sign in with that instance, and **Connect
 GitLab** is not offered: they connect it with a token. A connection made
@@ -88,7 +88,11 @@ web offers **Reconnect GitLab**.
 
 On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Kitman
 makes it a fine-grained personal access token for the one repository, named
-`kitman-…`, that may only download or only push code, and revokes it when the
-work ends. This needs the connection's token to have the `api` scope and GitLab
+`kitman-…`, that may only download or only push code. All the Runner's work in
+that repository shares it until it expires, at the next midnight UTC; Kitman revokes it sooner when the Runner is removed. GitLab emails
+the connected account about each token made and each one revoked, and has no
+setting against it, so expect one email a day for each Runner, repository and
+purpose, and one about the tokens that expire. To keep them out of a person's
+mailbox, connect GitLab with an account of its own. This needs the connection's token to have the `api` scope and GitLab
 to let its user make personal access tokens; otherwise the transfer fails with
 GitLab's status.

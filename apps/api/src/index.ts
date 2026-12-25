@@ -169,11 +169,11 @@ const serve = Effect.gen(function* () {
     Effect.forkScoped
   )
 
-  yield* (yield* ForgeTokens).revokeEnded().pipe(
+  yield* (yield* ForgeTokens).revokeEnded.pipe(
     Effect.catchCause(cause =>
       Effect.logError('forge_token.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
-    Effect.repeat(Schedule.spaced('10 seconds')),
+    Effect.repeat(Schedule.spaced('1 minute')),
     Effect.forkScoped
   )
 

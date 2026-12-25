@@ -20,6 +20,8 @@ const Version = Schema.Struct({ version: Schema.String })
 
 const Project = Schema.Struct({ id: Schema.Finite })
 
+const TokenState = Schema.Struct({ active: Schema.Boolean })
+
 const MadeToken = Schema.Struct({
   id: Schema.Finite,
   token: Schema.String.check(Schema.isMinLength(1)),
@@ -63,19 +65,11 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
       }
     })
 
-  const read = <A>(
-    schema: Schema.Decoder<A>,
-    request: string,
-    method: string,
-    path: string,
-    options?: Parameters<ForgeProvider['request']>[2]
-  ) =>
-    Effect.flatMap(
-      send(request, () => provider.request<unknown>(method, path, options)),
-      response =>
-        Schema.decodeUnknownEffect(schema)(response.data).pipe(
-          Effect.mapError(() => new HttpError(503, 'forge_unavailable', `${request} got an answer Kitman cannot read`))
-        )
+  const read = <A>(schema: Schema.Decoder<A>, request: string, call: () => Promise<{ readonly data: unknown }>) =>
+    Effect.flatMap(send(request, call), response =>
+      Schema.decodeUnknownEffect(schema)(response.data).pipe(
+        Effect.mapError(() => new HttpError(503, 'forge_unavailable', `${request} got an answer Kitman cannot read`))
+      )
     )
 
   const revoke = (id: string) =>
@@ -92,7 +86,10 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
   return {
     /** Whether this GitLab makes fine-grained tokens for git transfers, by the version it says it is. */
     supported: Effect.gen(function* () {
-      const { version } = yield* read(Version, 'GitLab version request', 'GET', '/version')
+      const { version } = yield* read(Version, 'GitLab version request', () =>
+        provider.request<unknown>('GET', '/version')
+      )
+
       const [, major, minor] = /^(\d+)\.(\d+)/u.exec(version) ?? []
 
       if (major === undefined || minor === undefined)
@@ -106,16 +103,22 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
     make: ({ name, repository, purposes, expiresOn }: ProjectTokenInput) =>
       Effect.gen(function* () {
         const path = encodeURIComponent(`${repository.owner}/${repository.name}`)
-        const project = yield* read(Project, 'GitLab project request', 'GET', `/projects/${path}`)
+
+        const project = yield* read(Project, 'GitLab project request', () =>
+          provider.request<unknown>('GET', `/projects/${path}`)
+        )
+
         const asked = purposes.map(purpose => permissions[purpose])
 
-        const made = yield* read(MadeToken, 'GitLab token request', 'POST', '/user/personal_access_tokens', {
-          body: {
-            name,
-            expires_at: expiresOn,
-            granular_scopes: [{ access: 'selected_memberships', permissions: asked, project_ids: [project.id] }]
-          }
-        })
+        const made = yield* read(MadeToken, 'GitLab token request', () =>
+          provider.request<unknown>('POST', '/user/personal_access_tokens', {
+            body: {
+              name,
+              expires_at: expiresOn,
+              granular_scopes: [{ access: 'selected_memberships', permissions: asked, project_ids: [project.id] }]
+            }
+          })
+        )
 
         const id = String(made.id)
         const [scope, ...others] = made.granular_scopes ?? []
@@ -134,6 +137,15 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
 
         return { id, token: made.token }
       }),
+    /** Whether GitLab still takes the token: not once it is revoked, has expired or is gone. */
+    usable: (id: string) =>
+      read(TokenState, 'GitLab token check', () =>
+        provider
+          .request<unknown>('GET', `/personal_access_tokens/${encodeURIComponent(id)}`)
+          .catch((cause: unknown) =>
+            cause instanceof ForgeApiError && cause.status === 404 ? { data: { active: false } } : Promise.reject(cause)
+          )
+      ).pipe(Effect.map(({ active }) => active)),
     /** Revokes the token, or finds that GitLab no longer has it. */
     revoke
   }

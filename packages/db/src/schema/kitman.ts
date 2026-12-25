@@ -1255,7 +1255,7 @@ export const integrations = pgTable(
   ]
 )
 
-/** Each fine-grained token Kitman made at a forge for a Runner, until the forge has revoked it. */
+/** Each fine-grained token Kitman made at a forge for a Runner, until it expired or the forge has revoked it. */
 export const forgeTokens = pgTable(
   'forge_tokens',
   {
@@ -1268,7 +1268,7 @@ export const forgeTokens = pgTable(
       .references(() => integrations.id, { onDelete: 'cascade' }),
     repoBindingId: text('repo_binding_id').notNull(),
     runnerId: text('runner_id').notNull(),
-    // No foreign key: a token outlives a pruned Work Unit until it is revoked.
+    // Only on tokens made before Kitman shared them between a Runner's Work Units; nothing writes these two now.
     workUnitId: text('work_unit_id'),
     leaseId: text('lease_id'),
     /** `any` covers each purpose, for a Runner that does not say which. */

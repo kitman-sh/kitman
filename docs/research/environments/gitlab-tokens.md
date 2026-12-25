@@ -40,6 +40,17 @@ The request names the project and the permissions, and the answer to it is the o
 - `push_code` does not include reading. A Step that fetches and pushes needs both tokens, or one with both
   permissions.
 
+## What GitLab emails
+
+Found on 2026-12-25, with one token made and revoked for each Step: 334 tokens in a day, and an email about each one
+made and each one revoked. By GitLab's source, `PersonalAccessTokens::CreateService`, `RevokeService` and
+`RotateService` each email the token's user, and GitLab has no setting against it. Tokens that expire share one email a
+day for each user, as do those about to. So Kitman makes one token for each Runner, repository and purpose, checks that
+it still works before giving it out again, and lets it expire.
+
+Not used instead: project access tokens need Premium or Ultimate on gitlab.com, and each makes a bot user in the
+project; deploy tokens cannot push.
+
 ## Not tested
 
 - Kitman's own OAuth application. The login was the GitLab CLI's application, which also had `openid`, `profile`,

@@ -1527,7 +1527,6 @@ export const RunnerServiceLive = Layer.effect(
     const runFileStore = Option.getOrUndefined(yield* Effect.serviceOption(RunFileStore))
     const forgeContent = Option.getOrUndefined(yield* Effect.serviceOption(ForgeContentAccess))
     const forgeTokens = Option.getOrUndefined(yield* Effect.serviceOption(ForgeTokens))
-    const serviceScope = yield* Effect.scope
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
     const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
@@ -2900,16 +2899,6 @@ export const RunnerServiceLive = Layer.effect(
         }
       })
 
-    /** Revokes the forge tokens of a Work Unit that ended, beside its Runner's call; the sweep takes what this misses. */
-    const revokeForgeTokens = (workUnitId: string) =>
-      forgeTokens === undefined
-        ? Effect.void
-        : forgeTokens.revokeEnded(workUnitId).pipe(
-            Effect.catchCause(cause => Effect.logWarning('forge_token_revocation_failed', loggedFailure(cause))),
-            Effect.forkIn(serviceScope),
-            Effect.asVoid
-          )
-
     const findRepoBinding = (repoBindingId: string) =>
       Effect.map(db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)), ([binding]) => binding)
 
@@ -2988,10 +2977,6 @@ export const RunnerServiceLive = Layer.effect(
           Effect.flatMap(binding =>
             bindingCredential(binding, {
               runnerId: runner.id,
-              workUnit:
-                'workUnitId' in asked.subject
-                  ? { id: asked.subject.workUnitId, leaseId: asked.subject.leaseId }
-                  : undefined,
               purpose: asked.purpose
             })
           ),
@@ -5165,7 +5150,7 @@ export const RunnerServiceLive = Layer.effect(
                     }
               )
           }
-        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
+        }),
       releaseWorkUnit: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = parseWorkUnitReleaseInput(candidate)
@@ -5213,7 +5198,7 @@ export const RunnerServiceLive = Layer.effect(
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
-        }).pipe(Effect.ensuring(revokeForgeTokens(candidate.workUnitId))),
+        }),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {
           yield* heldAgentStep(actor, runnerId, workUnitId)
@@ -5805,8 +5790,6 @@ export const RunnerServiceLive = Layer.effect(
             secret: yield* stepCredentialSecret,
             output
           })
-
-          yield* revokeForgeTokens(stepAttemptId)
 
           const runner = attempt.lease === undefined ? undefined : yield* findRunner(attempt.lease.ownerId)
 
