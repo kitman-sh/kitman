@@ -15,7 +15,7 @@ import {
   type IntentAmendment
 } from '../domain/intent'
 import { IntentNotAmendable, NotDeliveryOwner } from './errors'
-import { IntentStore, RunFacts, StandingConstraintStore, type IntentAuthor, type IntentRecord } from './ports'
+import { IntentStore, RunFacts, type IntentAuthor, type IntentRecord } from './ports'
 
 /** An amendment as its Delivery Owner asks for it; a constraint is spelled as text. */
 export type IntentAmendmentRequest =
@@ -49,7 +49,6 @@ export type IntentSeedRequest = {
 const makeIntents = Effect.gen(function* () {
   const store = yield* IntentStore
   const facts = yield* RunFacts
-  const standing = yield* StandingConstraintStore
   const now = Effect.map(DateTime.now, DateTime.toDateUtc)
 
   const seed = Effect.fn('Intents.seed')(function* (input: IntentSeedRequest) {
@@ -62,12 +61,6 @@ const makeIntents = Effect.gen(function* () {
     const parent = run.parentRunId === undefined ? undefined : yield* store.latest(run.parentRunId)
     const parentRun = parent === undefined ? undefined : yield* facts.run(parent.runId)
 
-    const repositoryConstraints = yield* Effect.forEach(
-      run.repoBindingId === undefined ? [] : yield* standing.list(run.repoBindingId),
-      constraint =>
-        Effect.map(Effect.fromResult(parseConstraint(constraint.text)), spec => ({ ...spec, id: constraint.id }))
-    )
-
     const record: IntentRecord = {
       runId: run.id,
       intent: seedIntent({
@@ -75,7 +68,6 @@ const makeIntents = Effect.gen(function* () {
         ...(input.launchWords === undefined ? undefined : { launchWords: input.launchWords }),
         ...(run.task === undefined ? undefined : { task: run.task }),
         launchConstraints,
-        repositoryConstraints,
         planOutOfScope: run.planOutOfScope,
         ...(run.intent === undefined ? undefined : { declared: run.intent }),
         child: run.parentRunId !== undefined,

@@ -174,7 +174,8 @@ export type CaptureMissingCause = (typeof CaptureMissingCause)['Type']
 
 export const CaptureProblem = Schema.Struct({
   target: Schema.optionalKey(Schema.String),
-  variant: Schema.String,
+  /** None for a problem of the Surface in every variant. */
+  variant: Schema.optionalKey(Schema.String),
   kind: Schema.Literals(['not_found', 'tool_failed', 'unsupported', 'page_error', 'upload_refused']),
   /** For people; nothing branches on it. */
   message: Schema.String
@@ -198,7 +199,13 @@ const SurfaceCaptureTarget = Schema.Struct({
   locator: Schema.Json
 })
 
-/** What a `capture` Step captures of a Surface; every declared variant when it names none. */
+/** A capture of a Surface as it was at a review base: with the definition that commit declares, not the ref's digest. */
+const CaptureBaseline = Schema.Struct({
+  /** Files, from the repository's root, deleted from the checkout before its `setup`. */
+  remove: Schema.Array(Text).check(Schema.isMaxLength(500), Schema.isUnique())
+})
+
+/** What a `capture` or `captureBaseline` Step captures of a Surface; every declared variant when it names none. */
 export const CaptureRequest = Schema.Struct({
   surface: SurfaceRef,
   targets: Schema.Array(SurfaceCaptureTarget).check(
@@ -213,10 +220,22 @@ export const CaptureRequest = Schema.Struct({
         : `the locators together are over ${captureLimits.locatorChars} characters`
     )
   ),
-  variants: Schema.optionalKey(Schema.Array(SurfaceName).check(Schema.isMinLength(1), Schema.isUnique()))
+  variants: Schema.optionalKey(Schema.Array(SurfaceName).check(Schema.isMinLength(1), Schema.isUnique())),
+  baseline: Schema.optionalKey(CaptureBaseline)
 })
 
 export type CaptureRequest = (typeof CaptureRequest)['Type']
+
+/** A capture as Kitman keeps it, with the definition its Runner read at a baseline's commit; null when it declares none. */
+export type RecordedCapture = CaptureRequest & { readonly baseDefinition?: SurfaceDefinition | null }
+
+/** What was asked of a capture, without what its Runner read. */
+export const requestedCapture = ({ baseDefinition: _read, ...request }: RecordedCapture): CaptureRequest => request
+
+/** What a Runner may capture a baseline with: which value of each Secret its prepare hook names is set, never the value. */
+export const ApprovedBaseline = Schema.Struct({ secretVersions: Schema.Record(Schema.String, Schema.String) })
+
+export type ApprovedBaseline = (typeof ApprovedBaseline)['Type']
 
 const captureOf = { target: Schema.String, variant: Schema.String }
 

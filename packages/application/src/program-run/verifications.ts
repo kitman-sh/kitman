@@ -22,7 +22,7 @@ import {
   type CommandResult,
   commandTextLimit,
   checkOutputTailLimit,
-  defaultDeployCommand,
+  deployCommandName,
   type Redact,
   type VerificationEvidence,
   type VerificationEnvironment,
@@ -49,7 +49,6 @@ import {
   runFiles,
   runs,
   runVerifications,
-  approvedVerifications,
   verificationEvidence,
   workUnits
 } from '@kitman/db'
@@ -127,8 +126,8 @@ export type VerificationClaim = LeasedVerification & {
 
 export interface VerificationsStore {
   /**
-   * Launches a program's `verify` Step as a verification Work Unit with the approved checks it names; a replay gets
-   * back the one it launched. Refused when the repository has none of them approved.
+   * Launches a program's `verify` Step as a verification Work Unit, whose Runner selects the checks it names from the
+   * base branch's Repository Profile; a replay gets back the one it launched.
    */
   readonly startVerification: (
     lease: ProgramLease,
@@ -142,7 +141,7 @@ export interface VerificationsStore {
       readonly checks?: readonly string[]
       /** The tier to run when no checks are named; every check when left out. */
       readonly tier?: VerifyTier
-      /** Run, labelled as suggested, in place of approved checks when the repository has none approved. */
+      /** Run, labelled as suggested, in place of the repository's checks when it declares none. */
       readonly suggested?: readonly ApprovedCheck[]
       /**
        * Run besides the named checks, labelled as suggested; one that matches a runnable check's name and command runs
@@ -164,7 +163,7 @@ export interface VerificationsStore {
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
       /** Resolves these revisions to the commits they name now, in place of checks. */
       readonly resolve?: ResolveSpec
-      /** Deploys this tag with the repository's `.kitman/deploy` from its base branch head, in place of checks. */
+      /** Deploys this tag with the repository's `deploy` command from its base branch head, in place of checks. */
       readonly deploy?: DeploySpec
       /** Reads the repository's tags for the next version, in place of checks. */
       readonly versions?: VersionsSpec
@@ -175,8 +174,8 @@ export interface VerificationsStore {
       /** Reads the repository's Surfaces at its base branch head, or which of them a change touches, in place of checks. */
       readonly surfaces?: SurfacesSpec
       /**
-       * Runs the repository's approved command of this name at the revision, in place of checks; settles at once as
-       * missing when the repository approves none.
+       * Runs the repository's command of this name at the revision, in place of checks; settles at once as missing
+       * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
     }
@@ -211,7 +210,7 @@ export interface VerificationsStore {
     readonly compares?: boolean
     /** The Runner reports it reads a repository's Surfaces; otherwise it is offered no such read. */
     readonly bringsUpSurfaces?: boolean
-    /** The Runner reports it runs approved commands; otherwise it is offered no command. */
+    /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
     readonly runsCommands?: boolean
     /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
     readonly readsProfiles?: boolean
@@ -257,9 +256,9 @@ export interface VerificationsStore {
   /** For a verify with `reuseProof`, the commits its repository's pipeline passed at on the forge lately, newest first. */
   readonly greenCommits: (lease: ProgramLease) => Effect.Effect<readonly string[], Error>
   /**
-   * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, or from the
-   * approved checks without one; refused, with why, when the `verify` names one the repository does not have. A
-   * change-scoped `verify` given the files its change touched skips each check whose `paths` match none of them.
+   * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, none without
+   * one; refused, with why, when the `verify` names one the repository does not have. A change-scoped `verify` given the
+   * files its change touched skips each check whose `paths` match none of them.
    */
   readonly resolveChecks: (
     lease: ProgramLease,
@@ -284,27 +283,13 @@ export interface VerificationsStore {
   ) => Effect.Effect<void, Error>
 }
 
+const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
+
 const shownCheck = (check: ApprovedCheck) =>
   `${check.name}: \`${check.command}\`${check.workingDirectory === undefined ? '' : ` in ${check.workingDirectory}`}`
 
-/** Where a verification's checks come from: the checks Kitman approved, or the base branch's Repository Profile. */
-type CheckSource = { readonly profile?: string }
-
-const approvedSource: CheckSource = {}
-
-/** The approved checks, then the conventional checks of the names they lack. */
-const withConventionalChecks = (approved: readonly RepositoryCheck[], conventional: readonly RepositoryCheck[]) => [
-  ...approved,
-  ...conventional.filter(check => !approved.some(kept => kept.name === check.name))
-]
-
-const approvedCheck = (check: typeof approvedVerifications.$inferSelect): RepositoryCheck => ({
-  name: check.name,
-  command: check.command,
-  ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
-  ...(check.pipeline ? { pipeline: true } : undefined),
-  ...(check.readsTarget ? { readsTarget: true } : undefined)
-})
+/** Where a verification's checks come from: the base branch's `kitman.config.ts` or task runner files, or none. */
+type CheckSource = string | undefined
 
 const sameCommand = (one: ApprovedCheck, other: ApprovedCheck) =>
   one.command === other.command && one.workingDirectory === other.workingDirectory
@@ -393,9 +378,9 @@ export const selectChecks = (
           ? []
           : [`Two checks named with different commands: ${twice.join(', ')}; give each check its own name`]),
         checks.length === 0
-          ? source.profile === undefined
-            ? 'The repository approves no checks'
-            : `${source.profile} declares no checks`
+          ? source === undefined
+            ? noChecks
+            : `${source} declares no checks`
           : `Its checks are ${checks.map(shownCheck).join('; ')}`
       ].join('. ')
     }
@@ -422,12 +407,12 @@ export const selectChecks = (
     return {
       refused:
         named.length > 0
-          ? source.profile === undefined
-            ? `Not approved for this repository: ${missing.join(', ')}`
-            : `Not a check of ${source.profile}: ${missing.join(', ')}`
-          : source.profile !== undefined
-            ? `${source.profile} declares no checks; add some to its checks`
-            : 'The repository has no approved verifications; approve some with kitman verify add'
+          ? source === undefined
+            ? `Not a check of this repository: ${missing.join(', ')}`
+            : `Not a check of ${source}: ${missing.join(', ')}`
+          : source === undefined
+            ? `${noChecks}; add them to its kitman.config.ts or as conventional tasks`
+            : `${source} declares no checks; add some to its checks`
     }
 
   const selected = [
@@ -443,10 +428,18 @@ export const selectChecks = (
     : { checks: selected.map(check => selectedIn(tier, check)) }
 }
 
-const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${defaultDeployCommand.name}`
+/** The verifications a Runner takes from the Repository Profile at the Run's base branch head. */
+export const readsBaseProfile = or(
+  isNotNull(runVerifications.requestJson),
+  isNotNull(runVerifications.commandJson),
+  isNotNull(runVerifications.deployJson),
+  isNotNull(runVerifications.measureJson)
+)
+
+const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
-  verification.commandJson?.run === defaultDeployCommand.name
+  verification.commandJson?.run === deployCommandName
 
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
@@ -536,20 +529,15 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
         ),
-    // A Runner from before Repository Profiles would run a command or verify without the base's Profile, and pass a
-    // verify that Kitman has yet to select checks for.
+    // A Runner from before Repository Profiles would run these without the base's Profile: it would pass a verify that
+    // Kitman has yet to select checks for, and deploy with an undeclared `.kitman/deploy`.
     input.readsProfiles === true
       ? undefined
       : notExists(
           q
             .select({ id: runVerifications.id })
             .from(runVerifications)
-            .where(
-              and(
-                eq(runVerifications.id, workUnits.id),
-                or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
-              )
-            )
+            .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
         ),
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
@@ -616,17 +604,6 @@ export const verificationsStore = ({
             `Step "${launch.step}" names another repository, where the Run has no head; name the revision to verify`
           )
 
-        const approved = yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, repoBindingId),
-              eq(approvedVerifications.kind, launch.command === undefined ? 'check' : 'command')
-            )
-          )
-          .orderBy(asc(approvedVerifications.name))
-
         const [repository] = yield* tx
           .select({ defaultTargetBranch: repoBindings.defaultTargetBranch })
           .from(repoBindings)
@@ -642,12 +619,6 @@ export const verificationsStore = ({
         if (launch.command !== undefined) {
           const verificationId = createId()
           const { command } = launch
-
-          const known =
-            approved.find(entry => entry.name === command.run) ??
-            (command.run === defaultDeployCommand.name
-              ? { ...defaultDeployCommand, workingDirectory: null }
-              : undefined)
 
           const manifest = yield* runManifest(tx, run)
           const declared = declaredSecrets(manifest)
@@ -694,17 +665,8 @@ export const verificationsStore = ({
             step: launch.step,
             deferredName: launch.deferredName,
             revision,
-            // The approved command as it was when the Step launched; its Runner reads the base's Repository Profile first.
-            checksJson:
-              known === undefined
-                ? []
-                : [
-                    {
-                      name: known.name,
-                      command: known.command,
-                      ...(known.workingDirectory === null ? undefined : { workingDirectory: known.workingDirectory })
-                    }
-                  ],
+            // Its Runner reads the command from the base branch's Repository Profile.
+            checksJson: [],
             commandJson:
               branch === undefined
                 ? command
@@ -782,8 +744,6 @@ export const verificationsStore = ({
           return { verificationId }
         }
 
-        const approvedChecks = approved.map(approvedCheck)
-
         const request: VerifyRequest = {
           ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -795,12 +755,15 @@ export const verificationsStore = ({
           ...(launch.reuseProof === true ? { reuseProof: true } : undefined)
         }
 
-        // The Runner selects again once it has read the base branch's Repository Profile, which may hold other checks.
-        const selected = selectChecks(approvedChecks, request, approvedSource)
+        // Two of the agent's checks under one name are refused whatever the Profile holds; its Runner selects the rest
+        // once it has read the base branch's Repository Profile.
+        const twice = namedTwice(request)
 
-        // Two of the agent's checks under one name are refused whatever the Profile holds.
-        if (namedTwice(request).length > 0 && 'refused' in selected)
-          return yield* new ApplicationError('step_refused', selected.refused)
+        if (twice.length > 0)
+          return yield* new ApplicationError(
+            'step_refused',
+            `Two checks named with different commands: ${twice.join(', ')}; give each check its own name`
+          )
 
         const verificationId = createId()
 
@@ -822,7 +785,7 @@ export const verificationsStore = ({
           step: launch.step,
           deferredName: launch.deferredName,
           revision,
-          checksJson: 'checks' in selected ? selected.checks : [],
+          checksJson: [],
           requestJson: request,
           rerunFailed: launch.rerunFailed === true
         })
@@ -973,41 +936,23 @@ export const verificationsStore = ({
       Effect.gen(function* () {
         const verification = yield* requireVerificationLease(tx, lease)
 
-        // Launched before Repository Profiles, it keeps the approved checks it launched with.
-        if (verification.requestJson === null) return { checks: verification.checksJson }
-
-        const approved = () =>
-          Effect.gen(function* () {
-            const rows = yield* tx
-              .select()
-              .from(approvedVerifications)
-              .where(
-                and(
-                  eq(approvedVerifications.repoBindingId, verification.repoBindingId),
-                  eq(approvedVerifications.kind, 'check')
-                )
-              )
-              .orderBy(asc(approvedVerifications.name))
-
-            return rows.map(approvedCheck)
-          })
-
-        const available =
-          profile === undefined
-            ? yield* approved()
-            : profile.conventional === true
-              ? withConventionalChecks(yield* approved(), profile.checks)
-              : profile.checks
-
+        // Launched before Repository Profiles, it keeps the checks it launched with.
         const request = verification.requestJson
 
-        const selected = selectChecks(
-          available,
-          request,
-          profile === undefined || (profile.conventional === true && available.length === 0)
-            ? approvedSource
-            : { profile: profile.file }
-        )
+        if (request === null) return { checks: verification.checksJson }
+
+        const available = profile?.checks ?? []
+        const selected = selectChecks(available, request, profile?.file)
+
+        yield* tx
+          .update(runVerifications)
+          .set({
+            profileChecksJson: available,
+            profileBranch: profile?.branch ?? null,
+            profileRevision: profile?.revision ?? null,
+            updatedAt: yield* currentDate
+          })
+          .where(eq(runVerifications.id, verification.id))
 
         if ('refused' in selected) return selected
 
@@ -1495,7 +1440,7 @@ const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now
       cause: deployWaitCause(verification.id),
       shown: command
         ? 'no personal Runner online to run the deploy command'
-        : 'no personal Runner online to run .kitman/deploy'
+        : "no personal Runner online to run the repository's deploy command"
     })
   })
 
@@ -2088,7 +2033,7 @@ export const verificationChecksBatch = (
   })
 
 /**
- * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
+ * Each check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
  * and `notRun` names the tests the head skipped that the baseline ran or did not have.
  */
 export const verificationChecks = (
@@ -2149,19 +2094,10 @@ const verifyResult = (
     )
 
     const runnable = recorded.some(check => check.notStarted === true)
-      ? (yield* tx
-          .select()
-          .from(approvedVerifications)
-          .where(
-            and(
-              eq(approvedVerifications.repoBindingId, verification.repoBindingId),
-              eq(approvedVerifications.kind, 'check')
-            )
-          )
-          .orderBy(asc(approvedVerifications.name))).map(check => ({
+      ? (verification.profileChecksJson ?? []).map(check => ({
           name: check.name,
           command: check.command,
-          ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory })
+          ...(check.workingDirectory === undefined ? undefined : { workingDirectory: check.workingDirectory })
         }))
       : undefined
 

@@ -6,7 +6,8 @@ import {
   type CaptureWorkUnit,
   type RunFileRecord,
   type RunnerExecutionBackend,
-  type SurfaceDefinition
+  type SurfaceDefinition,
+  type WorkUnitOutcome
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -18,10 +19,12 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
+import * as Schema from 'effect/Schema'
 import { surfaceStateRoot } from './agent-step-executor'
+import { captureCache } from './capture-cache'
 import { captureExecutor } from './capture-executor'
 import type { StepSurfacesInput } from './step-surfaces'
-import { groupAlive, surfaceForge } from './surface.test-support'
+import { groupAlive, repositoryConfig, surfaceForge } from './surface.test-support'
 import type { CheckRunFiles } from './verification-executor'
 
 const services = Layer.mergeAll(BunServices.layer, Compression.layer)
@@ -86,11 +89,13 @@ const repository = (more: (trace: string) => string) =>
 
 const work = (
   { origin, ref }: { readonly origin: string; readonly ref: CaptureRequest['surface'] },
-  request: Omit<CaptureRequest, 'surface'>
+  request: Omit<CaptureRequest, 'surface'>,
+  whose: Partial<Pick<CaptureWorkUnit, 'id' | 'runId' | 'workspaceId'>> & { readonly repoBindingId?: string } = {}
 ): CaptureWorkUnit => ({
   kind: 'capture',
-  id: 'attempt-1',
-  runId: 'run-1',
+  id: whose.id ?? 'attempt-1',
+  workspaceId: whose.workspaceId ?? 'workspace-1',
+  runId: whose.runId ?? 'run-1',
   stepKey: 'shots',
   attempt: 1,
   lease: {
@@ -104,7 +109,7 @@ const work = (
     lastHeartbeatAt: '2999-01-01T00:00:00.000Z'
   },
   repoBinding: {
-    id: 'repo-1',
+    id: whose.repoBindingId ?? 'repo-1',
     provider: 'github',
     host: 'github.com',
     owner: 'kitman',
@@ -112,7 +117,7 @@ const work = (
     repositoryUrl: origin,
     defaultTargetBranch: 'main'
   },
-  capture: { surface: ref, ...request }
+  capture: { surface: { ...ref, repoBindingId: whose.repoBindingId ?? ref.repoBindingId }, ...request }
 })
 
 type Slot = Parameters<CheckRunFiles['createRunFile']>[0]
@@ -124,6 +129,9 @@ const runner = (
     readonly refuse?: (slot: Slot) => RunFileRefused | RunnerRpcError | undefined
     readonly approvedSurface?: StepSurfacesInput['approvedSurface']
     readonly prepareSecrets?: StepSurfacesInput['prepareSecrets']
+    readonly checkBaseline?: Parameters<typeof captureExecutor>[0]['checkBaseline']
+    readonly approveBaseline?: Parameters<typeof captureExecutor>[0]['approveBaseline']
+    readonly cacheBytes?: number
     readonly sandbox?: RunnerExecutionBackend
   } = {}
 ) =>
@@ -182,6 +190,9 @@ const runner = (
         approvedSurface: options.approvedSurface ?? (() => Effect.succeed(definition)),
         prepareSecrets: options.prepareSecrets ?? (() => Effect.die('a Surface that names no Secrets asks for none'))
       },
+      checkBaseline: options.checkBaseline ?? (() => Effect.void),
+      approveBaseline: options.approveBaseline ?? (() => Effect.die('a capture asks for no baseline')),
+      cache: captureCache({ directory: `${rootDir}/captures`, maxBytes: options.cacheBytes ?? 0 }),
       sandbox: () => options.sandbox ?? 'host',
       runFiles,
       storage
@@ -189,7 +200,30 @@ const runner = (
 
     const leftovers = fs.readDirectory(surfaceStateRoot(rootDir))
 
-    return { run, slots, stored, leftovers }
+    /** The worktrees this Runner still has of any Run. */
+    const worktrees = Effect.gen(function* () {
+      const held = yield* fs.readDirectory(`${rootDir}/runs`)
+
+      return (yield* Effect.forEach(held, runId => fs.readDirectory(`${rootDir}/runs/${runId}`))).flat()
+    })
+
+    /** Whether this Runner ever had a worktree of any Run. */
+    const checkedOut = fs.exists(`${rootDir}/runs`)
+
+    /** What the Runner's cache of baselines holds, by file. */
+    const cached = Effect.gen(function* () {
+      const directory = `${rootDir}/captures`
+
+      if (!(yield* fs.exists(directory))) return []
+
+      const files = yield* Effect.filter(yield* fs.readDirectory(directory, { recursive: true }), file =>
+        Effect.map(fs.stat(`${directory}/${file}`), ({ type }) => type === 'File')
+      )
+
+      return yield* Effect.forEach(files, file => fs.readFileString(`${directory}/${file}`))
+    })
+
+    return { run, slots, stored, leftovers, worktrees, checkedOut, cached }
   })
 
 const two = [
@@ -480,6 +514,507 @@ describe('a capture Step on a Runner', () => {
 
       expect(yield* run(work(repo, { targets: two }))).toEqual(notUp('prepare', 'QA_PASSWORD is refused'))
       expect(yield* repo.read('group')).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+})
+
+/** Serves each page in `pages`, and notes each time it comes up: its port, its checkout and its process group. */
+const servePages = `import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+appendFileSync(process.env.TRACE + '/ups', JSON.stringify({ port: process.env.PORT, checkout: process.cwd(), group: process.pid }) + '\\n')
+Bun.serve({
+  port: Number(process.env.PORT),
+  fetch: request => {
+    const page = 'pages' + new URL(request.url).pathname + '.txt'
+    return existsSync(page) ? new Response(readFileSync(page, 'utf8')) : new Response('', { status: 404 })
+  }
+})
+`
+
+/** Captures each page, waiting first for as many Surfaces to have come up as the locator says. */
+const shootPages = `import { readFileSync, writeFileSync } from 'node:fs'
+const { address, outDir, stateDir, targets, variant } = JSON.parse(await Bun.stdin.text())
+const captures = []
+for (const { id, locator } of targets) {
+  while (readFileSync(process.env.TRACE + '/ups', 'utf8').trim().split('\\n').length < (locator.beside ?? 1)) await Bun.sleep(50)
+  const page = await fetch(address + locator.path)
+  if (!page.ok) {
+    captures.push({ target: id, variant, status: 'missing', cause: locator.flaky ? 'tool_failed' : 'not_found' })
+    continue
+  }
+  writeFileSync(outDir + '/' + id + '.png', (await page.text()) + ' ' + (variant.width ?? 'plain') + (locator.leaks ? readFileSync(stateDir + '/session', 'utf8') : ''))
+  captures.push({ target: id, variant, status: 'captured', file: id + '.png', mediaType: 'image/png' })
+}
+console.log(JSON.stringify({ captures, problems: [] }))
+`
+
+const pagesProfile = (trace: string, more: string) => `{
+  surfaces: {
+    web: {
+      up: { command: 'TRACE=${trace} exec bun serve.ts' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      capture: { command: 'TRACE=${trace} bun shoot.ts' },
+      paths: ['pages/**'],
+      ${more}
+    }
+  }
+}`
+
+const Up = Schema.fromJsonString(Schema.Struct({ port: Schema.String, checkout: Schema.String, group: Schema.Finite }))
+
+/** A repository whose `web` Surface serves the pages `home` and `about`, with every time it came up. */
+const pages = (more = '') =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const trace = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-baseline-trace-' })
+
+    const forge = yield* surfaceForge(pagesProfile(trace, more), {
+      base: {
+        'serve.ts': servePages,
+        'shoot.ts': shootPages,
+        'pages/home.txt': 'base home',
+        'pages/about.txt': 'base about'
+      },
+      change: () => ({ 'pages/home.txt': 'head home' })
+    })
+
+    const ups = Effect.gen(function* () {
+      const text = yield* fs.readFileString(`${trace}/ups`).pipe(Effect.orElseSucceed(() => ''))
+
+      return yield* Effect.forEach(
+        text.split('\n').filter(line => line !== ''),
+        line => Schema.decodeEffect(Up)(line)
+      )
+    })
+
+    const configWith = (changed: string) => repositoryConfig(pagesProfile(trace, changed))
+
+    return { ...forge, base: forge.ref.baseCommit, ups, configWith }
+  })
+
+type Pages = Effect.Success<ReturnType<typeof pages>>
+
+const home = { id: 'home', locator: { path: '/home' } }
+
+const about = { id: 'about', locator: { path: '/about' } }
+
+/** The Step `captureBaseline` starts for `targets` at the repository's base, or at `commit`. */
+const baselineWork = (
+  repo: Pages,
+  request: {
+    readonly targets?: CaptureRequest['targets']
+    readonly variants?: readonly string[]
+    readonly remove?: readonly string[]
+    readonly commit?: string
+  } = {},
+  whose: Parameters<typeof work>[2] = {}
+) => {
+  const commit = request.commit ?? repo.base
+
+  return work(
+    { origin: repo.origin, ref: { ...repo.ref, baseCommit: commit, commit } },
+    {
+      targets: request.targets ?? [home],
+      variants: request.variants ?? ['default'],
+      baseline: { remove: request.remove ?? [] }
+    },
+    whose
+  )
+}
+
+const approving =
+  (secretVersions: Readonly<Record<string, string>> = {}) =>
+  () =>
+    Effect.succeed({ secretVersions })
+
+const caching = { cacheBytes: 1024 ** 2 }
+
+const capturesOf = (outcome: WorkUnitOutcome | { readonly status: 'settled' }) =>
+  outcome.status === 'completed' ? outcome.capture?.captures : undefined
+
+const neverAnswers = Layer.merge(
+  services,
+  ConfigProvider.layer(ConfigProvider.fromEnv({ env: { KITMAN_SURFACE_READY_TIMEOUT_MS: '1500' } }))
+)
+
+describe('a captureBaseline Step on a Runner', () => {
+  it.live('captures the given commit from a worktree and port of its own beside the head, and removes both', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+
+      const { run, stored, slots, leftovers, worktrees } = yield* runner(repo.definition, {
+        approveBaseline: approving()
+      })
+
+      const beside = [{ id: 'home', locator: { path: '/home', beside: 2 } }]
+
+      const [head, base] = yield* Effect.all(
+        [
+          run(work(repo, { targets: beside }, { id: 'attempt-head' })),
+          run(baselineWork(repo, { targets: beside }, { id: 'attempt-base' }))
+        ],
+        { concurrency: 2 }
+      )
+
+      const captured = [{ target: 'home', variant: 'default', status: 'captured' }]
+
+      expect(head).toMatchObject({ capture: { surface: { status: 'up' }, captures: captured } })
+      expect(base).toMatchObject({ capture: { surface: { status: 'up' }, captures: captured, variants: ['default'] } })
+      expect(stored.toSorted()).toEqual(['base home plain', 'head home plain'])
+      expect(slots.map(({ lease }) => lease.workUnitId).toSorted()).toEqual(['attempt-base', 'attempt-head'])
+
+      const ups = yield* repo.ups
+
+      expect(ups).toHaveLength(2)
+      expect(new Set(ups.map(({ port }) => port)).size).toBe(2)
+      expect(new Set(ups.map(({ checkout }) => checkout)).size).toBe(2)
+      expect(ups.filter(({ group }) => groupAlive(group))).toEqual([])
+      expect(yield* worktrees).toEqual([])
+      expect(yield* leftovers).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('captures the pinned commit with the config of that commit once the target branch has moved on', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages('variants: { phone: { width: 390 } }')
+
+      const later = yield* repo.advance({
+        'kitman.config.ts': repo.configWith('variants: { phone: { width: 500 } }'),
+        'pages/home.txt': 'later home'
+      })
+
+      const approved: unknown[] = []
+
+      const { run, stored } = yield* runner(repo.definition, {
+        approvedSurface: () => Effect.die('a baseline does not use the definition of another commit'),
+        approveBaseline: (_work, definition) =>
+          Effect.sync(() => {
+            approved.push(definition)
+
+            return { secretVersions: {} }
+          })
+      })
+
+      const at = (commit: string, id: string) => run(baselineWork(repo, { commit, variants: ['phone'] }, { id }))
+
+      expect(yield* at(repo.base, 'attempt-1')).toMatchObject({ capture: { captures: [{ status: 'captured' }] } })
+      expect(yield* at(later, 'attempt-2')).toMatchObject({ capture: { captures: [{ status: 'captured' }] } })
+      expect(stored).toEqual(['base home 390', 'later home 500'])
+      expect(approved).toEqual([repo.definition, { ...repo.definition, variants: { phone: { width: 500 } } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('brings nothing up for a baseline it captured before, and keeps the files as those of the new Step', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+
+      const { run, slots, stored, worktrees } = yield* runner(repo.definition, {
+        ...caching,
+        approveBaseline: approving()
+      })
+
+      const targets = [home, { id: 'gone', locator: { path: '/gone' } }]
+
+      const captures = (fileId: string) => [
+        { target: 'home', variant: 'default', status: 'captured', fileId },
+        { target: 'gone', variant: 'default', status: 'missing', cause: 'not_found' }
+      ]
+
+      const first = yield* run(baselineWork(repo, { targets }, { id: 'attempt-1', runId: 'run-1' }))
+      const second = yield* run(baselineWork(repo, { targets }, { id: 'attempt-2', runId: 'run-2' }))
+
+      expect(capturesOf(first)).toEqual(captures('file-1'))
+      expect(capturesOf(second)).toEqual(captures('file-2'))
+      expect(yield* repo.ups).toHaveLength(1)
+      expect(stored).toEqual(['base home plain', 'base home plain'])
+      expect(slots.map(({ lease }) => lease.workUnitId)).toEqual(['attempt-1', 'attempt-2'])
+      expect(yield* worktrees).toEqual([])
+
+      yield* run(baselineWork(repo, { targets: [home] }, { id: 'attempt-3' }))
+      yield* run(baselineWork(repo, { targets: [{ id: 'home', locator: { path: '/about' } }] }, { id: 'attempt-4' }))
+      yield* run(baselineWork(repo, { targets }, { id: 'attempt-5', workspaceId: 'workspace-2' }))
+
+      expect(yield* repo.ups).toHaveLength(4)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  const password = 'hunter2-is-the-password'
+
+  const preparing = `prepare: { command: ${encodeUnknownJsonStringSync(
+    'printf %s "$QA_PASSWORD" > "$KITMAN_SURFACE_STATE/session"; echo \'{"problems":[]}\''
+  )}, secrets: ['QA_PASSWORD'] }`
+
+  /** A Runner given `version` of the Secret `web` is prepared with, whatever `version` says when it asks. */
+  const prepared = (repo: Pages, version: () => string) =>
+    runner(repo.definition, {
+      ...caching,
+      approveBaseline: () => Effect.sync(() => ({ secretVersions: { QA_PASSWORD: version() } })),
+      prepareSecrets: () => Effect.succeed({ values: { QA_PASSWORD: password }, refused: [] })
+    })
+
+  it.live('shares no baseline between two RepoBindings of one repository, and caches no Secret value', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages(preparing)
+      const { run, cached } = yield* prepared(repo, () => 'v1')
+
+      yield* run(baselineWork(repo, {}, { id: 'attempt-1', repoBindingId: 'repo-1' }))
+      yield* run(baselineWork(repo, {}, { id: 'attempt-2', repoBindingId: 'repo-2' }))
+      expect(yield* repo.ups).toHaveLength(2)
+
+      yield* run(baselineWork(repo, {}, { id: 'attempt-3', repoBindingId: 'repo-1' }))
+      yield* run(baselineWork(repo, {}, { id: 'attempt-4', repoBindingId: 'repo-2' }))
+      expect(yield* repo.ups).toHaveLength(2)
+
+      const files = yield* cached
+
+      expect(files).toHaveLength(4)
+      expect(files.filter(text => text.includes(password))).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('captures again once a Secret its prepare hook names is rotated, and caches no Secret value', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages(preparing)
+      let version = 'v1'
+      const { run, cached } = yield* prepared(repo, () => version)
+
+      yield* run(baselineWork(repo, {}, { id: 'attempt-1' }))
+      yield* run(baselineWork(repo, {}, { id: 'attempt-2' }))
+      expect(yield* repo.ups).toHaveLength(1)
+
+      version = 'v2'
+      yield* run(baselineWork(repo, {}, { id: 'attempt-3' }))
+      expect(yield* repo.ups).toHaveLength(2)
+
+      const files = yield* cached
+
+      expect(files).toHaveLength(4)
+      expect(files.filter(text => text.includes(password))).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('caches no capture whose file holds a Secret value, and none a tool failed to take', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages(preparing)
+      const { run, cached, stored } = yield* prepared(repo, () => 'v1')
+      const leaking = [{ id: 'home', locator: { path: '/home', leaks: true } }]
+
+      yield* run(baselineWork(repo, { targets: leaking }, { id: 'attempt-1' }))
+      expect(stored).toEqual([`base home plain${password}`])
+
+      yield* run(
+        baselineWork(repo, { targets: [{ id: 'x', locator: { path: '/x', flaky: true } }] }, { id: 'attempt-2' })
+      )
+      expect(yield* cached).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('gives a target the base lacks as missing, and every target of a Surface it does not declare', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+      const approved: unknown[] = []
+
+      const { run, worktrees } = yield* runner(repo.definition, {
+        approveBaseline: (_work, definition) =>
+          Effect.sync(() => {
+            approved.push(definition)
+
+            return { secretVersions: {} }
+          })
+      })
+
+      const added = { id: 'added', locator: { path: '/added' } }
+
+      expect(yield* run(baselineWork(repo, { targets: [home, added] }, { id: 'attempt-1' }))).toMatchObject({
+        capture: {
+          surface: { status: 'up' },
+          captures: [
+            { target: 'home', status: 'captured' },
+            { target: 'added', status: 'missing', cause: 'not_found' }
+          ]
+        }
+      })
+
+      const undeclared = yield* repo.advance({ 'kitman.config.ts': repositoryConfig('{}') })
+      const message = `The repository declares no Surface web at ${undeclared}`
+
+      expect(
+        yield* run(
+          baselineWork(
+            repo,
+            { commit: undeclared, targets: [home, about], variants: ['phone', 'desktop'] },
+            { id: 'attempt-2' }
+          )
+        )
+      ).toEqual({
+        status: 'completed',
+        capture: {
+          variants: ['phone', 'desktop'],
+          surface: { status: 'not_up', stage: 'checkout', problem: message },
+          captures: ['phone', 'desktop'].flatMap(variant =>
+            ['home', 'about'].map(target => ({ target, variant, status: 'missing', cause: 'not_found' }))
+          ),
+          problems: [{ kind: 'not_found', message }]
+        }
+      })
+      expect(approved).toEqual([repo.definition, null])
+      expect(yield* repo.ups).toHaveLength(1)
+      expect(yield* worktrees).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('leaves the targets of a variant the base does not declare missing, and captures the others', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages('variants: { phone: { width: 390 } }')
+      const { run, stored } = yield* runner(repo.definition, { approveBaseline: approving() })
+
+      expect(yield* run(baselineWork(repo, { variants: ['phone', 'watch'] }))).toMatchObject({
+        status: 'completed',
+        capture: {
+          surface: { status: 'up' },
+          captures: [
+            { target: 'home', variant: 'phone', status: 'captured' },
+            { target: 'home', variant: 'watch', status: 'missing', cause: 'unsupported' }
+          ],
+          problems: [{ variant: 'watch', kind: 'unsupported' }]
+        }
+      })
+      expect(stored).toEqual(['base home 390'])
+
+      expect(yield* run(baselineWork(repo, { variants: ['watch'] }, { id: 'attempt-2' }))).toMatchObject({
+        status: 'completed',
+        capture: { surface: { status: 'not_up' }, captures: [{ status: 'missing', cause: 'unsupported' }] }
+      })
+      expect(yield* repo.ups).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    ['ready', `ready: { command: 'exit 1' }`],
+    ['up', `up: { command: 'exit 3' }`],
+    ['prepare', `prepare: { command: ${encodeUnknownJsonStringSync('echo \'{"problems":[{"message":"no seed"}]}\'')} }`]
+  ] as const)('reports a base that fails at %s as not up, caches nothing and leaves nothing behind', ([stage, more]) =>
+    Effect.gen(function* () {
+      const repo = yield* pages(more)
+
+      const { run, worktrees, leftovers, cached } = yield* runner(repo.definition, {
+        ...caching,
+        approveBaseline: approving()
+      })
+
+      expect(yield* run(baselineWork(repo, { targets: [home, about] }))).toEqual({
+        status: 'completed',
+        capture: {
+          variants: ['default'],
+          surface: { status: 'not_up', stage, problem: expect.any(String) },
+          captures: ['home', 'about'].map(target => ({
+            target,
+            variant: 'default',
+            status: 'missing',
+            cause: 'not_up'
+          })),
+          problems: []
+        }
+      })
+      expect((yield* repo.ups).filter(({ group }) => groupAlive(group))).toEqual([])
+      expect(yield* worktrees).toEqual([])
+      expect(yield* leftovers).toEqual([])
+      expect(yield* cached).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(neverAnswers))
+  )
+
+  it.live('deletes the files remove names before setup, and shares no cache entry with a call without it', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+      const { run, worktrees } = yield* runner(repo.definition, { ...caching, approveBaseline: approving() })
+      const targets = [home, about]
+      const removing = { targets, remove: ['pages/about.txt'] }
+      const cause = { status: 'missing', cause: 'not_found' }
+
+      for (const round of ['first', 'again']) {
+        expect(capturesOf(yield* run(baselineWork(repo, removing, { id: `${round}-removed` })))).toMatchObject([
+          { target: 'home', status: 'captured' },
+          { target: 'about', ...cause }
+        ])
+        expect(capturesOf(yield* run(baselineWork(repo, { targets }, { id: `${round}-whole` })))).toMatchObject([
+          { target: 'home', status: 'captured' },
+          { target: 'about', status: 'captured' }
+        ])
+        expect(yield* repo.ups).toHaveLength(2)
+      }
+
+      expect(yield* worktrees).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('deletes them before setup, whose failure leaves the base not up at that stage', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+      const { run, worktrees } = yield* runner(repo.definition, { approveBaseline: approving() })
+
+      const commit = yield* repo.advance({
+        'kitman.config.ts': repo
+          .configWith('')
+          .replace('surfaces:', () => "commands: { setup: 'test ! -e pages/about.txt' },\n  surfaces:")
+      })
+
+      expect(
+        yield* run(baselineWork(repo, { commit, remove: ['pages/about.txt'] }, { id: 'attempt-1' }))
+      ).toMatchObject({ capture: { surface: { status: 'up' } } })
+      expect(yield* run(baselineWork(repo, { commit }, { id: 'attempt-2' }))).toMatchObject({
+        status: 'completed',
+        capture: { surface: { status: 'not_up', stage: 'setup' }, captures: [{ status: 'missing', cause: 'not_up' }] }
+      })
+      expect(yield* repo.ups).toHaveLength(1)
+      expect(yield* worktrees).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('fails, naming the file, when remove names one the commit does not have', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+      const { run, worktrees } = yield* runner(repo.definition, { approveBaseline: approving() })
+
+      for (const [index, path] of ['pages/gone.txt', 'pages', '../outside.txt', '/etc/hostname'].entries())
+        expect(
+          yield* run(baselineWork(repo, { remove: ['pages/home.txt', path] }, { id: `attempt-${index}` }))
+        ).toMatchObject({
+          status: 'failed',
+          failureClass: 'SurfaceCaptureRefused',
+          failureSummary: expect.stringContaining(`remove names ${path}, which is no file`)
+        })
+
+      expect(yield* repo.ups).toEqual([])
+      expect(yield* worktrees).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('fails, checking nothing out and reading no config, when Kitman refuses the commit', () =>
+    Effect.gen(function* () {
+      const repo = yield* pages()
+      const commit = yield* repo.advance({ 'kitman.config.ts': 'export default "no profile"' })
+      const asked = baselineWork(repo, { commit })
+
+      const refused = yield* runner(repo.definition, {
+        checkBaseline: () =>
+          Effect.fail(new RunnerRpcError({ code: 'SurfaceCommitRefused', message: 'Not on main', status: 409 }))
+      })
+
+      expect(yield* refused.run(asked)).toEqual({
+        status: 'failed',
+        failureClass: 'SurfaceCommitRefused',
+        failureSummary: 'Not on main'
+      })
+      expect(yield* refused.checkedOut).toBe(false)
+
+      const allowed = yield* runner(repo.definition)
+
+      expect(yield* allowed.run(asked)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringContaining('kitman.config.ts')
+      })
+      expect(yield* allowed.checkedOut).toBe(true)
+      expect(yield* repo.ups).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

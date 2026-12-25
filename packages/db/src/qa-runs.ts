@@ -104,6 +104,33 @@ const workUnit = (
   ...(unit.settledAt === undefined ? undefined : { settledAt: unit.settledAt })
 })
 
+const minutesOf = (steps: readonly StepFixture[]) => steps.reduce((total, step) => total + step.minutes, 0)
+
+/** When the Step at `sequence` started and ended, a second after the one before it so the journal keeps its order. */
+const placed = (steps: readonly StepFixture[], createdAt: Date, sequence: number) => {
+  const stepAt = createdAt.getTime() + minutesOf(steps.slice(0, sequence)) * minute + (sequence + 1) * 1000
+
+  return { stepAt: toDate(stepAt), stepEndedAt: toDate(stepAt + (steps[sequence]?.minutes ?? 0) * minute) }
+}
+
+const settledKinds = { completed: 'succeeded', canceled: 'stopped', failed: 'failed' } as const
+
+/** The display kind of the Run's own state, and when it entered it, as every write of a Run records them. */
+const displayOf = (
+  { status, set, steps, unclaimed }: RunFixture,
+  createdAt: Date,
+  endedAt: Date
+): Pick<typeof runs.$inferInsert, 'displaySinceKind' | 'displaySince'> => {
+  if (status !== 'running') return { displaySinceKind: settledKinds[status], displaySince: set?.completedAt ?? endedAt }
+
+  if (set?.pausedAt) return { displaySinceKind: 'paused', displaySince: set.pausedAt }
+  const asking = steps.findIndex(step => step.question !== undefined)
+
+  if (asking >= 0) return { displaySinceKind: 'needs_you', displaySince: placed(steps, createdAt, asking).stepAt }
+
+  return { displaySinceKind: unclaimed === true ? 'queued' : 'running', displaySince: createdAt }
+}
+
 const insertRun = (fixture: RunFixture, kit: QaKit, now: Date) =>
   Effect.gen(function* () {
     const db = yield* TasksDb
@@ -118,8 +145,7 @@ const insertRun = (fixture: RunFixture, kit: QaKit, now: Date) =>
       createdAt
     }
 
-    const worked = fixture.steps.reduce((total, step) => total + step.minutes, 0)
-    const endedAt = toDate(createdAt.getTime() + (worked + 1) * minute)
+    const endedAt = toDate(createdAt.getTime() + (minutesOf(fixture.steps) + 1) * minute)
     const settled = status === 'running' ? undefined : endedAt
 
     yield* db.insert(runs).values({
@@ -149,6 +175,7 @@ const insertRun = (fixture: RunFixture, kit: QaKit, now: Date) =>
       startedAt: createdAt,
       completedAt: settled ?? null,
       updatedAt: settled ?? createdAt,
+      ...displayOf(fixture, createdAt, endedAt),
       ...fixture.set
     })
     yield* db.insert(workUnits).values(
@@ -172,16 +199,15 @@ const insertRun = (fixture: RunFixture, kit: QaKit, now: Date) =>
       )
     )
 
-    let at = createdAt.getTime()
-
-    for (const [sequence, step] of fixture.steps.entries()) {
-      // A second apart, so the journal keeps its order.
-      const stepAt = toDate(at + (sequence + 1) * 1000)
-      const stepEndedAt = toDate(stepAt.getTime() + step.minutes * minute)
-
-      at += step.minutes * minute
-      yield* insertStep(fixture, run, task, { ...step, sequence, stepAt, stepEndedAt }, kit, now)
-    }
+    for (const [sequence, step] of fixture.steps.entries())
+      yield* insertStep(
+        fixture,
+        run,
+        task,
+        { ...step, sequence, ...placed(fixture.steps, createdAt, sequence) },
+        kit,
+        now
+      )
   })
 
 type PlacedStep = StepFixture & { readonly sequence: number; readonly stepAt: Date; readonly stepEndedAt: Date }

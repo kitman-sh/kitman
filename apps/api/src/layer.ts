@@ -14,12 +14,10 @@ import {
   MonitoringConnectionsLive,
   DriftAppLive,
   IntentsAppLive,
-  StandingConstraintsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
   RunLauncherLive,
   RunOperationsLive,
-  VerificationStoreLive,
   SecretKeyringLive,
   SecretStoreLive,
   NetworkHostStoreLive,
@@ -220,8 +218,6 @@ const TaskParticipationServiceAppLive = TaskParticipationServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
 )
 
-const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(Layer.provide(InfraLive))
-
 const CredentialEncryptionServiceAppLive = CredentialEncryptionServiceLive.pipe(Layer.provide(AppConfigLive))
 
 const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
@@ -287,30 +283,6 @@ const ContextFeedbackServiceAppLive = ContextFeedbackServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, ProposalServiceAppLive))
 )
 
-const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ContextPackServiceAppLive,
-      ContextFeedbackServiceAppLive,
-      MemoryServiceAppLive,
-      TeamServiceAppLive,
-      ChangeRequestServiceAppLive,
-      RepoBindingServiceAppLive,
-      SessionServiceAppLive,
-      TaskServiceAppLive,
-      TaskThreadServiceAppLive,
-      TaskLinkServiceAppLive,
-      TaskDependencyServiceAppLive,
-      TaskParticipationServiceAppLive,
-      TaskExecutionRecordServiceAppLive,
-      TaskAssetServiceAppLive,
-      WorkspaceAccessAppLive,
-      WorkspaceServiceAppLive,
-      KitmanFeedbackServiceAppLive
-    )
-  )
-)
-
 const DeliveryPolicyStoreAppLive = DeliveryPolicyStoreLive.pipe(Layer.provide(NotifyingDbLive))
 
 const ExternalEffectLedgerAppLive = ExternalEffectLedgerLive.pipe(Layer.provide(ApplicationDbLive))
@@ -357,8 +329,6 @@ const MarketplaceServiceAppLive = MarketplaceServiceLive.pipe(
 
 const IntentsLayer = IntentsAppLive.pipe(Layer.provide(NotifyingDbLive))
 
-const StandingConstraintsLayer = StandingConstraintsAppLive.pipe(Layer.provide(NotifyingDbLive))
-
 const DriftLayer = DriftAppLive.pipe(Layer.provide(NotifyingDbLive))
 
 const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
@@ -366,10 +336,6 @@ const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(Notifyin
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, TasksAppLive, ObjectStorageAppLive))
 )
-
-const VerificationStoreAppLive = VerificationStoreLive.pipe(Layer.provide(ApplicationDbLive))
-
-const RepositoryReadinessAppLive = RepositoryReadinessServiceLive.pipe(Layer.provide(VerificationStoreAppLive))
 
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
@@ -380,6 +346,34 @@ const RunOperationsAppLive = RunOperationsLive.pipe(
       ProgramRunStoreAppLive,
       TasksAppLive,
       RunChangeSignalLive.pipe(Layer.provide(LiveEventFanoutAppLive))
+    )
+  )
+)
+
+const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(
+  Layer.provide(Layer.merge(InfraLive, RunOperationsAppLive))
+)
+
+const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ContextPackServiceAppLive,
+      ContextFeedbackServiceAppLive,
+      MemoryServiceAppLive,
+      TeamServiceAppLive,
+      ChangeRequestServiceAppLive,
+      RepoBindingServiceAppLive,
+      SessionServiceAppLive,
+      TaskServiceAppLive,
+      TaskThreadServiceAppLive,
+      TaskLinkServiceAppLive,
+      TaskDependencyServiceAppLive,
+      TaskParticipationServiceAppLive,
+      TaskExecutionRecordServiceAppLive,
+      TaskAssetServiceAppLive,
+      WorkspaceAccessAppLive,
+      WorkspaceServiceAppLive,
+      KitmanFeedbackServiceAppLive
     )
   )
 )
@@ -520,7 +514,6 @@ const AppServices = Layer.mergeAll(
   RunStoreAppLive,
   ProgramRunStoreAppLive,
   RunOperationsAppLive,
-  VerificationStoreAppLive,
   SecretStoreAppLive,
   NetworkHostStoreAppLive,
   OwnersAppLive,
@@ -532,7 +525,6 @@ const AppServices = Layer.mergeAll(
   ProgramEventsAppLive,
   MonitoringConnectionsAppLive,
   IntentsLayer,
-  StandingConstraintsLayer,
   DriftLayer,
   HostEffectsAppLive,
   ScheduleDispatcherAppLive,
@@ -556,7 +548,7 @@ const AppServices = Layer.mergeAll(
   ForgeContentAccessAppLive,
   CitedProposalAccessAppLive,
   MarketplaceServiceAppLive,
-  RepositoryReadinessAppLive
+  RepositoryReadinessServiceLive
 ).pipe(Layer.provide(AppConfigLive))
 
 /** The API's services, writing to forges through `forgeWrites`. */

@@ -1,5 +1,6 @@
 import type { InboxItem, MyTeamsCard, Question, Runner } from '@kitman/core'
 import { Answer } from '@kitman/core/question-answer'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   cardRunStatus,
@@ -610,7 +611,8 @@ describe('My Teams cards', () => {
     state: { stepStates: [], resultMetadata: {} },
     createdAt: '2026-10-14T00:00:00.000Z',
     updatedAt: '2026-10-14T00:00:00.000Z',
-    display
+    display,
+    projectedStatus: shownRunStatus(display.state)
   })
 
   const card = (runs: MyTeamsCard['runs'], task?: MyTeamsCard['task']): MyTeamsCard => ({

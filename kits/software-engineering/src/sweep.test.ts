@@ -458,7 +458,7 @@ describe('sweep', () => {
       })
     ))
 
-  it('lands an earlier batch unattended when the repository has only pipeline checks for verify to run', () =>
+  it('lands an earlier batch unattended when the repository has no checks for verify to run', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { activities } = host(undefined, [
@@ -468,9 +468,7 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: {},
           verifications: {
-            'listed/earlier-verify': scriptedFailure(
-              'The repository has no approved verifications; approve some with kitman verify add'
-            )
+            'listed/earlier-verify': scriptedFailure('kitman.config.ts declares no checks; add some to its checks')
           },
           children: { land: merged },
           activities

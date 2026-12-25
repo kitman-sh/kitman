@@ -21,7 +21,6 @@ export const lentSteps = new Map<string, LentStep>(
     converse: { name: 0, agent: 1 },
     ask: named,
     action: named,
-    suggestVerification: named,
     waitFor: named,
     nextEvents: named,
     childRetried: named,
@@ -40,6 +39,7 @@ export const lentSteps = new Map<string, LentStep>(
     surfaces: named,
     changedSurfaces: named,
     capture: named,
+    captureBaseline: named,
     buildTrain: named
   })
 )

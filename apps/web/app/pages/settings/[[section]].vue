@@ -1080,7 +1080,6 @@ async function submitAction() {
                 v-if="selectedWorkspaceId && !routeTeam.pending.value"
                 :workspace-id="selectedWorkspaceId"
                 :team-id="selectedTeamId"
-                :repo-bindings="repoBindings.data.value ?? []"
                 :workspace-admin="workspaceAdmin"
               />
             </template>

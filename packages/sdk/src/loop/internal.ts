@@ -69,7 +69,7 @@ export { compareDeferred } from './compare'
 
 export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
 
-export { captureDeferred, captureVariants } from './capture'
+export { captureDeferred, captureVariants, undeclaredBaseline } from './capture'
 
 export { trainDeferred } from './train'
 

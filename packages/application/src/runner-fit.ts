@@ -416,45 +416,50 @@ export const servesRun = (online: readonly OnlineRunner[], run: Parameters<typeo
   servingRun(online, run).length > 0
 
 /** What a Work Unit needs of a Runner that reaches it, and the pool it takes a slot of, `io` when left out. */
-export type WorkNeed = { readonly pool?: ResourcePool } &
+export type WorkNeed = {
+  readonly pool?: ResourcePool
+  /** Each capability the claim's offer requires, the most specific to the work first. */
+  readonly capabilities?: readonly RunnerCapability[]
+} &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
   (
     | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
+    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox it requires. */
     | {
         readonly kind: 'agent_step'
         readonly harnesses: readonly (string | null)[]
         readonly sandbox: string | null
-        readonly capability?: RunnerCapability
       }
     /** A `capture` Step, which launches no Harness. */
-    | { readonly kind: 'capture'; readonly capability: 'surfaces' }
+    | { readonly kind: 'capture' }
     /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
     | {
         readonly kind: 'verification'
-        readonly capability?: RunnerCapability
         readonly personalOf?: string | null
       }
   )
 
 export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 
-/** Whether a Step's launch asks for what only some Runners do; null where the row has no StepAttempt. */
-export const launchHas = (part: 'applyChange' | 'surfaces') =>
-  sql<boolean | null>`${stepAttempts.launchJson}->${sql.raw(`'${part}'`)} IS NOT NULL`
+/** What `agentStepCapabilities` reads of an agent Step. */
+export const agentStepNeedColumns = {
+  appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+  usesSurfaces: sql<boolean>`${stepAttempts.launchJson}->'surfaces' IS NOT NULL`,
+  inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`
+}
 
-export const captureNeed: WorkNeed & { readonly kind: 'capture' } = { kind: 'capture', capability: 'surfaces' }
+export const captureNeed: WorkNeed & { readonly kind: 'capture' } = { kind: 'capture', capabilities: ['surfaces'] }
 
-/** What an agent Step needs of its Runner beyond its Harness and sandbox; no Step both applies a change and has Surfaces. */
-export const stepCapability = (step: {
-  readonly appliesChange: boolean | null
-  readonly usesSurfaces: boolean | null
-}): { readonly capability?: 'applyChange' | 'surfaces' } =>
-  step.appliesChange === true
-    ? { capability: 'applyChange' }
-    : step.usesSurfaces === true
-      ? { capability: 'surfaces' }
-      : {}
+/** What an agent Step needs of its Runner: one in a repository is held to the base's Repository Profile. */
+export const agentStepCapabilities = (step: {
+  readonly appliesChange: boolean
+  readonly usesSurfaces: boolean
+  readonly inRepository: boolean
+}): readonly RunnerCapability[] => [
+  ...(step.appliesChange ? (['applyChange'] as const) : []),
+  ...(step.usesSurfaces ? (['surfaces'] as const) : []),
+  ...(step.inRepository ? (['profile'] as const) : [])
+]
 
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
@@ -485,43 +490,39 @@ type VerificationNeeds = {
   readonly requestedByUserId: string | null
 }
 
-const verificationCapability = (verification: VerificationNeeds): RunnerCapability | undefined => {
-  if (verification.deploy) return 'deploy'
+/** Each capability `offeredVerification` requires for the verification. */
+const verificationCapabilities = (verification: VerificationNeeds): readonly RunnerCapability[] => {
+  const { deploy, measure, resolve, versions, compare, surfaces, command, profile } = verification
 
-  if (verification.measure) return 'measure'
+  const needed: readonly (readonly [RunnerCapability, boolean])[] = [
+    ['deploy', deploy],
+    ['measure', measure],
+    ['resolve', resolve],
+    ['versions', versions],
+    ['compare', compare],
+    ['surfaces', surfaces],
+    ['command', command],
+    ['profile', profile || command || deploy || measure],
+    ['isolate', verification.resourceClass === 'exclusive']
+  ]
 
-  if (verification.resolve) return 'resolve'
-
-  if (verification.versions) return 'versions'
-
-  if (verification.compare) return 'compare'
-
-  if (verification.surfaces) return 'surfaces'
-
-  if (verification.command) return 'command'
-
-  if (verification.resourceClass === 'exclusive') return 'isolate'
-
-  return verification.profile ? 'profile' : undefined
+  return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))
 }
 
 /** What a verification needs of its Runner beyond running checks, from what it carries. */
-export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => {
-  const capability = verificationCapability(verification)
-
-  return {
-    kind: 'verification',
-    pool: resourcePool(verification.resourceClass),
-    ...(capability === undefined ? undefined : { capability }),
-    ...(verification.deployScriptFound && (capability === 'deploy' || capability === 'command')
-      ? { personalOf: verification.requestedByUserId }
-      : undefined)
-  }
-}
+export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => ({
+  kind: 'verification',
+  pool: resourcePool(verification.resourceClass),
+  capabilities: verificationCapabilities(verification),
+  ...(verification.deployScriptFound && (verification.deploy || verification.command)
+    ? { personalOf: verification.requestedByUserId }
+    : undefined)
+})
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
+  const missing = need.capabilities?.find(capability => capabilities[capability] !== true)
 
   switch (need.kind) {
     case 'orchestration':
@@ -533,8 +534,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
     case 'agent_step': {
       if (!runnerTakesAgentSteps(capabilities)) return { kind: 'agent_steps' }
 
-      if (need.capability !== undefined && capabilities[need.capability] !== true)
-        return { kind: 'capability', capability: need.capability }
+      if (missing !== undefined) return { kind: 'capability', capability: missing }
 
       const launchable = need.harnesses.some(harness =>
         harness === null ? capabilities.defaultHarness !== undefined : capabilities.harnesses.includes(harness)
@@ -556,19 +556,13 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (runnerTakesCaptures({ personal, capabilities })) return undefined
 
-      return personal && capabilities[need.capability] !== true
-        ? { kind: 'capability', capability: need.capability }
+      return personal && missing !== undefined
+        ? { kind: 'capability', capability: missing }
         : { kind: 'sandbox', sandbox: 'host' }
     }
 
     case 'verification':
-      if (need.capability !== undefined && capabilities[need.capability] !== true)
-        return { kind: 'capability', capability: need.capability }
-
-      // A command reads the base's Repository Profile too.
-      return need.capability === 'command' && capabilities.profile !== true
-        ? { kind: 'capability', capability: 'profile' }
-        : undefined
+      return missing === undefined ? undefined : { kind: 'capability', capability: missing }
   }
 }
 
@@ -677,7 +671,9 @@ export const heldBackByHostPressure = (
 
 /** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
 export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
-  need.kind === 'verification' && need.capability === 'resolve' && runner.capabilities.resolveBesideSlots === true
+  need.kind === 'verification' &&
+  need.capabilities?.includes('resolve') === true &&
+  runner.capabilities.resolveBesideSlots === true
 
 /** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>

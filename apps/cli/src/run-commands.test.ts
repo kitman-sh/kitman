@@ -2077,245 +2077,26 @@ describe('kitman inbox', () => {
   )
 })
 
-describe('kitman verify', () => {
-  const bindings = () =>
-    Response.json({
-      items: [
-        { id: 'repo-other', provider: 'gitlab', host: 'gitlab.com', owner: 'acme', name: 'web', status: 'active' },
-        { id: 'repo-1', provider: 'gitlab', host: 'gitlab.com', owner: 'acme', name: 'platform', status: 'active' }
-      ]
-    })
-
-  const approved = {
-    id: 'approved-1',
-    repoBindingId: 'repo-1',
-    name: 'typecheck',
-    command: 'bun run typecheck',
-    workingDirectory: 'apps/api',
-    approvedByUserId: 'user-1',
-    createdAt: '2026-10-09T00:00:00.000Z'
-  }
-
-  it.live('lists, adds and removes the approved verifications of the current repository', () =>
+describe('kitman verify and kitman constraint', () => {
+  it.live.each([
+    [
+      ['verify', 'add', 'typecheck', 'bun run typecheck'],
+      "Unknown verify command: add. A repository's checks come from its kitman.config.ts or conventional tasks."
+    ],
+    [
+      ['verify', 'remove', 'typecheck'],
+      "Unknown verify command: remove. A repository's checks come from its kitman.config.ts or conventional tasks."
+    ],
+    [['constraint', 'add', 'Keep it short'], 'Unknown command: constraint add Keep it short']
+  ] as const)('refuses kitman %s, sending nothing to Kitman', ([args, expected]) =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
         yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+        const api = fakeApi({})
 
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': bindings,
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications': () =>
-            Response.json({ items: [approved] }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck': () => Response.json(approved),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/platform-quality': () =>
-            Response.json({
-              ...approved,
-              name: 'platform-quality',
-              command: 'scripts/check.sh',
-              workingDirectory: undefined,
-              pipeline: true
-            }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/migration-history': () =>
-            Response.json({
-              ...approved,
-              name: 'migration-history',
-              command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
-              workingDirectory: undefined,
-              readsTarget: true
-            }),
-          'DELETE /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck': () =>
-            Response.json({ removed: 'typecheck' })
-        })
-
-        yield* kitman(['verify', 'list', '--approved'], api.fetch)
-        yield* kitman(['verify', 'add', 'typecheck', 'bun', 'run', 'typecheck', '--cwd', 'apps/api'], api.fetch)
-        yield* kitman(['verify', 'add', 'platform-quality', 'scripts/check.sh', '--pipeline'], api.fetch)
-        yield* kitman(
-          [
-            'verify',
-            'add',
-            'migration-history',
-            'bun',
-            'run',
-            'test:vitest',
-            'packages/db/src/migration-history.test.ts',
-            '--reads-target'
-          ],
-          api.fetch
-        )
-        yield* kitman(['verify', 'remove', 'typecheck'], api.fetch)
-
-        expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck`,
-            body: { command: 'bun run typecheck', workingDirectory: 'apps/api', pipeline: false, readsTarget: false }
-          },
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/platform-quality`,
-            body: { command: 'scripts/check.sh', pipeline: true, readsTarget: false }
-          },
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/migration-history`,
-            body: {
-              command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
-              pipeline: false,
-              readsTarget: true
-            }
-          },
-          {
-            method: 'DELETE',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/typecheck`
-          }
-        ])
-        expect(yield* logged).toContain(
-          [
-            'typecheck: bun run typecheck (in apps/api)',
-            'Approved typecheck: bun run typecheck',
-            'Approved platform-quality as the pipeline: scripts/check.sh',
-            'Approved migration-history: bun run test:vitest packages/db/src/migration-history.test.ts',
-            'Removed typecheck'
-          ].join('\n')
-        )
-      })
-    )
-  )
-
-  it.live('approves a command a Loop runs by name, which verify never runs', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-
-        const changelog = {
-          ...approved,
-          name: 'changelog',
-          command: '.kitman/changelog',
-          workingDirectory: undefined,
-          kind: 'command'
-        }
-
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': bindings,
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications': () =>
-            Response.json({ items: [changelog] }),
-          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog': () => Response.json(changelog)
-        })
-
-        yield* kitman(['verify', 'add', 'changelog', '.kitman/changelog', '--command'], api.fetch)
-        yield* kitman(['verify', 'list', '--approved'], api.fetch)
-
-        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([
-          {
-            method: 'PUT',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog`,
-            body: { command: '.kitman/changelog', kind: 'command' }
-          }
-        ])
-        expect(yield* logged).toContain(
-          ['Approved changelog as a command: .kitman/changelog', 'changelog: .kitman/changelog (command)'].join('\n')
-        )
-      })
-    )
-  )
-
-  it.live('refuses --pipeline or --reads-target on a command, which they would not change', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
-
-        for (const flag of ['--pipeline', '--reads-target'])
-          expect(
-            yield* failureMessage(kitman(['verify', 'add', 'smoke', '.kitman/smoke', '--command', flag], api.fetch))
-          ).toBe('A command runs only in a command Step, so --pipeline and --reads-target do not apply to it')
-
-        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([])
-      })
-    )
-  )
-
-  it.live('refuses a repository the Workspace does not bind', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
-
-        const message = yield* failureMessage(
-          kitman(
-            ['verify', 'remove', 'typecheck'],
-            api.fetch,
-            new Map([['remote get-url origin', 'git@github.com:acme/other.git']])
-          )
-        )
-
-        expect(message).toBe('No repository of the Workspace matches git@github.com:acme/other.git')
-      })
-    )
-  )
-})
-
-describe('kitman constraint', () => {
-  const standing = {
-    id: 'constraint-1',
-    repoBindingId: 'repo-1',
-    text: 'rule:protected_paths:db/migrations/released/**',
-    addedByUserId: 'user-1',
-    createdAt: '2026-10-09T00:00:00.000Z'
-  }
-
-  it.live('lists, adds and removes the standing constraints of the current repository', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
-
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/repo-bindings': () =>
-            Response.json({
-              items: [
-                {
-                  id: 'repo-1',
-                  provider: 'gitlab',
-                  host: 'gitlab.com',
-                  owner: 'acme',
-                  name: 'platform',
-                  status: 'active'
-                }
-              ]
-            }),
-          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints': () => Response.json({ items: [standing] }),
-          'POST /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints': () => Response.json(standing),
-          'DELETE /v1/workspaces/workspace-1/repo-bindings/repo-1/constraints/constraint-1': () =>
-            Response.json({ removed: 'constraint-1' })
-        })
-
-        yield* kitman(['constraint', 'list'], api.fetch)
-        yield* kitman(['constraint', 'add', 'rule:protected_paths:db/migrations/released/**'], api.fetch)
-        yield* kitman(['constraint', 'remove', 'constraint-1'], api.fetch)
-
-        expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
-          {
-            method: 'POST',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/constraints`,
-            body: { text: 'rule:protected_paths:db/migrations/released/**' }
-          },
-          {
-            method: 'DELETE',
-            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/constraints/constraint-1`
-          }
-        ])
-        expect(yield* logged).toContain(
-          [
-            'constraint-1: rule:protected_paths:db/migrations/released/**',
-            'Added constraint-1: rule:protected_paths:db/migrations/released/**',
-            'Removed constraint-1'
-          ].join('\n')
-        )
+        expect(yield* failureMessage(kitman([...args], api.fetch))).toContain(expected)
+        expect(api.requests).toEqual([])
       })
     )
   )

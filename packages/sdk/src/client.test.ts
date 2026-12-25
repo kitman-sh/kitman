@@ -339,12 +339,20 @@ describe('KitmanClient', () => {
           method: 'GET'
         },
         {
+          name: 'listNetworkHosts for a repository, which the types refuse',
+          // @ts-expect-error A repository names its hosts in its kitman.config.ts.
+          call: client => client.listNetworkHosts('ws_1', { repoBindingId: 'repo-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts',
+          method: 'GET'
+        },
+        {
           name: 'addNetworkHost',
-          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { repoBindingId: 'repo-1' }),
+          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { teamId: 'team-1' }),
           response: { host: '*.rune.dev' },
           url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/*.rune.dev',
           method: 'PUT',
-          body: { repoBindingId: 'repo-1' }
+          body: { teamId: 'team-1' }
         },
         {
           name: 'removeNetworkHost',
@@ -1146,35 +1154,6 @@ describe('KitmanClient', () => {
         'GET https://api.kitman.test/v1/workspaces/workspace-1/feedback?limit=20&cursor=c1',
         'POST https://api.kitman.test/v1/tasks/task-1/feedback/resolution'
       ])
-    })
-  )
-
-  it.effect("approves a check under the check's name", () =>
-    Effect.gen(function* () {
-      const requests: RecordedRequest[] = []
-
-      const fetchImpl = testFetch(request =>
-        Effect.map(recordRequest(request), recorded => {
-          requests.push(recorded)
-
-          return Response.json({ name: 'deploy', command: 'bun run deploy', approvedBy: 'user-1' })
-        })
-      )
-
-      const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
-
-      yield* Effect.promise(() =>
-        client.approveVerification('workspace-1', 'binding-1', {
-          name: 'deploy',
-          command: 'bun run deploy',
-          workingDirectory: 'apps/api'
-        })
-      )
-
-      expect(requests.map(request => `${request.method} ${request.url}`)).toEqual([
-        'PUT https://api.kitman.test/v1/workspaces/workspace-1/repo-bindings/binding-1/verifications/deploy'
-      ])
-      expect(yield* jsonBody(requests[0]?.body)).toEqual({ command: 'bun run deploy', workingDirectory: 'apps/api' })
     })
   )
 

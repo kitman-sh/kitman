@@ -44,7 +44,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
-import { surfaceRefused } from './program-run/surfaces'
+import { surfaceRefused, type SurfaceStanding } from './program-run/surfaces'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -257,7 +257,7 @@ export type PipelineState = {
   readonly readAt?: string
   /** The checks approved as the repository's pipeline, where the forge runs none: a Runner runs them and reports them. */
   readonly runnerChecks?: readonly string[]
-  /** The approved checks that read the target branch, which a Loop runs again when the target moves. */
+  /** The checks that read the target branch, which a Loop runs again when the target moves. */
   readonly targetChecks?: readonly string[]
   /** The newest head of the ChangeRequest an approval covers, with no request for changes on it since. */
   readonly approved?: string
@@ -579,6 +579,16 @@ export class HostEffects extends Context.Service<
      * `capability_denied`.
      */
     readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
+    /**
+     * Judges the commit a `captureBaseline` Step captures as `approvedSurface` judges a `baseCommit`, under that
+     * Step's lease: its Runner checks nothing of that commit out before this stands.
+     */
+    readonly checkBaseline: (lease: ProgramLease) => Effect.Effect<void, Error>
+    /**
+     * Judges the commit as `checkBaseline` does, and keeps `definition`, what the Step's Runner read there, as the one
+     * approved for the Step.
+     */
+    readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -1016,6 +1026,38 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+
+    /** Refuses a Surface whose `baseCommit` is not on the first of its `branches` that exists. */
+    const requireOnTarget = (ref: SurfaceRef, { repository, branches }: Omit<SurfaceStanding, 'definition'>) =>
+      Effect.gen(function* () {
+        const forge = yield* forges.changeRequests(repository)
+
+        let target: { readonly branch: string; readonly head: string } | undefined
+
+        for (const branch of branches) {
+          const head = yield* forge.branchHead({ branch })
+
+          if (head === null) continue
+          target = { branch, head }
+          break
+        }
+
+        if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+          return yield* surfaceRefused(
+            'SurfaceCommitRefused',
+            `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+          )
+      })
+
+    /** The Surface the `captureBaseline` Step under `lease` captures, refused as `requireOnTarget` refuses it. */
+    const standingBaseline = (lease: ProgramLease) =>
+      Effect.gen(function* () {
+        const { surface, ...standing } = yield* programs.baselineStanding(lease)
+
+        yield* requireOnTarget(surface, standing)
+
+        return surface
+      })
 
     const postComment = (
       lease: ProgramLease,
@@ -1669,7 +1711,11 @@ export const HostEffectsLive = Layer.effect(
           })
 
           const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
-          const targetChecks = yield* programs.targetChecks(target.repository.repoBindingId)
+
+          const targetChecks = yield* programs.targetChecks({
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
+          })
 
           const reviewed =
             approved === head.toLowerCase()
@@ -1718,7 +1764,11 @@ export const HostEffectsLive = Layer.effect(
             head
           })
 
-          const runnerChecks = yield* programs.runnerPipeline(target.repository.repoBindingId)
+          const runnerChecks = yield* programs.runnerPipeline({
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
+          })
+
           const onRunner = runnerChecks.length === 0 ? undefined : { runnerChecks }
 
           if (reported !== undefined)
@@ -1747,7 +1797,8 @@ export const HostEffectsLive = Layer.effect(
 
           const { head, result } = yield* programs.verifiedPipeline(lease, {
             step: verification,
-            repoBindingId: target.repository.repoBindingId
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
           })
 
           const actor = { actorType: 'agent', actorId: runActorId(target.runId) } as const
@@ -1855,24 +1906,9 @@ export const HostEffectsLive = Layer.effect(
         }),
       approvedSurface: (lease, ref) =>
         Effect.gen(function* () {
-          const { repository, branches, definition } = yield* programs.surfaceStanding(lease, ref)
-          const forge = yield* forges.changeRequests(repository)
+          const { definition, ...standing } = yield* programs.surfaceStanding(lease, ref)
 
-          let target: { readonly branch: string; readonly head: string } | undefined
-
-          for (const branch of branches) {
-            const head = yield* forge.branchHead({ branch })
-
-            if (head === null) continue
-            target = { branch, head }
-            break
-          }
-
-          if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
-            return yield* surfaceRefused(
-              'SurfaceCommitRefused',
-              `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
-            )
+          yield* requireOnTarget(ref, standing)
 
           if (definition === undefined)
             return yield* surfaceRefused(
@@ -1889,6 +1925,19 @@ export const HostEffectsLive = Layer.effect(
             )
 
           return definition
+        }),
+      checkBaseline: lease => Effect.asVoid(standingBaseline(lease)),
+      approveBaseline: (lease, definition) =>
+        Effect.gen(function* () {
+          const surface = yield* standingBaseline(lease)
+
+          if (definition !== null && definition.name !== surface.name)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `The Runner read the Surface ${definition.name} for a baseline of ${surface.name}`
+            )
+
+          yield* programs.recordBaseDefinition(lease, definition)
         }),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {

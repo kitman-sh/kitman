@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
-import { RunDisplayStates } from './loop'
+import { RunDisplayStates } from './run-display-state'
 import type { TaskStateCategories } from './task'
 
 /** The status roles of apps/web/DESIGN.md, which decide how a status looks. */
@@ -132,9 +132,26 @@ export const RunnerProjectedStatus = statusOf('runner', {
   availableMemoryPercent: Schema.optionalKey(Percent)
 })
 
+const AtLeastOne = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+/** The other Runs of one Loop ahead of a queued Run; a list of them starts with the Loop first ahead. */
+export const RunsAhead = Schema.Struct({
+  loop: Schema.Struct({ id: Schema.String, title: Schema.String }),
+  runs: AtLeastOne
+})
+
+export type RunsAhead = (typeof RunsAhead)['Type']
+
+/** A Runner may first claim work the reader cannot see, which a queued Run's place leaves out. */
+export const UnseenWork = Schema.Literal(true)
+
 export const RunProjectedStatus = statusOf('run', {
   retries: Count,
-  queuePlace: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+  queuePlace: Schema.optionalKey(AtLeastOne),
+  ahead: Schema.optionalKey(Schema.Array(RunsAhead)),
+  unseenWork: Schema.optionalKey(UnseenWork),
+  /** What a partial Run left open: unsettled items, and Steps, checks and Child Runs that failed. */
+  missing: Schema.optionalKey(AtLeastOne)
 })
 
 export const TaskProjectedStatus = statusOf('task', { openQuestions: Count })

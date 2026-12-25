@@ -42,7 +42,6 @@ import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
-  approvedVerifications,
   controlCommands,
   integrations,
   organizations,
@@ -2338,15 +2337,6 @@ contract('Runner RPC group against Postgres', () => {
             createdAt: now,
             updatedAt: now
           })
-          yield* db.insert(approvedVerifications).values({
-            id: `${repo}-test`,
-            workspaceId: runner.workspaceId,
-            teamId: team,
-            repoBindingId: repo,
-            name: 'test',
-            command: 'bun run test',
-            approvedByUserId: 'user-1'
-          })
           yield* Effect.provide(
             deployedLoop({
               workspaceId: runner.workspaceId,
@@ -2641,7 +2631,7 @@ contract('Runner RPC group against Postgres', () => {
 
   /**
    * A Workspace of its own whose Runner has claimed the one Run admitted there; a `verifying` Run's Loop may verify,
-   * and its Team has a repository with one approved check.
+   * and its Team has a repository with one check.
    */
   const claimedRun = (name: string, verifying = false) =>
     Effect.gen(function* () {
@@ -2672,15 +2662,6 @@ contract('Runner RPC group against Postgres', () => {
               defaultTargetBranch: 'main',
               createdAt: now,
               updatedAt: now
-            })
-            yield* (yield* Db).insert(approvedVerifications).values({
-              id: `${team}-e2e`,
-              workspaceId: runner.workspaceId,
-              teamId: team,
-              repoBindingId: `${team}-repo`,
-              name: 'e2e',
-              command: 'bun run e2e',
-              approvedByUserId: runner.ownerId
             })
           }
 
@@ -3436,7 +3417,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
-    "hands a claimed agent Step and check its own Team's and RepoBinding's network hosts, and no other Team's",
+    "hands a claimed agent Step and check its own Team's network hosts, and no other Team's",
     () =>
       Effect.gen(function* () {
         const checked = yield* claimedRun(`${id}-hosts-check`, true)
@@ -3476,9 +3457,7 @@ contract('Runner RPC group against Postgres', () => {
               (
                 [
                   [checked.runner.workspaceId, { teamId: checkedTeam }, 'check-team.example'],
-                  [checked.runner.workspaceId, { repoBindingId: `${checkedTeam}-repo` }, 'check-repo.example'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'step-team.example'],
-                  [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'step-repo.example'],
                   [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example']
                 ] as const
               ).map(([workspaceId, scope, host]) => ({
@@ -3536,13 +3515,13 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(yield* claimOf(checked, 'hosts-check-claim', 'compute')).toMatchObject({
           kind: 'verification',
-          hosts: ['check-repo.example', 'check-team.example'],
+          hosts: ['check-team.example'],
           resourceClass: 'exclusive'
         })
         expect(yield* claimOf(stepped, 'hosts-step-claim', 'io')).toMatchObject({
           kind: 'agent_step',
           id: stepAttemptId,
-          hosts: ['step-repo.example', 'step-team.example']
+          hosts: ['step-team.example']
         })
       }).pipe(Effect.scoped),
     30_000

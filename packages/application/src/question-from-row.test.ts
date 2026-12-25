@@ -19,7 +19,6 @@ const row: typeof questions.$inferSelect = {
   deferredName: null,
   stepAttemptId: null,
   options: ['Keep glpat-abcdefghijklmnop', 'Replace it'],
-  suggestedVerificationJson: null,
   splitJson: null,
   freeText: false,
   answerSchemaJson: null,

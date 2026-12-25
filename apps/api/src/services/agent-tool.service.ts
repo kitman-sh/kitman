@@ -15,12 +15,13 @@ import {
   type RepoBindingCreate,
   type Task
 } from '@kitman/core'
+import { TeamReader } from '@kitman/db/team-reader'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { ForbiddenError, HttpError, NotFoundError, toApiError } from '../http-error'
 import { ContextPackService } from './context-pack.service'
 import { ContextFeedbackService } from './context-feedback.service'
@@ -1296,7 +1297,7 @@ export const AgentToolServiceLive = Layer.effect(
 
           // Every known capability returns above, so validation rejects whatever reaches this point.
           return yield* validateAgentToolArgumentsEffect(capabilityName, args)
-        })
+        }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
     })
   })
 )

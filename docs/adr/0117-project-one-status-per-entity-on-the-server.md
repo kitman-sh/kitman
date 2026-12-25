@@ -14,7 +14,7 @@ ADR-0072 made the server compute one display state per Run, so the Inbox, lists 
    - `entity` and `kind` say what the status is, from a closed set per entity, for a client that acts on it.
    - `role` is one of the web's status roles (`live`, `attention`, `warning`, `error`, `success`, `stopped`), from one fixed table per entity, so how a status looks follows from it alone.
    - `word` is what a person reads: _Running_, _Queued_, _Slowed_, _Succeeded_.
-   - `reason`, when there is one, is a short sentence a person understands, with no identifiers, event names or raw readings: "Queued · 3rd, behind 2 Builds", "other processes use 89% of the CPU", "1 retry".
+   - `reason`, when there is one, is a short sentence a person understands, with no identifiers, event names or raw readings: "3rd, behind 2 Builds" (shown after the word: "Queued · 3rd, behind 2 Builds"), "other processes use 89% of the CPU", "1 retry".
    - `since` is when it entered that `kind`, from recorded times, or null when Kitman does not know. It is never guessed.
    - `action`, when there is one, is the one thing a person can do about it, by a typed kind the client maps to a control (_See load_, _Resume_, _Release now_), never by its words.
    - `facts` holds the values behind the words, such as counts, so no client parses `word` or `reason`.

@@ -82,6 +82,7 @@ describe('the loop entries', () => {
         'surfaces',
         'changedSurfaces',
         'capture',
+        'captureBaseline',
         'surface',
         'versions',
         'claim',

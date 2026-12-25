@@ -1,5 +1,6 @@
 import { CitedProposalAccess, RunOperations } from '@kitman/application'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { InboxCommands, InboxQueries, TeamDirectory, type StoredNotification } from '@kitman/tasks/application'
@@ -39,6 +40,9 @@ const asked: StoredNotification = {
   payload: { loopTitle: 'Build', taskKey: 'ENG-1', taskTitle: 'Ship it', cause: 'scope' },
   createdAt: toDate('2026-10-14T10:00:00.000Z')
 }
+
+/** How the Run shows now, whatever its notifications told. */
+const succeededRun = shownRunStatus('succeeded')
 
 const item: InboxItem<StoredNotification> = {
   subject: asked.subject,
@@ -169,6 +173,8 @@ function testApp(
       RunOperations,
       // SAFETY: test double; only the members this test exercises are provided.
       {
+        projectedStatuses: (runIds: readonly string[]) =>
+          Effect.succeed(new Map(runIds.map(runId => [runId, succeededRun]))),
         myTeams: (input: { readonly workspaceId: string; readonly userId: string }) =>
           Effect.sync(() => {
             received.push(['myTeams', input])
@@ -258,7 +264,7 @@ describe('Inbox routes', () => {
         json: {
           items: [
             {
-              subject: { kind: 'run', id: 'run-1' },
+              subject: { kind: 'run', id: 'run-1', run: succeededRun },
               action: 'answer',
               unread: 1,
               latestAt: '2026-10-14T10:00:00.000Z',

@@ -238,6 +238,8 @@ export * from './run-display'
 
 export * from './run-display-since'
 
+export * from './run-status'
+
 export * from './release-outcome'
 
 export * from './run-queue'

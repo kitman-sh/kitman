@@ -26,7 +26,6 @@ import {
   Steer,
   UpdateAvailable,
   WorkAvailable,
-  type SuggestedVerification,
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
@@ -465,11 +464,6 @@ export const runnerRpcLayer = Effect.gen(function* () {
       return yield* call(checkpointFiles(runner.actor, runner.runnerId, lease))
     })
 
-  const approvedCheck = ({ workingDirectory, ...check }: typeof SuggestedVerification.Type) => ({
-    ...check,
-    ...(workingDirectory === undefined ? undefined : { workingDirectory })
-  })
-
   const settled = (clientId: number, workUnitId: string) =>
     Effect.flatMap(authenticated(clientId), settling =>
       Effect.sync(() => void ('held' in settling ? settling.held.delete(workUnitId) : undefined))
@@ -671,6 +665,20 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(approved(runner.actor, runner.runnerId, lease, ref))
       }),
+    CheckBaseline: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const check = yield* required(runners.checkBaseline)
+
+        return yield* call(check(runner.actor, runner.runnerId, lease))
+      }),
+    ApproveBaseline: ({ lease, definition }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const approve = yield* required(runners.approveBaseline)
+
+        return yield* call(approve(runner.actor, runner.runnerId, lease, definition))
+      }),
     SurfacePrepareSecrets: ({ lease, ref, names }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
@@ -749,8 +757,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
-            ...(humanOnly === true ? { humanOnly: true } : undefined),
+            ...(humanOnly === true || verification !== undefined ? { humanOnly: true } : undefined),
             ...(policy === undefined ? undefined : { questions: policy }),
             ...(to === undefined ? undefined : { to })
           })

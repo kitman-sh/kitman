@@ -12,7 +12,6 @@ import {
   isRunEventType,
   isRunTicketsPart,
   launchInputSchema,
-  runDisplay,
   runMiniGraph,
   tokensSpent,
   tokenTotal,
@@ -28,12 +27,14 @@ import {
   type LaunchChangeRequest,
   type LaunchOutcome,
   pastChangeRequestReferences,
+  type ProjectedRun,
   type Question,
   type Run,
   type RunActionSummary,
   RunActorRef,
   type GraphlessRunList,
   type RunList,
+  type RunProjectedStatus,
   type RunResourceRef,
   type RunRecovery,
   type RunSteerSent,
@@ -138,25 +139,23 @@ import {
   worksOnRepository
 } from './program-run.store'
 import {
-  eligibleRunnerOnline,
   launchedAttemptColumns,
   launchedColumns,
   questionsBelow,
   readableQuestions,
   runDisplays,
+  runProjectedStatuses,
   runsBelow,
   slotWaitsOf,
   stepFallback,
   stepsOf,
-  unsettledBelow,
-  unstartedJudgeColumns,
-  unstartedJudgesOf
+  unsettledBelow
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { heldTasks, readQuestion, readQuestions } from './held-tasks'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
-import { programClaimed, recordRunDisplays } from './run-display-record'
+import { recordRunDisplays } from './run-display-record'
 import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { lockParent } from './program-run/shared'
@@ -236,6 +235,12 @@ export interface RunOperationsValue {
   ) => Effect.Effect<RunStartPreview, Error>
   /** Each Loop a new Run can start, newest bundle per Loop. */
   readonly show: (runId: string) => Effect.Effect<RunShow, Error>
+  /** A Run already read, with what it waits on and its projected status. */
+  readonly projected: (run: Run) => Effect.Effect<ProjectedRun, Error>
+  /** The projected status of each of these Runs the reader may read, by its id. */
+  readonly projectedStatuses: (
+    runIds: readonly string[]
+  ) => Effect.Effect<ReadonlyMap<string, RunProjectedStatus>, Error>
   /** The Workspace's top-level Runs, newest first; `task` is its id or any key it has had. */
   readonly list: (
     input: Omit<RunListInput, 'taskId'> & { readonly task?: string }
@@ -1457,6 +1462,15 @@ export const RunOperationsLive = Layer.effect(
     const readingOneSnapshot = <A, E, R>(reads: Effect.Effect<A, E, R>) =>
       db.transaction(() => reads, { isolationLevel: 'repeatable read', accessMode: 'read only' })
 
+    const projectedRun = (run: Run) =>
+      Effect.gen(function* () {
+        const waiting = run.loopDigest === undefined ? undefined : [...(yield* store.waiting(run.id))]
+        const read = waiting === undefined ? run : { ...run, waiting }
+        const shownOf = yield* runDisplays(db, store, [read], yield* currentDate)
+
+        return { ...read, projectedStatus: shownOf(read).projectedStatus }
+      })
+
     const runRow = (runId: string, reader?: TeamReaderValue) =>
       Effect.gen(function* () {
         const [run] = yield* db
@@ -2053,7 +2067,7 @@ export const RunOperationsLive = Layer.effect(
 
           const now = yield* currentDate
           const manifestOfRun = yield* runManifests(db, rows)
-          const displayOf = yield* runDisplays(db, store, rows.map(runFromRow), now)
+          const shownOf = yield* runDisplays(db, store, rows.map(runFromRow), now)
           const graphOf = yield* runGraphsOf(db, store, rows, now)
 
           const items = rows.map(row => {
@@ -2063,7 +2077,7 @@ export const RunOperationsLive = Layer.effect(
 
             return {
               run,
-              display: displayOf(run),
+              ...shownOf(run),
               miniGraph: runMiniGraph(graphOf(row.id)),
               loop: {
                 id: loop?.id ?? row.loopId,
@@ -2132,7 +2146,7 @@ export const RunOperationsLive = Layer.effect(
           const latest = rows.map(runFromRow)
           const agents = new Map(working.map(row => [row.taskId, row]))
           const shown = [...latest, ...working.filter(row => !rows.some(other => other.id === row.id)).map(runFromRow)]
-          const displayOf = yield* runDisplays(db, store, shown, yield* currentDate)
+          const shownOf = yield* runDisplays(db, store, shown, yield* currentDate)
           const manifestOfRun = yield* runManifests(db, working)
 
           const agentOf = (row: typeof runs.$inferSelect) => {
@@ -2142,7 +2156,7 @@ export const RunOperationsLive = Layer.effect(
             return {
               runId: row.id,
               loop: { id: loop?.id ?? row.loopId, title: loop?.title ?? row.loopId },
-              display: displayOf(runFromRow(row))
+              ...shownOf(runFromRow(row))
             }
           }
 
@@ -2157,7 +2171,7 @@ export const RunOperationsLive = Layer.effect(
                   taskId: run.taskId,
                   runId: run.id,
                   status: run.status,
-                  display: displayOf(run),
+                  ...shownOf(run),
                   ...(agent === undefined ? undefined : { agent: agentOf(agent) })
                 }
               ]
@@ -2264,10 +2278,14 @@ export const RunOperationsLive = Layer.effect(
             )
           )
         }),
+      projected: run => projectedRun(run).pipe(readingOneSnapshot),
+      projectedStatuses: runIds =>
+        Effect.flatMap(currentDate, now => runProjectedStatuses(db, store, runIds, now)).pipe(readingOneSnapshot),
       show: runId =>
         Effect.gen(function* () {
           const reader = yield* TeamReader
           const run = yield* runRow(runId, reader)
+          const waiting = programDigest(run) === null ? [] : [...(yield* store.waiting(runId))]
 
           const {
             attempts,
@@ -2278,21 +2296,18 @@ export const RunOperationsLive = Layer.effect(
             descendants,
             journaled,
             verified,
-            failedChecks,
             closures,
             events,
             artifacts,
             steers,
-            waiting,
-            claimed,
-            runnerOnline,
+            shownOf,
             slotWaitOf,
             graph,
             header
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns, ...unstartedJudgeColumns })
+                .select({ ...launchedColumns, ...launchedAttemptColumns })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2320,11 +2335,6 @@ export const RunOperationsLive = Layer.effect(
                 .from(runVerifications)
                 .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'completed')))
                 .orderBy(asc(runVerifications.completedAt)),
-              failedChecks: db
-                .select({ step: runVerifications.step })
-                .from(runVerifications)
-                .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'failed')))
-                .orderBy(asc(runVerifications.createdAt)),
               closures: db
                 .select()
                 .from(runClosures)
@@ -2342,13 +2352,9 @@ export const RunOperationsLive = Layer.effect(
                 .orderBy(asc(runEvents.occurredAt)),
               artifacts: store.lineageArtifacts(runId, reader),
               steers: steersOf(db, runId),
-              waiting: programDigest(run) === null ? Effect.succeed([]) : store.waiting(runId),
-              claimed: db
-                .select({ claimed: programClaimed })
-                .from(runs)
-                .where(eq(runs.id, runId))
-                .pipe(Effect.map(([row]) => row?.claimed === true)),
-              runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
+              shownOf: Effect.flatMap(currentDate, now =>
+                runDisplays(db, store, [{ ...runFromRow(run), waiting }], now)
+              ),
               slotWaitOf: Effect.flatMap(currentDate, now => slotWaitsOf(db, store, [runId], now)),
               graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
               header: runHeaderOf(db, run)
@@ -2428,7 +2434,7 @@ export const RunOperationsLive = Layer.effect(
               createdAt: child.createdAt.toISOString(),
               unsettled: unsettled.get(child.id)
             })),
-            waiting: [...waiting]
+            waiting
           }
 
           const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
@@ -2455,15 +2461,7 @@ export const RunOperationsLive = Layer.effect(
             queuedBelow: [...slotWait.queuedChildren.values()].flat(),
             runsBelow: descendants.runs,
             header,
-            display: runDisplay({
-              ...shown,
-              ...slotWait,
-              claimed,
-              runnerOnline,
-              failedChecks: failedChecks.map(check => check.step),
-              unstartedJudges: unstartedJudgesOf(attempts),
-              questionsBelow: asksBelow
-            }),
+            ...shownOf({ ...shown.run, waiting }),
             graph,
             activities,
             artifacts: artifacts.filter(artifact => artifact.runId === runId),
@@ -2545,28 +2543,42 @@ export const RunOperationsLive = Layer.effect(
           while (true) {
             const mark = yield* runChanges.mark
             const readAt = (yield* currentDate).getTime()
-            const run = yield* runRow(input.runId)
-            const open = (yield* openQuestions(input.runId)).map(questionFromRow)
-            const timedOut = (yield* currentDate).getTime() >= deadline
+            const timedOut = readAt >= deadline
 
-            const reason = ((): RunWaitResult['reason'] | undefined => {
-              if (input.until === 'attention' && open.length > 0) return 'question'
+            const { run, waited } = yield* Effect.gen(function* () {
+              const run = yield* runRow(input.runId)
+              const open = (yield* openQuestions(input.runId)).map(questionFromRow)
 
-              switch (run.status) {
-                case 'completed':
-                  return 'completed'
-                case 'failed':
-                case 'expired':
-                  return 'failed'
-                case 'canceled':
-                  return 'stopped'
-                default:
-                  return timedOut ? 'timeout' : undefined
+              const reason = ((): RunWaitResult['reason'] | undefined => {
+                if (input.until === 'attention' && open.length > 0) return 'question'
+
+                switch (run.status) {
+                  case 'completed':
+                    return 'completed'
+                  case 'failed':
+                  case 'expired':
+                    return 'failed'
+                  case 'canceled':
+                    return 'stopped'
+                  default:
+                    return timedOut ? 'timeout' : undefined
+                }
+              })()
+
+              return {
+                run,
+                waited:
+                  reason === undefined
+                    ? undefined
+                    : {
+                        reason,
+                        run: yield* projectedRun(runFromRow(run)),
+                        questions: yield* readQuestions(db, open, yield* TeamReader)
+                      }
               }
-            })()
+            }).pipe(readingOneSnapshot)
 
-            if (reason !== undefined)
-              return { reason, run: runFromRow(run), questions: yield* readQuestions(db, open, yield* TeamReader) }
+            if (waited !== undefined) return waited
             const remaining = Math.max(0, deadline - (yield* currentDate).getTime())
 
             // Only program Runs (those with a bundle) publish live events on change; others are re-read on the gap alone.
