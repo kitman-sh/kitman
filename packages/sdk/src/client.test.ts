@@ -362,6 +362,13 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'listNetworkHosts for a Run',
+          call: client => client.listNetworkHosts('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts?runId=run-1',
+          method: 'GET'
+        },
+        {
           name: 'addNetworkHost',
           call: client => client.addNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
           response: { host: 'evil.example' },

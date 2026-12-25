@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { NetworkHostEffect, NetworkHostScope } from '@kitman/core'
+import type { NetworkHostEffect } from '@kitman/core'
 import { NetworkHost, networkHostsOverlap } from '@kitman/core/network-host'
 import { guard } from '@kitman/core/schema'
-import { networkHostChangeAtom } from '~/utils/settings-atoms'
+import { networkHostChangeAtom, type SettingsNetworkHostScope } from '~/utils/settings-atoms'
 
 const props = defineProps<{
   readonly workspaceId: string
-  readonly scope: NetworkHostScope
+  readonly scope: SettingsNetworkHostScope
   readonly effect: NetworkHostEffect
   /** The hosts allowed now at each level the scope reaches, with the level's name in a sentence. */
   readonly allowances: readonly { readonly host: string; readonly level: string }[]
