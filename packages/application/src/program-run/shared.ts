@@ -11,6 +11,7 @@ import {
   ThroughputWindowHours,
   type ClaimTurn
 } from '@kitman/core/run-queue'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { currentDate } from '@kitman/core/time'
 import {
   kits,
@@ -40,6 +41,7 @@ import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../le
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
+import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -57,6 +59,7 @@ export const storeContext = Effect.gen(function* () {
 
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
+  const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -75,7 +78,17 @@ export const storeContext = Effect.gen(function* () {
       })
     )
 
-  return { db, taskCommands, missionGate, noticed, redactorFor, cutRedactorFor, storedFailureSummary, objects }
+  return {
+    db,
+    taskCommands,
+    missionGate,
+    noticed,
+    redactorFor,
+    cutRedactorFor,
+    storedFailureSummary,
+    objects,
+    feedbackFiler
+  }
 })
 
 export const uncheckedFailureSummary =
@@ -450,6 +463,16 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       return { exhausted, refused, runId: unit.runId }
     })
   )
+
+/** Records, on a Work Unit its Runner failed for a cause on its own host, that cause and the Runner. */
+export const recordHostCauseIn = (
+  tx: Transaction,
+  failure: { readonly workUnitId: string; readonly runnerId: string; readonly hostCause: RunnerHostCause }
+) =>
+  tx
+    .update(workUnits)
+    .set({ hostCause: failure.hostCause, hostRunnerId: failure.runnerId })
+    .where(eq(workUnits.id, failure.workUnitId))
 
 /** Clears the lease of a Work Unit that never started under it, leaving its crashes in a row as they were. */
 export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind) =>

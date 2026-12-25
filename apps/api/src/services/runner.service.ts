@@ -34,8 +34,11 @@ import {
   RunnerUpdate as RunnerUpdateSchema,
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
+  runnerBeforeRoom,
+  runnerBeforeVm,
   runnerSettingChanges,
   sameRunnerSetting,
+  withoutMeasuredRoom,
   replicaSlots,
   runnerCapacitySlots,
   copyRunnerSetting,
@@ -138,6 +141,7 @@ import {
   LiveEventTypes,
   type LiveEvent,
   type LiveEventPayload,
+  projectPlatformsOf,
   runnerTakesAgentSteps,
   deployCommandName,
   type RunnerUpdateDrain
@@ -229,6 +233,7 @@ import {
   ApplicationError,
   claimInOrder,
   holdConfigConstraintsIn,
+  recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -485,12 +490,15 @@ export interface RunnerServiceValue {
     workspaceId: string,
     input?: RunnerFlightDeckInput
   ) => Effect.Effect<RunnerFlightDeck, Error>
-  /** `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work. */
+  /**
+   * `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work.
+   * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out; `beforeRoom`: nor `memoryGib` and `cpuCores`.
+   */
   readonly heartbeat: (
     actor: ActorContext,
     runnerId: string,
     input: RunnerHeartbeatInput,
-    options?: { readonly protocolOutdated?: boolean }
+    options?: { readonly protocolOutdated?: boolean; readonly beforeVm?: boolean; readonly beforeRoom?: boolean }
   ) => Effect.Effect<Runner, Error>
   readonly updateCapabilities: (
     actor: ActorContext,
@@ -1108,17 +1116,16 @@ type RunnerViewContext = {
   readonly drainWaits: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>
 }
 
-/** A Runner's applied settings; its replicas' container reports ended when it stopped heartbeating. */
+/** A Runner's applied settings; its replicas' container reports and measured room ended when it stopped heartbeating. */
 function appliedSettingsOf(
   applied: RunnerAppliedSettings,
   heartbeat: { readonly lastHeartbeatAt: string } | undefined,
   now: Date
 ): RunnerAppliedSettings {
-  const { containersOutsideSlice, ...rest } = applied
+  if (runnerState({ ...heartbeat, problems: [] }, now).kind !== 'offline') return applied
+  const { containersOutsideSlice: _, ...rest } = withoutMeasuredRoom(applied)
 
-  return containersOutsideSlice === undefined || runnerState({ ...heartbeat, problems: [] }, now).kind !== 'offline'
-    ? applied
-    : rest
+  return rest
 }
 
 function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: RunnerViewContext): Runner {
@@ -1365,6 +1372,10 @@ function reportedProblems(
 
 /** Whether a heartbeat's `next` value differs from the stored one; an absent value keeps it. */
 const differs = <Value>(next: Value | undefined, stored: Value) => next !== undefined && !Equal.equals(next, stored)
+
+/** Whether applied settings changed, leaving out the measured room, which moves at nearly every heartbeat. */
+const appliedSettingsDiffer = (next: RunnerAppliedSettings | undefined, stored: RunnerAppliedSettings | null) =>
+  next !== undefined && differs(withoutMeasuredRoom(next), stored === null ? null : withoutMeasuredRoom(stored))
 
 const isRunnerItself = (actor: ActorContext, runner: RunnerRow) =>
   actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id
@@ -2493,6 +2504,7 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
+          ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
@@ -2541,6 +2553,7 @@ export const RunnerServiceLive = Layer.effect(
           lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
+        ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -2828,9 +2841,13 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
+            ...(runner.capabilities.harnessesInSrt === undefined
+              ? undefined
+              : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
-            isolates: runner.capabilities.isolate === true
+            isolates: runner.capabilities.isolate === true,
+            projectPlatforms: projectPlatformsOf(runner.capabilities)
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
@@ -3572,9 +3589,9 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerManager(actor, runner, 'its settings')
 
-          if (input.sandbox === 'host' && runner.scopeKind !== 'personal')
+          if ((input.sandbox === 'host' || input.checkSandbox === 'host') && runner.scopeKind !== 'personal')
             return yield* new BadRequestError(
-              `${runner.name} is shared, and a shared Runner runs its agents only in srt or docker.`
+              `${runner.name} is shared, and a shared Runner runs its agents and checks only in srt, docker or vm.`
             )
 
           const updated = yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
@@ -4460,11 +4477,14 @@ export const RunnerServiceLive = Layer.effect(
               if (adopted !== undefined)
                 yield* recordSettingChanges(transactionDb, actor, updated, adopted.changes, 'environment')
 
-              const view = yield* runnerView(
+              const current = yield* runnerView(
                 transactionDb,
                 updated,
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
+
+              const withRoom = options?.beforeRoom === true ? runnerBeforeRoom(current) : current
+              const view = options?.beforeVm === true ? runnerBeforeVm(withRoom) : withRoom
 
               // A Runner on an older protocol cannot read these settings, and keeps those it runs with until it updates.
               const { settings, explicitSettings, appliedSettings: applied, ...rest } = view
@@ -4485,7 +4505,7 @@ export const RunnerServiceLive = Layer.effect(
                     differs(input.version, lockedRunner.reportedVersion) ||
                     differs(input.capabilities, lockedRunner.capabilitiesJson) ||
                     differs(input.labels, lockedRunner.labels) ||
-                    differs(appliedSettings, lockedRunner.appliedSettingsJson) ||
+                    appliedSettingsDiffer(appliedSettings, lockedRunner.appliedSettingsJson) ||
                     differs(input.updateDrain ?? null, lockedRunner.updateDrainJson) ||
                     adopted !== undefined,
                   lockedRunner.lastHeartbeatAt,
@@ -4845,6 +4865,7 @@ export const RunnerServiceLive = Layer.effect(
                 ...claimant,
                 turn,
                 isolates: capabilities.isolates,
+                projectPlatforms: capabilities.projectPlatforms,
                 measures,
                 resolves,
                 deploys,
@@ -5063,7 +5084,10 @@ export const RunnerServiceLive = Layer.effect(
                 status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                 failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`,
                 // A canceled program ended; one that failed here stopped without ending, as a crash does.
-                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined)
+                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined),
+                ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                  ? { hostCause: input.outcome.hostCause }
+                  : undefined)
               })
             case 'agent_step':
               return yield* programs.completeAgentStep(
@@ -5100,6 +5124,9 @@ export const RunnerServiceLive = Layer.effect(
                         : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.restart !== undefined
                         ? { restart: input.outcome.restart }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
                         : undefined)
                     }
               )
@@ -5114,6 +5141,9 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
                         ? { failureClass: input.outcome.failureClass }
                         : undefined)
@@ -5153,7 +5183,12 @@ export const RunnerServiceLive = Layer.effect(
 
             // Kitman refused its program, or it crashed every time it ran: the Run fails, and its Delivery Owner is told.
             if (failureSummary !== undefined)
-              yield* programs.finish(lease, { status: 'failed', failureSummary, died: true })
+              yield* programs.finish(lease, {
+                status: 'failed',
+                failureSummary,
+                died: true,
+                ...(input.crashed?.hostCause === undefined ? undefined : { hostCause: input.crashed.hostCause })
+              })
 
             return
           }
@@ -5566,6 +5601,22 @@ export const RunnerServiceLive = Layer.effect(
           if (lease.leaseOwnerId !== runner.id || unit.leaseId !== lease.leaseId)
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
+
+          const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
+
+          const [work] = yield* db
+            .select({ repoBindingId: held.repoBindingId })
+            .from(held)
+            .where(eq(held.id, lease.workUnitId))
+            .limit(1)
+
+          if (work !== undefined && work.repoBindingId !== null)
+            yield* recordProjectPlatform(db, {
+              runId: unit.runId,
+              repoBindingId: work.repoBindingId,
+              platform: profile.platform,
+              branch: profile.branch
+            })
 
           if (profile.constraints.length === 0) return { added: [] }
 

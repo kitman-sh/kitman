@@ -48,6 +48,8 @@ export * from './resource-budget'
 
 export * from './host-pressure'
 
+export * from './runner-room'
+
 export * from './agent-backend'
 
 export * from './sandbox-host'
@@ -79,6 +81,10 @@ export * from './materialization-plan'
 export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
+
+export * from './runner-host-cause'
+
+export * from './host-cause-reasons'
 
 export * from './claim-watch'
 

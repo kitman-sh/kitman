@@ -335,6 +335,22 @@ const operationSpecs: readonly OperationSpec[] = [
       "An agent's idea for Kitman, from its Run input.runId, kept as a draft in this Workspace: nothing leaves. Only agents draft; a person who may read that Run reads it and may send it as their own Feedback."
   },
   {
+    name: 'prepareFeedbackBug',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'prepareBug'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's Kitman bug from the evidence of input.runIds, prepared from its Run input.runId as a draft in this Workspace holding exactly the payload a person's send carries: nothing leaves. Ask a person to send it with feedback.confirmQuestion."
+  },
+  {
+    name: 'confirmFeedbackQuestion',
+    parameters: ['workspaceId', 'draftId', 'input'],
+    namespacePath: ['feedback', 'confirmQuestion'],
+    tags: ['workspaces'],
+    summary:
+      "Asks input.to, one person who can see the preparing Run, a human-only feedback_confirm Question on that Run showing the prepared bug's exact payload, with Send and Don't send. Only their Send makes Kitman send it, once, as their own Feedback; its question.settled carries the Feedback id."
+  },
+  {
     name: 'listFeedbackDrafts',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['feedback', 'drafts'],
@@ -599,7 +615,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'pairingId'],
     namespacePath: ['workspaces', 'pairingCodes', 'status'],
     tags: ['workspaces'],
-    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+    summary:
+      'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired, and how far the machine says it is.'
   },
   {
     name: 'redeemPairingCode',
@@ -608,6 +625,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'reportPairingProgress',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'report'],
+    tags: ['workspaces'],
+    summary:
+      'Report the step a joining machine has reached, or why it stopped, with its Pairing Code: while the code is unexpired, and for 30 minutes after it was redeemed.'
   },
   {
     name: 'startGithubConnection',
@@ -2689,7 +2714,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',

@@ -51,6 +51,7 @@ import {
   decisions,
   driftReports,
   events,
+  missionMembers,
   missions,
   liveEvents,
   memories,
@@ -142,6 +143,8 @@ import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import type { EventRead, MissionScope, ProgramOutcome } from './program-run.store'
+import { activatePlannedMissionIn } from './mission-events'
+import { pmPlanPurpose } from './program-run/missions'
 import { runSettledEventIn } from './run-events'
 import { occupiedIn } from './run-idle'
 import { storeEventIn } from './event.service'
@@ -4935,6 +4938,73 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(attempts[3]?.failureSummary).toBe(
             `claude with model ${model} had its login refused for this Step and the Agent has no choice left, so the Step failed: The Harness lost its login again after 3 fresh starts: ${revoked}`
           )
+        })
+      )
+
+      const hostCausesOf = (runId: string) =>
+        run(
+          withDb(db =>
+            db
+              .select({ hostCause: workUnits.hostCause })
+              .from(stepAttempts)
+              .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+              .where(eq(stepAttempts.runId, runId))
+              .orderBy(stepAttempts.attempt)
+          )
+        ).pipe(Effect.map(units => units.map(unit => unit.hostCause)))
+
+      it.live.each([{ restart: { reason: 'setup_prompt' } }, { harnessHold: failedToStart }] as const)(
+        'offers a Step its Runner host stopped again as any other failure is, recording no host cause yet: %o',
+        reported =>
+          Effect.gen(function* () {
+            const model = ownModel()
+            const { runId } = yield* launchAs({ harness: 'claude', model, fallbacks: [{ harness: 'pi', model }] })
+            const claimed = yield* run(claimStepOf(runId, { harnesses: ['claude', 'pi'] }))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(claimed), {
+                  status: 'failed',
+                  failureSummary: 'No space left on device',
+                  hostCause: 'disk_full',
+                  ...reported
+                })
+              )
+            )
+
+            expect((yield* attemptsOf(runId)).map(attempt => attempt.status)).toEqual(['failed', 'waiting'])
+            expect(yield* holdsOf(model)).toHaveLength('harnessHold' in reported ? 1 : 0)
+            expect(yield* hostCausesOf(runId)).toEqual([null, null])
+          })
+      )
+
+      it.live('records a refused login as the host cause only once the Step has no other choice', () =>
+        Effect.gen(function* () {
+          const model = ownModel()
+          const { runId } = yield* launchAs({ harness: 'claude', model, fallbacks: [{ harness: 'pi', model }] })
+
+          const refuse = Effect.gen(function* () {
+            const claimed = yield* run(claimStepOf(runId, { harnesses: ['claude', 'pi'] }))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(claimed), {
+                  status: 'failed',
+                  failureSummary: 'Please run /login',
+                  hostCause: 'credentials',
+                  harnessHold: { reason: 'login_refused', scope: 'step' }
+                })
+              )
+            )
+          })
+
+          yield* refuse
+          expect((yield* attemptsOf(runId)).map(attempt => attempt.status)).toEqual(['failed', 'waiting'])
+          expect(yield* hostCausesOf(runId)).toEqual([null, null])
+
+          yield* refuse
+          expect((yield* attemptsOf(runId)).map(attempt => attempt.status)).toEqual(['failed', 'failed'])
+          expect(yield* hostCausesOf(runId)).toEqual([null, 'credentials'])
         })
       )
 
@@ -17086,6 +17156,103 @@ contract('ProgramRunStore journal against Postgres', () => {
             })
         )
 
+        it.live(
+          "names a Mission's latest top-level Plan Run any PM started, also before it changed Vision, that its Delivery Owner may read",
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const visionId = yield* run(visionOf('Planned'))
+              const earlierVisionId = yield* run(visionOf('Earlier'))
+              const missionId = yield* run(missionOf('Planned', { visionId: earlierVisionId }))
+              const hiddenTeam = yield* run(privateTeam('TPH'))
+              let minute = 0
+
+              const pmRunOf = (subject: { readonly visionId: string } | { readonly missionId: string }) =>
+                Effect.gen(function* () {
+                  const { id: runId } = yield* releaseRun({ loopId: 'pm', status: 'completed' })
+
+                  yield* withDb(db =>
+                    db
+                      .insert(pmRuns)
+                      .values({ runId, workspaceId, ...subject, startedBy: 'user-2', idempotencyKey: `${runId}-key` })
+                  )
+
+                  return runId
+                })
+
+              const visionPm = yield* run(pmRunOf({ visionId }))
+              const missionPm = yield* run(pmRunOf({ missionId }))
+              const earlierVisionPm = yield* run(pmRunOf({ visionId: earlierVisionId }))
+              const { id: noPm } = yield* run(releaseRun({ loopId: 'dev', status: 'running' }))
+
+              const planRun = (more: {
+                readonly loopId?: string
+                readonly purpose?: string
+                readonly parentRunId?: string
+                readonly startedByRunId?: string | null
+                readonly teamId?: string
+                readonly missionId?: string
+              }) =>
+                Effect.gen(function* () {
+                  const row = yield* releaseRun({
+                    loopId: more.loopId ?? 'plan',
+                    status: 'running',
+                    ...(more.parentRunId === undefined ? undefined : { parentRunId: more.parentRunId })
+                  })
+
+                  minute += 1
+
+                  yield* withDb(db =>
+                    db
+                      .update(runs)
+                      .set({
+                        purpose: more.purpose ?? pmPlanPurpose,
+                        startedByRunId: more.startedByRunId === undefined ? visionPm : more.startedByRunId,
+                        contextJson: sql`${JSON.stringify({ mission: { id: more.missionId ?? missionId, name: 'Planned' } })}::jsonb`,
+                        createdAt: toDate(Date.parse('2026-01-01T00:00:00Z') + minute * 60_000),
+                        triggerJson: { ...row.triggerJson, metadata: { requestedByUserId: 'user-2' } },
+                        ...(more.teamId === undefined ? undefined : { teamId: more.teamId })
+                      })
+                      .where(eq(runs.id, row.id))
+                  )
+
+                  return row.id
+                })
+
+              const planRunIdOf = () =>
+                pmOf(lease)
+                  .list({ visionId })
+                  .pipe(Effect.map(({ missions }) => missions.find(mission => mission.id === missionId)?.planRunId))
+
+              yield* run(withDb(db => db.update(missions).set({ visionId }).where(eq(missions.id, missionId))))
+
+              expect(yield* run(planRunIdOf())).toBeUndefined()
+
+              const beforeTheMove = yield* run(planRun({ startedByRunId: earlierVisionPm }))
+
+              expect(yield* run(planRunIdOf())).toBe(beforeTheMove)
+
+              const byMissionPm = yield* run(planRun({ startedByRunId: missionPm }))
+
+              expect(yield* run(planRunIdOf())).toBe(byMissionPm)
+
+              const latest = yield* run(planRun({}))
+
+              yield* run(planRun({ loopId: 'dev' }))
+              yield* run(planRun({ startedByRunId: noPm }))
+              yield* run(planRun({ startedByRunId: null }))
+
+              yield* run(planRun({ purpose: 'pm:other' }))
+              yield* run(planRun({ parentRunId: pm.id }))
+              yield* run(planRun({ teamId: hiddenTeam }))
+              yield* run(planRun({ missionId: yield* run(missionOf('Other', { visionId })) }))
+
+              expect(yield* run(planRunIdOf())).toBe(latest)
+              expect((yield* run(pmOf(lease).get(missionId))).planRunId).toBe(latest)
+            })
+        )
+
         it.live("lets only the Vision's current PM Run claim a Mission, until the Child Run holding it settles", () =>
           Effect.gen(function* () {
             const pm = yield* run(admit())
@@ -17692,6 +17859,368 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         it.live(
+          'sets a planned Mission with a gate active for its PM Run, completing one already done, and refuses the rest',
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const visionId = yield* run(visionOf('Activated'))
+              const activate = (missionId: string) => withStore(store => store.activateMission(lease, { missionId }))
+
+              yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))))
+
+              const planned = (
+                name: string,
+                more: { readonly gated?: false; readonly visibility?: 'private'; readonly status?: 'paused' } = {}
+              ) =>
+                Effect.gen(function* () {
+                  const missionId = yield* missionOf(name, {
+                    visionId,
+                    ...(more.visibility === undefined ? undefined : { visibility: more.visibility })
+                  })
+
+                  const gateTaskId = more.gated === false ? null : yield* taskOf(missionId)
+
+                  yield* withDb(db =>
+                    db
+                      .update(missions)
+                      .set({ status: more.status ?? 'planned', gateTaskId })
+                      .where(eq(missions.id, missionId))
+                  )
+
+                  return { missionId, gateTaskId }
+                })
+
+              const statusOf = (missionId: string) =>
+                withDb(db =>
+                  db.select({ status: missions.status }).from(missions).where(eq(missions.id, missionId))
+                ).pipe(Effect.map(([row]) => row?.status))
+
+              const gated = yield* run(planned('Gated'))
+              const { cursor } = yield* run(pmOf(lease).list({ missionId: gated.missionId }))
+
+              expect(yield* run(activate(gated.missionId))).toEqual({ missionId: gated.missionId, activated: true })
+              expect(yield* run(statusOf(gated.missionId))).toBe('active')
+              expect(
+                (yield* run(
+                  readTypes(lease, cursor, ['mission.status_changed'], { correlate: { missionId: gated.missionId } })
+                )).events.map(event => [event.data.from, event.data.to])
+              ).toEqual([['planned', 'active']])
+              expect(yield* run(activate(gated.missionId))).toEqual({ missionId: gated.missionId, activated: false })
+
+              const done = yield* run(planned('Done'))
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(tasks)
+                    .set({ stateCategory: 'completed' })
+                    .where(eq(tasks.id, done.gateTaskId ?? ''))
+                )
+              )
+
+              expect(yield* run(activate(done.missionId))).toEqual({ missionId: done.missionId, activated: true })
+              expect(yield* run(statusOf(done.missionId))).toBe('completed')
+
+              const ungated = yield* run(planned('Ungated', { gated: false }))
+              const paused = yield* run(planned('Paused', { status: 'paused' }))
+              const hidden = yield* run(planned('Hidden', { visibility: 'private' }))
+
+              expect(yield* failure(activate(ungated.missionId))).toBe('mission_has_no_gate')
+              expect(yield* failure(activate(paused.missionId))).toBe('mission_not_planned')
+              expect(yield* failure(activate(hidden.missionId))).toBe('not_found')
+              expect(yield* run(statusOf(hidden.missionId))).toBe('planned')
+
+              const other = yield* run(admit())
+              const otherLease = leaseOf(yield* run(claimRun(other.id)))
+              const notTheirs = yield* run(planned('NotTheirs'))
+
+              expect(
+                yield* failure(
+                  withStore(store => store.activateMission(otherLease, { missionId: notTheirs.missionId }))
+                )
+              ).toBe('not_the_pm')
+              expect(yield* run(statusOf(notTheirs.missionId))).toBe('planned')
+            })
+        )
+
+        it.live(
+          'answers activateMission alike for a missing Mission and one its Delivery Owner cannot see, whoever is its PM',
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const drivenVisionId = yield* run(visionOf('Driven'))
+              const otherVisionId = yield* run(visionOf('Undriven'))
+              const privateVisionId = yield* run(visionOf('UndrivenUnseen', 'private'))
+
+              yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, drivenVisionId))))
+
+              const missing = `${id}-mission-missing-${createId()}`
+              const driven = yield* run(missionOf('DrivenHidden', { visionId: drivenVisionId, visibility: 'private' }))
+              const undriven = yield* run(missionOf('OtherHidden', { visionId: otherVisionId, visibility: 'private' }))
+              const underHidden = yield* run(missionOf('OtherUnderHidden', { visionId: privateVisionId }))
+              const drivenOpen = yield* run(missionOf('DrivenOpen', { visionId: drivenVisionId }))
+              const undrivenOpen = yield* run(missionOf('OtherOpen', { visionId: otherVisionId }))
+
+              const refusals = (missionIds: readonly string[]) =>
+                Effect.forEach(missionIds, missionId =>
+                  failure(withStore(store => store.activateMission(lease, { missionId })))
+                )
+
+              expect(yield* refusals([missing, driven, undriven, underHidden])).toEqual(
+                Array.from({ length: 4 }, () => 'not_found')
+              )
+              expect(yield* refusals([undrivenOpen])).toEqual(['not_the_pm'])
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({
+                      triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${`${id}-former-member`}::text))`
+                    })
+                    .where(eq(runs.id, pm.id))
+                )
+              )
+
+              expect(yield* refusals([missing, drivenOpen, undrivenOpen])).toEqual(
+                Array.from({ length: 3 }, () => 'not_found')
+              )
+            })
+        )
+
+        it.live(
+          'tells a person outside a private Mission or Vision, or the Workspace, nothing of a Mission it cannot set active',
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Seen'))
+              const privateVisionId = yield* run(visionOf('Unseen', 'private'))
+
+              const activate = (missionId: string, person: string) =>
+                run(
+                  Effect.flatMap(KitmanDb, db =>
+                    db.transaction(tx => activatePlannedMissionIn(tx, workspaceId, missionId, person))
+                  )
+                ).pipe(Effect.map(activation => activation._tag))
+
+              const inStatus = (missionId: string, status: 'active' | 'paused' | 'planned') =>
+                run(withDb(db => db.update(missions).set({ status }).where(eq(missions.id, missionId))))
+
+              const hidden = yield* run(missionOf('Hidden', { visionId, visibility: 'private' }))
+              const underHidden = yield* run(missionOf('UnderHidden', { visionId: privateVisionId }))
+              const open = yield* run(missionOf('Open', { visionId }))
+
+              for (const status of ['active', 'paused', 'planned'] as const) {
+                yield* Effect.forEach([hidden, underHidden, open], missionId => inStatus(missionId, status))
+
+                expect(yield* activate(hidden, 'user-1')).toBe('NotVisible')
+                expect(yield* activate(underHidden, 'user-1')).toBe('NotVisible')
+                expect(yield* activate(open, `${id}-former-member`)).toBe('NotVisible')
+              }
+
+              expect(yield* activate(open, 'user-1')).toBe('NoGate')
+            })
+        )
+
+        it.live(
+          'starts a Run in the Team startRun names, in its default repository, and refuses a hidden Team or one with none',
+          () =>
+            Effect.gen(function* () {
+              const starter = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+              const start = (step: string, startTeamId: string) =>
+                withStore(store =>
+                  store.startRun(lease, {
+                    step,
+                    loop: loopSlug,
+                    input: { name: step },
+                    teamId: startTeamId,
+                    defaultRepository: true
+                  })
+                )
+
+              const defaulted = `${id}-pm-defaulted-${createId()}`
+              const bare = `${id}-pm-bare-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* seedTeam(db, { workspaceId, teamId: defaulted, key: 'TDF' })
+                    yield* seedTeam(db, { workspaceId, teamId: bare, key: 'TBR' })
+                    yield* db
+                      .insert(teamDeliverySettings)
+                      .values({ teamId: defaulted, workspaceId, defaultRepoBindingId: `${id}-repo` })
+                  })
+                )
+              )
+
+              const started = yield* run(start('in-team', defaulted))
+
+              expect(
+                yield* run(
+                  withDb(db =>
+                    db
+                      .select({ teamId: runs.teamId, repoBindingId: runs.repoBindingId })
+                      .from(runs)
+                      .where(eq(runs.id, started.runId))
+                  )
+                )
+              ).toEqual([{ teamId: defaulted, repoBindingId: `${id}-repo` }])
+              expect(yield* failure(start('no-default', bare))).toBe('repo_binding_not_found')
+              expect(yield* failure(start('hidden', yield* run(privateTeam('THD'))))).toBe('team_not_found')
+            })
+        )
+
+        it.live("looks for the default repository in a Task's own Team, whatever Team startRun names", () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+            const defaulted = `${id}-pm-task-defaulted-${createId()}`
+            const bare = `${id}-pm-task-bare-${createId()}`
+            const inDefaulted = `${id}-pm-task-${createId()}`
+            const inBare = `${id}-pm-task-${createId()}`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: defaulted, key: 'TTD' })
+                  yield* seedTeam(db, { workspaceId, teamId: bare, key: 'TTB' })
+                  yield* seedTask(db, { id: inDefaulted, workspaceId, teamId: defaulted, key: 'TTD', number: 1 })
+                  yield* seedTask(db, { id: inBare, workspaceId, teamId: bare, key: 'TTB', number: 1 })
+                  yield* db
+                    .insert(teamDeliverySettings)
+                    .values({ teamId: defaulted, workspaceId, defaultRepoBindingId: `${id}-repo` })
+                })
+              )
+            )
+
+            const start = (taskId: string, startTeamId: string) =>
+              withStore(store =>
+                store.startRun(lease, {
+                  step: `start-${taskId}`,
+                  loop: loopSlug,
+                  input: { name: 'Ada' },
+                  taskId,
+                  teamId: startTeamId,
+                  defaultRepository: true
+                })
+              )
+
+            const started = yield* run(start(inDefaulted, bare))
+
+            expect(
+              yield* run(
+                withDb(db =>
+                  db
+                    .select({ teamId: runs.teamId, repoBindingId: runs.repoBindingId })
+                    .from(runs)
+                    .where(eq(runs.id, started.runId))
+                )
+              )
+            ).toEqual([{ teamId: defaulted, repoBindingId: `${id}-repo` }])
+            expect(yield* failure(start(inBare, defaulted))).toBe('repo_binding_not_found')
+          })
+        )
+
+        it.live("refuses to start a Run in a Team whose default repository is a private Team's", () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+            const owningTeam = yield* run(privateTeam('TPO'))
+            const visibleTeam = `${id}-pm-borrowing-${createId()}`
+            const repoBindingId = `${id}-private-repo-${createId()}`
+            const now = toDate(wallClockMillis())
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: visibleTeam, key: 'TBO' })
+                  yield* db.insert(repoBindings).values({
+                    id: repoBindingId,
+                    workspaceId,
+                    teamId: owningTeam,
+                    provider: 'gitlab',
+                    host: 'gitlab.com',
+                    owner: repositoryOwner,
+                    name: repoBindingId,
+                    defaultTargetBranch: 'master',
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  yield* db
+                    .insert(teamDeliverySettings)
+                    .values({ teamId: visibleTeam, workspaceId, defaultRepoBindingId: repoBindingId })
+                })
+              )
+            )
+
+            expect(
+              yield* failure(
+                withStore(store =>
+                  store.startRun(lease, {
+                    step: 'borrowed',
+                    loop: loopSlug,
+                    input: { name: 'Ada' },
+                    teamId: visibleTeam,
+                    defaultRepository: true
+                  })
+                )
+              )
+            ).toBe('repo_binding_not_found')
+          })
+        )
+
+        it.live('starts nothing, and finds no Run it started, for a Delivery Owner no longer in the Workspace', () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+            const start = (step: string) =>
+              withStore(store => store.startRun(lease, { step, loop: loopSlug, input: { name: step }, teamId }))
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({
+                    triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${`${id}-former-member`}::text))`,
+                    startKey: `run:${starter.id}:before`
+                  })
+                  .where(eq(runs.id, starter.id))
+              )
+            )
+
+            expect(yield* failure(start('before'))).toBe('not_found')
+            expect(yield* failure(start('after'))).toBe('not_found')
+            expect(
+              yield* run(withDb(db => db.select({ id: runs.id }).from(runs).where(eq(runs.startedByRunId, starter.id))))
+            ).toEqual([])
+          })
+        )
+
+        it.live('finds no Run a repeated start already started once its Delivery Owner may not read it', () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+            const start = withStore(store =>
+              store.startRun(lease, { step: 'again', loop: loopSlug, input: { name: 'Ada' } })
+            )
+
+            const started = yield* run(start)
+            const hiddenTeam = yield* run(privateTeam('TPR'))
+
+            expect(yield* run(start)).toEqual(started)
+
+            yield* run(withDb(db => db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, started.runId))))
+
+            expect(yield* failure(start)).toBe('not_found')
+          })
+        )
+
+        it.live(
           "parks a Task of the Mission in its Team's Backlog for the Mission's own PM Run or Child, and refuses another PM, a closed Task and one outside the Mission",
           () =>
             Effect.gen(function* () {
@@ -18001,6 +18530,308 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       it.live(
+        'records run.failed with the host cause the Runner of its failed agent Step reported, naming that Runner',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86861))
+
+            yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+            const build = yield* run(admitWith({ taskId }))
+            const lease = leaseOf(yield* run(claimRun(build.id)))
+
+            yield* run(launchStep(lease, 'implement'))
+            yield* run(withStore(store => store.suspend(lease)))
+
+            // The Step's Runner is another than the one whose program then finishes the Run.
+            const claimed = yield* run(claimStepOf(build.id, { runner: `${runnerId}-personal` }))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(claimed), {
+                  status: 'failed',
+                  failureSummary: 'Runner agent Step failed: git failed (worktree add): exit code 128',
+                  hostCause: 'disk_full'
+                })
+              )
+            )
+
+            const resumed = leaseOf(yield* run(claimRun(build.id)))
+
+            expect(resumed.leaseOwnerId).not.toBe(`${runnerId}-personal`)
+            yield* run(
+              withStore(store => store.finish(resumed, { status: 'failed', failureSummary: 'Step implement failed' }))
+            )
+
+            const batch = yield* run(
+              readAfter(reader.lease, reader.cursor, {
+                types: [runFailedEvent],
+                correlate: { missionId }
+              })
+            )
+
+            const host = { hostCause: 'disk_full', runnerId: `${runnerId}-personal`, runnerName: 'Personal runner' }
+
+            const ofBuild = batch.events.filter(event => event.data.runId === build.id)
+
+            expect(ofBuild.map(event => [event.type, event.data])).toEqual([
+              ['run.failed', expect.objectContaining({ runId: build.id, errorClass: 'StepFailed', ...host })]
+            ])
+            expect(ofBuild.map(event => event.data.restricted)).toEqual([undefined])
+          })
+      )
+
+      it.live('records run.partial with the host cause of the failed Step that left a Run partial', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const conductor = yield* run(admitWith({ missionId }))
+          const lease = leaseOf(yield* run(claimRun(conductor.id)))
+
+          yield* run(launchStep(lease, 'pipeline'))
+          yield* run(withStore(store => store.suspend(lease)))
+
+          const claimed = yield* run(claimStepOf(conductor.id))
+
+          yield* run(
+            withStore(store =>
+              store.completeAgentStep(stepLease(claimed), {
+                status: 'failed',
+                failureSummary: 'A pipeline check runs with a Docker daemon of its own',
+                hostCause: 'docker'
+              })
+            )
+          )
+
+          const resumed = leaseOf(yield* run(claimRun(conductor.id)))
+
+          yield* run(withStore(store => store.finish(resumed, { status: 'completed', output: {} })))
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, {
+              types: [runPartialEvent, runFailedEvent],
+              correlate: { missionId }
+            })
+          )
+
+          expect(
+            batch.events
+              .filter(event => event.data.runId === conductor.id)
+              .map(event => [event.type, event.data.hostCause, event.data.runnerId])
+          ).toEqual([['run.partial', 'docker', runnerId]])
+        })
+      )
+
+      it.live(
+        "records a parent's run.failed, and catches up on it, with the host cause that failed its Child Run",
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86864))
+
+            yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+            const build = yield* run(admitWith({ taskId }))
+            const buildLease = leaseOf(yield* run(claimRun(build.id)))
+
+            const review = yield* run(
+              withStore(store =>
+                store.admitChild(buildLease, { step: 'review', loop: loopSlug, input: {}, deferredName: 'call/review' })
+              )
+            )
+
+            const summary = 'Its program crashed 5 times in a row: it did not start'
+            const reviewLease = leaseOf(yield* run(claimRun(review.runId)))
+
+            yield* run(
+              withStore(store =>
+                store.finish(reviewLease, {
+                  status: 'failed',
+                  failureSummary: summary,
+                  died: true,
+                  hostCause: 'disk_full'
+                })
+              )
+            )
+
+            const childFailed = new ChildFailed({ step: 'review', loop: loopSlug, reason: summary })
+
+            yield* run(
+              withStore(store => store.finish(buildLease, { status: 'failed', failureSummary: childFailed.message }))
+            )
+
+            const host = { hostCause: 'disk_full', runnerId }
+
+            const batch = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+            )
+
+            expect(batch.events.find(event => event.data.runId === build.id)?.data).toMatchObject({
+              errorClass: 'ChildFailed',
+              ...host
+            })
+
+            const { child } = yield* run(earlierPm)
+            const lease = leaseOf(yield* run(claimRun(child.id)))
+            const caught = yield* run(withStore(store => store.missionCatchUp(lease, { missionId })))
+
+            expect(caught.failedRuns.find(failed => failed.runId === build.id)).toMatchObject(host)
+          })
+      )
+
+      it.live("restricts a host failure only where the readers of its PM's Run may not all read the Run", () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const own = (kind: string) => `${id}-restricted-${kind}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db.insert(visions).values({
+                  id: own('vision'),
+                  workspaceId,
+                  name: 'Private',
+                  status: 'active',
+                  visibility: 'private'
+                })
+                yield* db.insert(missions).values([
+                  { id: own('alone'), workspaceId, name: 'Alone', status: 'active', visibility: 'private' },
+                  { id: own('open'), workspaceId, name: 'Open', status: 'active', visionId: own('vision') },
+                  {
+                    id: own('within'),
+                    workspaceId,
+                    name: 'Within',
+                    status: 'active',
+                    visionId,
+                    visibility: 'private'
+                  }
+                ])
+                yield* db.insert(visionMembers).values({ visionId: own('vision'), userId: 'user-1' })
+                yield* db.insert(missionMembers).values(
+                  ['alone', 'within'].map(kind => ({
+                    missionId: own(kind),
+                    userId: 'user-1'
+                  }))
+                )
+              })
+            )
+          )
+
+          const restrictedOf = (mission: string, team?: string) =>
+            Effect.gen(function* () {
+              const failing = yield* run(admitWith({ missionId: mission }))
+              const lease = leaseOf(yield* run(claimRun(failing.id)))
+
+              if (team !== undefined)
+                yield* run(withDb(db => db.update(runs).set({ teamId: team }).where(eq(runs.id, failing.id))))
+
+              yield* run(
+                withStore(store =>
+                  store.finish(lease, { status: 'failed', failureSummary: 'Full', died: true, hostCause: 'disk_full' })
+                )
+              )
+
+              const batch = yield* run(
+                readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId: mission } })
+              )
+
+              const failed = batch.events.find(event => event.data.runId === failing.id)
+
+              return [failed?.data.hostCause, failed?.data.restricted]
+            })
+
+          expect(yield* restrictedOf(own('alone'))).toEqual(['disk_full', undefined])
+          expect(yield* restrictedOf(own('open'))).toEqual(['disk_full', undefined])
+          expect(yield* restrictedOf(own('within'))).toEqual(['disk_full', true])
+
+          // A private Team's Run is its own PM's to name, and no other PM's.
+          const driving = yield* run(admitWith({ missionId: own('alone') }))
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                const createdAt = toDate(wallClockMillis())
+
+                yield* db.insert(teams).values({
+                  id: own('team'),
+                  organizationId: workspaceId,
+                  name: 'Private',
+                  visibility: 'private',
+                  createdAt
+                })
+                yield* db
+                  .insert(teamMembers)
+                  .values({ id: own('member'), teamId: own('team'), userId: 'user-1', createdAt })
+                yield* db
+                  .update(missions)
+                  .set({ pmRunId: driving.id })
+                  .where(eq(missions.id, own('alone')))
+              })
+            )
+          )
+          expect(yield* restrictedOf(own('alone'), own('team'))).toEqual(['disk_full', true])
+
+          yield* run(
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ teamId: own('team') })
+                .where(eq(runs.id, driving.id))
+            )
+          )
+          expect(yield* restrictedOf(own('alone'), own('team'))).toEqual(['disk_full', undefined])
+        })
+      )
+
+      it.live('reads no host cause from the words of a failure its Runner reported none for', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86862))
+
+          yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+          const build = yield* run(admitWith({ taskId }))
+          const lease = leaseOf(yield* run(claimRun(build.id)))
+
+          yield* run(launchStep(lease, 'implement'))
+          yield* run(withStore(store => store.suspend(lease)))
+
+          const claimed = yield* run(claimStepOf(build.id))
+
+          // A setup assertion that printed a mocked ENOSPC: the work's own failure, not its host's.
+          yield* run(
+            withStore(store =>
+              store.completeAgentStep(stepLease(claimed), {
+                status: 'failed',
+                failureSummary: 'expected writeFile to reject with ENOSPC: no space left on device'
+              })
+            )
+          )
+          const resumed = leaseOf(yield* run(claimRun(build.id)))
+
+          yield* run(withStore(store => store.finish(resumed, { status: 'failed', failureSummary: 'Step failed' })))
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, {
+              types: [runFailedEvent],
+              correlate: { missionId }
+            })
+          )
+
+          const ofBuild = batch.events.filter(event => event.data.runId === build.id)
+
+          expect(ofBuild.map(event => event.type)).toEqual(['run.failed'])
+          expect(ofBuild[0]?.data.hostCause).toBeUndefined()
+          expect(ofBuild[0]?.data.runnerId).toBeUndefined()
+        })
+      )
+
+      it.live(
         'records run.partial with why it is partial for a Run in a Mission that completed with work unsettled',
         () =>
           Effect.gen(function* () {
@@ -18194,6 +19025,38 @@ contract('ProgramRunStore journal against Postgres', () => {
               pm: true
             })
           })
+      )
+
+      it.live('retryRun with an attempt refuses once the Run is on another attempt', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86863))
+
+          yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+          const build = yield* run(admitWith({ taskId }))
+
+          yield* run(failAtImplement(build.id))
+
+          const { child } = yield* run(earlierPm)
+          const pmLease = leaseOf(yield* run(claimRun(child.id)))
+          const reason = 'Retried once after a person fixed its host'
+
+          expect(
+            yield* run(withStore(store => store.retryRun(pmLease, { runId: build.id, reason, attempt: 1 })))
+          ).toEqual({ runId: build.id, attempt: 2 })
+
+          const lease = leaseOf(yield* run(claimRun(build.id)))
+
+          yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'Again' })))
+
+          const refused = yield* run(
+            Effect.flip(withStore(store => store.retryRun(pmLease, { runId: build.id, reason, attempt: 1 })))
+          )
+
+          expect(refused.message).toContain('Its attempt 1 is no longer the one that failed')
+          expect((yield* run(Effect.flatMap(RunService, runs => runs.get(build.id)))).attempt).toBe(2)
+        })
       )
 
       it.live(
@@ -20062,6 +20925,27 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           const runLock = (runId: string) => (tx: Transaction) =>
             tx.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).for('no key update')
+
+          it.live(
+            'sets a Mission active while an Event wakes its PM Run, taking the Event waits lock before the PM Run',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const lease = driven.pmRunLease
+
+                if (lease === undefined) return yield* Effect.die(new Error('The PM Run holds no lease'))
+
+                expect(
+                  yield* heldWhile(
+                    eventWaitsLock,
+                    runLock(driven.pm.id),
+                    run(withStore(store => store.activateMission(lease, { missionId: driven.missionId })))
+                  )
+                ).toEqual({ missionId: driven.missionId, activated: false })
+              })
+          )
 
           const scopeQuestion = {
             step: 'scope',

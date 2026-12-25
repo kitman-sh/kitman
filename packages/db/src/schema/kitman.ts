@@ -61,6 +61,7 @@ import type {
   ExternalEffectProviderTargetIdentity,
   ForgeAccessPurpose,
   LoopStepOutput,
+  ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
   ProposalCheckKind,
@@ -79,6 +80,7 @@ import type {
   RepoBindingProvider,
   NotificationKind,
   NotificationPayload,
+  PairingProgress,
   PairingTarget,
   Run,
   RunContext,
@@ -263,18 +265,16 @@ export const repoBindings = pgTable(
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
   },
   table => [
     index('repo_bindings_workspace_id_idx').on(table.workspaceId),
     index('repo_bindings_team_idx').on(table.teamId),
-    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
-      table.workspaceId,
-      table.provider,
-      table.host,
-      table.owner,
-      table.name
-    )
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
+      .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
+      .where(sql`${table.status} = 'active'`)
   ]
 )
 
@@ -394,11 +394,18 @@ export const feedbackDrafts = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
+    /** An agent drafts ideas; it prepares bugs, which only a person sends through their Question. */
+    kind: text('kind').$type<'idea' | 'bug'>().default('idea').notNull(),
+    /** Empty for a bug: an agent never writes a bug's text. */
     text: text('text').notNull(),
+    /** A prepared bug's exact payload, as a person's send of it carries it. */
+    payload: jsonb('payload').$type<JsonValue>(),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     sentFeedbackId: text('sent_feedback_id'),
+    /** A person answered Don't send to its Question. */
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
@@ -1518,6 +1525,7 @@ export const pairingCodes = pgTable(
     target: jsonb('target').$type<PairingTarget>(),
     expiresAt: timestamp('expires_at').notNull(),
     redeemedAt: timestamp('redeemed_at'),
+    progressJson: jsonb('progress_json').$type<PairingProgress>(),
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
@@ -2350,6 +2358,8 @@ export const runs = pgTable(
     baseBranch: text('base_branch'),
     /** Which layer `baseBranch` came from; null for a Run admitted before Kitman recorded it. */
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
+    /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */
@@ -2659,6 +2669,9 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
+    confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
+    confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
     pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),

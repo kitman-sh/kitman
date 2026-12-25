@@ -23,14 +23,17 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **IO concurrency**: how many Work Units that mostly wait it runs at once, such as agent Steps waiting on their model. By default, `auto`, it's 12. Set a whole number from 1 to choose it yourself.
 - **Compute concurrency**: how many Work Units that keep the CPU busy it runs at once, such as the Verifications that test a Step's work. By default, `auto`, it runs one per 3 of its machine's cores, rounded up, and fewer on a machine with less than about 5 GiB of memory for each: up to 8 on 24 cores, 3 on 8. The cores are those the Runner may use, so a container or pod with a CPU limit of 4 counts 4. The Runner's page shows the number it applies, such as "auto (8 on this machine)". Each Step and check is also told to use the cores divided by this number (through `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`); tools that read none of these size their own pools.
 - **Priority**: `normal` (the default) or `background`. In the background, your Runner's work runs only on CPU nothing else on your machine wants, so your desktop stays responsive while Builds run, and it still uses every core while you are away. It applies a change within about 10 seconds, without a restart, to the work already running too. See [Your Runner's slice](#your-runners-slice).
-- **Sandbox**: `srt` (the default), `docker` or `host`. New Steps and checks use a change; a running Step keeps its own.
+- **Sandbox**: `srt` (the default), Docker (`docker`), Virtual machine (`vm`) or Host (`host`). The page disables one your Runner reports it cannot run, and says what is missing. New Steps and checks use a change; a running Step keeps its own.
+- **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` in either runs that work in VMs. No version of kitman does yet, so the Runner works in another sandbox and its `sandbox_missing` Runner Problem says what is missing, such as KVM.
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
+- **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts.
 
 ```sh
 kitman runner settings <runner> --io-concurrency 4 --check-hosts github.com
 kitman runner settings <runner> --priority background
+kitman runner settings <runner> --memory 24 --cpu auto
 ```
 
 The Runner's page shows where what the Runner applies differs from its settings, and why.
@@ -63,7 +66,7 @@ Kitman never copies, swaps or renews a Claude subscription login. To run Claude 
 
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team in **Settings → Agent boundaries → Network hosts**, or with the CLI, which also allows a host for the whole Workspace:
+A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
 
 ```sh
 kitman network-host add github.com --team <team>   # or --workspace
@@ -71,7 +74,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A Workspace or a Team can also block a host. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
+A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>
@@ -118,7 +121,16 @@ export default defineRepository({
 - `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
 - `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
 
-Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox, and a Runner takes the work whatever its `platform` says. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+
+A project's Steps and checks go only to a Runner that runs its `platform`:
+
+- A Linux project runs on Linux, and on a Mac.
+- A macOS project runs only on a Mac that has `srt`. It always runs in `srt` there, whatever the Runner's sandbox setting and even when its Agent requires `docker`, which is weaker isolation than a VM; its Run says so. A Harness that does not start in `srt` is passed over, and a Mac where none starts there takes no macOS projects. A Runner that started before this release takes no macOS projects until you update it.
+- A Windows project is refused when its Run starts.
+- A Loop that checks nothing out runs on any Runner, whatever its repository's `platform`, until it verifies or runs a command there.
+
+While no online Runner runs the project's platform, the Run says so. Kitman keeps the platform its Runners last read at the head of the repository's default branch. Until one has read it, any Runner may be offered the work: one that cannot run the project fails the Step and says why, and a retry goes to a Runner that can. No Run starts in a Windows project, so none reads the file again: once it names another platform, add the repository again with `kitman repo add`.
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 
