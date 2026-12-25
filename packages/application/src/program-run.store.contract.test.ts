@@ -15123,6 +15123,14 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
         )
 
+      const startedChildOf = (lease: ProgramLease, input: JsonObject) =>
+        Effect.map(
+          withStore(store =>
+            store.admitChild(lease, { step: 'child', loop: loopSlug, input, deferredName: 'call/child' })
+          ),
+          child => child.runId
+        )
+
       it.live(
         'a later Run starting with the same idempotency key follows the first Run by its id and reads its result',
         () =>
@@ -15183,6 +15191,254 @@ contract('ProgramRunStore journal against Postgres', () => {
               repoBindingId: `${id}-repo`,
               output: { planned: true }
             })
+          })
+      )
+
+      it.live(
+        'a Run with no Team starts one in the Team of the repository it names, whose child reads its ChangeRequest',
+        () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+            const repoBindingId = `${id}-repo`
+            const changeRequestId = `${id}-team-of-input-${createId()}`
+            const now = toDate(wallClockMillis())
+
+            yield* run(
+              withDb(db =>
+                Effect.all([
+                  db.update(runs).set({ teamId: null }).where(eq(runs.id, starter.id)),
+                  db.insert(changeRequests).values({
+                    id: changeRequestId,
+                    workspaceId,
+                    teamId,
+                    repoBindingId,
+                    provider: 'gitlab',
+                    host: 'gitlab.com',
+                    owner: repositoryOwner,
+                    repositoryName: 'platform',
+                    providerRepositoryId: '42',
+                    url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/9961`,
+                    externalId: '9961',
+                    title: 'Land the Mission branch',
+                    sourceBranch: `integration/${changeRequestId}`,
+                    targetBranch: 'master',
+                    status: 'open',
+                    lastObservedAt: now,
+                    createdByActorType: 'human',
+                    createdByActorId: 'user-1',
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                ])
+              )
+            )
+
+            const start = (step: string, input: JsonObject) =>
+              run(withStore(store => store.startRun(lease, { step, loop: loopSlug, input })))
+
+            const teamOf = (runId: string) =>
+              Effect.map(
+                run(withDb(db => db.select({ teamId: runs.teamId }).from(runs).where(eq(runs.id, runId)))),
+                rows => rows[0]?.teamId
+              )
+
+            const land = yield* start('land', { name: 'land', repoBindingId })
+            const shepherd = yield* start('shepherd', { name: 'shepherd', changeRequestId })
+            const plain = yield* start('plain', { name: 'plain' })
+            const set = yield* start('set', { name: 'set', repositories: [{ repoBindingId }] })
+
+            expect(yield* teamOf(land.runId)).toBe(teamId)
+            expect(yield* teamOf(set.runId)).toBe(teamId)
+            expect(yield* teamOf(shepherd.runId)).toBe(teamId)
+            expect(yield* teamOf(plain.runId)).toBeNull()
+
+            yield* run(withDb(db => db.update(runs).set({ status: 'canceled' }).where(eq(runs.id, shepherd.runId))))
+
+            const child = yield* run(
+              startedChildOf(leaseOf(yield* run(claimRun(land.runId))), { name: 'child', changeRequestId })
+            )
+
+            const childLease = leaseOf(yield* run(claimRun(child)))
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({ grantedCapabilities: ['read_change_request'] })
+                  .where(eq(runs.id, child))
+              )
+            )
+
+            expect(
+              yield* run(
+                withStore(store =>
+                  store.hostEffectTarget(childLease, { capability: 'read_change_request', changeRequestId })
+                )
+              )
+            ).toMatchObject({ workspaceId, teamId })
+          })
+      )
+
+      it.live(
+        "refuses a ChangeRequest or repository its Delivery Owner may not see, and another Team's, binding no Run",
+        () =>
+          Effect.gen(function* () {
+            const key = createId()
+            const hiddenTeam = `${id}-start-hidden-${key}`
+            const otherTeam = `${id}-start-other-${key}`
+            const hiddenRepository = `${hiddenTeam}-repo`
+            const sharedRepository = `${id}-repo`
+            const now = toDate(wallClockMillis())
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+            const changeOf = (name: string, change: { teamId: string | null; repoBindingId: string }) => {
+              const changeRequestId = `${name}-${key}`
+
+              return {
+                id: changeRequestId,
+                workspaceId,
+                ...change,
+                provider: 'gitlab' as const,
+                host: 'gitlab.com',
+                owner: repositoryOwner,
+                repositoryName: 'platform',
+                providerRepositoryId: '42',
+                url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/${changeRequestId}`,
+                externalId: changeRequestId,
+                title: name,
+                sourceBranch: `integration/${changeRequestId}`,
+                targetBranch: 'master',
+                status: 'open' as const,
+                lastObservedAt: now,
+                createdByActorType: 'human' as const,
+                createdByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              }
+            }
+
+            const hidden = changeOf('hidden', { teamId: hiddenTeam, repoBindingId: hiddenRepository })
+            const unowned = changeOf('unowned', { teamId: null, repoBindingId: sharedRepository })
+            const unownedInHidden = changeOf('unowned-hidden', { teamId: null, repoBindingId: hiddenRepository })
+            const own = changeOf('own', { teamId, repoBindingId: sharedRepository })
+            const others = changeOf('others', { teamId: otherTeam, repoBindingId: sharedRepository })
+            // Recorded in the public Team before its repository moved to the private one.
+            const beforeMove = changeOf('before-move', { teamId, repoBindingId: hiddenRepository })
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'SRH' })
+                  yield* seedTeam(db, { workspaceId, teamId: otherTeam, key: 'SRO' })
+                  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                  yield* db.insert(repoBindings).values({
+                    id: hiddenRepository,
+                    workspaceId,
+                    teamId: hiddenTeam,
+                    provider: 'gitlab',
+                    host: 'gitlab.com',
+                    owner: repositoryOwner,
+                    name: hiddenRepository,
+                    defaultTargetBranch: 'master',
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  yield* db.insert(changeRequests).values([hidden, unowned, unownedInHidden, own, others, beforeMove])
+                })
+              )
+            )
+
+            const startIn = (starterTeam: string | null, step: string, input: JsonObject) =>
+              Effect.andThen(
+                run(withDb(db => db.update(runs).set({ teamId: starterTeam }).where(eq(runs.id, starter.id)))),
+                run(
+                  withStore(store =>
+                    store.startRun(lease, { step, loop: loopSlug, input: { name: step, ...input } })
+                  ).pipe(
+                    Effect.as('started'),
+                    Effect.catch(refused =>
+                      Effect.succeed(refused instanceof ApplicationError ? refused.code : String(refused))
+                    )
+                  )
+                )
+              )
+
+            for (const starterTeam of [null, teamId]) {
+              const refusal = (step: string, input: JsonObject) =>
+                startIn(starterTeam, `${step}:${starterTeam ?? 'none'}`, input)
+
+              expect(yield* refusal('repository', { repoBindingId: hiddenRepository })).toBe('repo_binding_not_found')
+              expect(
+                yield* refusal('listed-repository', {
+                  repositories: [{ repoBindingId: sharedRepository }, { repoBindingId: hiddenRepository }]
+                })
+              ).toBe('repo_binding_not_found')
+              expect(yield* refusal('no-repository', { repoBindingId: `no-${key}` })).toBe('repo_binding_not_found')
+              expect(yield* refusal('change', { changeRequestId: hidden.id })).toBe('change_request_not_found')
+              expect(yield* refusal('no-change', { changeRequestId: `no-${key}` })).toBe('change_request_not_found')
+              expect(yield* refusal('merged', { mergedChangeRequestId: hidden.id })).toBe('change_request_not_found')
+              expect(yield* refusal('unowned-hidden', { changeRequestId: unownedInHidden.id })).toBe(
+                'change_request_not_found'
+              )
+              expect(yield* refusal('both', { changeRequestId: unowned.id, repoBindingId: hiddenRepository })).toBe(
+                'repo_binding_not_found'
+              )
+            }
+
+            yield* run(
+              withDb(db =>
+                db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1', createdAt: now })
+              )
+            )
+
+            expect(yield* startIn(teamId, 'cross-repository', { repoBindingId: hiddenRepository })).toBe('step_refused')
+            expect(yield* startIn(teamId, 'cross-change', { changeRequestId: others.id })).toBe('step_refused')
+
+            for (const starterTeam of [null, teamId]) {
+              const refusal = (step: string, input: JsonObject) =>
+                startIn(starterTeam, `${step}:${starterTeam ?? 'none'}`, input)
+
+              expect(yield* refusal('moved', { changeRequestId: beforeMove.id })).toBe('step_refused')
+              expect(yield* refusal('moved-merged', { mergedChangeRequestId: beforeMove.id })).toBe('step_refused')
+              expect(
+                yield* refusal('moved-behind', {
+                  changeRequestId: own.id,
+                  mergedChangeRequestId: beforeMove.id,
+                  repoBindingId: sharedRepository
+                })
+              ).toBe('step_refused')
+              expect(
+                yield* refusal('mixed-set', {
+                  repositories: [{ repoBindingId: sharedRepository }, { repoBindingId: hiddenRepository }]
+                })
+              ).toBe('step_refused')
+            }
+
+            expect(yield* startIn(null, 'teamless', { changeRequestId: unownedInHidden.id })).toBe('step_refused')
+            expect(
+              yield* startIn(null, 'merged-elsewhere', {
+                mergedChangeRequestId: own.id,
+                repoBindingId: hiddenRepository
+              })
+            ).toBe('step_refused')
+
+            expect(
+              yield* run(withDb(db => db.select({ id: runs.id }).from(runs).where(eq(runs.startedByRunId, starter.id))))
+            ).toEqual([])
+
+            expect(yield* startIn(null, 'member', { repoBindingId: hiddenRepository })).toBe('started')
+            expect(
+              yield* run(
+                withDb(db =>
+                  db
+                    .select({ teamId: runs.teamId, repoBindingId: runs.repoBindingId })
+                    .from(runs)
+                    .where(eq(runs.startedByRunId, starter.id))
+                )
+              )
+            ).toEqual([{ teamId: hiddenTeam, repoBindingId: hiddenRepository }])
           })
       )
 
@@ -16955,6 +17211,459 @@ contract('ProgramRunStore journal against Postgres', () => {
               moveGateToPickup: true
             })
           })
+        )
+
+        it.live(
+          "reads a Mission's own branch, its done Tasks over all but canceled ones, and its release trigger",
+          () =>
+            Effect.gen(function* () {
+              const admitted = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+              const missionId = yield* run(missionOf('Branched'))
+
+              expect(yield* run(pmOf(lease).get(missionId))).toMatchObject({ progress: { completed: 0, total: 0 } })
+              expect((yield* run(pmOf(lease).get(missionId))).targetBranch).toBeUndefined()
+
+              const done = yield* run(taskOf(missionId))
+              const canceled = yield* run(taskOf(missionId))
+              yield* run(taskOf(missionId))
+
+              yield* run(
+                withDb(db =>
+                  Effect.all([
+                    db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, done)),
+                    db.update(tasks).set({ stateCategory: 'canceled' }).where(eq(tasks.id, canceled)),
+                    db
+                      .update(missions)
+                      .set({ targetBranch: 'integration/branched', releaseTrigger: 'manual' })
+                      .where(eq(missions.id, missionId))
+                  ])
+                )
+              )
+
+              expect(yield* run(pmOf(lease).get(missionId))).toMatchObject({
+                targetBranch: 'integration/branched',
+                progress: { completed: 1, total: 2 },
+                releaseTrigger: 'manual'
+              })
+            })
+        )
+
+        it.live(
+          "reads, once a Mission's Tasks are done, the repositories they merged into its branch and what already delivers it there",
+          () =>
+            Effect.gen(function* () {
+              const admitted = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+              const missionId = yield* run(missionOf('Landing'))
+              const branch = `integration/landing-${createId()}`
+              const done = yield* run(taskOf(missionId))
+              const repoBindingId = `${id}-repo`
+
+              const changeOf = (
+                number: string,
+                change: {
+                  readonly sourceBranch: string
+                  readonly targetBranch: string
+                  readonly status: 'open' | 'merged'
+                }
+              ) =>
+                withDb(db =>
+                  Effect.gen(function* () {
+                    const now = toDate(wallClockMillis())
+                    const changeRequestId = `${id}-landing-${number}-${createId()}`
+
+                    yield* db.insert(changeRequests).values({
+                      id: changeRequestId,
+                      workspaceId,
+                      teamId,
+                      repoBindingId,
+                      provider: 'gitlab',
+                      host: 'gitlab.com',
+                      owner: repositoryOwner,
+                      repositoryName: 'platform',
+                      providerRepositoryId: '42',
+                      url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/${number}`,
+                      externalId: number,
+                      title: `Change ${number}`,
+                      ...change,
+                      lastObservedAt: now,
+                      createdByActorType: 'human',
+                      createdByActorId: 'user-1',
+                      createdAt: now,
+                      updatedAt: now
+                    })
+
+                    return changeRequestId
+                  })
+                )
+
+              const merged = yield* run(
+                changeOf('9951', { sourceBranch: 'doo-67', targetBranch: branch, status: 'merged' })
+              )
+
+              yield* run(
+                withDb(db =>
+                  Effect.all([
+                    db.update(missions).set({ targetBranch: branch }).where(eq(missions.id, missionId)),
+                    db.insert(changeRequestTasks).values({
+                      changeRequestId: merged,
+                      taskId: done,
+                      workspaceId,
+                      linkedByActorType: 'human',
+                      linkedByActorId: 'user-1',
+                      createdAt: toDate(wallClockMillis()),
+                      updatedAt: toDate(wallClockMillis())
+                    })
+                  ])
+                )
+              )
+
+              expect((yield* run(pmOf(lease).get(missionId))).branchRepositories).toBeUndefined()
+
+              yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, done))))
+
+              const repositoriesNow = Effect.map(run(pmOf(lease).get(missionId)), read => read.branchRepositories)
+              const [repository] = (yield* repositoriesNow) ?? []
+
+              expect(repository).toMatchObject({ repoBindingId })
+              expect(repository).not.toHaveProperty('openDelivery')
+
+              const land = yield* run(admit())
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({ loopId: 'land', repoBindingId, inputJson: { source: branch } })
+                    .where(eq(runs.id, land.id))
+                )
+              )
+
+              expect(yield* repositoriesNow).toMatchObject([{ repoBindingId, openDelivery: `Land Run ${land.id}` }])
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({ inputJson: { source: branch, hold: true } })
+                    .where(eq(runs.id, land.id))
+                )
+              )
+
+              const [besideHeld] = (yield* repositoriesNow) ?? []
+
+              expect(besideHeld).not.toHaveProperty('openDelivery')
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({ inputJson: { source: branch } })
+                    .where(eq(runs.id, land.id))
+                )
+              )
+
+              const delivered = yield* run(
+                changeOf('9953', { sourceBranch: branch, targetBranch: 'master', status: 'merged' })
+              )
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(changeRequests)
+                    .set({ mergedAt: toDate(wallClockMillis() + 1000) })
+                    .where(eq(changeRequests.id, delivered))
+                )
+              )
+
+              const [afterMerge] = (yield* repositoriesNow) ?? []
+
+              expect(afterMerge).not.toHaveProperty('openDelivery')
+
+              // A held ChangeRequest that Land opened and no Land is working delivers nothing.
+              yield* run(withDb(db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, land.id))))
+
+              const held = yield* run(
+                changeOf('9952', { sourceBranch: branch, targetBranch: 'master', status: 'open' })
+              )
+
+              const [heldOnly] = (yield* repositoriesNow) ?? []
+
+              expect(heldOnly).not.toHaveProperty('openDelivery')
+              expect(heldOnly).toMatchObject({ changeRequestId: held })
+
+              const teamManual = (releaseTrigger: 'manual' | null) =>
+                run(
+                  withDb(db =>
+                    db
+                      .insert(teamDeliverySettings)
+                      .values({ teamId, workspaceId, releaseTrigger })
+                      .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger } })
+                  )
+                )
+
+              yield* teamManual('manual')
+
+              const underTeam = yield* repositoriesNow.pipe(Effect.ensuring(Effect.orDie(teamManual(null))))
+
+              expect(underTeam).toMatchObject([{ repoBindingId, releaseTrigger: 'manual' }])
+            })
+        )
+
+        it.live(
+          "reads the Workspace's repositories a Milestone's branch delivered the work into, under its Tasks' Team, but where the branch is the default",
+          () =>
+            Effect.gen(function* () {
+              const admitted = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+              const missionId = yield* run(missionOf('Landing by Milestone'))
+              const key = createId()
+              const branch = `integration/by-milestone-${key}`
+              const milestoneBranch = `${branch}-m1`
+              const viaMilestone = `${id}-via-milestone-${key}`
+              const undelivered = `${id}-undelivered-${key}`
+              const alreadyThere = `${id}-already-there-${key}`
+              const now = toDate(wallClockMillis())
+
+              const changeOf = (
+                name: string,
+                change: {
+                  readonly repoBindingId: string
+                  readonly sourceBranch: string
+                  readonly targetBranch: string
+                },
+                minutesLater = 0
+              ) => ({
+                id: `${name}-${key}`,
+                workspaceId,
+                teamId,
+                ...change,
+                provider: 'gitlab' as const,
+                host: 'gitlab.com',
+                owner: repositoryOwner,
+                repositoryName: change.repoBindingId,
+                providerRepositoryId: change.repoBindingId,
+                url: `https://gitlab.com/${repositoryOwner}/${change.repoBindingId}/-/merge_requests/${name}`,
+                externalId: name,
+                title: name,
+                status: 'merged' as const,
+                mergedAt: toDate(now.getTime() + minutesLater * 60_000),
+                lastObservedAt: now,
+                createdByActorType: 'human' as const,
+                createdByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              })
+
+              const works = [viaMilestone, undelivered].map(repoBindingId =>
+                changeOf(`work-${repoBindingId}`, {
+                  repoBindingId,
+                  sourceBranch: 'work',
+                  targetBranch: milestoneBranch
+                })
+              )
+
+              const direct = changeOf('work-direct', {
+                repoBindingId: alreadyThere,
+                sourceBranch: 'work',
+                targetBranch: branch
+              })
+
+              const delivery = changeOf(
+                'milestone',
+                { repoBindingId: viaMilestone, sourceBranch: milestoneBranch, targetBranch: branch },
+                1
+              )
+
+              const taskId = yield* run(taskOf(missionId))
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(repoBindings).values(
+                      [viaMilestone, undelivered, alreadyThere].map(repoBindingId => ({
+                        id: repoBindingId,
+                        workspaceId,
+                        teamId: null,
+                        provider: 'gitlab' as const,
+                        host: 'gitlab.com',
+                        owner: repositoryOwner,
+                        name: repoBindingId,
+                        defaultTargetBranch: repoBindingId === alreadyThere ? branch : 'master',
+                        createdAt: now,
+                        updatedAt: now
+                      }))
+                    )
+                    yield* db.insert(changeRequests).values([...works, direct, delivery])
+                    yield* db.insert(changeRequestTasks).values(
+                      [...works, direct].map(work => ({
+                        changeRequestId: work.id,
+                        taskId,
+                        workspaceId,
+                        linkedByActorType: 'human' as const,
+                        linkedByActorId: 'user-1',
+                        createdAt: now,
+                        updatedAt: now
+                      }))
+                    )
+                    yield* db.update(missions).set({ targetBranch: branch }).where(eq(missions.id, missionId))
+                    yield* db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, taskId))
+                  })
+                )
+              )
+
+              const teamTrigger = (releaseTrigger: 'manual' | null) =>
+                run(
+                  withDb(db =>
+                    db
+                      .insert(teamDeliverySettings)
+                      .values({ teamId, workspaceId, releaseTrigger })
+                      .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger } })
+                  )
+                )
+
+              yield* teamTrigger('manual')
+
+              const read = yield* run(pmOf(lease).get(missionId)).pipe(Effect.ensuring(Effect.orDie(teamTrigger(null))))
+
+              expect(read.branchRepositories).toEqual([{ repoBindingId: viaMilestone, releaseTrigger: 'manual' }])
+            })
+        )
+
+        it.live(
+          "reads no private Team's repository or ChangeRequest a finished Mission merged through, but for its members",
+          () =>
+            Effect.gen(function* () {
+              const admitted = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+              const missionId = yield* run(missionOf('Landing privately'))
+              const branch = `integration/private-${createId()}`
+              const sharedRepository = `${id}-repo`
+              const hiddenTeam = yield* run(privateTeam('LPH'))
+              const hiddenRepository = `${hiddenTeam}-repo`
+              const openTask = yield* run(taskOf(missionId))
+              const hiddenTask = yield* run(taskOf(missionId, hiddenTeam, 'LPH'))
+              const now = toDate(wallClockMillis())
+
+              const changeOf = (
+                name: string,
+                change: {
+                  readonly teamId: string
+                  readonly repoBindingId: string
+                  readonly sourceBranch: string
+                  readonly targetBranch: string
+                }
+              ) => {
+                const changeRequestId = `${name}-${createId()}`
+
+                return {
+                  id: changeRequestId,
+                  workspaceId,
+                  ...change,
+                  provider: 'gitlab' as const,
+                  host: 'gitlab.com',
+                  owner: repositoryOwner,
+                  repositoryName: 'platform',
+                  providerRepositoryId: '42',
+                  url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/${changeRequestId}`,
+                  externalId: changeRequestId,
+                  title: name,
+                  status: 'merged' as const,
+                  lastObservedAt: now,
+                  createdByActorType: 'human' as const,
+                  createdByActorId: 'user-1',
+                  createdAt: now,
+                  updatedAt: now
+                }
+              }
+
+              const intoBranch = (name: string, changeTeam: string, repoBindingId: string) =>
+                changeOf(name, { teamId: changeTeam, repoBindingId, sourceBranch: name, targetBranch: branch })
+
+              const open = intoBranch('open', teamId, sharedRepository)
+              const hidden = intoBranch('hidden', hiddenTeam, hiddenRepository)
+
+              const linkOf = (changeRequestId: string, taskId: string) => ({
+                changeRequestId,
+                taskId,
+                workspaceId,
+                linkedByActorType: 'human' as const,
+                linkedByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              })
+
+              const land = yield* run(admit())
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(repoBindings).values({
+                      id: hiddenRepository,
+                      workspaceId,
+                      teamId: hiddenTeam,
+                      provider: 'gitlab',
+                      host: 'gitlab.com',
+                      owner: repositoryOwner,
+                      name: hiddenRepository,
+                      defaultTargetBranch: 'master',
+                      createdAt: now,
+                      updatedAt: now
+                    })
+                    yield* db.insert(changeRequests).values([
+                      open,
+                      hidden,
+                      changeOf('landed-hidden', {
+                        teamId: hiddenTeam,
+                        repoBindingId: sharedRepository,
+                        sourceBranch: branch,
+                        targetBranch: 'master'
+                      })
+                    ])
+                    yield* db
+                      .insert(changeRequestTasks)
+                      .values([linkOf(open.id, openTask), linkOf(hidden.id, hiddenTask)])
+                    yield* db.update(missions).set({ targetBranch: branch }).where(eq(missions.id, missionId))
+                    yield* db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.missionId, missionId))
+                    yield* db
+                      .update(runs)
+                      .set({
+                        loopId: 'land',
+                        repoBindingId: sharedRepository,
+                        inputJson: { source: branch },
+                        createdAt: toDate(now.getTime() - 60_000)
+                      })
+                      .where(eq(runs.id, land.id))
+                  })
+                )
+              )
+
+              const repositoriesNow = Effect.map(run(pmOf(lease).get(missionId)), read =>
+                (read.branchRepositories ?? []).map(({ repoBindingId, openDelivery }) => ({
+                  repoBindingId,
+                  openDelivery
+                }))
+              )
+
+              expect(yield* repositoriesNow).toEqual([
+                { repoBindingId: sharedRepository, openDelivery: `Land Run ${land.id}` }
+              ])
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .insert(teamMembers)
+                    .values({ id: createId(), teamId: hiddenTeam, userId: 'user-1', createdAt: now })
+                )
+              )
+
+              const asMember = yield* repositoriesNow
+
+              expect(asMember).toHaveLength(2)
+              expect(asMember).toContainEqual({ repoBindingId: hiddenRepository, openDelivery: undefined })
+              expect(asMember).toContainEqual({ repoBindingId: sharedRepository, openDelivery: undefined })
+            })
         )
 
         it.live(

@@ -23,6 +23,7 @@ import {
   retryRun,
   startGate,
   startRun,
+  type MissionWithPermissions,
   type StepFailed
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -31,6 +32,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
+import land from './land'
 import { pmAnswerOf, pmAsk, PmQuestionKind } from './pm-ask'
 import {
   answerReleaseQuestion,
@@ -1029,6 +1031,94 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
       })
   })
 
+const finished = (mission: MissionWithPermissions) =>
+  mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
+
+type BranchRepository = NonNullable<MissionWithPermissions['branchRepositories']>[number]
+
+/**
+ * Waits for the branch, which a held Land may work, as no Event tells the PM when that one ends. It names the open
+ * ChangeRequest, so Kitman starts the Land in the Team that holds it, and the release trigger, as that ChangeRequest
+ * delivers no Task whose Mission Conductor could read it from.
+ */
+export const missionLandInput = (
+  source: string,
+  { repoBindingId, changeRequestId }: Pick<BranchRepository, 'repoBindingId' | 'changeRequestId'>,
+  releaseTrigger: MissionWithPermissions['releaseTrigger']
+) => ({
+  source,
+  repoBindingId,
+  waitForBranch: true,
+  ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+  ...(releaseTrigger === undefined ? undefined : { releaseTrigger })
+})
+
+type BranchRound =
+  | { readonly _tag: 'NoBranch' }
+  | { readonly _tag: 'Open' }
+  | { readonly _tag: 'Done'; readonly round: string }
+
+/** A round of a Mission's branch is done at one count of done and total Tasks; a Task added or reopened starts another. */
+const branchRound = (mission: MissionWithPermissions): BranchRound =>
+  mission.targetBranch === undefined
+    ? { _tag: 'NoBranch' }
+    : finished(mission)
+      ? { _tag: 'Done', round: `${mission.progress?.completed}/${mission.progress?.total}` }
+      : { _tag: 'Open' }
+
+/** Lands the Mission's own branch once for each done round, and succeeds with the round it is in. */
+const landMissionBranch = (name: string, mission: MissionWithPermissions, landed: string | undefined, at?: string) =>
+  Effect.gen(function* () {
+    const round = branchRound(mission)
+    const source = mission.targetBranch
+
+    if (round._tag !== 'Done' || round.round === landed || source === undefined) return round
+
+    const subject = { type: 'mission' as const, id: mission.id }
+
+    const record = (key: string, kind: 'land_started' | 'land_not_started', reason: string) =>
+      action(`${kind}:${key}`, { v: 1, ...(at === undefined ? undefined : { at }), kind, subject, reason })
+
+    const repositories = mission.branchRepositories ?? []
+
+    if (repositories.length === 0)
+      yield* record(
+        name,
+        'land_not_started',
+        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it and still has to be delivered`
+      )
+
+    for (const { openDelivery, ...repository } of repositories) {
+      const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
+      const key = `${name}:${repoBindingId}`
+      const releases = releaseTrigger === 'manual' ? '; it starts no Release, as the release trigger is manual' : ''
+
+      if (openDelivery !== undefined) {
+        yield* record(key, 'land_not_started', `Not started a Land of ${source}: ${openDelivery} already delivers it`)
+        continue
+      }
+
+      // No idempotency key: Kitman would return an earlier round's settled Land under it.
+      yield* startRun(`land:${key}`, land, missionLandInput(source, repository, releaseTrigger), {
+        purpose: 'pm:land',
+        scope: { missionId: mission.id }
+      }).pipe(
+        Effect.andThen(started =>
+          record(
+            key,
+            'land_started',
+            `Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`
+          )
+        ),
+        Effect.catchTag('StepFailed', refused =>
+          record(key, 'land_not_started', `Not started the Land of ${source}: Kitman refused it: ${refused.reason}`)
+        )
+      )
+    }
+
+    return round
+  })
+
 /** What the PM does on a person's answer about stalled work. */
 export const AnswerAction = Schema.Literals(['park', 'conductor', 'again', 'hand_on'])
 
@@ -1379,7 +1469,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    'Drives one Mission for its PM: retries a failed Build once unless its Runner host failed it, recovers idle Runs, lands stalled ChangeRequests or asks a person.',
+    'Drives one Mission for its PM: retries a failed Build once unless its Runner host failed it, recovers an idle Run once, lands stalled ChangeRequests, lands its done branch or asks a person.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -1389,7 +1479,7 @@ export default defineLoop({
   agents: { pm: 'pm' },
   checkout: 'none',
   capabilities: ['agent_work', 'ask', 'call'],
-  lends: capabilitiesOf(conductor),
+  lends: [...new Set([...capabilitiesOf(conductor), ...capabilitiesOf(land)])],
   run: input =>
     Effect.gen(function* () {
       const missionId = input.missionId
@@ -1399,11 +1489,14 @@ export default defineLoop({
       const releasesInHand = new Set<string>()
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
+      const read = yield* getMission('mission', missionId)
       const asked: Asked = new Map()
       const decided: Decided = new Set()
       const refusal: Refusal = {}
 
-      if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
+      if (read.gateReady) gate = yield* startReadyGate('gate:start', missionId)
+
+      let branch = yield* landMissionBranch('start', read, undefined)
 
       const caughtUp = yield* missionCatchUp('catch_up', missionId)
       const followed = new Set(caughtUp.failedRuns.map(failureKey))
@@ -1575,6 +1668,14 @@ export default defineLoop({
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)
+
+          if (event.type === 'task.state_changed')
+            branch = yield* landMissionBranch(
+              String(event.sequence),
+              yield* getMission(`mission:${event.sequence}`, missionId),
+              branch._tag === 'Done' ? branch.round : undefined,
+              event.occurredAt
+            )
 
           if (event.type === 'mission.completed')
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }

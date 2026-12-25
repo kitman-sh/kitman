@@ -8,6 +8,7 @@ import {
   GateLeft,
   GateStarted,
   nextEvents,
+  type MissionWithPermissions,
   type PmMission,
   type PmQuestionGrounds,
   RetryRunRequest,
@@ -27,9 +28,11 @@ import pmMission, {
   DiagnosisNeeded,
   diagnosisNeededOf,
   missionEventTypes,
+  missionLandInput,
   recoveryReason,
   retryRunReason
 } from './pm-mission'
+import land from './land'
 import { handleIt } from './pm-release-failure'
 import release from './release'
 import conductor from './conductor'
@@ -1690,6 +1693,271 @@ describe('pm-mission turned on mid-Mission', () => {
 
     expect(replayed.activities).toEqual([])
     expect(retries(replayed)).toEqual(['retry:build-1:1'])
+  })
+})
+
+const missionBranch = 'integration/drive-qa'
+
+const taskDone = (taskId: string) =>
+  event('task.state_changed', {
+    taskId,
+    key: taskId.toUpperCase(),
+    stateCategory: 'completed',
+    fromStateId: 'in-review',
+    toStateId: 'done'
+  })
+
+const missionRepository = 'repo-1'
+
+/** The Mission as the PM reads it, with its own branch, how many of its Tasks are done and, once all are, where they merged. */
+const onBranch = (
+  completed: number,
+  branchRepositories: MissionWithPermissions['branchRepositories'] = [{ repoBindingId: missionRepository }]
+) => ({
+  ...mission(),
+  targetBranch: missionBranch,
+  progress: { completed, total: 37 },
+  ...(completed === 37 ? { branchRepositories } : undefined)
+})
+
+const startedRunId = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }))
+
+const landsStarted = (ran: { readonly steps: readonly { readonly kind: string; readonly result?: unknown }[] }) => [
+  ...new Set(
+    ran.steps.flatMap(step => {
+      const started = step.kind === 'start_run' ? startedRunId(step.result) : undefined
+      const runId = started?._tag === 'Some' ? started.value.runId : undefined
+
+      return runId?.startsWith('test-started/land/') === true ? [runId] : []
+    })
+  )
+]
+
+describe('pm-mission and a finished Mission on its own branch', () => {
+  it('starts exactly one Land of the Mission branch when its last Task finishes, and journals it', async () => {
+    const last = taskDone('doo-67')
+    const after = taskDone('doo-12')
+
+    const script = {
+      recordedEvents: [last, after, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${after.sequence}`]: onBranch(37)
+      }
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(landsStarted(ran)).toHaveLength(1)
+    expect(actions(ran.journal.activities).some(action => action.reason.includes(missionBranch))).toBe(true)
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(landsStarted(replayed)).toEqual(landsStarted(ran))
+  })
+  it('is granted all a Land it starts needs, so Kitman admits it', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(land).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+
+  it('lands the Mission branch under a manual release trigger, starting no Release, and says so', async () => {
+    const last = taskDone('doo-67')
+
+    const ran = await run({
+      recordedEvents: [last, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: { ...onBranch(37), releaseTrigger: 'manual' }
+      }
+    })
+
+    expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, 'manual')).toEqual({
+      source: missionBranch,
+      repoBindingId: missionRepository,
+      waitForBranch: true,
+      releaseTrigger: 'manual'
+    })
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'land_started',
+      subject: { type: 'mission', id: missionId },
+      reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; it starts no Release, as the release trigger is manual`
+    })
+  })
+
+  it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
+    "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
+    releaseTrigger => {
+      expect(missionLandInput(missionBranch, { repoBindingId: missionRepository }, releaseTrigger)).toMatchObject({
+        releaseTrigger
+      })
+    }
+  )
+
+  it('gives its Land the open ChangeRequest of the branch, so it works in the Team that holds it', () => {
+    expect(
+      missionLandInput(missionBranch, { repoBindingId: missionRepository, changeRequestId: 'cr-held' }, undefined)
+    ).toEqual({
+      source: missionBranch,
+      repoBindingId: missionRepository,
+      waitForBranch: true,
+      changeRequestId: 'cr-held'
+    })
+  })
+
+  it('lands a Mission already finished when its PM starts, as after a restart', async () => {
+    const after = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [after, completed()],
+      hostSteps: { mission: onBranch(37), [`mission:${after.sequence}`]: onBranch(37) }
+    })
+
+    expect(landsStarted(ran)).toHaveLength(1)
+  })
+
+  it('lands again after a restart once an earlier Land of the branch settled', async () => {
+    const script = { recordedEvents: [completed()], hostSteps: { mission: onBranch(37) } }
+    const first = await run(script)
+    const restarted = await run(script)
+
+    expect(landsStarted(first)).toHaveLength(1)
+    // Started under no key that outlives its Land, Kitman returns no earlier, settled Land to a later PM.
+    expect(landsStarted(restarted)).toEqual([`test-started/land/land:start:${missionRepository}`])
+  })
+
+  it('lands the branch again when Tasks added after its Land are done', async () => {
+    const last = taskDone('doo-67')
+    const added = taskDone('doo-68')
+    const reopened = taskDone('doo-12')
+    const doneAgain = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [last, added, reopened, doneAgain, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${added.sequence}`]: { ...onBranch(37), progress: { completed: 38, total: 38 } },
+        [`mission:${reopened.sequence}`]: { ...onBranch(37), progress: { completed: 37, total: 38 } },
+        [`mission:${doneAgain.sequence}`]: { ...onBranch(37), progress: { completed: 38, total: 38 } }
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:${last.sequence}:${missionRepository}`,
+      `land:${added.sequence}:${missionRepository}`,
+      `land:${doneAgain.sequence}:${missionRepository}`
+    ])
+  })
+
+  it('starts no Land while a Task of the Mission is not done, nor for a Mission with no branch of its own', async () => {
+    const one = taskDone('doo-1')
+    const two = taskDone('doo-2')
+
+    const ran = await run({
+      recordedEvents: [one, two, completed()],
+      hostSteps: {
+        mission: onBranch(35),
+        [`mission:${one.sequence}`]: onBranch(36),
+        [`mission:${two.sequence}`]: { ...mission(), progress: { completed: 37, total: 37 } }
+      }
+    })
+
+    expect(landsStarted(ran)).toEqual([])
+  })
+
+  it('journals a Land Kitman refuses, with why, and starts no other', async () => {
+    const last = taskDone('doo-67')
+    const after = taskDone('doo-12')
+
+    const ran = await run({
+      recordedEvents: [last, after, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37),
+        [`mission:${after.sequence}`]: onBranch(37),
+        [`land:${last.sequence}:${missionRepository}`]: scriptedFailure('loop_capability_missing: refused')
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run')).toHaveLength(1)
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'land_not_started')).toHaveLength(1)
+  })
+
+  it('starts no Land where an unsettled Land already delivers the branch, and says which', async () => {
+    const last = taskDone('doo-67')
+    const openDelivery = 'Land Run run-by-hand'
+
+    const ran = await run({
+      recordedEvents: [last, completed()],
+      hostSteps: {
+        mission: onBranch(36),
+        [`mission:${last.sequence}`]: onBranch(37, [
+          { repoBindingId: missionRepository, openDelivery },
+          { repoBindingId: 'repo-2' }
+        ])
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:${last.sequence}:repo-2`
+    ])
+    expect(actions(ran.journal.activities)).toContainEqual({
+      kind: 'land_not_started',
+      subject: { type: 'mission', id: missionId },
+      reason: `Not started a Land of ${missionBranch}: ${openDelivery} already delivers it`
+    })
+  })
+
+  it("lands under the release trigger of each repository's Team, starting no Release where it is manual", async () => {
+    const ran = await run({
+      recordedEvents: [completed()],
+      hostSteps: {
+        mission: onBranch(37, [
+          { repoBindingId: missionRepository, releaseTrigger: 'manual' },
+          { repoBindingId: 'repo-2', releaseTrigger: 'mission' }
+        ])
+      }
+    })
+
+    expect(
+      actions(ran.journal.activities)
+        .filter(action => action.kind === 'land_started')
+        .map(action => action.reason.endsWith('as the release trigger is manual'))
+    ).toEqual([true, false])
+  })
+
+  it('starts each Land in the repository its Tasks merged into the branch', async () => {
+    const ran = await run({ recordedEvents: [completed()], hostSteps: { mission: onBranch(37) } })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      `land:start:${missionRepository}`
+    ])
+  })
+
+  it('hands on why it starts no Land when no repository holds the work merged into the branch', async () => {
+    const ran = await run({ recordedEvents: [completed()], hostSteps: { mission: onBranch(37, []) } })
+
+    expect(landsStarted(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toContain('land_not_started')
+  })
+
+  it('lands a branch its Mission was given only after the PM started', async () => {
+    const early = taskDone('doo-1')
+    const last = taskDone('doo-67')
+
+    const ran = await run({
+      recordedEvents: [early, last, completed()],
+      hostSteps: {
+        mission: mission(),
+        [`mission:${early.sequence}`]: mission(),
+        [`mission:${last.sequence}`]: onBranch(37)
+      }
+    })
+
+    expect(landsStarted(ran)).toHaveLength(1)
   })
 })
 

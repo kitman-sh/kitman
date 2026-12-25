@@ -2530,13 +2530,8 @@ const pushCommandChange = (
 
     if (!changed) return undefined
 
-    return yield* pushWork(
-      worktree,
-      branch,
-      work.stepKey,
-      true,
-      signOff,
-      yield* checkouts.transferEnv(work.repoBinding, 'push')
+    return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+      checkouts.transferEnv(work.repoBinding, purpose)
     )
   })
 
