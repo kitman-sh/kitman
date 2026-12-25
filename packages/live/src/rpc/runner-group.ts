@@ -11,6 +11,8 @@ import {
   ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
+  ReportedSize,
+  reportedSizesMax,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -214,6 +216,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   /** Entries of an agent StepAttempt's Transcript; each is stored once, so resending one changes nothing. */
   Rpc.make('AppendTranscript', {
     payload: { workUnitId: Schema.String, entries: Schema.Array(TranscriptAppendEntry).check(Schema.isMaxLength(100)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * What finished work used in its Environments. Each size is stored once, by its id, so resending one changes nothing.
+   * It names no lease: one can use several Environments, and a size may come after its lease ended.
+   */
+  Rpc.make('ReportSizes', {
+    payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
     success: Schema.Void,
     error: RunnerRpcError
   }),

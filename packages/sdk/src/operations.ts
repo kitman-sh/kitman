@@ -2695,6 +2695,14 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
   },
   {
+    name: 'listRunnerSizes',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'sizes'],
+    tags: ['runners'],
+    summary:
+      'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
+  },
+  {
     name: 'setRunnerDefaultHarness',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'setDefaultHarness'],

@@ -1,0 +1,515 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3b468736-1f3f-4040-8504-df7fb49ccc09",
+  "prevIds": [
+    "ac7c98fa-f640-4fd3-b0e1-145bd860baf3"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_sizes"
+      ],
+      "writes": [
+        "s|tbl|public.runner_sizes",
+        "n|tbl|public.runner_sizes",
+        "e|tbl|public.runner_sizes",
+        "n|rel|public.runner_sizes",
+        "n|type|public.runner_sizes",
+        "n|rel|public.runner_sizes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_sizes",
+        "runner_sizes_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_sizes_key_idx",
+        "n|idx|public.runner_sizes_key_idx",
+        "e|idx|public.runner_sizes_key_idx",
+        "n|rel|public.runner_sizes_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public",
+        "n|col|public.runner_sizes.runner_id",
+        "n|col|public.runner_sizes.repo_binding_id",
+        "n|col|public.runner_sizes.kind",
+        "n|col|public.runner_sizes.check_name",
+        "n|col|public.runner_sizes.ended_at",
+        "n|col|public.runner_sizes.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_sizes",
+        "runner_sizes_repo_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_sizes_repo_binding_idx",
+        "n|idx|public.runner_sizes_repo_binding_idx",
+        "e|idx|public.runner_sizes_repo_binding_idx",
+        "n|rel|public.runner_sizes_repo_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public",
+        "n|col|public.runner_sizes.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_sizes",
+        "runner_sizes_ended_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_sizes_ended_idx",
+        "n|idx|public.runner_sizes_ended_idx",
+        "e|idx|public.runner_sizes_ended_idx",
+        "n|rel|public.runner_sizes_ended_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public",
+        "n|col|public.runner_sizes.ended_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_sizes"
+      ],
+      "writes": [
+        "s|fk|public.runner_sizes.runner_sizes_runner_id_runners_id_fkey",
+        "n|fk|public.runner_sizes.runner_sizes_runner_id_runners_id_fkey",
+        "e|fk|public.runner_sizes.runner_sizes_runner_id_runners_id_fkey",
+        "n|con|public.runner_sizes.runner_sizes_runner_id_runners_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public",
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runner_sizes.runner_id",
+        "n|col|public.runners.id",
+        "e|uniqueness|public.runners.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_sizes"
+      ],
+      "writes": [
+        "s|fk|public.runner_sizes.runner_sizes_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.runner_sizes.runner_sizes_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.runner_sizes.runner_sizes_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.runner_sizes.runner_sizes_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.runner_sizes.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "runner_sizes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "work_unit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "environment",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "check_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "peak_memory_mib",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "cpu_millis",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "duration_millis",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "partial",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "ended_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "runner_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "check_name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ended_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_repo_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_ended_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ended_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_runner_id_runners_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "runner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runners",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_pkey",
+        "columns": [
+          "runner_id",
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "runner_sizes_check_name",
+        "value": "(\"kind\" = 'check') = (\"check_name\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

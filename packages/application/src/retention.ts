@@ -1,5 +1,5 @@
 import { currentDate, toDate } from '@kitman/core/time'
-import { runFiles, runs, workUnits } from '@kitman/db'
+import { runFiles, runnerSizes, runs, workUnits } from '@kitman/db'
 import { sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
@@ -7,6 +7,8 @@ import { KitmanDb } from './db'
 export const settledWorkUnitRetentionDays = 14
 
 export const expiredRunFileRetentionDays = 30
+
+export const runnerSizeRetentionDays = 90
 
 const retentionBatchSize = 5000
 
@@ -74,6 +76,39 @@ export const pruneExpiredRunFiles = (options?: { readonly retentionDays?: number
           )`
         )
         .returning({ id: runFiles.id })
+
+      total += deleted.length
+
+      if (deleted.length < batchSize) break
+    }
+
+    return total
+  })
+
+/**
+ * Deletes `runner_sizes` of work that ended over `retentionDays` ago (default 90 days), in bounded batches. Returns the
+ * total number of rows deleted.
+ */
+export const pruneRunnerSizes = (options?: { readonly retentionDays?: number; readonly batchSize?: number }) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const days = options?.retentionDays ?? runnerSizeRetentionDays
+    const batchSize = options?.batchSize ?? retentionBatchSize
+    const cutoff = toDate((yield* currentDate).getTime() - days * dayMs).toISOString()
+    let total = 0
+
+    while (true) {
+      const deleted = yield* db
+        .delete(runnerSizes)
+        .where(
+          sql`ctid IN (
+            SELECT size.ctid
+            FROM ${runnerSizes} AS size
+            WHERE size.ended_at < ${cutoff}::timestamp
+            LIMIT ${batchSize}
+          )`
+        )
+        .returning({ id: runnerSizes.id })
 
       total += deleted.length
 

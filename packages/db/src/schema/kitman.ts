@@ -94,6 +94,7 @@ import type {
   RunnerReplicaCacheHint,
   RunnerReplicaPlacement,
   RunnerReplicaTelemetry,
+  SizedWork,
   StepAttempt,
   StepBrief,
   StepAttemptInputManifest,
@@ -1646,6 +1647,44 @@ export const runnerLosses = pgTable(
   table => [
     index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
     index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
+/** What each piece of work used in an Environment, by the id its Runner gave the size. */
+export const runnerSizes = pgTable(
+  'runner_sizes',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    /** Null for work without a repository. */
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** No reference: a size outlives its Work Unit. */
+    workUnitId: text('work_unit_id'),
+    environment: text('environment').notNull(),
+    kind: text('kind').$type<SizedWork['kind']>().notNull(),
+    /** The check's name, for a check alone. */
+    checkName: text('check_name'),
+    peakMemoryMib: doublePrecision('peak_memory_mib').notNull(),
+    cpuMillis: doublePrecision('cpu_millis').notNull(),
+    durationMillis: doublePrecision('duration_millis').notNull(),
+    partial: boolean('partial').notNull(),
+    endedAt: timestamp('ended_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.id] }),
+    index('runner_sizes_key_idx').on(
+      table.runnerId,
+      table.repoBindingId,
+      table.kind,
+      table.checkName,
+      table.endedAt,
+      table.id
+    ),
+    index('runner_sizes_repo_binding_idx').on(table.repoBindingId),
+    index('runner_sizes_ended_idx').on(table.endedAt),
+    check('runner_sizes_check_name', sql`(${table.kind} = 'check') = (${table.checkName} IS NOT NULL)`)
   ]
 )
 

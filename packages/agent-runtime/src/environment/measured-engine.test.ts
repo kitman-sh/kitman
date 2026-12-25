@@ -172,6 +172,7 @@ describe('measuredEngine', () => {
           environment: id,
           work: work('unit-1'),
           startedAtMillis: 1000,
+          endedAtMillis: 6000,
           peakMemoryMib: 900,
           cpuMillis: 2500,
           durationMillis: 5000,
