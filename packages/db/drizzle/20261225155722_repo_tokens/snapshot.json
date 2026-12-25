@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "6e9c744c-3d4d-4ae9-9df6-bd294e69f0ad",
+  "id": "4cbc0831-5c9a-4a65-b97a-ff379b351e82",
   "prevIds": [
     "4045a255-4cc1-4881-ae5d-e739dc86cd3e"
   ],
@@ -86,12 +86,30 @@
         "column",
         "public",
         "repo_bindings",
-        "runner_token_refused_at"
+        "runner_fetch_token_refused_at"
       ],
       "writes": [
-        "s|col|public.repo_bindings.runner_token_refused_at",
-        "n|col|public.repo_bindings.runner_token_refused_at",
-        "e|col|public.repo_bindings.runner_token_refused_at"
+        "s|col|public.repo_bindings.runner_fetch_token_refused_at",
+        "n|col|public.repo_bindings.runner_fetch_token_refused_at",
+        "e|col|public.repo_bindings.runner_fetch_token_refused_at"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "runner_push_token_refused_at"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.runner_push_token_refused_at",
+        "n|col|public.repo_bindings.runner_push_token_refused_at",
+        "e|col|public.repo_bindings.runner_push_token_refused_at"
       ],
       "reads": [
         "n|tbl|public.repo_bindings",
@@ -292,7 +310,23 @@
       "row": {
         "schema": "public",
         "table": "repo_bindings",
-        "name": "runner_token_refused_at",
+        "name": "runner_fetch_token_refused_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "runner_push_token_refused_at",
         "type": "timestamp",
         "typeSchema": null,
         "notNull": false,

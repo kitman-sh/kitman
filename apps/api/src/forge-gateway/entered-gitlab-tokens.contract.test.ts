@@ -132,6 +132,21 @@ describe('a GitLab token a person enters', () => {
     })
   )
 
+  it.effect("is refused when it also reaches its person's own account, naming what it may do there", () =>
+    Effect.gen(function* () {
+      const onAccount = {
+        access: 'user',
+        permissions: ['read_personal_access_token', 'create_personal_access_token'],
+        project_id: null,
+        group_id: null
+      }
+
+      const refused = yield* refusal(newer, 'fetch', fineGrained([onAccount, inProject(['download_code'])]))
+
+      expect(refused).toContain("its person's own account (create_personal_access_token)")
+    })
+  )
+
   it.effect('is refused without a permission its purpose needs, which the refusal names', () =>
     Effect.gen(function* () {
       expect(yield* refusal(newer, 'fetch', fineGrained([inProject(['push_code'])]))).toContain('Code: Download')

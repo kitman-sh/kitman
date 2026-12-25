@@ -10,11 +10,13 @@ CREATE TABLE "repo_tokens" (
 	"entered_by_user_id" text NOT NULL,
 	"entered_at" timestamp NOT NULL,
 	"ends_at" timestamp
-);--> statement-breakpoint
+);
+--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "makes_runner_tokens" boolean;--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "runner_token_notice_due" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "integrations" ADD COLUMN "runner_token_grace_ends_at" timestamp;--> statement-breakpoint
-ALTER TABLE "repo_bindings" ADD COLUMN "runner_token_refused_at" timestamp;--> statement-breakpoint
+ALTER TABLE "repo_bindings" ADD COLUMN "runner_fetch_token_refused_at" timestamp;--> statement-breakpoint
+ALTER TABLE "repo_bindings" ADD COLUMN "runner_push_token_refused_at" timestamp;--> statement-breakpoint
 CREATE UNIQUE INDEX "repo_tokens_repository_purpose_uidx" ON "repo_tokens" ("repo_binding_id","purpose");--> statement-breakpoint
 CREATE INDEX "repo_tokens_workspace_idx" ON "repo_tokens" ("workspace_id");--> statement-breakpoint
 CREATE INDEX "repo_tokens_connection_idx" ON "repo_tokens" ("connection_id");--> statement-breakpoint

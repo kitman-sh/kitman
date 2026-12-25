@@ -20,14 +20,7 @@ import {
 } from '@kitman/core'
 import { randomBase64Url } from '@kitman/core/crypto'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
-import {
-  integrations,
-  teamDeliverySettings,
-  repoBindings,
-  repoTokens,
-  teams,
-  type RepoBindingWebhook
-} from '@kitman/db'
+import { integrations, teamDeliverySettings, repoBindings, teams, type RepoBindingWebhook } from '@kitman/db'
 import { and, asc, eq, ne, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -41,6 +34,7 @@ import { forgeProvider } from '../forge-gateway/provider'
 import { ForgeConnectionService, forgeConnectionSettings, forgeKind, reachesHost } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { CredentialEncryptionService } from './credential-encryption.service'
+import { forgetUnusedRepoTokens } from './repo-token-retention'
 import { runnerAccessOf } from './runner-access'
 
 interface RepoBindingListValue {
@@ -640,8 +634,7 @@ export const RepoBindingServiceLive = Layer.effect(
           const now = yield* currentDate
 
           const [removed] = yield* db.transaction(tx =>
-            Effect.andThen(
-              tx.delete(repoTokens).where(eq(repoTokens.repoBindingId, binding.id)),
+            Effect.tap(
               tx
                 .update(repoBindings)
                 .set({
@@ -651,7 +644,8 @@ export const RepoBindingServiceLive = Layer.effect(
                   updatedAt: now
                 })
                 .where(eq(repoBindings.id, binding.id))
-                .returning()
+                .returning(),
+              () => forgetUnusedRepoTokens(tx, binding.id)
             )
           )
 

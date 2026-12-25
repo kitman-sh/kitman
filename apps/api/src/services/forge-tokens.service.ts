@@ -17,6 +17,7 @@ import { CredentialEncryptionService } from './credential-encryption.service'
 import { ForgeConnectionService, forgeConnectionSettings } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { RepoTokens } from './repo-tokens.service'
+import { refusalRecord, wasRefused } from './runner-access'
 import { tellOfRunnerTokens } from './runner-token-notice'
 
 type ConnectionRow = typeof integrations.$inferSelect
@@ -41,8 +42,8 @@ interface ForgeTokensValue {
     request: ForgeTokenRequest
   ) => Effect.Effect<string, Error>
   /**
-   * Reads which GitLab connections make their Runners tokens, where Kitman does not know, and tells the people of one
-   * already in use that makes none which repositories need them, once. One that gives no answer is asked again later.
+   * Reads which GitLab connections make their Runners tokens, where Kitman knows of none yet, and tells the people of
+   * one already in use that makes none which repositories need them, once. One that gives no answer is asked again later.
    */
   readonly announceDue: Effect.Effect<{ readonly settled: number; readonly failed: number }, Error>
   /**
@@ -195,7 +196,7 @@ export const ForgeTokensLive = Layer.effect(
         )
 
         if (Result.isSuccess(outcome)) {
-          if (binding.runnerTokenRefusedAt !== null) yield* recordRefusal(binding, null)
+          if (wasRefused(binding, request.purpose)) yield* recordRefusal(binding, request.purpose, null)
 
           return outcome.success
         }
@@ -203,7 +204,7 @@ export const ForgeTokensLive = Layer.effect(
         const refusal = outcome.failure
 
         if (refusal.status >= 500) return yield* refusal
-        yield* recordRefusal(binding, yield* currentDate)
+        yield* recordRefusal(binding, request.purpose, yield* currentDate)
 
         return yield* new HttpError(
           refusal.status,
@@ -212,8 +213,8 @@ export const ForgeTokensLive = Layer.effect(
         )
       })
 
-    const recordRefusal = (binding: RepoBindingRow, runnerTokenRefusedAt: Date | null) =>
-      db.update(repoBindings).set({ runnerTokenRefusedAt }).where(eq(repoBindings.id, binding.id))
+    const recordRefusal = (binding: RepoBindingRow, purpose: ForgeAccessPurpose | undefined, at: Date | null) =>
+      db.update(repoBindings).set(refusalRecord(purpose, at)).where(eq(repoBindings.id, binding.id))
 
     const makesTokens = (connection: ConnectionRow) =>
       Effect.gen(function* () {
@@ -322,7 +323,12 @@ export const ForgeTokensLive = Layer.effect(
             and(
               eq(integrations.provider, 'gitlab'),
               eq(integrations.status, 'connected'),
-              or(isNull(integrations.makesRunnerTokens), eq(integrations.runnerTokenNoticeDue, true))
+              // An older GitLab is asked again each time, since it may have been updated.
+              or(
+                isNull(integrations.makesRunnerTokens),
+                eq(integrations.makesRunnerTokens, false),
+                eq(integrations.runnerTokenNoticeDue, true)
+              )
             )
           )
 

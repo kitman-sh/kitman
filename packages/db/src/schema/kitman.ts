@@ -261,8 +261,9 @@ export const repoBindings = pgTable(
     status: text('status').default('active').notNull(),
     webhookJson: jsonb('webhook_json').$type<RepoBindingWebhook>(),
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
-    /** When its GitLab last refused to make a Runner's token for it; null once it made one. */
-    runnerTokenRefusedAt: timestamp('runner_token_refused_at'),
+    /** When its GitLab last refused to make a Runner's token of each purpose for it; null once it made one. */
+    runnerFetchTokenRefusedAt: timestamp('runner_fetch_token_refused_at'),
+    runnerPushTokenRefusedAt: timestamp('runner_push_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
     ...timestamps

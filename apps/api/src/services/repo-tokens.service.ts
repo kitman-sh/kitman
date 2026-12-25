@@ -7,7 +7,8 @@ import {
   type RepoTokenSummary
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { type repoBindings, repoTokens } from '@kitman/db'
+import { repoBindings, repoTokens } from '@kitman/db'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, eq } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -21,7 +22,8 @@ import { Db } from '../infra/db'
 import { recordAuditEvent } from './audit.service'
 import { ForgeConnectionService, forgeConnectionSettings } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
-import { bindingForgeConnection, resolveRepoBindingRow } from './repo-binding.service'
+import { bindingForgeConnection } from './repo-binding.service'
+import { forgetUnusedRepoTokens, mayTransfer } from './repo-token-retention'
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
@@ -44,6 +46,8 @@ interface RepoTokensValue {
     input: RepoTokenRef & { readonly token: Redacted.Redacted<string> }
   ) => Effect.Effect<RepoTokenSummary, Error>
   readonly remove: (ref: RepoTokenRef) => Effect.Effect<void, Error>
+  /** Forgets the tokens a removed repository kept to have its checkpoint refs deleted, once none is left. */
+  readonly forgetUnused: Effect.Effect<void, Error>
   /** The token entered for the repository and purpose, or only when it ended. For Kitman's own use: no route returns it. */
   readonly entered: (
     binding: RepoBindingRow,
@@ -85,12 +89,19 @@ export const RepoTokensLive = Layer.effect(
         if (actor.actorType !== 'human')
           return yield* new ForbiddenError("Only a person, never an agent, may manage a repository's tokens")
 
-        const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId).pipe(
-          Effect.catchIf(
-            error => error instanceof BadRequestError,
-            () => Effect.fail(new NotFoundError('Repository not found'))
+        const [binding] = yield* db
+          .select()
+          .from(repoBindings)
+          .where(
+            and(
+              eq(repoBindings.id, repoBindingId),
+              eq(repoBindings.workspaceId, workspaceId),
+              readableTeam(repoBindings.teamId, yield* TeamReader),
+              mayTransfer(db)
+            )
           )
-        )
+
+        if (binding === undefined) return yield* new NotFoundError('Repository not found')
 
         return { binding, userId: actor.userId }
       })
@@ -188,6 +199,7 @@ export const RepoTokensLive = Layer.effect(
             })
           )
         }),
+      forgetUnused: forgetUnusedRepoTokens(db),
       entered: (binding, purpose) =>
         Effect.gen(function* () {
           const [row] = yield* db.select().from(repoTokens).where(ofRepository(binding.id, purpose))

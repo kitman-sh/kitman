@@ -2,11 +2,12 @@ import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import { createId, type RepoTokenPurpose } from '@kitman/core'
+import { TestFailure } from '@kitman/core/test-failure'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { integrations, members, organizations, repoBindings, repoTokens, teamMembers, teams, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
-import { eq } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -32,6 +33,14 @@ const dayMs = 86_400_000
 const older = 'gitlab.older.test'
 
 const newer = 'gitlab.newer.test'
+
+const updating = 'gitlab.updating.test'
+
+const versions = new Map([
+  [older, '18.11.2-ee'],
+  [newer, '19.8.0-pre'],
+  [updating, '18.11.2-ee']
+])
 
 const runtime = ManagedRuntime.make(
   Layer.merge(AppLayer, AppConfigLive).pipe(
@@ -65,6 +74,10 @@ const personsTokens = new Map<string, object>(
     'person-push': { scopes: ['write_repository'], user_id: 1001 },
     'person-elsewhere': { scopes: ['read_repository'], user_id: 1002 },
     'person-ended': { scopes: ['read_repository'], user_id: 1001, active: false, expires_at: '2020-01-01' },
+    'person-fine-push': {
+      scopes: ['granular'],
+      granular_scopes: [{ access: 'selected_memberships', project_id: 1001, permissions: ['push_code'] }]
+    },
     'person-agent': {
       scopes: ['granular'],
       granular_scopes: [{ access: 'selected_memberships', project_id: 1001, permissions: agentNeeds }]
@@ -82,7 +95,7 @@ const gitlab = withFakeFetch((url, init) => {
   const path = decodeURIComponent(pathname.replace('/api/v4', ''))
   const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? ''
 
-  if (path === '/version') return Response.json({ version: hostname === older ? '18.11.2-ee' : '19.8.0-pre' })
+  if (path === '/version') return Response.json({ version: versions.get(hostname) })
 
   if (path === '/user') return Response.json({ id: 7, username: 'ada' })
 
@@ -197,11 +210,14 @@ const workspaceOn = (name: string, host: string) =>
       })
     )
 
-    const connection = yield* as(ada).connectForgeWithToken(workspaceId, {
-      provider: 'gitlab',
-      baseUrl: `https://${host}`,
-      accessToken: 'connection-token'
-    })
+    const connectAt = (at: string) =>
+      as(ada).connectForgeWithToken(workspaceId, {
+        provider: 'gitlab',
+        baseUrl: `https://${at}`,
+        accessToken: 'connection-token'
+      })
+
+    const connection = yield* connectAt(host)
 
     const bind = (repository: string, team?: string) =>
       as(ada).createRepoBinding(workspaceId, {
@@ -224,6 +240,8 @@ const workspaceOn = (name: string, host: string) =>
       bind,
       repoBindingId,
       connectionId: connection.id,
+      connectAt,
+      connect: connectAt(host),
       runnerAccess: Effect.map(
         as(ada).listRepoBindings(workspaceId),
         ({ items }) => items.find(item => item.id === repoBindingId)?.runnerAccess
@@ -371,13 +389,98 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         )
         expect(yield* old.runnerAccess).toEqual({ state: 'missing' })
 
-        yield* db(client =>
+        const refusedToPush = db(client =>
           client
             .update(repoBindings)
-            .set({ runnerTokenRefusedAt: toDate(wallClockMillis()) })
+            .set({ runnerPushTokenRefusedAt: toDate(wallClockMillis()) })
             .where(eq(repoBindings.id, recent.repoBindingId))
         )
+
+        yield* refusedToPush
         expect(yield* recent.runnerAccess).toEqual({ state: 'missing' })
+
+        yield* recent.set('push', 'person-fine-push')
+        expect(yield* recent.runnerAccess).toEqual({ state: 'made' })
+
+        yield* as(recent.ada).removeRepoToken(recent.workspaceId, recent.repoBindingId, 'push')
+        expect(yield* recent.runnerAccess).toEqual({ state: 'missing' })
+
+        yield* recent.connect
+        yield* announceDue
+        expect(yield* recent.runnerAccess).toEqual({ state: 'made' })
+      }),
+    30_000
+  )
+
+  it.live(
+    'answers made once an older GitLab was updated to one that makes tokens',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* workspaceOn('updated', updating)
+
+        yield* announceDue
+        expect(yield* mine.runnerAccess).toEqual({ state: 'missing' })
+
+        versions.set(updating, '19.8.0-pre')
+        yield* announceDue
+        expect(yield* mine.runnerAccess).toEqual({ state: 'made' })
+      }),
+    30_000
+  )
+
+  it.live(
+    'gives every connection in use at the host the same 30 days, and one made anew none',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* workspaceOn('grace', older)
+        const second = `${mine.connectionId}-second`
+
+        const rows = db(client =>
+          client
+            .select()
+            .from(integrations)
+            .where(eq(integrations.workspaceId, mine.workspaceId))
+            .orderBy(asc(integrations.createdAt))
+        )
+
+        yield* mine.setConnection({ runnerTokenNoticeDue: true })
+        const [first] = yield* rows
+
+        if (first === undefined) return yield* new TestFailure({ message: 'expected the connection' })
+        yield* db(client =>
+          client.insert(integrations).values({
+            ...first,
+            id: second,
+            connectionKey: 'second',
+            createdAt: toDate(first.createdAt.getTime() + 1_000)
+          })
+        )
+        yield* announceDue
+
+        const endsAt = (yield* rows)[0]?.runnerTokenGraceEndsAt
+
+        expect(endsAt).toBeInstanceOf(Date)
+        expect((yield* rows).map(row => [row.runnerTokenNoticeDue, row.runnerTokenGraceEndsAt])).toEqual([
+          [false, endsAt],
+          [false, endsAt]
+        ])
+
+        yield* mine.connect
+        yield* announceDue
+        expect((yield* rows)[0]?.runnerTokenGraceEndsAt).toEqual(endsAt)
+
+        yield* mine.connectionCall('DELETE', `/${mine.connectionId}`)
+        expect(yield* mine.runnerAccess).toEqual({ state: 'connection', endsAt: endsAt?.toISOString() })
+
+        yield* mine.connect
+        yield* announceDue
+        expect((yield* rows)[0]?.runnerTokenGraceEndsAt).toBeNull()
+        expect(yield* mine.runnerAccess).toEqual({ state: 'missing' })
+
+        // The same account id at another host takes the connection's row.
+        yield* mine.setConnection({ runnerTokenNoticeDue: true, runnerTokenGraceEndsAt: endsAt ?? null })
+        yield* mine.connectAt(newer)
+        expect((yield* rows)[0]).toMatchObject({ runnerTokenNoticeDue: false, runnerTokenGraceEndsAt: null })
       }),
     30_000
   )
@@ -412,6 +515,34 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         expect(toBob?.payload).toMatchObject({ repositories: ['acme/app'], moreRepositories: 1 })
         expect(toBob?.body).not.toContain('acme/hidden')
         expect(yield* told(mine.mia)).toEqual([])
+      }),
+    30_000
+  )
+
+  it.live(
+    "tells a private Team's members of its repositories when no owner or admin is one of them",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* workspaceOn('told-team', older)
+        yield* mine.bind('hidden', mine.teamId)
+        yield* db(client =>
+          client.update(teamMembers).set({ userId: mine.mia }).where(eq(teamMembers.teamId, mine.teamId))
+        )
+        yield* mine.setConnection({ runnerTokenNoticeDue: true })
+        yield* announceDue
+
+        const told = (person: string) =>
+          Effect.map(as(person).listInbox(mine.workspaceId), ({ items }) =>
+            items
+              .flatMap(item => item.notifications)
+              .filter(entry => entry.kind === 'forge_tokens_needed')
+              .map(entry => entry.payload)
+          )
+
+        expect(yield* told(mine.mia)).toEqual([
+          { host: older, repositories: ['acme/hidden'], endsAt: expect.any(String) }
+        ])
+        expect(yield* told(mine.ada)).toMatchObject([{ repositories: ['acme/app'], moreRepositories: 1 }])
       }),
     30_000
   )

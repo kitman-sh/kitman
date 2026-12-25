@@ -1,53 +1,46 @@
-import type { RepoTokenPurpose, RunnerAccess } from '@kitman/core'
+import type { ForgeAccessPurpose, RunnerAccess } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { integrations, repoBindings, repoTokens } from '@kitman/db'
 import { and, asc, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { DbValue } from '../infra/db'
-import { forgeConnectionSettings, reachesHost } from './forge-connection.service'
+import { reachesHost } from './forge-connection.service'
+import { mayTransfer } from './repo-token-retention'
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
 type Reader = Pick<DbValue, 'select'>
 
-/** The Workspace's working connections to a GitLab, in the order a repository takes the first that reaches its host. */
-const gitlabConnections = (db: Reader, workspaceId: string) =>
-  db
-    .select()
-    .from(integrations)
-    .where(
-      and(
-        eq(integrations.workspaceId, workspaceId),
-        eq(integrations.provider, 'gitlab'),
-        eq(integrations.status, 'connected')
-      )
-    )
-    .orderBy(asc(integrations.createdAt), asc(integrations.id))
+const transferPurposes = ['fetch', 'push'] as const satisfies readonly ForgeAccessPurpose[]
 
-/** The active repositories whose Runners go through this connection, by id. */
-export const repositoriesThrough = (db: Reader, connection: typeof integrations.$inferSelect) =>
-  Effect.gen(function* () {
-    const { host } = forgeConnectionSettings(connection)
-    const first = (yield* gitlabConnections(db, connection.workspaceId)).find(row => reachesHost(row, host))
+/** Where a repository keeps when its GitLab refused to make a token of each purpose. */
+const refusedAtColumns = {
+  fetch: 'runnerFetchTokenRefusedAt',
+  push: 'runnerPushTokenRefusedAt'
+} as const satisfies Record<ForgeAccessPurpose, keyof RepoBindingRow>
 
-    if (first?.id !== connection.id) return []
+/** A repository's record that its GitLab refused, or with null made, a token for the purpose, or for both without one. */
+export const refusalRecord = (purpose: ForgeAccessPurpose | undefined, at: Date | null) => ({
+  ...(purpose === 'push' ? undefined : { runnerFetchTokenRefusedAt: at }),
+  ...(purpose === 'fetch' ? undefined : { runnerPushTokenRefusedAt: at })
+})
 
-    const active = yield* db
+/** Whether the repository's GitLab last refused to make a token for the purpose, or for either without one. */
+export const wasRefused = (binding: RepoBindingRow, purpose?: ForgeAccessPurpose) =>
+  (purpose === undefined ? transferPurposes : [purpose]).some(of => binding[refusedAtColumns[of]] !== null)
+
+/** The repositories of a Workspace at a GitLab host that Runners may still transfer, by id. */
+export const repositoriesAt = (db: Reader, workspaceId: string, connection: typeof integrations.$inferSelect) =>
+  Effect.map(
+    db
       .select({ id: repoBindings.id, host: repoBindings.host })
       .from(repoBindings)
-      .where(
-        and(
-          eq(repoBindings.workspaceId, connection.workspaceId),
-          eq(repoBindings.provider, 'gitlab'),
-          eq(repoBindings.status, 'active')
-        )
-      )
+      .where(and(eq(repoBindings.workspaceId, workspaceId), eq(repoBindings.provider, 'gitlab'), mayTransfer(db))),
+    rows => rows.flatMap(row => (reachesHost(connection, row.host) ? [row.id] : []))
+  )
 
-    return active.flatMap(binding => (reachesHost(connection, binding.host) ? [binding.id] : []))
-  })
-
-/** The repositories, of these, with an entered token for each of a Runner's purposes that has not ended. */
-export const repositoriesWithTokens = (db: Reader, repoBindingIds: readonly string[]) =>
+/** The purposes, by repository, whose transfers still lack an entered token that has not ended. */
+export const purposesWithoutToken = (db: Reader, repoBindingIds: readonly string[]) =>
   Effect.gen(function* () {
     const rows = yield* db
       .select({ repoBindingId: repoTokens.repoBindingId, purpose: repoTokens.purpose })
@@ -55,27 +48,30 @@ export const repositoriesWithTokens = (db: Reader, repoBindingIds: readonly stri
       .where(
         and(
           inArray(repoTokens.repoBindingId, [...repoBindingIds]),
-          inArray(repoTokens.purpose, ['fetch', 'push']),
           or(isNull(repoTokens.endsAt), gt(repoTokens.endsAt, yield* currentDate))
         )
       )
 
-    const holding = (purpose: RepoTokenPurpose) =>
-      new Set(rows.flatMap(row => (row.purpose === purpose ? [row.repoBindingId] : [])))
-
-    const [fetch, push] = [holding('fetch'), holding('push')]
-
-    return new Set(repoBindingIds.filter(id => fetch.has(id) && push.has(id)))
+    return new Map(
+      repoBindingIds.map(id => [
+        id,
+        transferPurposes.filter(purpose => !rows.some(row => row.repoBindingId === id && row.purpose === purpose))
+      ])
+    )
   })
 
 const stateOf = (
   connection: typeof integrations.$inferSelect,
   binding: RepoBindingRow,
+  withoutToken: readonly ForgeAccessPurpose[],
   now: Date
 ): RunnerAccess | undefined => {
+  if (withoutToken.length === 0) return { state: 'entered' }
+
   if (connection.makesRunnerTokens === null) return undefined
 
-  if (connection.makesRunnerTokens) return { state: binding.runnerTokenRefusedAt === null ? 'made' : 'missing' }
+  if (connection.makesRunnerTokens)
+    return { state: withoutToken.some(purpose => wasRefused(binding, purpose)) ? 'missing' : 'made' }
   const endsAt = connection.runnerTokenGraceEndsAt
 
   return endsAt !== null && endsAt > now ? { state: 'connection', endsAt: endsAt.toISOString() } : { state: 'missing' }
@@ -88,9 +84,20 @@ export const runnerAccessOf = (db: Reader, workspaceId: string, bindings: readon
 
     if (asked.length === 0) return new Map<string, RunnerAccess>()
 
-    const connections = yield* gitlabConnections(db, workspaceId)
+    // A repository takes the first that reaches its host.
+    const connections = yield* db
+      .select()
+      .from(integrations)
+      .where(
+        and(
+          eq(integrations.workspaceId, workspaceId),
+          eq(integrations.provider, 'gitlab'),
+          eq(integrations.status, 'connected')
+        )
+      )
+      .orderBy(asc(integrations.createdAt), asc(integrations.id))
 
-    const entered = yield* repositoriesWithTokens(
+    const withoutToken = yield* purposesWithoutToken(
       db,
       asked.map(binding => binding.id)
     )
@@ -102,7 +109,7 @@ export const runnerAccessOf = (db: Reader, workspaceId: string, bindings: readon
         const connection = connections.find(row => reachesHost(row, binding.host))
 
         if (connection === undefined) return []
-        const access = entered.has(binding.id) ? { state: 'entered' as const } : stateOf(connection, binding, now)
+        const access = stateOf(connection, binding, withoutToken.get(binding.id) ?? [], now)
 
         return access === undefined ? [] : [[binding.id, access] as const]
       })

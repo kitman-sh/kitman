@@ -22,6 +22,9 @@ const enteredTokenNeeds = {
   }
 } as const satisfies Record<RepoTokenPurpose, { permissions: readonly string[]; scope: string | undefined }>
 
+/** The one permission on its person's account a token needs, for GitLab to tell it what it may do. */
+const readsItself = 'read_personal_access_token'
+
 /** Each permission as GitLab's token page names it. */
 const permissionLabels = {
   download_code: 'Code: Download',
@@ -296,7 +299,16 @@ export const checkEnteredToken = (
           )
         : token
 
-    // A permission on the token's own user reaches no project.
+    const onAccount = (scopes ?? [])
+      .flatMap(scope => (scope.access === 'user' ? scope.permissions : []))
+      .filter(permission => permission !== readsItself)
+
+    // Some of these make further tokens, which reach whatever the person does.
+    if (onAccount.length > 0)
+      return yield* new BadRequestError(
+        `This token also reaches its person's own account (${onAccount.join(', ')}). Make one whose only user permission is Personal Access Token: Read`
+      )
+
     const reached = (scopes ?? []).filter(scope => scope.access !== 'user')
 
     if (reached.some(scope => scope.project_id !== project.id))

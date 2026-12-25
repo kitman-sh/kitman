@@ -120,10 +120,17 @@ the user Kitman's connection belongs to.
 Before keeping a token, Kitman asks GitLab what it may do. It refuses one that has ended, reaches another project, or
 lacks the purpose's permission. Whoever may bind the repository may enter, list and remove tokens; an agent may not.
 Nobody can read a token back. An entered token is used before one Kitman would make. Kitman does not renew it: once it
-has ended and Kitman cannot make one, transfers fail and name the command to run.
+has ended and Kitman cannot make one, transfers fail and name the command to run. On 19.2 or newer it also refuses a
+token with any other user permission than Personal Access Token: Read, since that reaches the person's own account.
+
+A repository that is removed keeps its tokens, and takes new ones, while Kitman's checkpoint refs are still there: a
+Runner deletes those once their Run is done, up to 14 days after it failed or was canceled. Kitman then forgets the
+tokens.
 
 A connection that was in use before this rule still gives an older GitLab's Runners its own token for 30 days. Kitman
-tells the Workspace's owners and admins once, in their Inbox, which repositories need tokens and by which day. A new
-connection has no such days. The API's repository answer says in `runnerAccess` what a repository's Runners get:
+tells the Workspace's owners and admins once, in their Inbox, which repositories need tokens and by which day; for a
+private Team none of them is in, it tells the Team's members. Every connection in use at that GitLab gets the same day.
+Reconnecting one keeps it; a new connection, one that was disconnected, or one moved to another host has no such days. The API's repository answer says in `runnerAccess` what a repository's Runners get:
 `made`, `entered`, `missing`, or `connection` with the day it ends. It is absent until Kitman has read the GitLab's
-version, a few minutes after connecting it at most when it answers.
+version, a few minutes after connecting it at most when it answers. An older GitLab that is updated reads `made` within
+minutes too.
