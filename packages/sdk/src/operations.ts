@@ -602,7 +602,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'pairingId'],
     namespacePath: ['workspaces', 'pairingCodes', 'status'],
     tags: ['workspaces'],
-    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+    summary:
+      'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired, and how far the machine says it is.'
   },
   {
     name: 'redeemPairingCode',
@@ -611,6 +612,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'reportPairingProgress',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'report'],
+    tags: ['workspaces'],
+    summary:
+      'Report the step a joining machine has reached, or why it stopped, with its Pairing Code: while the code is unexpired, and for 30 minutes after it was redeemed.'
   },
   {
     name: 'startGithubConnection',

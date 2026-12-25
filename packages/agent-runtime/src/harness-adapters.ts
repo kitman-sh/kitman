@@ -557,7 +557,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
     effortArgs: ['--effort', '{effort}'],
     // Orchestrator takes its planner's and executor's effort from its settings.
-    effortUnsupportedModels: ['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
+    effortUnsupportedModels: ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
     autoPermissionArgs: ['--dangerously-skip-permissions'],
     // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
     // 300K with each.

@@ -326,8 +326,8 @@ describe('harness adapters', () => {
 
     expect(launch).toMatchObject({
       binary: 'agy',
-      // gemini-4-neon rejects --effort, so effortArgs are omitted for it.
-      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon'],
+      // Without --effort agy runs Neon at High.
+      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'medium'],
       env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K', HOME: '/run/kitman' },
       ownHome: {
         path: '/run/kitman',
