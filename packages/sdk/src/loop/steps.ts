@@ -21,14 +21,26 @@ import {
   decodeAnswerSchema
 } from '@kitman/core/question-answer'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
+import { currentDate } from '@kitman/core/time'
+import type { DecisionDeclaration, DecisionOption } from '@kitman/core/decision-question'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
 import type { MeasurePlan } from '@kitman/core/work-unit'
+import {
+  type AnyDecision,
+  declaredDecision,
+  type DecisionDrafts,
+  DraftedDecision,
+  type DraftedWith,
+  type OptionsDecision,
+  type StructuredDecision
+} from './decision'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
 import type { HostStepKind } from './activities'
@@ -266,6 +278,21 @@ export type QuestionLaunch = Launch &
     readonly to?: string
   }
 
+/** A decision as the host puts it to a person, in the decision schema. */
+export type DecisionAsked = {
+  readonly step: string
+  readonly prompt: string
+  readonly decision: DecisionDeclaration
+  /** Only a person may answer it. */
+  readonly humanOnly?: true
+  /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
+  readonly questions?: QuestionsPolicy
+  /** The one person, who can see the Run, it is addressed to, who alone is told and may answer, besides admins. */
+  readonly to?: string
+}
+
+export type DecisionLaunch = Launch & DecisionAsked
+
 export type VerificationLaunch = Launch & {
   /** The Run's head when left out. */
   readonly revision?: string
@@ -416,6 +443,12 @@ export class LoopHost extends Context.Service<
   {
     readonly startAgentWork: (launch: AgentWorkLaunch) => Effect.Effect<void, StepFailed>
     readonly putQuestion: (launch: QuestionLaunch) => Effect.Effect<void, StepFailed>
+    /** Puts a decision whose answer resolves the Step's deferred. */
+    readonly putDecision: (launch: DecisionLaunch) => Effect.Effect<void, StepFailed>
+    /** Opens a decision whose settling is recorded as `question.settled`. */
+    readonly openDecision: (
+      asked: DecisionAsked
+    ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, StepFailed>
     readonly admitChild: (launch: ChildLaunch) => Effect.Effect<void, StepFailed>
     readonly awaitEvent: (launch: EventWaitLaunch) => Effect.Effect<void, StepFailed>
     readonly startVerification: (launch: VerificationLaunch) => Effect.Effect<void, StepFailed>
@@ -482,9 +515,15 @@ export const answerDeferred = (step: string) =>
 /** Who gave an answer: a person, the Question's default, full auto, a decision's unanswered rule, or the Mission's PM. */
 export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'unanswered', 'pm'])
 
+const StructuredGiven = Schema.Struct({ answer: Schema.String, by: AnswerTakenBy })
+
 export const structuredAnswerDeferred = (step: string) =>
-  DurableDeferred.make(`ask/${step}`, {
-    success: Schema.Struct({ answer: Schema.String, by: AnswerTakenBy }),
+  DurableDeferred.make(`ask/${step}`, { success: StructuredGiven, error: StepFailed })
+
+/** A decision's answer: an option's id, an answer and who gave it when it has an answer schema, or a drafted option. */
+export const decisionDeferred = (step: string) =>
+  DurableDeferred.make(answerDeferred(step).name, {
+    success: Schema.Union([Schema.String, StructuredGiven, DraftedDecision]),
     error: StepFailed
   })
 
@@ -663,7 +702,7 @@ export const AskingNobody = Context.Reference<boolean>('@kitman-sh/sdk/loop/Aski
 export const askingNobody = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, AskingNobody, true)
 
-const questionsPolicy = (own: QuestionsPolicy | undefined) =>
+export const questionsPolicy = (own: QuestionsPolicy | undefined) =>
   Effect.gen(function* () {
     return own ?? ((yield* AskingNobody) ? ('refuse' as const) : undefined)
   })
@@ -1062,14 +1101,73 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
     return { answer: decoded.value as A, by: taken.by } satisfies StructuredAnswer<A>
   })
 
+/** Reads a decision as it opens, a Duration in its `unanswered` rule counted from now. */
+export const decisionAsked = (step: string, asked: AnyDecision, questions: QuestionsPolicy | undefined) =>
+  Effect.gen(function* () {
+    const read = declaredDecision(asked, yield* currentDate)
+
+    if ('rule' in read) return yield* new StepFailed({ step, reason: read.problem, code: read.rule })
+
+    return {
+      step,
+      prompt: asked.question,
+      decision: read.decision,
+      ...(asked.humanOnly === true ? { humanOnly: true } : undefined),
+      ...(questions === undefined ? undefined : { questions }),
+      ...(asked.to === undefined ? undefined : { to: asked.to })
+    } satisfies DecisionAsked
+  })
+
+const askDecision = (name: string, asked: AnyDecision) =>
+  Effect.gen(function* () {
+    const deferred = decisionDeferred(name)
+    const questions = yield* questionsPolicy(undefined)
+
+    yield* launch(deferred, (host, token) =>
+      Effect.flatMap(decisionAsked(name, asked, questions), decision => host.putDecision({ ...decision, token }))
+    )
+
+    const settled = yield* DurableDeferred.await(deferred)
+
+    if (!RuntimeType.isString(settled) && 'drafted' in settled) return { drafted: settled.drafted }
+
+    const answer = RuntimeType.isString(settled) ? settled : settled.answer
+    const optionIds = (asked.options ?? []).map(option => option.id)
+
+    if (optionIds.includes(answer)) return answer
+
+    const read = asked.answer === undefined ? undefined : decodeAnswerSchema(asked.answer)
+    const decoded = read !== undefined && 'schema' in read ? answerValue(read.schema, answer) : undefined
+
+    return decoded === undefined
+      ? yield* new QuestionRefused({ step: name, answer, options: optionIds })
+      : decoded.value
+  })
+
 /**
- * Puts a Question to a human, declaring exactly one way to answer it. With `options`, an answer outside them is
+ * Asks a person to decide, in the decision schema, and gives the id of the option taken, so a Loop switches on it. With
+ * `answer`, an `Answer` schema, it gives the value the answer decodes to; with `drafts`, `{ drafted }` when the answer
+ * picked an option drafted from a person's reply. `blocks` builds its `body`.
+ *
+ * Or puts a Question with a `prompt` to a human, declaring exactly one way to answer it. With `options`, an answer outside them is
  * refused. With `answer`, an `Answer` schema, the answer is JSON that schema takes, which Kitman checks when it is
  * given and refuses otherwise; `recommended`, `default` and the full-auto answers are values of it, and the Loop gets
  * the answer with who gave it. With `freeText`, the answer is `Words`, to hand on and never branch on. Keep the
  * prompt to the context and the decision: an option can carry a short `description` of its trade-off, and every
  * Question recommends an answer and says why.
  */
+export function ask<
+  const Options extends readonly DecisionOption[],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(name: string, decision: OptionsDecision<Options, Drafts>): AskEffect<Options[number]['id'] | DraftedWith<Drafts>>
+export function ask<
+  A,
+  const Options extends readonly DecisionOption[] = readonly [],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(
+  name: string,
+  decision: StructuredDecision<A, Options, Drafts>
+): AskEffect<A | Options[number]['id'] | DraftedWith<Drafts>>
 export function ask<const Options extends readonly QuestionOption[]>(
   name: string,
   question: OptionsQuestion<Options>
@@ -1078,7 +1176,7 @@ export function ask(name: string, question: FreeTextQuestion): AskEffect<Words>
 export function ask<A>(name: string, question: StructuredQuestion<A>): AskEffect<StructuredAnswer<A>>
 export function ask(
   name: string,
-  question: OptionsQuestion<readonly QuestionOption[]> | FreeTextQuestion | StructuredQuestion<unknown>
+  question: OptionsQuestion<readonly QuestionOption[]> | FreeTextQuestion | StructuredQuestion<unknown> | AnyDecision
 ): AskEffect<unknown> {
   return takeStep(
     name,
@@ -1091,6 +1189,8 @@ export function ask(
       StepFailed | QuestionRefused,
       LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
     > => {
+      if ('question' in question) return askDecision(name, question)
+
       const modes = [
         'options' in question && question.options !== undefined ? 'options' : [],
         'answer' in question && question.answer !== undefined ? 'answer' : [],

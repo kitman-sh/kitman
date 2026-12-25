@@ -12,6 +12,8 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Added
 
+- **A Loop asks in the decision schema.** `ask` and `openQuestion` take `{ question, options, recommendation, … }`, whose options have ids, and `ask` gives the chosen id as a typed value. `blocks` builds what the decision shows, `holds` names Tasks that wait on it, and `unanswered` says what happens while nobody answers. `testLoop` scripts its answer by option id. The shape with `prompt` still works, and the Loops of this Kit still ask in it. A Kit built with this SDK speaks Runner protocol 7, so deploy it to a Kitman of this version or later.
+
 - **The `drain` release trigger**, with Conductor 3.1.0 and Release 5.8.0. Merges into the default branch wait, and one Release takes them all once no Run lands work there any more, or after `maxWaitMinutes`, two hours when left out. Release has a `drain` When Clause on `release.due` with `drain: true`, which binds `repoBindingId`. A fork of Release that lists its own `when` adds that clause before a Team sets `drain`, or nothing releases. A Kit built before this version cannot read the trigger, so build and deploy yours again first. A Loop that switches on `releasesOn(releaseTrigger)` gets one more value.
 
 ### Changed

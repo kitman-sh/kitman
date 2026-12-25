@@ -452,8 +452,8 @@ which it refuses with 426. Those heartbeats keep `update_required` open. Refused
 lets its work in flight finish for up to 5 minutes (and until any running Verification finishes), then installs the release `/v1/runner-release` names and exits
 onto it. Its exit releases any Step still running, so another Runner takes it. A Runner on an unlisted protocol is
 refused every call, so it installs that release at once. Its Steps stop at their next lease renewal and go back to
-Kitman when their leases expire. The list is empty while protocol 5 is current, because protocol 5 changed the work
-heartbeat's `secrets`. A failed attempt, or a release older than the one the Runner runs (which an API mid-deploy can
+Kitman when their leases expire. While protocol 7 is current the list holds 5 and 6, and not 4, because protocol 5 changed
+the work heartbeat's `secrets`. A failed attempt, or a release older than the one the Runner runs (which an API mid-deploy can
 serve), keeps it on its current version, and it tries again after 10 minutes. So does a served release its Workspace's
 release channel does not offer: on `stable` a release candidate, and on either channel a dev build. A Runner refused as
 it starts follows the channel its last heartbeat named, kept under `runner-release-channels/` in its kitman config

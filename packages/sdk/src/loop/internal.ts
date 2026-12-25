@@ -13,6 +13,8 @@ export {
   type CompareLaunch,
   type TrainLaunch,
   type ConversationLaunch,
+  type DecisionAsked,
+  decisionDeferred,
   type DeployLaunch,
   effectUnconfirmed,
   eventDeferred,

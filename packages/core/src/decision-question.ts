@@ -466,6 +466,18 @@ const decodeDecisionFields = Schema.decodeUnknownResult(
   Schema.Struct({ ...decisionBodyFields, answerSchema: Schema.optionalKey(AnswerSchemaJson) })
 )
 
+/** Reads a declared decision, or the first rule it breaks that needs nothing but the decision: its shape, or its own option ids. */
+export const readDecisionDeclaration = (
+  declared: DecisionDeclaration
+): { readonly decision: DecisionDeclaration } | DecisionRefusal => {
+  const decoded = decodeDecisionFields(declared)
+
+  if (decoded._tag === 'Failure')
+    return refused('decision_shape', `The decision is not one Kitman reads: ${String(decoded.failure)}`)
+
+  return decisionConsistencyRefusal(decoded.success) ?? { decision: decoded.success }
+}
+
 /**
  * Reads a declared decision, or the first rule it breaks: its shape, its own option ids, the Workspace's limits, and
  * what a human-only Question or its kind allows. The rules that read other records, Run Files, ChangeRequests and
@@ -475,18 +487,11 @@ export const readDecision = (
   declared: DecisionDeclaration,
   context: DecisionContext
 ): { readonly decision: DecisionDeclaration } | DecisionRefusal => {
-  const decoded = decodeDecisionFields(declared)
+  const read = readDecisionDeclaration(declared)
 
-  if (decoded._tag === 'Failure')
-    return refused('decision_shape', `The decision is not one Kitman reads: ${String(decoded.failure)}`)
+  if ('rule' in read) return read
 
-  const decision = decoded.success
-
-  return (
-    decisionConsistencyRefusal(decision) ??
-    limitRefusal(decision, context.limits) ??
-    contextRefusal(decision, context) ?? { decision }
-  )
+  return limitRefusal(read.decision, context.limits) ?? contextRefusal(read.decision, context) ?? read
 }
 
 /** The Run Files a decision names, and whether each must be an HTML artifact. */

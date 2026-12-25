@@ -138,6 +138,8 @@ export const makeProgramRpcClient = (options: ConnectionOptions) =>
       suspend: (input: Parameters<typeof client.Suspend>[0]) => authorized(client.Suspend(input)),
       finishProgram: (input: Parameters<typeof client.FinishProgram>[0]) => authorized(client.FinishProgram(input)),
       putQuestion: (input: Parameters<typeof client.PutQuestion>[0]) => authorized(client.PutQuestion(input)),
+      putDecisionQuestion: (input: Parameters<typeof client.PutDecisionQuestion>[0]) =>
+        authorized(client.PutDecisionQuestion(input)),
       programSecrets: (input: Parameters<typeof client.ProgramSecrets>[0]) => authorized(client.ProgramSecrets(input)),
       startAgentStep: (input: Parameters<typeof client.StartAgentStep>[0]) => authorized(client.StartAgentStep(input)),
       startCapture: (input: Parameters<typeof client.StartCapture>[0]) => authorized(client.StartCapture(input)),
