@@ -339,6 +339,19 @@ describe('settingFromFlag', () => {
     expect(settingFromFlag('--check-sandbox', 'none')).toEqual({ checkSandbox: null })
   })
 
+  it('sets how much memory and processor the Runner may use, a fraction included', () => {
+    expect(settingFromFlag('--memory', '24')).toEqual({ memoryGib: 24 })
+    expect(settingFromFlag('--memory', '1.5')).toEqual({ memoryGib: 1.5 })
+    expect(settingFromFlag('--memory', 'auto')).toEqual({ memoryGib: 'auto' })
+    expect(settingFromFlag('--cpu', '6')).toEqual({ cpuCores: 6 })
+    expect(settingFromFlag('--cpu', 'auto')).toEqual({ cpuCores: 'auto' })
+
+    for (const value of ['0', '0.5', '-1', '1e1', '24GiB', 'none', '', '9'.repeat(400)]) {
+      expect(() => settingFromFlag('--memory', value)).toThrow('--memory takes auto or a number of GiB from 1 up')
+      expect(() => settingFromFlag('--cpu', value)).toThrow('--cpu takes auto or a number of cores from 1 up')
+    }
+  })
+
   it('refuses a value Kitman would, saying what the flag takes', () => {
     for (const value of ['0', '-1', '1.5', '1.0000000000000001', '1e1', '0x10', 'many', '', '9007199254740992'])
       expect(() => settingFromFlag('--io-concurrency', value)).toThrow(
@@ -371,6 +384,8 @@ describe('settingRows', () => {
         ...settings,
         ioConcurrency: 2,
         computeConcurrency: 1,
+        memoryGib: 8,
+        cpuCores: 4,
         sandbox: 'srt',
         fullAccessAllowed: false
       }).slice(0, 6)
@@ -384,6 +399,22 @@ describe('settingRows', () => {
     ])
   })
 
+  it('shows what a Runner may use now beside auto, and beside a number its machine does not have', () => {
+    const settings = { ...defaultRunnerSettings(true), cpuCores: 32 }
+
+    const rows = settingRows(settings, {
+      ...settings,
+      ioConcurrency: 12,
+      computeConcurrency: 8,
+      memoryGib: 47.6,
+      cpuCores: 24,
+      fullAccessAllowed: false
+    })
+
+    expect(rows).toContainEqual({ setting: 'memoryGib', value: 'auto', applied: '47.6' })
+    expect(rows).toContainEqual({ setting: 'cpuCores', value: '32', applied: '24' })
+  })
+
   it('shows the Priority a Runner could not apply, and why', () => {
     const settings = { ...defaultRunnerSettings(true), priority: 'background' as const }
 
@@ -392,6 +423,8 @@ describe('settingRows', () => {
         ...settings,
         ioConcurrency: 2,
         computeConcurrency: 1,
+        memoryGib: 8,
+        cpuCores: 4,
         priority: 'normal',
         priorityNotApplied: 'its machine has no systemd user manager',
         fullAccessAllowed: false
@@ -414,6 +447,8 @@ describe('settingRows', () => {
           ...settings,
           ioConcurrency: 2,
           computeConcurrency: 1,
+          memoryGib: 8,
+          cpuCores: 4,
           priorityNotApplied: 'set-property failed',
           fullAccessAllowed: false
         }
@@ -423,7 +458,14 @@ describe('settingRows', () => {
 
   it('shows no applied compute concurrency for a Runner that reports none', () => {
     const settings = defaultRunnerSettings(true)
-    const { ioConcurrency: _io, computeConcurrency: _compute, ...applied } = settings
+
+    const {
+      ioConcurrency: _io,
+      computeConcurrency: _compute,
+      memoryGib: _memory,
+      cpuCores: _cores,
+      ...applied
+    } = settings
 
     expect(settingRows(settings, { ...applied, fullAccessAllowed: false })[1]).toEqual({
       setting: 'computeConcurrency',

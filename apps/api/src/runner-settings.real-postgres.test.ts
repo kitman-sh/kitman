@@ -1,12 +1,13 @@
 import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
-import { createId, RunnerExecutionBackendKinds } from '@kitman/core'
+import { createId, LiveEventTypes, RunnerExecutionBackendKinds, RunnerSettingNames } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { agentHosts, agents, members, organizations, runners, users } from '@kitman/db'
+import { agentHosts, agents, liveEvents, members, organizations, runners, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import { and, eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -93,6 +94,14 @@ const runnerHeaders = (runnerId: string) => ({
 })
 
 const asRunner = (runnerId: string) =>
+  client({
+    ...runnerHeaders(runnerId),
+    [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(','),
+    [RunnerHeaders.settings]: RunnerSettingNames.join(',')
+  })
+
+/** A Runner from before `memoryGib` and `cpuCores`, which names no settings it reads. */
+const asRunnerBeforeRoom = (runnerId: string) =>
   client({ ...runnerHeaders(runnerId), [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(',') })
 
 /** A Runner from before `vm`, which names no sandboxes it reads. */
@@ -201,7 +210,9 @@ contract('Runner settings on real PostgreSQL', () => {
           checkHosts: [],
           checkDockerImage: null,
           checkRegistryImage: null,
-          failedWorkspaceRetentionHours: 0
+          failedWorkspaceRetentionHours: 0,
+          memoryGib: 'auto',
+          cpuCores: 'auto'
         })
 
         const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
@@ -590,6 +601,135 @@ contract('Runner settings on real PostgreSQL', () => {
         expect((yield* as(person).getRunner(runner)).settings).toMatchObject({ sandbox: 'vm', checkSandbox: 'vm' })
       }
     })
+  )
+
+  it.effect('memory and processor are set, read back with what the Runner may use now, and each change recorded', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      const changed = yield* as(ada).updateRunnerSettings(laptop, { memoryGib: 24.5, cpuCores: 6 })
+
+      expect(changed.settings).toMatchObject({ memoryGib: 24.5, cpuCores: 6 })
+      expect(changed.explicitSettings).toEqual(['memoryGib', 'cpuCores'])
+
+      const room = { memoryGib: 24.5, cpuCores: 6, othersUse: { memoryGib: 10, cpuCores: 1.5 } }
+      const heard = yield* asRunner(laptop).heartbeatRunner(laptop, { appliedSettings: { ...applied, ...room } })
+
+      expect(heard.settings).toMatchObject({ memoryGib: 24.5, cpuCores: 6 })
+      expect((yield* as(ada).getRunner(laptop)).appliedSettings).toMatchObject(room)
+
+      yield* as(ada).updateRunnerSettings(laptop, { memoryGib: 'auto' })
+
+      for (const refused of [{ memoryGib: 0 }, { memoryGib: 0.5 }, { cpuCores: 0 }, { cpuCores: -1 }])
+        expect((yield* as(ada).updateRunnerSettings(laptop, refused).pipe(Effect.flip)).status).toBe(400)
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ memoryGib: 'auto', cpuCores: 6 })
+
+      const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+      const recorded = history.items.map(({ setting, from, to, actorId, source }) => ({
+        setting,
+        from,
+        to,
+        actorId,
+        source
+      }))
+
+      expect(recorded[0]).toEqual({
+        setting: 'memoryGib',
+        from: 24.5,
+        to: 'auto',
+        actorId: ada,
+        source: 'person'
+      })
+      expect(recorded.slice(1)).toHaveLength(2)
+      expect(recorded.slice(1)).toEqual(
+        expect.arrayContaining([
+          { setting: 'memoryGib', from: 'auto', to: 24.5, actorId: ada, source: 'person' },
+          { setting: 'cpuCores', from: 'auto', to: 6, actorId: ada, source: 'person' }
+        ])
+      )
+    })
+  )
+
+  it.effect('a Runner from before memory and processor is sent neither, and keeps every other setting', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).updateRunnerSettings(laptop, { memoryGib: 24, cpuCores: 6, checkSandbox: 'vm', ioConcurrency: 3 })
+
+      // What it reported before it went back to an older kitman.
+      yield* asRunner(laptop).heartbeatRunner(laptop, {
+        appliedSettings: { ...applied, memoryGib: 24, cpuCores: 6, othersUse: { memoryGib: 1 } }
+      })
+
+      const answer = yield* asRunnerBeforeRoom(laptop).heartbeatRunner(laptop, {})
+
+      expect(encodeUnknownJsonStringSync(answer)).not.toMatch(/memoryGib|cpuCores|othersUse/u)
+      expect(answer.settings).toMatchObject({ checkSandbox: 'vm', ioConcurrency: 3 })
+      expect(answer.explicitSettings).toEqual(['ioConcurrency', 'checkSandbox'])
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ memoryGib: 24, cpuCores: 6 })
+    })
+  )
+
+  it.effect(
+    'what a Runner may use now ends when it stops heartbeating, and its moving tells the live channel nothing',
+    () =>
+      Effect.gen(function* () {
+        const { ada, laptop, workspaceId } = yield* seedWorkspace
+
+        const beat = (memoryGib: number) =>
+          asRunner(laptop).heartbeatRunner(laptop, { appliedSettings: { ...applied, memoryGib, cpuCores: 4 } })
+
+        const heardAt = (at: number) =>
+          inApp(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(runners)
+                .set({ lastHeartbeatAt: toDate(at) })
+                .where(eq(runners.id, laptop))
+            )
+          )
+
+        const recorded = inApp(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: liveEvents.id })
+              .from(liveEvents)
+              .where(
+                and(
+                  eq(liveEvents.type, LiveEventTypes.RunnerHeartbeatRecorded),
+                  eq(liveEvents.workspaceId, workspaceId)
+                )
+              )
+          )
+        )
+
+        yield* beat(40)
+        const before = (yield* recorded).length
+
+        // A heartbeat in a new minute is told whatever it reports, so each here follows one in its own minute.
+        const quiet = Effect.gen(function* () {
+          const minute = () => Math.floor(wallClockMillis() / 60_000)
+          const started = minute()
+          yield* heardAt(wallClockMillis())
+          const told = (yield* recorded).length
+          yield* beat(30)
+          const after = (yield* recorded).length
+
+          return minute() === started ? after - told : undefined
+        })
+
+        expect((yield* quiet) ?? (yield* quiet)).toBe(0)
+        expect(before).toBeGreaterThan(0)
+        expect((yield* as(ada).getRunner(laptop)).appliedSettings).toMatchObject({ memoryGib: 30, cpuCores: 4 })
+
+        yield* heardAt(wallClockMillis() - 3_600_000)
+
+        const offline = yield* as(ada).getRunner(laptop)
+
+        expect(offline.state.kind).toBe('offline')
+        expect(offline.appliedSettings).toEqual(applied)
+      })
   )
 
   it.effect('a shared Runner never adopts a sandbox from its environment, which never gave it one', () =>

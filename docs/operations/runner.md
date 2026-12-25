@@ -224,7 +224,7 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …] [--memory …] [--cpu …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
@@ -239,6 +239,29 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
 | `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
 | `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `memoryGib`, `cpuCores`   | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                             | Nothing starts by them yet; it reports what they come to in each heartbeat     |
+
+### Memory and processor
+
+`memoryGib` and `cpuCores` say how much of its machine a Runner may use ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+They change nothing about what it starts yet: `ioConcurrency` and `computeConcurrency` still decide that.
+
+- A number applies as it is, up to what the machine has, or its container or cgroup lets the Runner have.
+- `auto` leaves room for the machine's other users. Memory is all of it, less 2 GiB or a tenth, whichever is more, less
+  what processes outside the Runner's slices use now. Processor is all cores, less those such processes used on average
+  over the last minute. Where a limit on the Runner already leaves others memory or cores, only what they use beyond
+  that is taken off. When others need more, `auto` falls, and nothing that runs is ended for it.
+
+The Engine and its Environments run in the Runner's slice, so they are not other users; nor are its containers under a
+root Docker daemon that puts them in the Runner's slice of the system's systemd. Memory the kernel can take back, such
+as page cache, counts as nobody's. Another Runner on the machine is another user. Without a slice, as in a container, on
+macOS or without a systemd user manager, the Runner cannot tell others from itself: `auto` then leaves only the 2 GiB or
+tenth.
+
+The Runner works both out at each heartbeat and reports them in `appliedSettings.memoryGib`, `appliedSettings.cpuCores`
+and, for what others use, `appliedSettings.othersUse`. `kitman runner show <runner>` prints them. A Runner with several
+replicas shows what the last one to heartbeat reported, and one that is offline shows none. A Runner whose kitman is older
+than these settings is not sent them.
 
 ### VMs for agents and checks
 
