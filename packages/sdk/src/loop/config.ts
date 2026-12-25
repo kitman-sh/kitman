@@ -38,6 +38,8 @@ export type AgentConfig = {
    * run in srt all the same.
    */
   readonly sandbox?: 'docker'
+  /** Switches web search off for its Steps; an Agent that extends this one cannot switch it on again. */
+  readonly webSearch?: 'blocked'
 }
 
 /**

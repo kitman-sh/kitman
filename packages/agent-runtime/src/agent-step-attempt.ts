@@ -1,4 +1,10 @@
-import { withoutBlockedHosts, type AgentSandboxPolicy, type RunnerStepAttempt, type StepBrief } from '@kitman/core'
+import {
+  withoutBlockedHosts,
+  type AgentSandboxPolicy,
+  type BlockedPolicies,
+  type RunnerStepAttempt,
+  type StepBrief
+} from '@kitman/core'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -83,6 +89,8 @@ export type AgentStepLaunch = {
   readonly secrets?: Readonly<Record<string, string>>
   /** For each of `secrets`, whose it is and the hosts its reference may be swapped for its value at. */
   readonly secretDestinations?: Readonly<Record<string, SecretDestination>>
+  /** What is blocked for the Step, which its launch takes away from the Harness. */
+  readonly policies?: BlockedPolicies
   /** A setup archive the brief's `kits` names, by digest, as Kitman stores it. */
   readonly setupArchive?: (digest: string) => Effect.Effect<string, Error>
 }
@@ -283,6 +291,7 @@ export const prepareHarness = (input: {
       ...(kitSetup === undefined ? undefined : { kitSetup }),
       toolless,
       ...(input.agent.brief.tools === undefined ? undefined : { tools: input.agent.brief.tools }),
+      webSearchOff: input.agent.policies?.webSearch !== undefined,
       brief: [input.agent.brief.prompt, fitsLine(fitting)].filter(part => part !== undefined).join('\n\n'),
       home: input.home,
       configHome: yield* operatorConfigHome(input.home),
