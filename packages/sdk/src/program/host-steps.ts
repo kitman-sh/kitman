@@ -19,6 +19,7 @@ export {
   RecordMeasureStep,
   RecordRevertStep,
   RecoverRunStep,
+  NarrowTaskStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,
@@ -35,6 +36,10 @@ export {
 } from '../loop/activities'
 
 export { OpenQuestionStep } from '../loop/open-question'
+
+export { StartChildStep } from '../loop/child-runs'
+
+export { StartRunStep } from '../loop/started-runs'
 
 export { conversationDeferred } from '../loop/converse'
 

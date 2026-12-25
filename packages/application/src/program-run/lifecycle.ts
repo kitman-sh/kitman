@@ -670,7 +670,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
  * settling Step or verification holds its row and then takes its Run, so taking them the other way round deadlocked a
  * stop that met a finishing Step. A Child Run's parent comes first.
  */
-const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
+export const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
     const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, runId)).limit(1)
     yield* lockParent(tx, child?.parentRunId ?? null)
