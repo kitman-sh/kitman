@@ -141,6 +141,7 @@ import {
   LiveEventTypes,
   type LiveEvent,
   type LiveEventPayload,
+  projectPlatformsOf,
   runnerTakesAgentSteps,
   deployCommandName,
   type RunnerUpdateDrain
@@ -232,6 +233,7 @@ import {
   ApplicationError,
   claimInOrder,
   holdConfigConstraintsIn,
+  recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -2502,6 +2504,7 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
+          ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
@@ -2550,6 +2553,7 @@ export const RunnerServiceLive = Layer.effect(
           lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
+        ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -2837,9 +2841,13 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
+            ...(runner.capabilities.harnessesInSrt === undefined
+              ? undefined
+              : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
-            isolates: runner.capabilities.isolate === true
+            isolates: runner.capabilities.isolate === true,
+            projectPlatforms: projectPlatformsOf(runner.capabilities)
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
@@ -4857,6 +4865,7 @@ export const RunnerServiceLive = Layer.effect(
                 ...claimant,
                 turn,
                 isolates: capabilities.isolates,
+                projectPlatforms: capabilities.projectPlatforms,
                 measures,
                 resolves,
                 deploys,
@@ -5592,6 +5601,22 @@ export const RunnerServiceLive = Layer.effect(
           if (lease.leaseOwnerId !== runner.id || unit.leaseId !== lease.leaseId)
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
+
+          const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
+
+          const [work] = yield* db
+            .select({ repoBindingId: held.repoBindingId })
+            .from(held)
+            .where(eq(held.id, lease.workUnitId))
+            .limit(1)
+
+          if (work !== undefined && work.repoBindingId !== null)
+            yield* recordProjectPlatform(db, {
+              runId: unit.runId,
+              repoBindingId: work.repoBindingId,
+              platform: profile.platform,
+              branch: profile.branch
+            })
 
           if (profile.constraints.length === 0) return { added: [] }
 

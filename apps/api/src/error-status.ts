@@ -163,6 +163,7 @@ const ApplicationBadRequestCodes = new Set([
   'kit_declarations_invalid',
   'kit_bundle_missing',
   'secret_missing',
+  'project_platform_unsupported',
   'registry_refused',
   'registry_unreachable',
   'personal_runner_missing',

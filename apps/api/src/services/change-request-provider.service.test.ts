@@ -152,6 +152,7 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     webhookJson: null,
     encryptedWebhookSecretJson: null,
     deployTargetsJson: [],
+    projectPlatform: null,
     createdAt: now,
     updatedAt: now,
     ...overrides
