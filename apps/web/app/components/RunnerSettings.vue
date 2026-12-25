@@ -60,7 +60,8 @@ const priorityItems = [
 const sandboxItems = computed(() => [
   { label: 'srt', value: 'srt' as const },
   { label: sandboxName('docker'), value: 'docker' as const },
-  ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])
+  ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : []),
+  ...(props.settings.sandbox === 'vm' ? [{ label: sandboxName('vm'), value: 'vm' as const }] : [])
 ])
 
 const runnerHarnesses = computed(() =>
