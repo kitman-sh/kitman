@@ -174,7 +174,6 @@ export const networkHostsAtom = Atom.family((workspaceId: string) =>
     .pipe(Atom.withReactivity([networkHostsKey(workspaceId)]))
 )
 
-/** Allows or blocks a host at one level, or takes that allowance or block away. */
 export const networkHostChangeAtom = kitmanRuntime.fn(
   (change: {
     readonly kind: 'add' | 'remove'

@@ -42,11 +42,10 @@ const levelInSentence = (teamId: string | undefined) => (teamId === undefined ? 
 
 const actorName = useActorName(() => props.workspaceId)
 
-const listed = computed(() =>
-  (readValue(view.value)?.items ?? []).filter(
-    item => pageTeam.value === undefined || item.teamId === undefined || item.teamId === pageTeam.value
-  )
-)
+const shownOnPage = ({ teamId }: { readonly teamId?: string | undefined }) =>
+  pageTeam.value === undefined || teamId === undefined || teamId === pageTeam.value
+
+const listed = computed(() => (readValue(view.value)?.items ?? []).filter(shownOnPage))
 
 const blocks = computed(() => listed.value.filter(item => item.effect === 'block'))
 
@@ -68,7 +67,7 @@ const rows = computed(() =>
 
       return {
         ...item,
-        key: [item.teamId ?? '', item.effect, item.host].join('/'),
+        key: [props.workspaceId, item.teamId ?? '', item.effect, item.host].join('/'),
         blocked: item.effect === 'block' || block !== undefined,
         blockedBy: block === undefined ? undefined : levelInSentence(block.teamId),
         level: item.teamId === undefined ? 'Workspace' : teamName(item.teamId),
@@ -85,9 +84,7 @@ const configsView = computed(() => readView(configs.value))
 
 const repositories = computed(() =>
   (readValue(configsView.value) ?? [])
-    .filter(
-      config => pageTeam.value === undefined || config.teamId === undefined || config.teamId === pageTeam.value
-    )
+    .filter(shownOnPage)
     .toSorted((one, other) => one.repository.localeCompare(other.repository))
 )
 
@@ -118,18 +115,30 @@ const { busy, send, sending, waitReason } = useSender()
 
 const removing = ref<string>()
 
+const page = computed(() => `${props.workspaceId}/${pageTeam.value ?? ''}`)
+
+watch(page, () => {
+  removing.value = undefined
+  failure.value = ''
+})
+
 const removeButton = (row: { readonly key: string }) => `remove-${row.key}`
+
+const focusRemove = (row: { readonly key: string }) =>
+  nextTick(() => document.getElementById(removeButton(row))?.focus())
 
 const keep = (row: { readonly key: string }) => {
   removing.value = undefined
 
-  return nextTick(() => document.getElementById(removeButton(row))?.focus())
+  return focusRemove(row)
 }
 
-const remove = (row: { readonly key: string } & NetworkHostSummary) => {
+const remove = async (row: { readonly key: string } & NetworkHostSummary) => {
+  const askedOn = page.value
+
   removing.value = undefined
 
-  return send(row.key, () =>
+  const removed = await send(row.key, () =>
     run({
       kind: 'remove',
       workspaceId: props.workspaceId,
@@ -138,6 +147,18 @@ const remove = (row: { readonly key: string } & NetworkHostSummary) => {
       host: row.host
     })
   )
+
+  if (removed) return
+
+  if (page.value !== askedOn) {
+    failure.value = ''
+
+    return
+  }
+
+  const focusMovedOn = document.activeElement !== null && document.activeElement !== document.body
+
+  if (!focusMovedOn) await focusRemove(row)
 }
 </script>
 
@@ -153,13 +174,23 @@ const remove = (row: { readonly key: string } & NetworkHostSummary) => {
         </p>
       </div>
       <div v-if="canChange(pageTeam) && (view.state === 'ready' || view.state === 'stale')" class="flex shrink-0 flex-wrap gap-2">
-        <UButton label="Allow a host" size="sm" variant="soft" icon="i-lucide-plus" @click="startAdding('allow')" />
+        <UButton
+          label="Allow a host"
+          size="sm"
+          variant="soft"
+          icon="i-lucide-plus"
+          :disabled="busy"
+          :title="waitReason('add')"
+          @click="startAdding('allow')"
+        />
         <UButton
           label="Block a host"
           size="sm"
           color="neutral"
           variant="outline"
           icon="i-lucide-ban"
+          :disabled="busy"
+          :title="waitReason('add')"
           @click="startAdding('block')"
         />
       </div>
@@ -186,36 +217,42 @@ const remove = (row: { readonly key: string } & NetworkHostSummary) => {
           <p>Agent Steps and checks reach only Kitman's defaults and the hosts a repository or an Agent names.</p>
         </div>
       </div>
-      <div v-else class="overflow-x-auto rounded-md border border-default">
+      <div v-else class="@container overflow-x-auto rounded-xl border border-default">
         <table class="w-full border-collapse text-left text-sm" aria-labelledby="network-hosts-heading">
           <thead>
             <tr class="border-b border-default text-xs text-muted">
               <th scope="col" class="px-3 py-2 font-medium">Host</th>
               <th scope="col" class="px-3 py-2 font-medium">Access</th>
-              <th scope="col" class="px-3 py-2 font-medium">Level</th>
-              <th scope="col" class="whitespace-nowrap px-3 py-2 font-medium">Approved by</th>
-              <th scope="col" class="px-3 py-2 font-medium">Date</th>
+              <th scope="col" class="px-3 py-2 font-medium @max-xl:hidden">Level</th>
+              <th scope="col" class="whitespace-nowrap px-3 py-2 font-medium @max-xl:hidden">Approved by</th>
+              <th scope="col" class="px-3 py-2 font-medium @max-xl:hidden">Date</th>
               <th scope="col" class="px-3 py-2"><span class="sr-only">Change</span></th>
             </tr>
           </thead>
           <tbody>
             <template v-for="row in rows" :key="row.key">
               <tr class="border-b border-default last:border-b-0">
-                <th scope="row" class="px-3 py-2 font-mono text-xs font-medium">{{ row.host }}</th>
+                <th scope="row" class="px-3 py-2 text-xs font-medium @max-xl:wrap-anywhere">
+                  <span class="font-mono">{{ row.host }}</span>
+                  <span class="mt-1 block font-normal text-muted @xl:hidden">
+                    {{ row.level }}, {{ actorName(row.addedByActorId, row.addedByActorType) }}, <CommonTimestamp :at="row.addedAt" />
+                  </span>
+                </th>
                 <td class="min-w-28 px-3 py-2">
                   <UBadge
                     :color="row.blocked ? 'error' : 'success'"
                     variant="subtle"
                     size="sm"
+                    :icon="row.blocked ? 'i-lucide-ban' : 'i-lucide-check'"
                     :label="row.blocked ? 'Blocked' : 'Allowed'"
                   />
                   <span v-if="row.blockedBy" class="mt-1 block text-xs text-muted">
                     Allowed here, but {{ row.blockedBy }} blocks it
                   </span>
                 </td>
-                <td class="px-3 py-2">{{ row.level }}</td>
-                <td class="whitespace-nowrap px-3 py-2">{{ actorName(row.addedByActorId, row.addedByActorType) }}</td>
-                <td class="px-3 py-2 text-muted"><CommonTimestamp :at="row.addedAt" /></td>
+                <td class="px-3 py-2 @max-xl:hidden">{{ row.level }}</td>
+                <td class="whitespace-nowrap px-3 py-2 @max-xl:hidden">{{ actorName(row.addedByActorId, row.addedByActorType) }}</td>
+                <td class="px-3 py-2 text-muted @max-xl:hidden"><CommonTimestamp :at="row.addedAt" /></td>
                 <td class="px-3 py-2 text-right">
                   <UButton
                     v-if="row.removable && removing !== row.key"
@@ -232,7 +269,7 @@ const remove = (row: { readonly key: string } & NetworkHostSummary) => {
                   />
                 </td>
               </tr>
-              <tr v-if="removing === row.key" class="border-b border-default last:border-b-0">
+              <tr v-if="row.removable && removing === row.key" class="border-b border-default last:border-b-0">
                 <td colspan="6" class="px-3 py-2">
                   <CommonConfirmPrompt
                     :confirm-label="`Stop ${row.effect === 'block' ? 'blocking' : 'allowing'} ${row.host} for ${row.inSentence}`"
@@ -247,19 +284,22 @@ const remove = (row: { readonly key: string } & NetworkHostSummary) => {
               </tr>
             </template>
             <tr v-for="config in repositories" :key="config.id" class="border-b border-default last:border-b-0">
-              <th scope="row" class="px-3 py-2 text-xs font-medium">
+              <th scope="row" class="px-3 py-2 text-xs font-medium @max-xl:wrap-anywhere">
                 Hosts in
                 <a v-if="config.link" :href="config.link" target="_blank" rel="noopener" class="font-mono text-primary underline underline-offset-2">kitman.config.ts</a>
                 <code v-else>kitman.config.ts</code>
+                <span class="mt-1 block font-normal text-muted @xl:hidden">
+                  {{ config.repository }}, changes as its code merges
+                </span>
               </th>
               <td class="min-w-28 px-3 py-2">
-                <UBadge color="success" variant="subtle" size="sm" label="Allowed" />
+                <UBadge color="success" variant="subtle" size="sm" icon="i-lucide-check" label="Allowed" />
                 <span class="mt-1 block text-xs text-muted">
                   Unless a level blocks them
                 </span>
               </td>
-              <td class="px-3 py-2">{{ config.repository }}</td>
-              <td colspan="3" class="px-3 py-2 text-muted">Changes as its code merges</td>
+              <td class="px-3 py-2 @max-xl:hidden">{{ config.repository }}</td>
+              <td colspan="3" class="px-3 py-2 text-muted @max-xl:hidden">Changes as its code merges</td>
             </tr>
           </tbody>
         </table>

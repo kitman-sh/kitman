@@ -37,12 +37,12 @@ const description = computed(() => {
 
 const invalid = computed(() => typed.value !== '' && !isNetworkHost(typed.value))
 
-const blocked = computed(() =>
+const disabledReason = computed(() =>
   typed.value === '' ? 'Enter a host first' : invalid.value ? 'Correct the host first' : undefined
 )
 
 const allowedNow = computed(() => {
-  if (props.effect !== 'block' || blocked.value !== undefined) return undefined
+  if (props.effect !== 'block' || disabledReason.value !== undefined) return undefined
 
   const levels = props.allowances
     .filter(allowance => networkHostsOverlap(allowance.host, typed.value))
@@ -63,7 +63,7 @@ watch(open, opened => {
 })
 
 async function submit() {
-  if (blocked.value !== undefined || pending.value) return
+  if (disabledReason.value !== undefined || pending.value) return
 
   const saved = await run({
     kind: 'add',
@@ -132,10 +132,10 @@ async function submit() {
         type="submit"
         form="network-host-form"
         :color="effect === 'block' ? 'error' : 'primary'"
-        :label="blocked === undefined ? `${verb} ${typed}` : verb"
+        :label="disabledReason === undefined ? `${verb} ${typed}` : verb"
         :loading="pending"
-        :disabled="blocked !== undefined"
-        :title="blocked"
+        :disabled="disabledReason !== undefined"
+        :title="disabledReason"
       />
     </template>
   </UModal>

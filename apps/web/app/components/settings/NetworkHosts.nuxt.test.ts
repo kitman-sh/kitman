@@ -54,7 +54,7 @@ type Mounted = {
   readonly teamId?: string
   readonly workspaceAdmin?: boolean
   /** How the API answers a change; it takes every one when left out. */
-  readonly answerChange?: () => Response
+  readonly answerChange?: () => Response | Promise<Response>
 }
 
 let mounted: VueWrapper | undefined
@@ -79,7 +79,7 @@ const mountHosts = async ({ items = [], repositories = [], teamId, workspaceAdmi
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     const method = init?.method ?? 'GET'
-    const path = url.pathname.replace('/v1/workspaces/ws-1', '')
+    const path = url.pathname.replace(/^\/v1\/workspaces\/ws-\d/u, '')
 
     if (method === 'GET') return Promise.resolve(answers.get(path)?.() ?? Response.json({ items: [] }))
 
@@ -108,9 +108,38 @@ const mountHosts = async ({ items = [], repositories = [], teamId, workspaceAdmi
   return { wrapper, changes }
 }
 
-/** The table's rows, each as the text of its cells. */
+/** What a narrow table shows under the host in place of its level, person and date columns. */
+const foldedOnly = String.raw`.\@xl\:hidden`
+
 const rows = (wrapper: VueWrapper) =>
-  wrapper.findAll('tbody tr').map(row => row.findAll('th, td').map(cell => cell.text().replace(/\s+/gu, ' ')))
+  wrapper.findAll('tbody tr').map(row =>
+    row.findAll('th, td').map(cell =>
+      cell
+        .findAll(foldedOnly)
+        .reduce((text, folded) => text.replace(folded.text(), ''), cell.text())
+        .trim()
+        .replace(/\s+/gu, ' ')
+    )
+  )
+
+const removeGithub = 'Remove the allowance of github.com of the Workspace'
+
+const stopAllowingGithub = 'Stop allowing github.com for the Workspace'
+
+const forbidden = () => Response.json({ error: { code: 'forbidden', message: 'Not yours to change' } }, { status: 403 })
+
+/** A change the API answers only once the test says how. */
+const heldChange = () => {
+  const { promise, resolve } = Promise.withResolvers<Response>()
+
+  return {
+    answerChange: () => promise,
+    answer: async (response: Response) => {
+      resolve(response)
+      await flushPromises()
+    }
+  }
+}
 
 const buttons = () => [...document.querySelectorAll('button')].map(button => button.textContent?.trim() ?? '')
 
@@ -152,9 +181,17 @@ describe('Settings › Network hosts', () => {
       ['api.figma.com', 'Allowed', 'Design', 'Lin'],
       ['github.com', 'Allowed', 'Workspace', 'Ada']
     ])
-    expect(wrapper.findAll('tbody time').map(time => time.attributes('datetime'))).toEqual([
+    expect(wrapper.findAll('tbody td:nth-of-type(4) time').map(time => time.attributes('datetime'))).toEqual([
       '2026-12-01T09:00:00.000Z',
       '2026-11-08T09:00:00.000Z'
+    ])
+    expect(
+      wrapper
+        .findAll(foldedOnly)
+        .map(folded => [folded.text().split(', ').slice(0, 2), folded.get('time').attributes('datetime')])
+    ).toEqual([
+      [['Design', 'Lin'], '2026-12-01T09:00:00.000Z'],
+      [['Workspace', 'Ada'], '2026-11-08T09:00:00.000Z']
     ])
   })
 
@@ -243,8 +280,7 @@ describe('Settings › Network hosts', () => {
 
   test('keeps the dialog open with the reason when the API refuses a host', async () => {
     await mountHosts({
-      answerChange: () =>
-        Response.json({ error: { code: 'forbidden', message: 'Not yours to change' } }, { status: 403 })
+      answerChange: forbidden
     })
 
     await press('Block a host')
@@ -335,6 +371,115 @@ describe('Settings › Network hosts', () => {
     expect(document.activeElement?.getAttribute('aria-label')).toBe(
       'Remove the allowance of github.com of the Workspace'
     )
+  })
+
+  test.each([
+    ["a Team's page", { teamId: 'team-1' }],
+    ['a Workspace they do not administer', { workspaceId: 'ws-2', workspaceAdmin: false }]
+  ])('switching to %s closes an open question on a host it may not remove', async (_, scope) => {
+    const { wrapper } = await mountHosts({ items: [workspaceHost] })
+
+    await press(removeGithub)
+    expect(buttons()).toContain(stopAllowingGithub)
+
+    await wrapper.setProps(scope)
+    await flushPromises()
+
+    expect(rows(wrapper).map(([name]) => name)).toEqual(['github.com'])
+    expect(buttons()).not.toContain(stopAllowingGithub)
+
+    await wrapper.setProps({ teamId: undefined, workspaceId: 'ws-1', workspaceAdmin: true })
+    await flushPromises()
+
+    expect(buttons()).not.toContain(stopAllowingGithub)
+  })
+
+  test('losing the right to change a level closes an open question on its host', async () => {
+    const { wrapper } = await mountHosts({ items: [workspaceHost] })
+
+    await press(removeGithub)
+    await wrapper.setProps({ workspaceAdmin: false })
+
+    expect(buttons()).toEqual([])
+  })
+
+  test('a failed removal is told on the page it was made on, and not on another', async () => {
+    const { wrapper } = await mountHosts({ items: [workspaceHost], answerChange: forbidden })
+
+    await press(removeGithub)
+    await press(stopAllowingGithub)
+
+    expect(wrapper.text()).toContain('Not removed')
+
+    await wrapper.setProps({ teamId: 'team-1' })
+
+    expect(wrapper.text()).not.toContain('Not removed')
+  })
+
+  test('a removal that fails after the page switched is not told on the new one', async () => {
+    const { answerChange, answer } = heldChange()
+    const { wrapper } = await mountHosts({ items: [workspaceHost], answerChange })
+
+    await press(removeGithub)
+    await press(stopAllowingGithub)
+    await wrapper.setProps({ teamId: 'team-1' })
+    await answer(forbidden())
+
+    expect(wrapper.text()).not.toContain('Not removed')
+  })
+
+  test('no other host is added while one is being removed', async () => {
+    const { answerChange, answer } = heldChange()
+
+    await mountHosts({ items: [workspaceHost], answerChange })
+    await press(removeGithub)
+    await press(stopAllowingGithub)
+
+    const adders = () =>
+      [...document.querySelectorAll('button')].flatMap(button =>
+        /^(?:Allow|Block) a host$/u.test(button.textContent?.trim() ?? '') ? [[button.disabled, button.title]] : []
+      )
+
+    expect(adders()).toEqual([
+      [true, 'Wait for the other change to finish'],
+      [true, 'Wait for the other change to finish']
+    ])
+
+    await answer(Response.json({}))
+
+    expect(adders()).toEqual([
+      [false, ''],
+      [false, '']
+    ])
+  })
+
+  test('a failed removal returns focus to its Remove, unless focus moved on', async () => {
+    const first = heldChange()
+
+    const { wrapper } = await mountHosts({ items: [workspaceHost], answerChange: first.answerChange })
+
+    await press(removeGithub)
+    await press(stopAllowingGithub)
+    await first.answer(forbidden())
+
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(removeGithub)
+
+    wrapper.unmount()
+
+    const second = heldChange()
+
+    await mountHosts({ items: [workspaceHost], answerChange: second.answerChange })
+    await press(removeGithub)
+    await press(stopAllowingGithub)
+
+    const elsewhere = document.createElement('button')
+
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    await second.answer(forbidden())
+
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
   })
 
   test('says when no host is allowed or blocked', async () => {
