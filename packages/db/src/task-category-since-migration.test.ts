@@ -1,12 +1,12 @@
 import { PgClient } from '@effect/sql-pg'
 import { describe, expect, layer } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { databaseBefore, Migrations } from './migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from './migration-test-support'
 import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = '20261225000332_task_category_since'
+const migration = await Effect.runPromise(migrationNamed('task_category_since'))
 
 contract('Task category since migration', () => {
   layer(databaseBefore(migration))(it => {
