@@ -3,7 +3,6 @@ import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
-  events,
   missions,
   pmRuns,
   questions,
@@ -25,7 +24,7 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { ActionEntry } from '@kitman-sh/sdk/loop'
-import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -288,13 +287,12 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
     const subjectId = sql`${entry}->'subject'->>'id'`
     // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
     const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
-    const observedSequence = sql`CASE WHEN ${runJournalActivities.name} ~ '^action/event:[0-9]+$' THEN substring(${runJournalActivities.name} from 14)::bigint END`
 
     // A Child Run reads as its Delivery Owner, so it journals about work of private Teams this reader may not be in.
     const aboutReadableWork =
       reader === undefined
         ? undefined
-        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE)) AND NOT EXISTS (SELECT 1 FROM ${events} AS observed WHERE observed.workspace_id = ${workspaceId} AND observed.sequence = ${observedSequence} AND ((${readableTeam(sql.raw('observed.team_id'), reader)}) IS NOT TRUE OR ${namesHiddenWork(sql`ARRAY(SELECT carried #>> '{}' FROM jsonb_path_query(observed.payload_json, 'lax $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`, reader)}))`
+        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE))`
 
     const journaled =
       counted.length === 0
@@ -312,6 +310,8 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
               and(
                 inArray(runJournalActivities.runId, counted),
                 like(runJournalActivities.name, 'action/%'),
+                // Older pm-mission bundles journaled each Event they read as `action/event:<sequence>`; no PM action.
+                notLike(runJournalActivities.name, 'action/event:%'),
                 // Entries of a version this reader does not know are skipped.
                 sql`${runJournalActivities.exitJson}->>'_tag' = 'Success'`,
                 sql`${entry}->>'v' = '1'`,

@@ -1,10 +1,13 @@
 import type { RepositoryConfig } from './schema'
 
 export type {
+  RepositoryBuildCommand,
+  RepositoryBuildPlatform,
   RepositoryCheck,
   RepositoryCommand,
   RepositoryCommandsConfig,
   RepositoryConfig,
+  RepositoryImageBuild,
   RepositoryPlatform,
   RepositoryProfile,
   RepositorySandbox,

@@ -333,6 +333,9 @@ export const profileAtHead = (read: Option.Option<ReadRepository>, branch: strin
 /** The platform a Profile's project needs. */
 const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
 
+/** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
+export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
+
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
   ...new Set((profile.sandbox?.services ?? []).flatMap(service => (service.kind === 'postgres' ? service.checks : [])))

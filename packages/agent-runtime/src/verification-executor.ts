@@ -69,13 +69,14 @@ import {
   noHooks,
   pushWork,
   replaceBranch,
+  workUnitCredentials,
   unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
   holdProfileConstraints,
   type AfterMergeRun,
-  type GitCredentials,
+  type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
@@ -142,6 +143,7 @@ import {
   profileAtBaseWhere,
   profileChecks,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -1961,7 +1963,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       'git',
       ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
       {
-        env: yield* checkouts.transferEnv(work.repoBinding),
+        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
         timeout: '5 minutes'
       }
     )
@@ -2055,7 +2057,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
           runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], {
-            env: yield* checkouts.transferEnv(work.repoBinding),
+            env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
             timeout: '5 minutes'
           })
         ))
@@ -2092,7 +2094,8 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
 
     const revision = yield* at
 
-    if (cars.length > 0) yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding))
+    if (cars.length > 0)
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -2492,13 +2495,26 @@ const keepCommandLog = (
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
  * in. Undefined when it changed nothing.
  */
-const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, worktree: string, branch: string) =>
+const pushCommandChange = (
+  checkouts: RunCheckouts,
+  work: VerificationWorkUnit,
+  worktree: string,
+  branch: string,
+  signOff: boolean
+) =>
   Effect.gen(function* () {
     const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
 
     if (!changed) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+    return yield* pushWork(
+      worktree,
+      branch,
+      work.stepKey,
+      true,
+      signOff,
+      yield* checkouts.transferEnv(work.repoBinding, 'push')
+    )
   })
 
 const treeOf = (worktree: string) =>
@@ -2536,7 +2552,7 @@ const commitsOfTree = (
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
         yield* runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
+          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
           timeout: '1 minute'
         }).pipe(Effect.ignore)
 
@@ -2612,6 +2628,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
           network: config === undefined ? [] : profileNetwork(config.profile),
+          signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2661,7 +2678,7 @@ export const verificationExecutor =
     /** The platforms whose projects the Runner runs; it fails the work of any other. */
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
-    readonly gitCredentials?: GitCredentials
+    readonly forgeAccess?: ForgeAccess
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2731,7 +2748,7 @@ export const verificationExecutor =
           input.reapProcesses
         )
 
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 
@@ -2851,7 +2868,7 @@ export const verificationExecutor =
               const pushed =
                 command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
                   ? undefined
-                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, atBase.signOff))
 
               if (pushed !== undefined && Result.isFailure(pushed))
                 return {

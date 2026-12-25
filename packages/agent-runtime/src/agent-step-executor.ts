@@ -8,6 +8,7 @@ import {
   type AgentEvent,
   type AttemptTokens,
   type AgentStepWorkUnit,
+  type ForgeAccessPurpose,
   type HeldConstraints,
   type ProfileConstraints,
   type ProjectPlatform,
@@ -23,6 +24,7 @@ import {
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
 import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/domain'
@@ -85,6 +87,7 @@ import {
   profileAtHead,
   remoteBranch,
   profileNetwork,
+  profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
@@ -168,8 +171,44 @@ type CheckoutWork = {
 /** A forge credential Kitman issues for a RepoBinding's git transfers. */
 export type GitCredential = { readonly username: string; readonly password: string }
 
-/** Kitman's credential for a RepoBinding; without one the Runner's own git auth reaches the remote. */
-export type GitCredentials = (repoBindingId: string) => Effect.Effect<GitCredential | undefined, Error>
+/** Kitman's credential for a RepoBinding's transfer; without one the Runner's own git auth reaches the remote. */
+export type GitCredentials = (
+  repoBinding: RepoBinding,
+  purpose: ForgeAccessPurpose
+) => Effect.Effect<GitCredential | undefined, Error>
+
+/** Kitman's credential for the repository of a Work Unit this Runner holds, for `purpose` alone. */
+export type ForgeAccess = (
+  work: Parameters<typeof programLease>[0],
+  purpose: ForgeAccessPurpose
+) => Effect.Effect<GitCredential | undefined, Error>
+
+export const rpcForgeAccess =
+  (rpc: Pick<RunnerRpcClient, 'forgeAccess'>): ForgeAccess =>
+  (work, purpose) =>
+    rpc.forgeAccess({ lease: programLease(work), purpose })
+
+/** The credentials of one Work Unit's checkouts, whichever of its repository's transfers asks. */
+export const workUnitCredentials = (
+  access: ForgeAccess | undefined,
+  work: Parameters<ForgeAccess>[0]
+): GitCredentials | undefined => (access === undefined ? undefined : (_repoBinding, purpose) => access(work, purpose))
+
+/** Kitman refused the transfer itself, so the Runner's own git auth must not carry it out either. */
+export class ForgeAccessRefused extends Data.TaggedError('ForgeAccessRefused')<{
+  readonly code: string | undefined
+  readonly status: number | undefined
+  readonly message: string
+}> {}
+
+const forgeRefusal = (error: Error) =>
+  controlFailureKind(error) === 'transient'
+    ? undefined
+    : new ForgeAccessRefused({
+        code: 'code' in error && RuntimeType.isString(error.code) ? error.code : undefined,
+        status: 'status' in error && RuntimeType.isNumber(error.status) ? error.status : undefined,
+        message: error.message
+      })
 
 /** Env a git transfer runs with; empty for git commands that reach no remote. */
 type TransferEnv = Readonly<Record<string, string>>
@@ -250,14 +289,18 @@ export const runCheckouts = (
   const seededByWorktree = new Map<string, SeedWorktreeResult>()
 
   /** The binding's remote, with a credential asked for each transfer: a long Step outlives an hour-long token. */
-  const remote = (repoBinding: RepoBinding) =>
+  const remote = (repoBinding: RepoBinding, purpose: ForgeAccessPurpose) =>
     Effect.map(
       credentials === undefined
         ? Effect.undefined
-        : credentials(repoBinding.id).pipe(
-            Effect.catch(error =>
-              Effect.as(Effect.logWarning('runner_git_credential_unavailable', error.message), undefined)
-            )
+        : credentials(repoBinding, purpose).pipe(
+            Effect.catch(error => {
+              const refusal = forgeRefusal(error)
+
+              return refusal === undefined
+                ? Effect.as(Effect.logWarning('runner_git_credential_unavailable', error.message), undefined)
+                : Effect.fail(refusal)
+            })
           ),
       credential => gitRemote(repoBinding, credential)
     )
@@ -274,7 +317,7 @@ export const runCheckouts = (
         })
 
       const directory = repositoryClone(rootDir, repoBinding.id)
-      const { url, env } = yield* remote(repoBinding)
+      const { url, env } = yield* remote(repoBinding, 'fetch')
 
       if (yield* fs.exists(directory)) {
         // The stored URL: `remote get-url` applies the host's `insteadOf` rewrites, so it can name another URL.
@@ -310,9 +353,11 @@ export const runCheckouts = (
   const clone = (repoBinding: RepoBinding) =>
     inCloneOf(repoBinding)(Effect.map(cloned(repoBinding), ({ directory }) => directory))
 
-  /** The env a transfer of the binding's runs with, asked for just before it. */
-  const transferEnv = (repoBinding: RepoBinding | undefined) =>
-    repoBinding === undefined ? Effect.succeed<TransferEnv>({}) : Effect.map(remote(repoBinding), ({ env }) => env)
+  /** The env a transfer of the binding's for `purpose` runs with, asked for just before it. */
+  const transferEnv = (repoBinding: RepoBinding | undefined, purpose: ForgeAccessPurpose) =>
+    repoBinding === undefined
+      ? Effect.succeed<TransferEnv>({})
+      : Effect.map(remote(repoBinding, purpose), ({ env }) => env)
 
   /** Whether `revision` is a commit id this clone already holds; a ref such as `origin/main` may have moved. */
   const holds = (directory: string, revision: string | undefined) =>
@@ -556,11 +601,12 @@ export const runCheckouts = (
 
   /** Whether this replica reaches the repository with the remote and credential its clone would use. */
   const reaches = (repoBinding: RepoBinding) =>
-    Effect.flatMap(remote(repoBinding), ({ url, env }) =>
-      Effect.map(
-        Effect.exit(runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })),
-        Exit.isSuccess
-      )
+    remote(repoBinding, 'fetch').pipe(
+      Effect.flatMap(({ url, env }) =>
+        runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
+      ),
+      Effect.exit,
+      Effect.map(Exit.isSuccess)
     )
 
   return {
@@ -670,7 +716,7 @@ export const clearSettledCheckpoints = (
 const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: string) =>
   Effect.gen(function* () {
     const repository = yield* checkouts.clone(repoBinding)
-    const env = yield* checkouts.transferEnv(repoBinding)
+    const env = yield* checkouts.transferEnv(repoBinding, 'push')
 
     const onOrigin = Effect.map(
       runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env }),
@@ -905,7 +951,14 @@ const conflictOf = (
  * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
  * meanwhile are merged in instead, and a conflict fails with `BranchConflict`.
  */
-export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
+export const pushWork = (
+  worktree: string,
+  branch: string,
+  step: string,
+  shared: boolean,
+  signOff: boolean,
+  env: TransferEnv
+) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
 
@@ -918,6 +971,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         '-c',
         'user.email=runner@kitman.invalid',
         'commit',
+        ...signingOff(signOff),
         '--no-verify',
         '-m',
         `Step ${step}`
@@ -1144,6 +1198,8 @@ export type StepSession = {
   /** What the agent is told on carrying on, after what it is told first. */
   readonly notes?: readonly string[]
 }
+
+const signingOff = (signOff: boolean) => (signOff ? ['--signoff'] : [])
 
 export const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
 
@@ -1470,7 +1526,7 @@ const withPlatform = (work: AgentStepWorkUnit, { platform }: ProfileConstraints)
 
 /**
  * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
- * Kitman gave it, and the standing constraints it is held to. A file that does not evaluate fails the Step.
+ * Kitman gave it, the standing constraints it is held to and whether Kitman signs off its commits. A file that does not evaluate fails the Step.
  */
 const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBinding: RepoBinding, worktree: string) =>
   Effect.gen(function* () {
@@ -1498,7 +1554,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
 
     return {
       work: config === undefined ? placed : withHosts(placed, profileNetwork(config.profile)),
-      constraints
+      constraints,
+      signOff: config !== undefined && profileSignsOff(config.profile)
     }
   }).pipe(
     Effect.catchTags({
@@ -1673,10 +1730,11 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
  * starts. It is applied as a cherry-pick of a commit holding the whole span, so a rebase's commits come in together, in
  * order. A conflict stays open for the agent to settle in its files; what came of it is the note the agent is given.
  */
-const applyChange = <R>(
+const applyChange = <E, R>(
   worktree: string,
   change: ResolvedChange,
-  fetchCommit: (commit: string) => Effect.Effect<void, never, R>
+  signOff: boolean,
+  fetchCommit: (commit: string) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
     const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
@@ -1708,7 +1766,7 @@ const applyChange = <R>(
     }
 
     if (clean) {
-      yield* git('commit', '--quiet', '--no-verify', ...author, '-m', message)
+      yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...author, '-m', message)
 
       const revision = (yield* git('rev-parse', 'HEAD')).trim()
 
@@ -1742,6 +1800,7 @@ const applyChange = <R>(
 const concludeApply = (
   worktree: string,
   opened: { readonly conflicted: readonly string[]; readonly message: string; readonly author: readonly string[] },
+  signOff: boolean,
   answeredApplied: boolean
 ) =>
   Effect.gen(function* () {
@@ -1772,7 +1831,7 @@ const concludeApply = (
       return { kind: 'already' as const }
     }
 
-    yield* git('commit', '--quiet', '--no-verify', ...opened.author, '-m', opened.message)
+    yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...opened.author, '-m', opened.message)
 
     return { kind: 'applied' as const, revision: (yield* git('rev-parse', 'HEAD')).trim() }
   })
@@ -2029,7 +2088,7 @@ type AgentStepExecutorInput = {
   readonly stallAfter?: Duration.Input
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
-  readonly gitCredentials?: GitCredentials
+  readonly forgeAccess?: ForgeAccess
   /** Holds what outlasts an attempt, and ends it with the Runner. */
   readonly runnerScope?: Scope.Scope
   /** Where each attempt leaves what its Harness spent as its agent stops, for a Runner that cut it off to report. */
@@ -2069,7 +2128,7 @@ const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
     Effect.gen(function* () {
       const home = input.home ?? homedir()
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials, { home })
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work), { home })
       const repoBinding = work.checkout === 'none' ? undefined : work.repoBinding
       const writable = work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
@@ -2117,13 +2176,14 @@ const stepAttempt =
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
       const hosted =
         repoBinding === undefined
-          ? { work, constraints: undefined }
+          ? { work, constraints: undefined, signOff: false }
           : yield* profileOfStep(checkouts, work, repoBinding, worktree)
 
       if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
+      const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
       if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
@@ -2141,11 +2201,11 @@ const stepAttempt =
       const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging, afterMerge.command)
 
       const fetchCommit = (commit: string) =>
-        Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-          gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
-        ).pipe(Effect.ignore)
+        Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
+          Effect.ignore(gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env))
+        )
 
-      const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)
+      const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, signOff, fetchCommit)
 
       if (applied?.kind === 'refused')
         return { status: 'failed', failureSummary: applied.reason } satisfies WorkUnitOutcome
@@ -2164,7 +2224,8 @@ const stepAttempt =
             branch,
             work.stepKey,
             sharedBranch(work),
-            yield* checkouts.transferEnv(repoBinding)
+            signOff,
+            yield* checkouts.transferEnv(repoBinding, 'push')
           ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
 
           if (pushed instanceof BranchConflict)
@@ -2338,9 +2399,11 @@ const stepAttempt =
             return
           }
 
-          const workspace = writable
-            ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
-            : undefined
+          // Kept to put the ref back: a lease lost before the save gets no other credential.
+          const pushEnv = writable ? yield* checkouts.transferEnv(repoBinding, 'push') : undefined
+
+          const workspace =
+            pushEnv === undefined ? undefined : yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, pushEnv)
 
           const file =
             adapter === undefined
@@ -2422,13 +2485,9 @@ const stepAttempt =
             .pipe(
               // Unrecorded, the pushed ref would outlive every sweep, or name a workspace Kitman never saw.
               Effect.tapError(() =>
-                workspace === undefined
+                workspace === undefined || pushEnv === undefined
                   ? Effect.void
-                  : Effect.ignore(
-                      Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-                        restoreCheckpointRef(worktree, workspace.ref, last, env)
-                      )
-                    )
+                  : Effect.ignore(restoreCheckpointRef(worktree, workspace.ref, last, pushEnv))
               )
             )
           last = next
@@ -2824,7 +2883,9 @@ const stepAttempt =
         return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome
 
       const concluded =
-        applied?.kind === 'conflict' ? yield* concludeApply(worktree, applied, state.outputMerged === true) : undefined
+        applied?.kind === 'conflict'
+          ? yield* concludeApply(worktree, applied, signOff, state.outputMerged === true)
+          : undefined
 
       if (concluded?.kind === 'failed')
         return { status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome

@@ -84,18 +84,49 @@ export const RepositoryStartCommand = Schema.Struct({
 
 export type RepositoryStartCommand = typeof RepositoryStartCommand.Type
 
+export const RepositoryBuildPlatform = Schema.Literals(['linux/amd64', 'linux/arm64'])
+
+export type RepositoryBuildPlatform = typeof RepositoryBuildPlatform.Type
+
+/** The `build` command. `platforms` makes it the one that builds and pushes the repository's images, for each of them. */
+export const RepositoryBuildCommand = Schema.Union([
+  NonEmptyString,
+  Schema.Struct({
+    command: NonEmptyString,
+    directory: Schema.optionalKey(Directory),
+    platforms: Schema.optionalKey(Schema.Array(RepositoryBuildPlatform).check(Schema.isMinLength(1))),
+    /** Lets a Runner of another architecture build a platform under emulation; false when left out. */
+    emulate: Schema.optionalKey(Schema.Boolean)
+  }).check(
+    Schema.makeFilter(
+      build =>
+        build.emulate === undefined ||
+        build.platforms !== undefined || { path: ['emulate'], issue: 'Expected platforms beside it' }
+    )
+  )
+])
+
+export type RepositoryBuildCommand = typeof RepositoryBuildCommand.Type
+
+/** A `build` that builds and pushes images, as its author types it. */
+export type RepositoryImageBuild = Exclude<RepositoryCommand, string> & {
+  readonly platforms: readonly [RepositoryBuildPlatform, ...RepositoryBuildPlatform[]]
+  readonly emulate?: boolean
+}
+
 export const reservedCommandNames = ['setup', 'start', 'after-merge', 'deploy'] as const
 
-const reserved: ReadonlySet<string> = new Set(reservedCommandNames)
+const namesWithOwnForm: ReadonlySet<string> = new Set([...reservedCommandNames, 'build'])
 
-const CommandName = NonEmptyString.check(Schema.makeFilter(name => !reserved.has(name)))
+const CommandName = NonEmptyString.check(Schema.makeFilter(name => !namesWithOwnForm.has(name)))
 
 export const RepositoryCommands = Schema.StructWithRest(
   Schema.Struct({
     setup: Schema.optionalKey(RepositoryCommand),
     start: Schema.optionalKey(RepositoryStartCommand),
     'after-merge': Schema.optionalKey(RepositoryCommand),
-    deploy: Schema.optionalKey(RepositoryCommand)
+    deploy: Schema.optionalKey(RepositoryCommand),
+    build: Schema.optionalKey(RepositoryBuildCommand)
   }),
   [Schema.Record(CommandName, RepositoryCommand)]
 )
@@ -140,6 +171,11 @@ const profileFields = {
   ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /**
+   * Whether Kitman signs off the commits it makes here with a `Signed-off-by` line, for a repository that asks for a
+   * Developer Certificate of Origin; it does not when left out.
+   */
+  signOff: Schema.optionalKey(Schema.Boolean),
   sandbox: Schema.optionalKey(RepositorySandbox)
 }
 
@@ -167,14 +203,16 @@ export type RepositoryConfigFile = typeof RepositoryConfigFile.Type
 
 /**
  * The commands a config declares, as its author types them. The schema's rest record would also hold `start` to an
- * ordinary command, which TypeScript cannot express, so only the schema refuses a `url` on another command.
+ * ordinary command, which TypeScript cannot express, so only the schema refuses a `url` or `platforms` on
+ * another command.
  */
 export interface RepositoryCommandsConfig {
   readonly setup?: RepositoryCommand
   readonly start?: RepositoryStartCommand
   readonly 'after-merge'?: RepositoryCommand
   readonly deploy?: RepositoryCommand
-  readonly [name: string]: RepositoryCommand | RepositoryStartCommand | undefined
+  readonly build?: RepositoryCommand | RepositoryImageBuild
+  readonly [name: string]: RepositoryCommand | RepositoryStartCommand | RepositoryImageBuild | undefined
 }
 
 export type RepositoryConfig = Omit<RepositoryConfigFile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }
