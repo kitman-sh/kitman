@@ -2,12 +2,13 @@ import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type {
-  AgentEvent,
-  AgentStepWorkUnit,
-  RunFileRecord,
-  TranscriptAppendEntry,
-  WorkUnitHeartbeatResult
+import {
+  type AgentEvent,
+  type AgentStepWorkUnit,
+  ForgeAccessPurpose,
+  type RunFileRecord,
+  type TranscriptAppendEntry,
+  type WorkUnitHeartbeatResult
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
@@ -42,6 +43,7 @@ import {
   clearSettledCheckpoints,
   gitRemote,
   listenForSignals,
+  pushWork,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
@@ -5143,6 +5145,91 @@ describe('agentStepExecutor', () => {
 
       expect(forgotten).toEqual([['attempt-1', 'scratch-attempt']])
       expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  /** Each git transfer `run` starts: the purpose its env names, or else the one last asked for, and git's command. */
+  const transfersOf = <A, E, R>(
+    run: (asks: (purpose: ForgeAccessPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
+  ) =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const transfers: string[] = []
+      let asked: ForgeAccessPurpose | undefined
+
+      yield* run(purpose =>
+        Effect.sync(() => {
+          asked = purpose
+
+          return undefined
+        })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(command => {
+            const transfer = Predicate.isTagged(command, 'StandardCommand')
+              ? command.args.find(arg => arg === 'fetch' || arg === 'ls-remote' || arg === 'push')
+              : undefined
+
+            if (transfer !== undefined && Predicate.isTagged(command, 'StandardCommand')) {
+              const named = ForgeAccessPurpose.literals.find(
+                purpose => purpose === command.options.env?.['TEST_PURPOSE']
+              )
+
+              transfers.push(`${named ?? asked}: ${transfer}`)
+            }
+
+            return real.spawn(command)
+          })
+        )
+      )
+
+      return transfers
+    })
+
+  it.live('reads the forge with access to fetch, never with access to push, when it deletes a checkpoint ref', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+
+      const transfers = yield* transfersOf(asks =>
+        clearSettledCheckpoints(
+          {
+            settledCheckpoints: Effect.succeed([
+              { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+            ]),
+            forgetCheckpoints: () => Effect.void
+          },
+          runCheckouts(rootDir, (_binding, purpose) => asks(purpose))
+        )
+      )
+
+      expect(transfers.slice(-2)).toEqual(['fetch: ls-remote', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('reads the forge with access to fetch when the branch it pushes to has moved', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const theirs = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const ours = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const author = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com']
+
+      for (const clone of [theirs, ours]) yield* runCommand('git', ['clone', '--quiet', origin, clone])
+      yield* runCommand('git', ['-C', theirs, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'Their commit'])
+      yield* runCommand('git', ['-C', theirs, 'push', '--quiet', 'origin', 'HEAD:refs/heads/fix/theirs'])
+      yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
+
+      const transfers = yield* transfersOf(() =>
+        pushWork(ours, 'fix/theirs', 'build', true, false, purpose => Effect.succeed({ TEST_PURPOSE: purpose }))
+      )
+
+      expect(transfers).toEqual(['push: push', 'fetch: fetch', 'push: push'])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

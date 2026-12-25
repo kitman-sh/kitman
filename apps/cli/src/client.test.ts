@@ -241,6 +241,17 @@ describe('authenticated cli client', () => {
       { discard: true }
     )
 
+  /**
+   * Moves the clock until `asking` has ended. A wait starts later than the clock says when the machine is slow to write
+   * a file, so a fixed number of seconds could leave the last one asleep for good.
+   */
+  const passUntilEnded = <A, E>(asking: Fiber.Fiber<A, E>) =>
+    Effect.gen(function* () {
+      while (asking.pollUnsafe() === undefined) yield* passSeconds(1)
+
+      return yield* Fiber.join(asking)
+    })
+
   /** A client whose session is near expiry, and the requests it sends; `answerToken` answers its nth token request. */
   const expiringClient = (root: string, answerToken: (nth: number) => Response | Promise<Response>) =>
     Effect.gen(function* () {
@@ -271,10 +282,7 @@ describe('authenticated cli client', () => {
         const { client, requests } = yield* expiringClient(root, nth => (nth === 1 ? limitedFor(60) : newToken()))
         const asking = yield* Effect.forkChild(client.whoami())
 
-        yield* settle
-        yield* passSeconds(65)
-
-        expect(yield* Fiber.join(asking)).toEqual(me)
+        expect(yield* passUntilEnded(asking)).toEqual(me)
         expect(requests).toEqual([tokenPath, tokenPath, '/v1/me'])
       })
     )
@@ -290,10 +298,7 @@ describe('authenticated cli client', () => {
             Effect.all([Effect.flip(client.whoami()), Effect.flip(client.whoami())], { concurrency: 'unbounded' })
           )
 
-          yield* settle
-          yield* passSeconds(2 * seconds + 10)
-
-          expect((yield* Fiber.join(asking)).map(error => [error.status, error.message])).toEqual([
+          expect((yield* passUntilEnded(asking)).map(error => [error.status, error.message])).toEqual([
             [429, 'OAuth token refresh failed with 429'],
             [429, 'OAuth token refresh failed with 429']
           ])

@@ -3515,6 +3515,53 @@
           "proposalId": {
             "type": "string"
           },
+          "targetBranch": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "completed": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["completed", "total"],
+            "additionalProperties": true
+          },
+          "releaseTrigger": {
+            "type": "string",
+            "enum": ["merge", "milestone", "mission", "drain", "manual"]
+          },
+          "branchRepositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repoBindingId": {
+                  "type": "string"
+                },
+                "releaseTrigger": {
+                  "type": "string",
+                  "enum": ["merge", "milestone", "mission", "drain", "manual"]
+                },
+                "openDelivery": {
+                  "type": "string"
+                },
+                "changeRequestId": {
+                  "type": "string"
+                }
+              },
+              "required": ["repoBindingId"],
+              "additionalProperties": true
+            }
+          },
           "may": {
             "type": "object",
             "properties": {
@@ -3766,6 +3813,9 @@
           "taskId": {
             "type": "string"
           },
+          "teamId": {
+            "type": "string"
+          },
           "missionId": {
             "type": "string"
           },
@@ -3835,6 +3885,42 @@
           },
           "startedByRunId": {
             "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "input": {},
+          "repoBindingId": {
+            "type": "string"
+          },
+          "published": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "previousTag": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": ["runId", "tag"],
+            "additionalProperties": true
+          },
+          "publishedHidden": {
+            "type": "boolean",
+            "enum": [true]
           },
           "output": {},
           "outputTooLarge": {
@@ -5612,7 +5698,7 @@
             "type": "string"
           }
         },
-        "required": ["runId", "attempt", "failedAt", "missionId"],
+        "required": ["runId", "failedAt", "missionId"],
         "additionalProperties": true
       },
       "definitions": {}

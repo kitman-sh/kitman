@@ -59,6 +59,7 @@ import type {
   ExternalEffectLookupIdentity,
   ExternalEffectOutcome,
   ExternalEffectProviderTargetIdentity,
+  ForgeAccessPurpose,
   LoopStepOutput,
   PolicyValue,
   ProposalApplicationAction,
@@ -1243,6 +1244,38 @@ export const integrations = pgTable(
   },
   table => [
     uniqueIndex('integrations_workspace_provider_key_uidx').on(table.workspaceId, table.provider, table.connectionKey)
+  ]
+)
+
+/** Each fine-grained token Kitman made at a forge for a Runner, until the forge has revoked it. */
+export const forgeTokens = pgTable(
+  'forge_tokens',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id').notNull(),
+    runnerId: text('runner_id').notNull(),
+    // No foreign key: a token outlives a pruned Work Unit until it is revoked.
+    workUnitId: text('work_unit_id'),
+    leaseId: text('lease_id'),
+    /** `any` covers each purpose, for a Runner that does not say which. */
+    purpose: text('purpose').$type<ForgeAccessPurpose | 'any'>().notNull(),
+    /** The forge's id for it, which it is revoked by. */
+    externalId: text('external_id').notNull(),
+    encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    /** When Kitman last tried to revoke it and the forge did not agree. */
+    revokeTriedAt: timestamp('revoke_tried_at'),
+    createdAt: timestamp('created_at').notNull()
+  },
+  table => [
+    index('forge_tokens_work_unit_idx').on(table.workUnitId),
+    index('forge_tokens_runner_idx').on(table.runnerId, table.repoBindingId)
   ]
 )
 
@@ -2567,7 +2600,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, and the PM Run that asked it. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2588,6 +2621,7 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),

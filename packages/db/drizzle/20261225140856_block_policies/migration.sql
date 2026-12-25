@@ -9,8 +9,7 @@ CREATE TABLE "policy_blocks" (
 	"blocked_at" timestamp NOT NULL,
 	CONSTRAINT "policy_blocks_policy_check" CHECK ("policy" IN ('webSearch')),
 	CONSTRAINT "policy_blocks_level_check" CHECK ("team_id" IS NULL OR "run_id" IS NULL)
-);
---> statement-breakpoint
+);--> statement-breakpoint
 CREATE UNIQUE INDEX "policy_blocks_workspace_uidx" ON "policy_blocks" ("workspace_id","policy") WHERE "team_id" IS NULL AND "run_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "policy_blocks_team_uidx" ON "policy_blocks" ("team_id","policy");--> statement-breakpoint
 CREATE UNIQUE INDEX "policy_blocks_run_uidx" ON "policy_blocks" ("run_id","policy");--> statement-breakpoint
