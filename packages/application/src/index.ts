@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './expected-size'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'

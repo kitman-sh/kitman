@@ -2904,6 +2904,62 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live(
+    'runner sizes prints what each check of a repository is expected to need, and only what Kitman lets the person read',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const seen = { memoryMib: 2048, cores: 2.71, durationMillis: 90_000 }
+
+          const sizeOf = (name: string, check: string, memoryMib: number) => ({
+            repository: { repoBindingId: `binding-${name}`, host: 'github.com', owner: 'acme', name },
+            work: { kind: 'check', check },
+            sizes: 20,
+            expected: { ...seen, memoryMib },
+            highest: { memoryMib: 7000, cores: 4, durationMillis: 3_720_000 }
+          })
+
+          const platform = [sizeOf('platform', 'lint', 512), sizeOf('platform', 'test', 5427)]
+          const secret = sizeOf('secret', 'audit', 1024)
+
+          // Kitman answers each person with the repositories they may read.
+          const sizesFor = (token: string | null) => (token === 'Bearer member' ? [...platform, secret] : platform)
+
+          const fetch = fakeFetch((input, init) => {
+            const { pathname } = new URL(input)
+
+            if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+            if (pathname === '/v1/runners/runner-1/sizes')
+              return Response.json({ items: sizesFor(new Headers(init?.headers).get('authorization')) })
+
+            return new Response(null, { status: 404 })
+          })
+
+          const sizes = (accessToken: string, ...flags: readonly string[]) =>
+            Effect.gen(function* () {
+              yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken } } })
+              const before = (yield* loggedLines).length
+              yield* run(['runner', 'sizes', 'runner-1', ...flags, '--api-url', 'https://api.kitman.test'], fetch)
+
+              return (yield* loggedLines).slice(before).join('\n')
+            })
+
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          const printed = yield* sizes('outsider')
+
+          expect(printed).toMatch(
+            /acme\/platform +check lint +20 +512 MiB, 2\.71 cores, 1 min 30 s +6\.8 GiB, 4 cores, 1 h 2 min/
+          )
+          expect(printed).toMatch(/acme\/platform +check test +20 +5\.3 GiB, 2\.71 cores, 1 min 30 s/)
+          expect(printed).not.toContain('secret')
+          expect(yield* sizes('member')).toMatch(/acme\/secret +check audit/)
+          expect(decodeJsonStringSync(yield* sizes('outsider', '--json'))).toEqual({ items: platform })
+        })
+      )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
