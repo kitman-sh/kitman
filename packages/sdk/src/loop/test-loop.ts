@@ -16,7 +16,7 @@ import {
   testRunEvents,
   type TestRunEvents
 } from './child-runs'
-import { startedRunsOfJournal } from './started-runs'
+import { type StartRunStep, startedRunsOfJournal } from './started-runs'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
@@ -212,6 +212,7 @@ export type HostActivities = {
     readonly record: RunOf<typeof RecordDeployStep>
     readonly target: RunOf<typeof DeployTargetStep>
   }
+  readonly startRun: { readonly run: RunOf<typeof StartRunStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -259,7 +260,8 @@ const overriddenSteps = (
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
-    liveBranches: overrides.changeRequestRead?.liveBranches
+    liveBranches: overrides.changeRequestRead?.liveBranches,
+    startRun: overrides.startRun?.run
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
@@ -306,7 +308,7 @@ export type TestLoopScript = {
    * out names itself when it is a full SHA, and otherwise a commit made up from its name.
    */
   readonly commits?: { readonly [revision: string]: string | null }
-  /** What each `runDeploy` Step's deploy script did; one left out finds no `.kitman/deploy`. */
+  /** What each `runDeploy` Step's deploy command did; one left out finds no `deploy` command. */
   readonly deploys?: { readonly [step: string]: DeployOutcome | ScriptedFailure }
   /** What each `versions` Step read of the tags; one left out reads a repository with no tags. */
   readonly versions?: { readonly [step: string]: TagVersions | ScriptedFailure }
@@ -317,7 +319,7 @@ export type TestLoopScript = {
   readonly comparisons?: { readonly [step: string]: Comparison | ScriptedFailure }
   /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
   readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
-  /** What each `command` Step came to; one left out is `missing`, as on a repository that approves no such command. */
+  /** What each `command` Step came to; one left out is `missing`, as on a repository with no such command. */
   readonly commands?: { readonly [step: string]: CommandResult | ScriptedFailure }
   /** What each `claim` Step came to; a claim left out is granted. */
   readonly claims?: { readonly [step: string]: ClaimResult }
@@ -899,7 +901,7 @@ const scriptedHost = (
           launch.token,
           deployed instanceof ScriptedFailure
             ? Exit.fail(new StepFailed({ step: launch.step, reason: deployed.reason }))
-            : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no .kitman/deploy' })
+            : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no deploy command' })
         )
       }
 
@@ -994,7 +996,7 @@ const scriptedHost = (
                 revision: launch.revision ?? 'head',
                 tree: launch.revision ?? 'head',
                 passed: true,
-                // Unscripted, the agent's suggested and extra checks pass, as on a repository with none approved.
+                // Unscripted, the agent's suggested and extra checks pass, as on a repository that resolves no checks.
                 checks: [...(launch.suggested ?? []), ...(launch.extra ?? [])].map(check => ({
                   name: check.name,
                   command: check.command,

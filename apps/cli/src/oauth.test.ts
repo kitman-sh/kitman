@@ -2,7 +2,7 @@ import * as Effect from 'effect/Effect'
 import { describe, expect, it, test } from '@effect/vitest'
 import * as Fiber from 'effect/Fiber'
 import * as TestClock from 'effect/testing/TestClock'
-import { buildAuthorizeUrl, createPkcePair, parseCallbackUrl, refreshToken } from './oauth'
+import { buildAuthorizeUrl, createPkcePair, parseCallbackUrl, refreshToken, retryAfterMs } from './oauth'
 import { fakeFetch } from './test-support'
 
 describe('CLI OAuth flow', () => {
@@ -24,6 +24,17 @@ describe('CLI OAuth flow', () => {
     expect(url.searchParams.get('response_type')).toBe('code')
     expect(url.searchParams.get('code_challenge_method')).toBe('S256')
     expect(url.searchParams.get('scope')).toBe('openid profile email offline_access kitman:cli')
+  })
+
+  test('reads the wait a limited response asks for, in seconds or as a date', () => {
+    const now = Date.parse('2026-12-13T19:31:00Z')
+    const waitFor = (headers: Record<string, string>) => retryAfterMs(new Headers(headers), now)
+
+    expect(waitFor({ 'retry-after': '2' })).toBe(2000)
+    expect(waitFor({ 'x-retry-after': '5' })).toBe(5000)
+    expect(waitFor({ 'retry-after': 'Sun, 13 Dec 2026 19:31:03 GMT' })).toBe(3000)
+    expect(waitFor({ 'retry-after': 'soon' })).toBeUndefined()
+    expect(waitFor({})).toBeUndefined()
   })
 
   it.effect('rejects callback URLs with mismatched state', () =>

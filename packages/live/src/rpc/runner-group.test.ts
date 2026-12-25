@@ -31,6 +31,7 @@ const protocolOneTags = [
   'MergeChangeRequest',
   'PublishRelease',
   'ReportSteer',
+  'ReportSizes',
   'SaveCheckpoint',
   'ResumeCheckpoint',
   'SettledCheckpoints',

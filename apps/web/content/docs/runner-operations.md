@@ -14,7 +14,7 @@ Pairing a machine (see [Getting Started](/docs/getting-started#set-up-your-machi
 - On Linux, a systemd user unit `kitman-runner-<runner-id>.service`. Check it with `systemctl --user status kitman-runner-<runner-id>`. Its unit sets `TimeoutStopSec=infinity`, so systemd never kills a Runner that is still handing back its checks as it stops; a Runner started from a unit without it adds it. `systemctl --user stop` stops one gracefully, waiting for it to hand its checks back; `systemctl --user kill --signal=SIGKILL kitman-runner-<runner-id>` forces it to stop at once and loses its running work.
 - On macOS, a launchd agent `dev.kitman.kitman-runner-<runner-id>` in `~/Library/LaunchAgents`. Check it with `launchctl print gui/$(id -u)/dev.kitman.kitman-runner-<runner-id>`.
 
-`kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why. Personal Runners run on Linux and macOS, on x86_64 or arm64.
+`kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why. On Linux it also tests whether this machine can start VMs for each Runner it runs, by opening `/dev/kvm`, starting and stopping one small VM if the Runner has an Engine, and opening the device again. `vms` then says `ready`, `not tried:` with why, such as `no Engine`, or `no_kvm` with what is wrong and its fix: a machine without virtualisation, a user who may not open the device, or access that a VM's start or stop took away, which only a udev rule keeps. Personal Runners run on Linux and macOS, on x86_64 or arm64.
 
 ### Runner settings
 
@@ -57,23 +57,32 @@ Docker containers your Steps and checks start, such as a Postgres, a kind cluste
 
 ### The sandbox
 
-Your Runner runs each agent Step, and the checks that test its work, in `srt`, an operating-system sandbox. Inside it your home directory is hidden, apart from toolchain installs, the directories on the Runner's `PATH` and the login files of the Step's own Harness, such as Claude Code's `~/.claude.json`, not its sessions or history. Pi and OpenCode Steps get a copy of their login, and Claude Code Steps a key or token from the Runner's environment, so neither `~/.claude/.credentials.json` nor anything of `~/.pi` or OpenCode's directories is readable. The agent and its checks get only `PATH`, `HOME`, the user, shell, locale and time zone of the Runner's environment, their own variables and, for the agent, its Harness's own provider keys; nothing else of the Runner's or herdr-core's environment. So the agent, and the code it writes, cannot read your Kitman login, SSH keys, registry tokens, GPG keys, keyrings, browser profiles, other Steps' transcripts or tokens exported in your session. It reaches only Kitman, its model provider, package registries, the repository's git host, the hosts its Agent declares and the network hosts its Team or repository allows (below). The agent reaches Kitman only with the credential of its own Step, through the Step's tools. A machine without what `srt` needs (bubblewrap, socat and ripgrep on Linux, ripgrep on macOS) shows the `sandbox_missing` Runner Problem with what to install. The Runner then runs its agents in `docker` if it can, and stops if it cannot.
+Your Runner runs each agent Step, and the checks that test its work, in `srt`, an operating-system sandbox. Inside it your home directory is hidden, apart from toolchain installs, the directories on the Runner's `PATH` and the login files of the Step's own Harness, such as Claude Code's `~/.claude.json`, not its sessions or history. Pi and OpenCode Steps get a copy of their login, and Claude Code Steps a key or token from the Runner's environment, so neither `~/.claude/.credentials.json` nor anything of `~/.pi` or OpenCode's directories is readable. The agent and its checks get only `PATH`, `HOME`, the user, shell, locale and time zone of the Runner's environment, their own variables and, for the agent, its Harness's own provider keys; nothing else of the Runner's or herdr-core's environment. So the agent, and the code it writes, cannot read your Kitman login, SSH keys, registry tokens, GPG keys, keyrings, browser profiles, other Steps' transcripts or tokens exported in your session. It reaches only Kitman, its model provider, package registries, the repository's git host, the hosts its Agent declares and the network hosts its Workspace, Team or repository allows, less those its Workspace or Team blocks (below). The agent reaches Kitman only with the credential of its own Step, through the Step's tools. A machine without what `srt` needs (bubblewrap, socat and ripgrep on Linux, ripgrep on macOS) shows the `sandbox_missing` Runner Problem with what to install. The Runner then runs its agents in `docker` if it can, and stops if it cannot.
 
 Kitman never copies, swaps or renews a Claude subscription login. To run Claude Code Steps on your subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment. Only Claude Code Steps get it, unchanged, and in `srt` their connections to Anthropic are not opened. A check or command whose Secrets include `CLAUDE_CODE_OAUTH_TOKEN` fails before it runs. The agent can read that token, so someone who steals it can spend your subscription until the token expires, a year after you made it, or is revoked. With `ANTHROPIC_API_KEY` set, a Step gets only the API key instead, which a sandboxed agent holds as a reference and cannot read. A sandboxed agent cannot read `~/.claude/.credentials.json`, so on Linux a Runner with only that login does not offer Claude Code while its agents run in `srt`. In the `host` sandbox, and on macOS, where Claude Code keeps its login in the Keychain, a Step uses your own login in place. An OpenCode Step in the `host` sandbox also reads your own OpenCode login in place, with any Claude subscription in it. If a Step loses its login while it runs, Kitman starts it again from its last checkpoint, up to 3 times, and says why in the Run.
 
-`srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository declares in `.kitman/checks.json` (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
+`srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to one repository, in **Settings → Agent boundaries → Network hosts**, or with the CLI:
+A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team in **Settings → Agent boundaries → Network hosts**, or with the CLI, which also allows a host for the whole Workspace:
 
 ```sh
-kitman network-host add github.com --team <team>   # or --repo, for the current checkout's repository
+kitman network-host add github.com --team <team>   # or --workspace
 kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A repository can name its hosts itself, in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Team and repository. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
+A Workspace or a Team can also block a host. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
 
-A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Team's or repository's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent that declares `network: 'open'` does.
+```sh
+kitman network-host block evil.example --workspace   # or --team <team>
+kitman network-host unblock evil.example --workspace
+```
+
+While a host is blocked, an Agent with an open network runs behind a proxy that refuses it, so only HTTP and HTTPS work there. The `host` sandbox enforces no network, so blocks do not hold there.
+
+A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
+
+A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's or Team's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
 
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
@@ -81,13 +90,35 @@ Where every check one Runner runs needs another host, add it to the Runner's che
 kitman runner settings <runner> --check-hosts github.com
 ```
 
-A repository whose tests need a Postgres says so in `.kitman/checks.json`:
+A repository whose tests need a Postgres names the checks that use it in its `kitman.config.ts`:
 
-```json
-{ "services": ["postgres"] }
+```ts
+export default defineRepository({
+  checks: { test: 'bun run test' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
+})
 ```
 
-The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each check its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
+The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each of those checks its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
+
+A repository can state the image it runs in and the system it needs, under `sandbox` in its `kitman.config.ts`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  sandbox: {
+    image: 'ghcr.io/acme/dev@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d',
+    platform: 'linux'
+  }
+})
+```
+
+- `image` is an OCI image pinned by digest, `name@sha256:…`. A tag alone is refused, since it can move.
+- `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
+- `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
+
+Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox, and a Runner takes the work whatever its `platform` says. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 
@@ -171,9 +202,9 @@ The Runner renews every OAuth login in `~/.pi/agent/auth.json` but a Claude subs
 
 A Pi agent can write its own session file, so the Runner limits what it takes from one. The Transcript leaves out a session line of 8 MiB or more, and the Runner logs `runner_transcript_line_passed_over` the first time. A tool call shows up to 200,000 characters of its arguments, and a longer value in them shows as a note of its length. The Runner stops reading a session while 16 MiB of its Transcript is unsent, and reads on once Kitman takes it. A session that gzips to more than 32 MiB, well above real ones, keeps its last checkpoint, and the Runner logs `runner_session_unread`.
 
-An Agent that names no Harness or model, which includes the shipped ones, is routed by its role over the Harnesses and models your Workspace enables. By default Gemini Neon plans and reviews code, Claude Opus designs, builds and releases, and GPT-6.3 Astra reviews plans, each falling back to other models; design work waits for a flagship model instead of taking a cheaper one. `kitman routing` prints each role's whole order, and an admin changes it under **Settings → Model routing**.
+An Agent that names no Harness or model, which includes the shipped ones, is routed by its role over the Harnesses and models your Workspace enables. By default Gemini Neon plans, Claude Opus designs, builds, releases and reviews plans, and Claude Sonnet reviews code, each falling back to other models; no review goes to a Google model unless an override names one, and design work waits for a flagship model instead of taking a cheaper one. `kitman routing` prints each role's whole order, and an admin changes it under **Settings → Model routing**.
 
-The claiming Runner's default Harness runs a Step whose choice names no Harness, or one for which the Workspace leaves no model, except design work, which then fails. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
+The claiming Runner's default Harness runs a Step whose choice names no Harness, or one for which the Workspace leaves no model, except design work, and reviews left with only Google models, which then fail. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
 
 ## Scope and scheduling boundaries
 

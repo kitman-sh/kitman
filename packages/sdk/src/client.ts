@@ -156,6 +156,7 @@ import {
   type MyTaskListOptions,
   type SecretScopeOptions,
   type NetworkHostScopeOptions,
+  type NetworkHostListOptions,
   type KitScopeOptions,
   type KitOwnerOptions
 } from './effect'
@@ -195,6 +196,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -278,8 +280,6 @@ import type {
   RunFileView,
   RunDriftDismiss,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -315,12 +315,12 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -556,6 +556,7 @@ export type {
   MyTaskListOptions,
   SecretScopeOptions,
   NetworkHostScopeOptions,
+  NetworkHostListOptions,
   KitScopeOptions,
   KitOwnerOptions
 } from './effect'
@@ -1267,10 +1268,7 @@ export class KitmanClient {
     return this.run(this.effectClient.setSecret(workspaceId, name, input))
   }
 
-  listNetworkHosts(
-    workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
-  ): Promise<NetworkHostList> {
+  listNetworkHosts(workspaceId: string, options: NetworkHostListOptions = {}): Promise<NetworkHostList> {
     return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
   }
 
@@ -1284,6 +1282,26 @@ export class KitmanClient {
     scope: NetworkHostScopeOptions
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {
+    return this.run(this.effectClient.listRegistryConnections(workspaceId, options))
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Promise<RegistryConnectionSummary> {
+    return this.run(this.effectClient.addRegistryConnection(workspaceId, name, input))
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeRegistryConnection(workspaceId, name, options))
   }
 
   listClaims(workspaceId: string): Promise<ResourceClaimList> {
@@ -1396,38 +1414,6 @@ export class KitmanClient {
 
   deleteDeployBinding(workspaceId: string, bindingId: string): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.deleteDeployBinding(workspaceId, bindingId))
-  }
-
-  listApprovedVerifications(workspaceId: string, repoBindingId: string): Promise<ApprovedVerificationList> {
-    return this.run(this.effectClient.listApprovedVerifications(workspaceId, repoBindingId))
-  }
-
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Promise<ApprovedVerification> {
-    return this.run(this.effectClient.approveVerification(workspaceId, repoBindingId, check))
-  }
-
-  removeVerification(workspaceId: string, repoBindingId: string, name: string): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeVerification(workspaceId, repoBindingId, name))
-  }
-
-  listStandingConstraints(workspaceId: string, repoBindingId: string): Promise<StandingConstraintList> {
-    return this.run(this.effectClient.listStandingConstraints(workspaceId, repoBindingId))
-  }
-
-  addStandingConstraint(workspaceId: string, repoBindingId: string, text: string): Promise<StandingConstraint> {
-    return this.run(this.effectClient.addStandingConstraint(workspaceId, repoBindingId, text))
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Promise<{ readonly removed: string }> {
-    return this.run(this.effectClient.removeStandingConstraint(workspaceId, repoBindingId, constraintId))
   }
 
   listRepoBindings(workspaceId: string): Promise<RepoBindingList> {
@@ -1745,6 +1731,10 @@ export class KitmanClient {
 
   listRunnerSettingsHistory(runnerId: string): Promise<RunnerSettingsHistory> {
     return this.run(this.effectClient.listRunnerSettingsHistory(runnerId))
+  }
+
+  listRunnerSizes(runnerId: string): Promise<RunnerSizes> {
+    return this.run(this.effectClient.listRunnerSizes(runnerId))
   }
 
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {

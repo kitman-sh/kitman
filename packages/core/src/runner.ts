@@ -10,6 +10,7 @@ import {
 } from './agent-environment'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
+import { PinnedImage } from './pinned-image'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -62,7 +63,8 @@ export const RunnerProblemCodes = [
   'service_outside_slice',
   'host_overloaded',
   'memory_pressure',
-  'claims_stalled'
+  'claims_stalled',
+  'no_kvm'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -431,13 +433,13 @@ export const RunnerCapabilities = Schema.Struct({
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
+  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
-  /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
+  /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
    * It reads checks and commands from the Repository Profile at a Run's base branch head; a Runner without it is offered
@@ -484,12 +486,6 @@ export const poolConcurrency = (
       ? autoComputeConcurrency(cores, totalMemoryBytes)
       : settings.computeConcurrency
 })
-
-/** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
-export const PinnedImage = Schema.String.check(
-  Schema.isMaxLength(500),
-  Schema.isPattern(new RegExp('^[^\\s@]+@sha256:[a-f0-9]{64}$', 'u'))
-)
 
 export const RunnerPriorities = ['normal', 'background'] as const
 
@@ -2130,6 +2126,18 @@ export type RunnerLoopStepMatch = (typeof RunnerLoopStepMatch)['Type']
 /** Whether the Runner reaches only the Teams granted to it. */
 export const servesSelectedTeams = (ownership: RunnerOwnership) =>
   ownership.kind !== 'team' && ownership.teamAccess === 'selected'
+
+/** Whether the Runner may work for `teamId`, a Team of its own Workspace. */
+export const servesTeam = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, teamId: string) =>
+  runner.ownership.kind === 'team'
+    ? runner.ownership.teamId === teamId
+    : !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.includes(teamId)
+
+/** Whether the Runner may work in a repository of its own Workspace: one of Team `teamId`, or of no Team without it. */
+export const servesRepository = (runner: Pick<Runner, 'ownership' | 'teamGrantIds'>, teamId: string | undefined) =>
+  teamId === undefined
+    ? runner.ownership.kind !== 'workspace' || !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.length > 0
+    : servesTeam(runner, teamId)
 
 export function runnerOwnershipFromStorage(input: {
   readonly scopeKind?: string | null

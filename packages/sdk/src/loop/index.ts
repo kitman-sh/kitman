@@ -29,7 +29,6 @@ export {
   type StepRecord,
   stepName,
   type SuggestedVerification,
-  suggestVerification,
   verify,
   type VisitRecord,
   waitFor,

@@ -8,8 +8,11 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
+  ReportedSize,
+  reportedSizesMax,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -163,11 +166,15 @@ export const ResumedCheckpoint = Schema.Struct({
   )
 })
 
+/** What a Loop built before ADR-0112 asked a person to approve; Kitman approves no verifications now. */
 export const SuggestedVerification = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
   workingDirectory: Schema.optional(Schema.String)
 })
+
+/** Basic credentials for git over HTTPS. */
+const GitCredential = Schema.Struct({ username: Schema.String, password: Schema.String })
 
 export const ProgramOutcome = Schema.Union([
   Schema.Struct({ status: Schema.Literal('completed'), output: Schema.Json }),
@@ -209,6 +216,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   /** Entries of an agent StepAttempt's Transcript; each is stored once, so resending one changes nothing. */
   Rpc.make('AppendTranscript', {
     payload: { workUnitId: Schema.String, entries: Schema.Array(TranscriptAppendEntry).check(Schema.isMaxLength(100)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * What finished work used in its Environments. Each size is stored once, by its id, so resending one changes nothing.
+   * It names no lease: one can use several Environments, and a size may come after its lease ended.
+   */
+  Rpc.make('ReportSizes', {
+    payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
     success: Schema.Void,
     error: RunnerRpcError
   }),
@@ -263,12 +279,36 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * A short-lived credential from the Workspace's ForgeConnection for git transfers of a RepoBinding the Runner
-   * serves; none when no connection reaches the binding's host, and the Runner's own git auth is used.
+   * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
+   * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
    */
+  Rpc.make('ForgeAccess', {
+    payload: { lease: ProgramLease, purpose: ForgeAccessPurpose },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `fetch`, for a RepoBinding the Runner may serve: for the transfers that belong to no Work
+   * Unit, which are its probe of whether it reaches the repository and the clone it deletes checkpoint refs from.
+   */
+  Rpc.make('RepositoryFetchAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `push`, to delete checkpoint refs of settled Runs: only for a RepoBinding the Runner may
+   * serve while `SettledCheckpoints` has a ref there for it.
+   */
+  Rpc.make('CheckpointCleanupAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /** For Runners older than the calls above: a credential to fetch and push, as narrow as the forge can make it. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
-    success: Schema.UndefinedOr(Schema.Struct({ username: Schema.String, password: Schema.String })),
+    success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
   /** A Loop bundle by digest; the Runner checks its bytes hash to the digest before loading it. */
@@ -321,7 +361,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   /**
    * The checks a verification runs, which Kitman selects from the Repository Profile the Runner read at the Run's base
-   * branch head, or from its approved checks when `profile` is left out, with the values of the Secrets they name.
+   * branch head, or the Work Unit's own when `profile` is left out, with the values of the Secrets they name.
    */
   Rpc.make('ResolveChecks', {
     payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
@@ -382,7 +422,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       recommended: Schema.optional(Schema.String),
       recommendationReason: Schema.optional(Schema.String),
       informationOnly: Schema.optional(Schema.Boolean),
-      /** Approving the Question approves this verification for the Run's repository. */
+      /** Sent by a Loop built before ADR-0112; it makes the Question human-only, and its answer approves nothing. */
       verification: Schema.optional(SuggestedVerification),
       /** Only a person may answer it. */
       humanOnly: Schema.optionalKey(Schema.Literal(true)),
@@ -445,9 +485,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       checks: Schema.optional(Schema.Array(Schema.String)),
       /** The tier to run when no checks are named; every check when left out. */
       tier: Schema.optionalKey(VerifyTier),
-      /** Run, labelled as suggested, when the repository has no approved checks. */
+      /** Run, labelled as suggested, when the repository has no checks. */
       suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-      /** Run besides the approved checks, labelled as suggested. */
+      /** Run besides the repository's checks, labelled as suggested. */
       extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
       /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
       rerunFailed: Schema.optionalKey(Schema.Boolean),
@@ -468,7 +508,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       ),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
-      /** A release tag to deploy with the repository's `.kitman/deploy`, in place of checks. */
+      /** A release tag to deploy with the repository's `deploy` command, in place of checks. */
       deploy: Schema.optionalKey(DeploySpec),
       /** Reads the repository's tags for the next version, in place of checks. */
       versions: Schema.optionalKey(VersionsSpec),
@@ -476,7 +516,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       compare: Schema.optionalKey(CompareSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
-      /** One of the repository's approved commands to run, in place of checks. */
+      /** One of the repository's commands to run, in place of checks. */
       command: Schema.optionalKey(CommandSpec)
     },
     success: Schema.Struct({ verificationId: Schema.String }),

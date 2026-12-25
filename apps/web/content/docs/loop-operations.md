@@ -61,7 +61,7 @@ A Run's constraints come from four places:
 
 - **Launch:** `kitman run start <loop> "<words>" --constraint "<text>"`, repeated for each one.
 - **Parent:** a Child Run inherits its parent's current constraints.
-- **Repository:** standing constraints, added with `kitman constraint add "<constraint>"` from a checkout of the repository (or under Settings > Standing constraints) and listed or removed with `kitman constraint list` and `kitman constraint remove <constraint>`. A change applies to the next Run admitted, not to Runs already going. The `constraints` of the `kitman.config.ts` at the head of a Run's base branch hold it too, from the first Step whose Runner reads that file.
+- **Repository:** the `constraints` of the `kitman.config.ts` at the head of a Run's base branch, from the first Step whose Runner reads that file. A change to them holds once it merges.
 - **Plan:** a Task filed from a plan ticket carries each of the plan's out-of-scope items as `Out of scope: <item>`.
 
 `rule:protected_paths:<glob>[,<glob>…]` is a rule: Kitman checks it without a model, and it keeps the change out of those paths (`rule:protected_paths:db/released/**`). Any other text is a semantic constraint that the shipped `judge` Agent checks.
@@ -208,6 +208,31 @@ Kitman names the resource you type as Conductor names it, lowercased, with each 
 While a person holds the turn, a Conductor that reaches an approved, green, mergeable ChangeRequest into that branch waits for the turn instead of merging, whether its Team is gated or in full auto. Its Run page says who holds the turn, since when and why. A Run already holding the turn when the hold is placed keeps it until it lets go, and nothing after it gets the turn. `kitman claim list` shows the hold as the person's, with why and how many Runs wait.
 
 `kitman cr merge-through` lets one ChangeRequest through: its Conductor takes the turn, merges and lets go, while the turn stays held for every other Run. Letting the hold go with `kitman claim release` gives the turn to the oldest waiting Run, and the rest follow one at a time as each lets go. A turn kept by a Run whose program died holding it stays kept: once the hold is let go, each waiting Run is told who keeps it, and one that asked to take it over gets it. A Loop of your own is let through when its `claim` names `changeRequestId`, which must be the Run's input `changeRequestId`: Kitman refuses a claim for any other ChangeRequest, held or not. Holding, letting through and letting go are each audited with who did it. Kitman adds no freeze setting: a Team that wants a branch held when a prerelease is cut holds it from its own Loop or by hand.
+
+## The command that builds a repository's images
+
+A repository names the command that builds and pushes its images as `build` in its `kitman.config.ts`, with the platforms it builds for:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: {
+    build: {
+      command: 'scripts/build-images',
+      directory: 'ops',
+      platforms: ['linux/amd64', 'linux/arm64'],
+      emulate: true
+    }
+  }
+})
+```
+
+- `platforms` lists `linux/amd64`, `linux/arm64` or both. It is what makes `build` the command that builds images: a `build` without it is an ordinary command, like any other name.
+- `emulate: true` lets a Runner of another architecture build a platform under emulation. It is false when left out, and needs `platforms` beside it.
+- `directory` is a path from the config's directory, where the command runs. Left out, it runs in the config's directory.
+
+A config that extends another replaces its `build` whole, and `kitman validate` prints the command with its platforms. A Loop's `command` Step that names `build` runs its command line as it runs any other command's; Kitman does not yet pick a Runner by `platforms`, or start `build` for a Release.
 
 ## A change to the repository's gate
 
