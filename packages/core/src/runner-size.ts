@@ -45,6 +45,51 @@ export const WorkSize = Schema.Struct({
 
 export type WorkSize = (typeof WorkSize)['Type']
 
+const minuteMs = 60_000
+
+const checkDefault: WorkSize = { memoryMib: 6 * 1024, cores: 3, durationMillis: 30 * minuteMs }
+
+/**
+ * What work is expected to need where little is learned of it: just above the 90th percentiles measured on one Runner
+ * in December 2026.
+ */
+export const defaultSizes: Readonly<Record<SizedWork['kind'], WorkSize>> = {
+  agent: { memoryMib: 8 * 1024, cores: 1, durationMillis: 60 * minuteMs },
+  program: { memoryMib: 1024, cores: 0.25, durationMillis: 60 * minuteMs },
+  check: checkDefault,
+  setup: checkDefault,
+  measure: checkDefault,
+  command: checkDefault,
+  after_merge: checkDefault,
+  preparation: checkDefault
+}
+
+/** A Verification as far as it is known before it runs. */
+export interface VerificationToSize {
+  readonly kind: 'verification'
+  /** The names of its checks, when they are known before it runs. */
+  readonly checks?: readonly string[]
+  /** `false` when its repository is known to have none. */
+  readonly setup?: boolean
+}
+
+/** What a Verification needs that runs its setup, if it has one, and its checks in turn. */
+export const sizeInTurn = (parts: readonly WorkSize[]): WorkSize => ({
+  memoryMib: Math.max(0, ...parts.map(part => part.memoryMib)),
+  cores: Math.max(0, ...parts.map(part => part.cores)),
+  durationMillis: parts.reduce((sum, part) => sum + part.durationMillis, 0)
+})
+
+/** What work is expected to need where nothing is learned of it. */
+export const defaultSizeOf = (work: { readonly kind: SizedWork['kind'] } | VerificationToSize): WorkSize =>
+  work.kind === 'verification'
+    ? sizeInTurn([
+        ...(work.setup === false ? [] : [defaultSizes.setup]),
+        // It runs some check, even where none is known.
+        ...(work.checks ?? ['']).map(() => defaultSizes.check)
+      ])
+    : defaultSizes[work.kind]
+
 /** What a Runner has learned of one kind of work, or one check, of one repository. */
 export const RunnerSize = Schema.Struct({
   /** Absent for work without a repository. */
