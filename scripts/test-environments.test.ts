@@ -72,10 +72,11 @@ test('records nothing when one case is skipped', () =>
   }))
 
 test('exits non-zero and says why on a machine without KVM', () =>
-  run({ obstacle: directory => `environmentObstacle('${directory}/kvm')`, fixtureCase: 'passes' }).then(
-    ({ exitCode, said, record }) => {
-      expect(exitCode).not.toBe(0)
-      expect(said).toMatch(/this machine has no KVM: \S+\/kvm is missing/u)
-      expect(record).toBeUndefined()
-    }
-  ))
+  run({
+    obstacle: directory => `environmentObstacle({ kvm: '${directory}/kvm', platform: 'linux' })`,
+    fixtureCase: 'passes'
+  }).then(({ exitCode, said, record }) => {
+    expect(exitCode).not.toBe(0)
+    expect(said).toMatch(/this machine has no KVM: \S+\/kvm is missing/u)
+    expect(record).toBeUndefined()
+  }))

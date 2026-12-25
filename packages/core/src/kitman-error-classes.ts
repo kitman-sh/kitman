@@ -129,6 +129,7 @@ export const kitmanErrorClasses = [
   'LocalVerificationQueueError',
   'LoopRouteConfigurationError',
   'LoopbackTunnelUnavailable',
+  'MachineRequestFailed',
   'ManifestInvalid',
   'MarketplaceReferencesInvalid',
   'McpConfigError',
