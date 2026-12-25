@@ -223,6 +223,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/memories/{}/reject": {"operation":"memories.reject","readOnly":false},
   "POST /v1/memories/{}/withdraw": {"operation":"memories.withdraw","readOnly":false},
   "POST /v1/pairing-codes/redeem": {"operation":"pairingCodes.redeem","readOnly":false},
+  "POST /v1/pairing-codes/report": {"operation":"pairingCodes.report","readOnly":false},
   "POST /v1/proposals/{}/apply": {"operation":"proposals.apply","readOnly":false},
   "POST /v1/proposals/{}/approve": {"operation":"proposals.approve","readOnly":false},
   "POST /v1/proposals/{}/reject": {"operation":"proposals.reject","readOnly":false},

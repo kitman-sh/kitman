@@ -315,8 +315,10 @@ import type {
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   ForgeTokenConnect,
@@ -1191,6 +1193,14 @@ export class KitmanEffectClient {
 
   redeemPairingCode(input: PairingRedeem): Effect.Effect<PairingRedemption, KitmanClientError> {
     return this.request('redeemPairingCode', '/pairing-codes/redeem', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reportPairingProgress(input: PairingReport): Effect.Effect<PairingProgress, KitmanClientError> {
+    return this.request('reportPairingProgress', '/pairing-codes/report', {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

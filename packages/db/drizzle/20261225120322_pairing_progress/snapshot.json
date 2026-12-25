@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6e88fcce-d15b-403e-a985-8a9d7feea4cb",
+  "prevIds": [
+    "4db36592-006f-4707-adc9-99f64652d3b6"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_codes",
+        "progress_json"
+      ],
+      "writes": [
+        "s|col|public.pairing_codes.progress_json",
+        "n|col|public.pairing_codes.progress_json",
+        "e|col|public.pairing_codes.progress_json"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "progress_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
