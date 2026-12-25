@@ -108,6 +108,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),
+      forgeAccess: (input: Parameters<typeof client.ForgeAccess>[0]) => authorized(client.ForgeAccess(input)),
       gitCredential: (repoBindingId: string) => authorized(client.GitCredential({ repoBindingId })),
       /** Delivers the replica's signals until the stream ends or fails. */
       listen: (runnerReplicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) =>

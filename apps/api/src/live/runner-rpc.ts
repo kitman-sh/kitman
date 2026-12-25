@@ -609,6 +609,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(forget(runner.actor, runner.runnerId, stepAttemptIds))
       }),
+    ForgeAccess: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.forgeAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, request))
+      }),
     GitCredential: ({ repoBindingId }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
