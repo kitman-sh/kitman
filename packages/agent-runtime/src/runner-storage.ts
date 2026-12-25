@@ -24,6 +24,10 @@ export type RunnerDataLayout = {
   readonly scratch: string
   /** The captures of review bases this Runner keeps to use again (`<root>/captures/<digest>`). */
   readonly captures: string
+  /** Each Runner's Engine (`<root>/engines/<runnerId>`), made when it is installed. */
+  readonly engines: string
+  /** What each Runner measured of its Environments and has yet to hand on (`<root>/sizes/<runnerId>.json`). */
+  readonly sizes: string
 }
 
 /**
@@ -41,7 +45,9 @@ export const runnerDataLayout = (dataDir: string): RunnerDataLayout => {
     bases: `${normalized}/bases`,
     cache: `${normalized}/cache`,
     scratch: `${normalized}/scratch`,
-    captures: `${normalized}/captures`
+    captures: `${normalized}/captures`,
+    engines: `${normalized}/engines`,
+    sizes: `${normalized}/sizes`
   }
 }
 

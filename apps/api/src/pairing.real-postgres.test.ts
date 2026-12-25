@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from '@effect/vitest'
 import {
   createId,
   getProcessTelemetry,
+  LiveEventTypes,
   type PairingRedeem,
   type PairingTarget,
   registerProcessTelemetry,
@@ -34,6 +35,7 @@ import { HttpError, InternalError } from './http-error'
 import { AppConfig, AppConfigLive } from './infra/config'
 import { Db } from './infra/db'
 import { AppLayer } from './layer'
+import { LiveEventService } from './services/live-event.service'
 import { PairingService, PairingServiceLive } from './services/pairing.service'
 import { RunnerService } from './services/runner.service'
 
@@ -155,6 +157,22 @@ const mint = (actor: ActorContext, target?: PairingTarget) =>
   inApp(Effect.flatMap(PairingService, service => service.mint(actor, workspaceId, target)))
 
 const redeem = (input: PairingRedeem) => inApp(Effect.flatMap(PairingService, service => service.redeem(input)))
+
+const reportOverHttp = (body: { readonly code: string; readonly step: string; readonly problem?: typeof noKvm }) =>
+  call('/pairing-codes/report', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': `${id}-${createId()}` },
+    body: encodeJsonStringSync(body)
+  })
+
+const statusOf = (actor: { readonly userId: string }, pairingId: string) =>
+  Effect.map(call(`/workspaces/${workspaceId}/pairing-codes/${pairingId}`, { as: actor.userId }), ({ body }) => body)
+
+const noKvm = {
+  code: 'no_kvm',
+  message: 'This user may not open /dev/kvm',
+  fix: 'sudo usermod -aG kvm ada'
+}
 
 const refusal = (code: string) =>
   inApp(
@@ -335,6 +353,127 @@ contract('Pairing Codes', () => {
       )
 
       expect(forbidden).toMatchObject({ status: 403 })
+    })
+  )
+
+  it.live('says why a machine stopped on a code nobody has redeemed, until its next report replaces that', () =>
+    Effect.gen(function* () {
+      const actor = yield* person('no-kvm', 'member')
+      const minted = yield* mint(actor)
+
+      expect(yield* statusOf(actor, minted.id)).toEqual({ state: 'waiting' })
+
+      expect((yield* reportOverHttp({ code: minted.code, step: 'failed', problem: noKvm })).status).toBe(200)
+      expect(yield* statusOf(actor, minted.id)).toEqual({
+        state: 'waiting',
+        progress: { step: 'failed', at: expect.any(String), problem: noKvm }
+      })
+
+      expect((yield* reportOverHttp({ code: minted.code, step: 'checking_machine' })).status).toBe(200)
+      expect(yield* statusOf(actor, minted.id)).toEqual({
+        state: 'waiting',
+        progress: { step: 'checking_machine', at: expect.any(String) }
+      })
+    })
+  )
+
+  it.live('says how far a machine is after it redeemed its code', () =>
+    Effect.gen(function* () {
+      const actor = yield* person('first-check', 'member')
+      const minted = yield* mint(actor)
+
+      yield* redeem({ code: minted.code })
+
+      for (const step of ['first_check', 'ready']) {
+        expect((yield* reportOverHttp({ code: minted.code, step })).status).toBe(200)
+        expect(yield* statusOf(actor, minted.id)).toEqual({
+          state: 'redeemed',
+          redeemedAt: expect.any(String),
+          progress: { step, at: expect.any(String) }
+        })
+      }
+
+      expect(yield* refusal(minted.code)).toEqual([410, 'pairing_code_redeemed'])
+    })
+  )
+
+  it.live(
+    'refuses a report as redeem does: on an unknown code, an expired one, and one redeemed over 30 minutes ago',
+    () =>
+      Effect.gen(function* () {
+        const actor = yield* person('late', 'member')
+        const minutesAgo = (minutes: number) => toDate(wallClockMillis() - minutes * 60_000)
+
+        const mintedWith = (dates: { readonly expiresAt: Date; readonly redeemedAt?: Date }) =>
+          Effect.tap(mint(actor), ({ id: pairingId }) =>
+            inWorkspace(db =>
+              db.update(pairingCodes).set(dates).where(eq(pairingCodes.id, pairingId)).pipe(Effect.orDie)
+            )
+          )
+
+        const expired = yield* mintedWith({ expiresAt: minutesAgo(1) })
+        const recent = yield* mintedWith({ expiresAt: minutesAgo(25), redeemedAt: minutesAgo(29) })
+        const old = yield* mintedWith({ expiresAt: minutesAgo(25), redeemedAt: minutesAgo(31) })
+        const report = (code: string) => reportOverHttp({ code, step: 'ready' })
+
+        expect(yield* report('kp_never-minted')).toMatchObject({
+          status: 404,
+          body: { error: { code: 'pairing_code_unknown' } }
+        })
+        expect(yield* report(expired.code)).toMatchObject({
+          status: 410,
+          body: { error: { code: 'pairing_code_expired' } }
+        })
+        expect(yield* report(old.code)).toMatchObject({
+          status: 410,
+          body: { error: { code: 'pairing_code_redeemed' } }
+        })
+        expect(yield* statusOf(actor, expired.id)).toEqual({ state: 'expired' })
+        expect(yield* statusOf(actor, old.id)).toEqual({ state: 'redeemed', redeemedAt: expect.any(String) })
+        expect((yield* report(recent.code)).status).toBe(200)
+      })
+  )
+
+  it.live('tells only the person who minted the code to read its status again after a report', () =>
+    Effect.gen(function* () {
+      const actor = yield* person('watcher', 'member')
+      const minted = yield* mint(actor)
+
+      const scopes = [
+        { kind: 'workspace', workspaceId },
+        { kind: 'user', workspaceId, userId: actor.userId }
+      ] as const
+
+      const heard = () =>
+        Effect.forEach(scopes, scope =>
+          inApp(
+            Effect.gen(function* () {
+              const { replayWeb } = yield* LiveEventService
+
+              if (replayWeb === undefined) return yield* Effect.die('LiveEventService replays web events')
+
+              let page = yield* replayWeb(actor, { scope, limit: 1000 })
+              const events = [...page.events]
+
+              // A page scans the events of every Workspace in the database, so this one's may be past the first.
+              while (page.hasMore) {
+                page = yield* replayWeb(actor, { scope, limit: 1000, afterCursor: page.scannedThrough })
+                events.push(...page.events)
+              }
+
+              return events.flatMap(event => (event.type === LiveEventTypes.PairingReported ? [event.data] : []))
+            })
+          )
+        )
+
+      expect(yield* heard()).toEqual([[], []])
+
+      yield* reportOverHttp({ code: minted.code, step: 'failed', problem: noKvm })
+      yield* reportOverHttp({ code: minted.code, step: 'installing' })
+
+      const reported = { kind: 'pairing', operation: 'step_changed', workspaceId, pairingId: minted.id }
+
+      expect(yield* heard()).toEqual([[], [reported, reported]])
     })
   )
 

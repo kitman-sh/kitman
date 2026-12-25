@@ -1049,7 +1049,7 @@ contract('When a Run entered its display state, against Postgres', () => {
   })
 })
 
-const migration = await Effect.runPromise(migrationNamed('capture_step'))
+const migration = await Effect.runPromise(migrationNamed('task_category_since'))
 
 /** Runs, one of them claimed, from before Kitman recorded when a Run entered its display state. */
 const earlier = [

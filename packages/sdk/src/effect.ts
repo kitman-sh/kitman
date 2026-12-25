@@ -133,6 +133,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -265,6 +266,9 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -319,8 +323,10 @@ import type {
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   ForgeTokenConnect,
@@ -707,8 +713,17 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** The Team a network host applies to. */
-export type NetworkHostScopeOptions = { readonly teamId: string }
+/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked. */
+export type NetworkHostScopeOptions =
+  | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
+  | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
+
+/** Narrows a listing of network hosts to one level and one effect. */
+export type NetworkHostListOptions = {
+  readonly level?: 'workspace'
+  readonly teamId?: string
+  readonly effect?: 'allow' | 'block'
+}
 
 /** A Team's layer; without one, the Workspace's. */
 export type KitScopeOptions = { readonly teamId?: string }
@@ -1201,6 +1216,14 @@ export class KitmanEffectClient {
 
   redeemPairingCode(input: PairingRedeem): Effect.Effect<PairingRedemption, KitmanClientError> {
     return this.request('redeemPairingCode', '/pairing-codes/redeem', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reportPairingProgress(input: PairingReport): Effect.Effect<PairingProgress, KitmanClientError> {
+    return this.request('reportPairingProgress', '/pairing-codes/report', {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
@@ -2586,7 +2609,7 @@ export class KitmanEffectClient {
 
   listNetworkHosts(
     workspaceId: string,
-    options: { readonly teamId?: string } = {}
+    options: NetworkHostListOptions = {}
   ): Effect.Effect<NetworkHostList, KitmanClientError> {
     return this.request(
       'listNetworkHosts',
@@ -2615,6 +2638,41 @@ export class KitmanEffectClient {
     return this.request(
       'removeNetworkHost',
       `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}${networkHostQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRegistryConnections(
+    workspaceId: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<RegistryConnectionList, KitmanClientError> {
+    return this.request(
+      'listRegistryConnections',
+      `/workspaces/${segment(workspaceId)}/registry-connections${secretScopeQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Effect.Effect<RegistryConnectionSummary, KitmanClientError> {
+    return this.request(
+      'addRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}${secretScopeQuery(options)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -4116,6 +4174,12 @@ export class KitmanEffectClient {
     })
   }
 
+  listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
+    return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
+      headers: this.headers()
+    })
+  }
+
   setRunnerDefaultHarness(
     runnerId: string,
     input: RunnerDefaultHarnessInput
@@ -5307,8 +5371,16 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
-function networkHostQuery(options: { readonly teamId?: string }): string {
-  return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+function networkHostQuery(options: NetworkHostListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.level !== undefined) search.set('level', options.level)
+
+  if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.effect !== undefined) search.set('effect', options.effect)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function secretScopeQuery(options: SecretScopeOptions | KitScopeOptions): string {

@@ -294,7 +294,7 @@ const defaultCustomPriority = (tier: ModelTier): number => {
   }
 }
 
-/** Families kept for planning and review; building and releasing use them last. */
+/** Families kept for planning; building and releasing use them last. */
 const reservedFamilies: ReadonlySet<string> = new Set(['neon'])
 
 // A family name has no colon, so no custom model joins another's own family.
@@ -805,6 +805,10 @@ interface FamilyRanking {
   /** `by-posture` orders the tiers by posture and effort. */
   readonly tiers: 'by-posture' | 'best-first' | 'flagship-only'
   readonly reservedLast?: true
+  /** A family that ranks as a flagship whatever its tier, unless the posture puts its own tier sooner. */
+  readonly asFlagship?: string
+  /** A vendor whose models are never chosen. */
+  readonly never?: ModelProvider
 }
 
 const buildingRanking: FamilyRanking = { families: ['opus', 'astra'], tiers: 'best-first', reservedLast: true }
@@ -816,8 +820,8 @@ const familyRankings: Readonly<Partial<Record<RoutingRole, FamilyRanking>>> = {
   designer: { families: ['opus', 'astra', 'neon'], tiers: 'flagship-only' },
   implementer: buildingRanking,
   releaser: buildingRanking,
-  reviewer: { families: ['neon', 'astra', 'opus'], tiers: 'by-posture' },
-  'plan-reviewer': { families: ['astra', 'opus', 'neon'], tiers: 'by-posture' }
+  reviewer: { families: ['sonnet', 'astra', 'opus'], tiers: 'by-posture', asFlagship: 'sonnet', never: 'google' },
+  'plan-reviewer': { families: ['opus', 'astra'], tiers: 'by-posture', never: 'google' }
 }
 
 const rankByFamily = (
@@ -830,6 +834,9 @@ const rankByFamily = (
 
   for (const entry of entries) {
     if (ranking.tiers === 'flagship-only' && entry.tier !== 'flagship') continue
+
+    if (entry.provider === ranking.never) continue
+
     const key = `${entry.tier}:${entry.family}`
     const group = groups.get(key)
 
@@ -839,6 +846,9 @@ const rankByFamily = (
 
   const tierPlace = (tier: ModelTier) =>
     ranking.tiers === 'by-posture' ? -tierFitScore(tier, effort, posture) : ModelTiers.indexOf(tier)
+
+  const placeOfTier = (tier: ModelTier, family: string) =>
+    family === ranking.asFlagship ? Math.min(tierPlace(tier), tierPlace('flagship')) : tierPlace(tier)
 
   const familyPlace = (family: string) => {
     const place = ranking.families.indexOf(family)
@@ -857,7 +867,7 @@ const rankByFamily = (
             {
               models,
               reserved: ranking.reservedLast === true && reservedFamilies.has(first.family) ? 1 : 0,
-              tier: tierPlace(first.tier),
+              tier: placeOfTier(first.tier, first.family),
               family: familyPlace(first.family),
               priority: first.priority
             }
@@ -879,13 +889,19 @@ const rankByScore = (
     .toSorted((a, b) => b.score - a.score || b.entry.priority - a.entry.priority || a.index - b.index)
     .map(item => item.entry)
 
-/** Moves a vendor's models last within each tier, leaving every tier its places; undefined when no tier has another's. */
+/**
+ * Moves a vendor's models last within each tier, leaving every tier its places and the `kept` family where it is;
+ * undefined when no tier has another's.
+ */
 const vendorLastInTier = (
   ranked: readonly CatalogModel[],
-  vendor: ModelProvider
+  vendor: ModelProvider,
+  kept: string | undefined
 ): readonly CatalogModel[] | undefined => {
+  const moved = ranked.filter(entry => entry.family !== kept)
+
   const tiers = ModelTiers.map(tier => {
-    const models = ranked.filter(entry => entry.tier === tier)
+    const models = moved.filter(entry => entry.tier === tier)
     const others = models.filter(entry => entry.provider !== vendor)
     const authors = models.filter(entry => entry.provider === vendor)
 
@@ -894,8 +910,9 @@ const vendorLastInTier = (
 
   if (!tiers.some(({ avoided }) => avoided)) return undefined
 
-  return ranked.flatMap((entry, place) => {
-    const placeInTier = ranked.slice(0, place).filter(earlier => earlier.tier === entry.tier).length
+  return ranked.flatMap(entry => {
+    if (entry.family === kept) return [entry]
+    const placeInTier = moved.slice(0, moved.indexOf(entry)).filter(earlier => earlier.tier === entry.tier).length
 
     return tiers.find(({ tier }) => tier === entry.tier)?.models.slice(placeInTier, placeInTier + 1) ?? []
   })
@@ -958,7 +975,7 @@ export interface RouteModelChoicesInput {
 }
 
 export interface RouteModelChoicesResult {
-  /** Empty when the role takes only flagships and the policy leaves none. */
+  /** Empty when the policy enables no model the role may take: a flagship for some, another vendor's for others. */
   readonly choices: readonly AgentChoice[]
   readonly provenance: StepRoutingProvenance
 }
@@ -1046,7 +1063,9 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
       ? rankByScore(enabled, role, resolvedDomain.domain, effort, posture)
       : rankByFamily(enabled, ranking, effort, posture)
 
-  if (ranked.length === 0 && ranking?.tiers !== 'flagship-only') {
+  const refusedAll = ranking?.tiers === 'flagship-only' || (ranking?.never !== undefined && enabled.length > 0)
+
+  if (ranked.length === 0 && !refusedAll) {
     // 5. Safety net fallback
     return {
       choices: [effort === undefined ? {} : { effort }],
@@ -1059,8 +1078,12 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
       ? input.avoidProvider
       : undefined
 
-  const crossVendor = avoidedVendor === undefined ? undefined : vendorLastInTier(ranked, avoidedVendor)
-  const crossVendorAvoided = crossVendor === undefined ? undefined : avoidedVendor
+  const crossVendor =
+    avoidedVendor === undefined ? undefined : vendorLastInTier(ranked, avoidedVendor, ranking?.asFlagship)
+
+  // The kept family may still put the author's vendor first, and then nothing was avoided.
+  const crossVendorAvoided =
+    crossVendor === undefined || crossVendor[0]?.provider === avoidedVendor ? undefined : avoidedVendor
 
   const ordered =
     role === 'plan-reviewer' && input.avoidFamily !== undefined

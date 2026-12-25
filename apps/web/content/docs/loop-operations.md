@@ -221,6 +221,31 @@ While a person holds the turn, a Conductor that reaches an approved, green, merg
 
 `kitman cr merge-through` lets one ChangeRequest through: its Conductor takes the turn, merges and lets go, while the turn stays held for every other Run. Letting the hold go with `kitman claim release` gives the turn to the oldest waiting Run, and the rest follow one at a time as each lets go. A turn kept by a Run whose program died holding it stays kept: once the hold is let go, each waiting Run is told who keeps it, and one that asked to take it over gets it. A Loop of your own is let through when its `claim` names `changeRequestId`, which must be the Run's input `changeRequestId`: Kitman refuses a claim for any other ChangeRequest, held or not. Holding, letting through and letting go are each audited with who did it. Kitman adds no freeze setting: a Team that wants a branch held when a prerelease is cut holds it from its own Loop or by hand.
 
+## The command that builds a repository's images
+
+A repository names the command that builds and pushes its images as `build` in its `kitman.config.ts`, with the platforms it builds for:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: {
+    build: {
+      command: 'scripts/build-images',
+      directory: 'ops',
+      platforms: ['linux/amd64', 'linux/arm64'],
+      emulate: true
+    }
+  }
+})
+```
+
+- `platforms` lists `linux/amd64`, `linux/arm64` or both. It is what makes `build` the command that builds images: a `build` without it is an ordinary command, like any other name.
+- `emulate: true` lets a Runner of another architecture build a platform under emulation. It is false when left out, and needs `platforms` beside it.
+- `directory` is a path from the config's directory, where the command runs. Left out, it runs in the config's directory.
+
+A config that extends another replaces its `build` whole, and `kitman validate` prints the command with its platforms. A Loop's `command` Step that names `build` runs its command line as it runs any other command's; Kitman does not yet pick a Runner by `platforms`, or start `build` for a Release.
+
 ## A change to the repository's gate
 
 No agent approves a ChangeRequest that changes a repository's `kitman.config.ts`, an `extends` pin in it, or a file any repository config on the target branch extends or imports, because those files decide the repository's checks, their Secrets and its network. Kitman refuses such an approval from any Run, in full auto too, and carries only a person's approval across a base sync onto such a change; Conductor stops as `needs_you` with that reason, so a person approves and merges it. Kitman refuses too when it cannot read enough to tell: the forge cannot list the change's or the repository's files, or the configs use more than 256 files. Review names each changed task-runner or toolchain file, such as `mise.toml`, a `justfile`, a `Makefile`, a package.json's `scripts` or `.devcontainer/`, in a finding starting `Gate change:`.

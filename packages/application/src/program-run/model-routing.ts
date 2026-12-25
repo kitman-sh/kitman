@@ -359,8 +359,16 @@ const routingRuleWords: Record<StepRoutingSource, string> = {
 }
 
 const noHarnessReason = (agentId: string, routed: RouteModelChoicesResult): string => {
-  if (routed.choices.length === 0)
-    return `No Harness can run the ${agentId} Step: its ${routed.provenance.role} role runs only on flagship models, and no flagship is enabled in the Workspace’s model routing.`
+  if (routed.choices.length === 0) {
+    const { role } = routed.provenance
+
+    const missing =
+      role === 'designer'
+        ? 'runs only on flagship models, and no flagship is enabled in the Workspace’s model routing'
+        : 'runs on no Google model unless an override names one, and no other model is enabled in the Workspace’s model routing'
+
+    return `No Harness can run the ${agentId} Step: its ${role} role ${missing}.`
+  }
 
   const chosen = routed.choices.map(choice =>
     [choice.harness ?? 'the Runner’s default', ...(choice.model === undefined ? [] : [choice.model])].join('/')

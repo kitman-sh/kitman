@@ -22,7 +22,7 @@ const artifact = (
 
 function releaseArtifacts(): PlatformReleaseArtifactInput[] {
   return [
-    ...(['api', 'web', 'worker', 'mcp'] as const).flatMap((component, index) => [
+    ...(['api', 'web', 'worker', 'mcp', 'environment'] as const).flatMap((component, index) => [
       artifact(component, 'amd64', String.fromCharCode(97 + index)),
       artifact(component, 'arm64', String.fromCharCode(65 + index).toLowerCase())
     ]),
@@ -47,7 +47,7 @@ describe('platform release manifest', () => {
     const second = createPlatformReleaseManifest(input)
 
     expect(first.manifestDigest).toBe(second.manifestDigest)
-    expect(Object.keys(first.components)).toEqual(['api', 'web', 'worker', 'mcp', 'runner'])
+    expect(Object.keys(first.components)).toEqual(['api', 'web', 'worker', 'mcp', 'runner', 'environment'])
     expect(first.components.api.imageIndex.manifests).toHaveLength(2)
     expect(first.artifacts.filter(artifact => artifact.runnerPackage !== undefined)).toHaveLength(2)
     expect(first.signing.configured).toBe(false)

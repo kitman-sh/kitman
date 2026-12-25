@@ -23,7 +23,7 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
-import { runCheckouts, surfaceStateRoot, type GitCredentials } from './agent-step-executor'
+import { runCheckouts, surfaceStateRoot, workUnitCredentials, type ForgeAccess } from './agent-step-executor'
 import type { CaptureCache } from './capture-cache'
 import { runCommand } from './command'
 import { readSurfaces } from './repository-profile'
@@ -86,7 +86,7 @@ type CaptureExecutorInput = {
   readonly surfaces: StepSurfacesInput
   /** Where the Runner runs its agents now. */
   readonly sandbox: () => RunnerExecutionBackend
-  readonly gitCredentials?: GitCredentials
+  readonly forgeAccess?: ForgeAccess
   /** Fails unless Kitman lets the commit of a `captureBaseline` Step be checked out and its config read. */
   readonly checkBaseline: (work: SurfaceStepWork) => Effect.Effect<void, Error>
   /** Approves a `captureBaseline` Step's baseline by what its commit declares; null when that is no such Surface. */
@@ -180,12 +180,13 @@ const shot = ({ work, variants, outDir }: Shooting, running: RunningSurface) =>
     )
   )
 
-const checkoutsOf = (input: CaptureExecutorInput) => runCheckouts(input.surfaces.rootDir, input.gitCredentials)
+const checkoutsOf = (input: CaptureExecutorInput, work: Parameters<ForgeAccess>[0]) =>
+  runCheckouts(input.surfaces.rootDir, workUnitCredentials(input.forgeAccess, work))
 
 const takenAtRef = (shooting: Shooting, definition: SurfaceDefinition) => {
   const { input, work } = shooting
 
-  return bringUpApproved(input.surfaces, work, checkoutsOf(input), {
+  return bringUpApproved(input.surfaces, work, checkoutsOf(input, work), {
     ref: work.capture.surface,
     definition,
     index: 0
@@ -231,7 +232,7 @@ const takenAtBase = (shooting: Shooting, remove: readonly string[]) =>
 
     yield* input.checkBaseline(work)
 
-    const checkout = yield* surfaceCheckout(work, checkoutsOf(input), commit)
+    const checkout = yield* surfaceCheckout(work, checkoutsOf(input, work), commit)
     const read = yield* readSurfaces(checkout, work.repoBinding.pathPrefix)
     const definition = read.surfaces.find(surface => surface.definition.name === asked.name)?.definition
     const { secretVersions } = yield* input.approveBaseline(work, definition ?? null)

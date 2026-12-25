@@ -581,6 +581,12 @@ export const usualRepoBinding = (
     )
   })
 
+export const repoBindingNotFound = (repoBindingId: string) =>
+  new ApplicationError('repo_binding_not_found', `RepoBinding "${repoBindingId}" is not active in the Workspace`)
+
+export const changeRequestNotFound = (changeRequestId: string) =>
+  new ApplicationError('change_request_not_found', `ChangeRequest ${changeRequestId} is not in this Workspace`)
+
 /**
  * The repository its Schedule was turned on for, which must still be an active one of the Team; else the active
  * repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's, else the
@@ -629,11 +635,7 @@ export const repoBindingFor = (
     if (RuntimeType.isString(named)) {
       const [binding] = yield* active(eq(repoBindings.id, named))
 
-      if (binding === undefined)
-        return yield* new ApplicationError(
-          'repo_binding_not_found',
-          `RepoBinding "${named}" is not active in the Workspace`
-        )
+      if (binding === undefined) return yield* repoBindingNotFound(named)
 
       return binding
     }
@@ -687,7 +689,7 @@ export const repoBindingFor = (
 type RunReader = TeamReaderValue & { readonly teamId: string | null }
 
 /** The Workspace's Task `taskId`, refused as not found in a private Team neither `reader`'s person nor its Run is in. */
-const workspaceTask = (tx: Transaction, workspaceId: string, taskId: string, reader?: RunReader) =>
+export const workspaceTask = (tx: Transaction, workspaceId: string, taskId: string, reader?: RunReader) =>
   Effect.gen(function* () {
     const [task] = yield* tx
       .select({ id: tasks.id, teamId: tasks.teamId })
@@ -1350,7 +1352,7 @@ const appliedOnto = (input: JsonValue) => {
 }
 
 /** A Loop Input's `changeRequestId` names the ChangeRequest a write Run works on. */
-const namedChangeRequest = (
+export const namedChangeRequest = (
   input: JsonValue,
   field: 'changeRequestId' | 'mergedChangeRequestId' = 'changeRequestId'
 ) => {
@@ -1391,11 +1393,7 @@ const changeRequestContinuation = (
   Effect.gen(function* () {
     const open = yield* changeRequestOn(tx, workspaceId, changeRequestId, repoBindingId)
 
-    if (open === undefined)
-      return yield* new ApplicationError(
-        'change_request_not_found',
-        `ChangeRequest ${changeRequestId} is not in this Workspace`
-      )
+    if (open === undefined) return yield* changeRequestNotFound(changeRequestId)
 
     if (open.status !== 'open')
       return yield* new ApplicationError(
@@ -1479,11 +1477,7 @@ const mergedTargetOf = (
   Effect.gen(function* () {
     const merged = yield* changeRequestOn(tx, workspaceId, changeRequestId, repoBindingId)
 
-    if (merged === undefined)
-      return yield* new ApplicationError(
-        'change_request_not_found',
-        `ChangeRequest ${changeRequestId} is not in this Workspace`
-      )
+    if (merged === undefined) return yield* changeRequestNotFound(changeRequestId)
 
     // The revert's Steps read only a ChangeRequest of the Run's Team.
     if (merged.teamId !== (teamId ?? null))

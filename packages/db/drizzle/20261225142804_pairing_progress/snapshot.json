@@ -2,9 +2,9 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "8745223c-0ec1-457e-87b8-f1b30338ca53",
+  "id": "8aa4a592-4e6d-489b-a2b2-ab6817ce6497",
   "prevIds": [
-    "a8674518-4ab6-4225-b2da-8540cca5efc3"
+    "4045a255-4cc1-4881-ae5d-e739dc86cd3e"
   ],
   "footprints": [
     {
@@ -12,16 +12,16 @@
       "statementTarget": [
         "column",
         "public",
-        "tasks",
-        "category_since"
+        "pairing_codes",
+        "progress_json"
       ],
       "writes": [
-        "s|col|public.tasks.category_since",
-        "n|col|public.tasks.category_since",
-        "e|col|public.tasks.category_since"
+        "s|col|public.pairing_codes.progress_json",
+        "n|col|public.pairing_codes.progress_json",
+        "e|col|public.pairing_codes.progress_json"
       ],
       "reads": [
-        "n|tbl|public.tasks",
+        "n|tbl|public.pairing_codes",
         "n|sch|public"
       ]
     }
@@ -31,9 +31,9 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "tasks",
-        "name": "category_since",
-        "type": "timestamp",
+        "table": "pairing_codes",
+        "name": "progress_json",
+        "type": "jsonb",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
