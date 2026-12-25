@@ -14,12 +14,10 @@ import {
   MonitoringConnectionsLive,
   DriftAppLive,
   IntentsAppLive,
-  StandingConstraintsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
   RunLauncherLive,
   RunOperationsLive,
-  VerificationStoreLive,
   SecretKeyringLive,
   SecretStoreLive,
   NetworkHostStoreLive,
@@ -321,8 +319,6 @@ const MarketplaceServiceAppLive = MarketplaceServiceLive.pipe(
 
 const IntentsLayer = IntentsAppLive.pipe(Layer.provide(NotifyingDbLive))
 
-const StandingConstraintsLayer = StandingConstraintsAppLive.pipe(Layer.provide(NotifyingDbLive))
-
 const DriftLayer = DriftAppLive.pipe(Layer.provide(NotifyingDbLive))
 
 const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
@@ -330,10 +326,6 @@ const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(Notifyin
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, TasksAppLive, ObjectStorageAppLive))
 )
-
-const VerificationStoreAppLive = VerificationStoreLive.pipe(Layer.provide(ApplicationDbLive))
-
-const RepositoryReadinessAppLive = RepositoryReadinessServiceLive.pipe(Layer.provide(VerificationStoreAppLive))
 
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
@@ -512,7 +504,6 @@ const AppServices = Layer.mergeAll(
   RunStoreAppLive,
   ProgramRunStoreAppLive,
   RunOperationsAppLive,
-  VerificationStoreAppLive,
   SecretStoreAppLive,
   NetworkHostStoreAppLive,
   OwnersAppLive,
@@ -524,7 +515,6 @@ const AppServices = Layer.mergeAll(
   ProgramEventsAppLive,
   MonitoringConnectionsAppLive,
   IntentsLayer,
-  StandingConstraintsLayer,
   DriftLayer,
   HostEffectsAppLive,
   ScheduleDispatcherAppLive,
@@ -548,7 +538,7 @@ const AppServices = Layer.mergeAll(
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
   MarketplaceServiceAppLive,
-  RepositoryReadinessAppLive
+  RepositoryReadinessServiceLive
 ).pipe(Layer.provide(AppConfigLive))
 
 /** The API's services, writing to forges through `forgeWrites`. */

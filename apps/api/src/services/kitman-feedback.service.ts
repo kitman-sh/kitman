@@ -29,6 +29,7 @@ import {
   type SentFeedbackList,
   type SentFeedbackListQuery,
   canonicalFailure,
+  cataloguedPayload,
   feedbackStatus,
   FeedbackStatus,
   feedbackPayloadText,
@@ -1040,7 +1041,9 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       id: row.id,
       kind: row.kind,
       // SAFETY: only a validated payload is ever filed.
-      ...(row.ownPayload === null ? undefined : { payload: row.ownPayload as NonNullable<SentFeedback['payload']> }),
+      ...(row.ownPayload === null
+        ? undefined
+        : { payload: cataloguedPayload(row.ownPayload as NonNullable<SentFeedback['payload']>) }),
       status: statusOf(row),
       ...(row.forwardState === 'failed' && row.forwardError !== null ? { failureReason: row.forwardError } : undefined),
       ...(row.resolution === null ? undefined : { resolution: row.resolution }),

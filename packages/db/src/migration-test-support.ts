@@ -28,6 +28,16 @@ const migrationsOnDisk = Effect.gen(function* () {
   )
 }).pipe(Effect.provide(BunServices.layer), Effect.orDie)
 
+/** The migration whose name ends in `_${suffix}`, which a rebase keeps while it renews the timestamp before it. */
+export const migrationNamed = (suffix: string) =>
+  Effect.flatMap(migrationsOnDisk, migrations => {
+    const [named, ...more] = migrations.filter(migration => migration.name.slice(15) === suffix)
+
+    return named === undefined || more.length > 0
+      ? Effect.die(`not one migration is named ${suffix}`)
+      : Effect.succeed(named.name)
+  })
+
 export class ScriptFailed extends Data.TaggedError('ScriptFailed')<{ readonly cause: unknown }> {}
 
 /** Applies migrations to the scratch database as `drizzle-kit migrate` does: each chunk as one simple query. */

@@ -207,7 +207,8 @@ contract('Captures of a Surface against Postgres', () => {
     capacitySlot: `slot-${createId()}`,
     idempotencyKey: createId(),
     bringsUpSurfaces: true,
-    takesCaptures: true
+    takesCaptures: true,
+    readsProfiles: true
   })
 
   const request: CaptureRequest = {

@@ -149,7 +149,7 @@ import {
   type LiveEventPayload,
   runnerTakesAgentSteps,
   runnerTakesCaptures,
-  defaultDeployCommand,
+  deployCommandName,
   type RunnerUpdateDrain
 } from '@kitman/core'
 import {
@@ -769,8 +769,7 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<Effect.Success<ReturnType<ProgramRunStoreValue['knownEvidence']>>, Error>
   /**
    * The checks a verification's Runner runs, selected from the Repository Profile it read at the Run's base branch
-   * head or from the approved checks, and by the files its change touched, with the values and hosts of the Secrets
-   * the selected checks name.
+   * head, and by the files its change touched, with the values and hosts of the Secrets the selected checks name.
    */
   readonly resolveVerificationChecks?: (
     actor: ActorContext,
@@ -1520,8 +1519,8 @@ export const RunnerServiceLive = Layer.effect(
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
 
-    /** The hosts the Team and RepoBinding allow a Work Unit, as its `hosts`; nothing when they allow none. */
-    const allowedHosts = (input: { readonly teamId: string | null; readonly repoBindingId: string | null }) =>
+    /** The hosts the Team allows a Work Unit, as its `hosts`; nothing when it allows none. */
+    const allowedHosts = (input: { readonly teamId: string | null }) =>
       (networkHostStore === undefined ? Effect.succeed([]) : networkHostStore.allowed(input)).pipe(
         Effect.map(hosts => (hosts.length === 0 ? undefined : { hosts: [...hosts] })),
         Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error }))
@@ -2519,7 +2518,7 @@ export const RunnerServiceLive = Layer.effect(
         if (delivered === null) return undefined
 
         const resumeNotes = stepResumeNotes(claimed)
-        const hosts = yield* allowedHosts({ teamId: attempt.teamId, repoBindingId: attempt.repoBindingId })
+        const hosts = yield* allowedHosts({ teamId: attempt.teamId })
 
         return {
           kind: 'agent_step',
@@ -2567,10 +2566,7 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
-            : {
-                mergeTarget: claimed.launch.mergeTarget,
-                ...(claimed.launch.afterMerge === undefined ? undefined : { afterMerge: claimed.launch.afterMerge })
-              }),
+            : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
@@ -2669,7 +2665,7 @@ export const RunnerServiceLive = Layer.effect(
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
-        const hosts = yield* allowedHosts({ teamId: verification.teamId, repoBindingId: claimed.repoBinding.id })
+        const hosts = yield* allowedHosts({ teamId: verification.teamId })
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
         const command =
@@ -2699,7 +2695,7 @@ export const RunnerServiceLive = Layer.effect(
     /**
      * The files a verification's checks may keep beyond their logs, so a check that leaves many cannot crowd out a later
      * check's log; left out when the Run's room cannot be read, so its checks keep what they can. Checks a Repository
-     * Profile declares are counted once Kitman resolves them, so a claim without approved checks leaves it out.
+     * Profile declares are counted once Kitman resolves them, so a claim before that leaves it out.
      */
     const checkFileRoom = (run: { readonly workspaceId: string; readonly runId: string }, checkCount: number) =>
       runFileStore === undefined || checkCount === 0
@@ -2710,31 +2706,18 @@ export const RunnerServiceLive = Layer.effect(
           )
 
     /**
-     * A command as its Runner runs it: the approved command line launched with it, and its Secrets' values with the
-     * hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
+     * A command as its Runner runs it, which reads its line from the base branch's Repository Profile, with its Secrets'
+     * values and the hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
      */
     const commandWork = (claimed: VerificationClaim, lease: ProgramLease) =>
       Effect.gen(function* () {
         const { verification } = claimed
         const spec = verification.commandJson
-        const [approved] = verification.checksJson
 
         if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
 
-        // None approved, its Runner looks for it in the base branch's Repository Profile.
-        const approvedCommand =
-          approved === undefined
-            ? {}
-            : {
-                command: approved.command,
-                ...(approved.workingDirectory === undefined
-                  ? undefined
-                  : { workingDirectory: approved.workingDirectory })
-              }
-
         // Only looks for the file, so it is given none of the command's Secrets.
-        if (spec.run === defaultDeployCommand.name && !claimed.runsDeployScript)
-          return { ...spec, ...approvedCommand, findsOnly: true as const }
+        if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
 
         const names = spec.secrets ?? []
 
@@ -2771,7 +2754,6 @@ export const RunnerServiceLive = Layer.effect(
 
         return {
           ...spec,
-          ...approvedCommand,
           ...(delivered === undefined
             ? undefined
             : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
@@ -4978,13 +4960,18 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, turn })
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, turn })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
             const claimFinishedJudgement = Effect.fnUntraced(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, finishedJudgement: true })
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                finishedJudgement: true
+              })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })

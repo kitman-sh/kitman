@@ -26,7 +26,6 @@ import {
   Steer,
   UpdateAvailable,
   WorkAvailable,
-  type SuggestedVerification,
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
@@ -465,11 +464,6 @@ export const runnerRpcLayer = Effect.gen(function* () {
       return yield* call(checkpointFiles(runner.actor, runner.runnerId, lease))
     })
 
-  const approvedCheck = ({ workingDirectory, ...check }: typeof SuggestedVerification.Type) => ({
-    ...check,
-    ...(workingDirectory === undefined ? undefined : { workingDirectory })
-  })
-
   const settled = (clientId: number, workUnitId: string) =>
     Effect.flatMap(authenticated(clientId), settling =>
       Effect.sync(() => void ('held' in settling ? settling.held.delete(workUnitId) : undefined))
@@ -763,8 +757,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
-            ...(humanOnly === true ? { humanOnly: true } : undefined),
+            ...(humanOnly === true || verification !== undefined ? { humanOnly: true } : undefined),
             ...(policy === undefined ? undefined : { questions: policy }),
             ...(to === undefined ? undefined : { to })
           })

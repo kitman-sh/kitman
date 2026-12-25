@@ -9,10 +9,10 @@ import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
 import {
+  agentStepCapabilities,
+  agentStepNeedColumns,
   captureNeed,
-  launchHas,
   onlineRunnersIn,
-  stepCapability,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
@@ -40,7 +40,7 @@ import {
   type StoreContext,
   type TeamReach
 } from './shared'
-import { offeredVerification } from './verifications'
+import { offeredVerification, readsBaseProfile } from './verifications'
 
 /** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
 const overdueRecordBatch = 200
@@ -71,7 +71,7 @@ type Claimant = TeamReach & {
   readonly bringsUpSurfaces?: boolean
   /** The Runner takes `capture` Steps. */
   readonly takesCaptures?: boolean
-  /** The Runner runs a repository's approved commands. */
+  /** The Runner runs a repository's commands. */
   readonly runsCommands?: boolean
   /** The Runner reads the Repository Profile at a Run's base branch head. */
   readonly readsProfiles?: boolean
@@ -87,6 +87,7 @@ export interface WorkWaitingOnRunner {
   readonly workUnitId: string
   readonly runId: string
   readonly step: string
+  /** The capability this Runner lacks. */
   readonly capability: RunnerCapability
   /** Why no online Runner can run it, naming the Runners that reach it. */
   readonly why: string
@@ -126,7 +127,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
-  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson)),
+  profile: readsBaseProfile,
   isolate: eq(workUnits.resourceClass, 'exclusive')
 }
 
@@ -331,7 +332,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true && claimant.bringsUpSurfaces === true
+        claimant.appliesChanges === true && claimant.bringsUpSurfaces === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -339,8 +340,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                 step: stepAttempts.stepKey,
                 harnesses: stepHarnesses,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-                appliesChange: launchHas('applyChange'),
-                usesSurfaces: launchHas('surfaces'),
+                ...agentStepNeedColumns,
                 requestedByUserId: runRequester
               })
               .from(workUnits)
@@ -349,10 +349,15 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true, bringsUpSurfaces: true }, now),
+                  offeredStep(
+                    db,
+                    { ...claimant, appliesChanges: true, bringsUpSurfaces: true, readsProfiles: true },
+                    now
+                  ),
                   or(
-                    claimant.appliesChanges === true ? undefined : launchHas('applyChange'),
-                    claimant.bringsUpSurfaces === true ? undefined : launchHas('surfaces')
+                    claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.bringsUpSurfaces === true ? undefined : agentStepNeedColumns.usesSurfaces,
+                    claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
                   )
                 )
               )
@@ -374,13 +379,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const waiting = [
         ...captures.map(capture => ({ ...capture, need: captureNeed })),
-        ...steps.map(({ harnesses, sandbox, appliesChange, usesSurfaces, ...step }) => ({
+        ...steps.map(({ harnesses, sandbox, appliesChange, usesSurfaces, inRepository, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            ...stepCapability({ appliesChange, usesSurfaces })
+            capabilities: agentStepCapabilities({ appliesChange, usesSurfaces, inRepository })
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
@@ -395,21 +400,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           work.need
         )
 
-        const onThisRunner = fit?.lacking.some(
-          runner => runner.runnerId === claimant.runnerId && runner.lack.kind === 'capability'
-        )
+        const lack = fit?.lacking.find(runner => runner.runnerId === claimant.runnerId)?.lack
 
-        return fit === undefined || work.need.capability === undefined || onThisRunner !== true
+        return fit === undefined || lack?.kind !== 'capability'
           ? []
-          : [
-              {
-                workUnitId: work.id,
-                runId: work.runId,
-                step: work.step,
-                capability: work.need.capability,
-                why: fit.why
-              }
-            ]
+          : [{ workUnitId: work.id, runId: work.runId, step: work.step, capability: lack.capability, why: fit.why }]
       })
     }),
   recordOverdueWork: candidateNow =>
