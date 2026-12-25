@@ -2081,6 +2081,38 @@ describe('pm-mission and a failed Release', () => {
     expect(ran.openedQuestions.map(question => question.request.pm?.kind)).toEqual(['irreversible', 'irreversible'])
   })
 
+  it.each(['release', 'release-set'])(
+    'never retries or asks about a failed %s Run as stalled work, caught up on or read with no release.finished',
+    async loop => {
+      const failure = { loop, taskId: 'task-1', attempt: 1, step: 'cut', stepKind: 'agent' }
+
+      const ran = await run({
+        recordedEvents: [
+          event('run.failed', { ...failure, runId: 'r-2', errorClass: 'RunnerStopped', missionId }),
+          event('run.failed', { ...failure, runId: 'r-3', errorClass: 'Unknown', missionId }),
+          completed()
+        ],
+        hostSteps: {
+          catch_up: {
+            failedRuns: [
+              { ...failure, runId: 'r-1', errorClass: 'RunnerStopped', occurredAt: '2026-12-13T00:01:00.000Z' }
+            ],
+            openQuestions: []
+          }
+        }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(retries(ran)).toEqual([])
+      expect(ran.openedQuestions).toEqual([])
+      expect(
+        actions(ran.journal.activities)
+          .filter(action => action.kind === 'not_followed')
+          .map(action => action.subject)
+      ).toEqual(['r-1', 'r-2', 'r-3'].map(id => ({ type: 'release', id })))
+    }
+  )
+
   it('is granted all a Release it starts needs, so Kitman admits its retry', () => {
     const granted = capabilitiesOf(pmMission)
 

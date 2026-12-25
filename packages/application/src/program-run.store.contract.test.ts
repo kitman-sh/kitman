@@ -18252,6 +18252,39 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
         )
 
+        it.live("is no Task's latest failed Run to missionCatchUp, which still reads the Build before it", () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const built = yield* run(seededTask(`${id}-team`, 'GRT', 86690))
+            const shipped = yield* run(seededTask(`${id}-team`, 'GRT', 86691))
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(tasks)
+                  .set({ missionId })
+                  .where(inArray(tasks.id, [built, shipped]))
+              )
+            )
+
+            const failed = { status: 'failed', outputJson: null } as const
+            const build = yield* run(releaseRun({ ...failed, taskId: built, loopId: 'build', role: null }))
+
+            const releasing = [
+              yield* run(releaseRun({ ...failed, taskId: built })),
+              yield* run(releaseRun({ ...failed, taskId: shipped, loopId: 'release', role: null })),
+              yield* run(releaseRun({ ...failed, taskId: shipped, loopId: 'release-set', role: null })),
+              yield* run(releaseRun({ ...failed, taskId: shipped, loopId: 'own-release', role: 'release' }))
+            ].map(release => release.id)
+
+            const { failedRuns } = yield* run(withStore(store => store.missionCatchUp(lease, { missionId })))
+            const caught = failedRuns.map(run => run.runId)
+
+            expect(caught).toContain(build.id)
+            expect(caught.filter(runId => releasing.includes(runId))).toEqual([])
+          })
+        )
+
         it.live('stays needed though its Task is Done, until it settles again after that failure', () =>
           Effect.gen(function* () {
             const lease = yield* run(pmLease)

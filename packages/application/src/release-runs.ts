@@ -1,8 +1,11 @@
-import { ReleaseScopeProjectIdKey, ReleaseScopeProjectKind } from '@kitman/core'
+import { releaseLoop, ReleaseScopeProjectIdKey, ReleaseScopeProjectKind, releaseSetLoop } from '@kitman/core'
 import { releases, runs } from '@kitman/db'
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+
+/** `isReleaseRun` as SQL: true or false, never null. */
+export const isReleaseRunRow = sql<boolean>`(coalesce(${runs.role} = 'release', false) or ${inArray(runs.loopId, [releaseLoop, releaseSetLoop])})`
 
 /** The Release scope kind of a Project's close, inlined so the same SQL text keys DISTINCT ON and ORDER BY. */
 const releaseScopeMissionKind = sql.raw(`'${ReleaseScopeProjectKind.literal}'`)

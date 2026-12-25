@@ -40,6 +40,8 @@ import {
 } from './pm-release-failure'
 import { settledWords, standingOf } from './pm-standing'
 import conductor from './conductor'
+import release from './release'
+import releaseSet from './release-set'
 
 /** The Events about its Mission a PM's Child Run reads. */
 export const missionEventTypes = [
@@ -166,6 +168,9 @@ const infrastructure: ReadonlySet<string> = new Set([
   'WorkspaceGone'
 ])
 
+/** The Loops whose failed Run only its `release.finished` is followed for, which asks the lead before any retry. */
+const releaseLoops: ReadonlySet<string> = new Set([release.id, releaseSet.id])
+
 /** The Loops whose failed Run the PM replaces with a new Conductor on its ChangeRequest. */
 const landingLoops: ReadonlySet<string> = new Set([conductor.id, 'land'])
 
@@ -234,9 +239,10 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
   })
 
 /**
- * A failed Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a Build it
- * retries once; a Conductor or Land that failed on its infrastructure it replaces, once, with a new Conductor; any other
- * Run that failed on its infrastructure it retries once; about anything else, it asks a person.
+ * A failed Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a Release to
+ * its `release.finished`; a Build it retries once; a Conductor or Land that failed on its infrastructure it replaces,
+ * once, with a new Conductor; any other Run that failed on its infrastructure it retries once; about anything else, it
+ * asks a person.
  */
 /** The attempt up to which the PM retries a Build failing on its infrastructure, before handing its Task on. */
 const infrastructureAttempts = 3
@@ -272,6 +278,15 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         kind: 'left_to_parent',
         subject: run,
         reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${why}`)
+      })
+
+    if (releaseLoops.has(loop ?? ''))
+      return yield* action(`not_followed:${key}`, {
+        v: 1,
+        at,
+        kind: 'not_followed',
+        subject: { type: 'release', id: runId },
+        reason: clipped(`Left to its release.finished, which asks the lead: ${why}`)
       })
 
     const standing = yield* standingOf(`standing:${key}`, {

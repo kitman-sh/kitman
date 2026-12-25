@@ -5,14 +5,14 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { missions, questions, releases, runJournalActivities, runs, tasks } from '@kitman/db'
 import { parseDate } from '@kitman/core/time'
 import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
-import { continuedRunId, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
+import { continuedRunId, isReleaseRunRow, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
 import { runFailureCauseIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
@@ -66,7 +66,7 @@ export interface CatchUpStore {
   /**
    * What of the Mission waits on its PM, as the Run's Delivery Owner may see it: each of its Tasks' latest top-level
    * Run that is failed, with what its `run.failed` carried, and each open Question in a Run of one of its Tasks, with
-   * whether the PM's turn on it is open.
+   * whether the PM's turn on it is open. A Release Run is not its Task's work, so it is never the latest.
    */
   readonly missionCatchUp: (
     lease: ProgramLease,
@@ -278,6 +278,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
               eq(tasks.missionId, missionId),
               eq(runs.workspaceId, run.workspaceId),
               isNull(runs.parentRunId),
+              not(isReleaseRunRow),
               readable
             )
           )
