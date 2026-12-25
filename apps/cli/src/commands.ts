@@ -8284,7 +8284,10 @@ const runsRunner = (apiUrl: string, runnerId: string) =>
 
     return (
       (yield* storedHerdrRunnerCredential(apiUrl, runnerId)) !== undefined ||
-      (yield* fs.exists(yield* runnerServiceFile(platform, runnerServiceName(runnerId))))
+      (yield* runnerServiceFile(platform, runnerServiceName(runnerId)).pipe(
+        Effect.flatMap(serviceFile => fs.exists(serviceFile)),
+        Effect.orElseSucceed(() => false)
+      ))
     )
   })
 

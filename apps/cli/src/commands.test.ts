@@ -2609,8 +2609,10 @@ describe('CLI commands', () => {
       readonly losesAccess?: boolean
       readonly engine?: boolean | 'unreadable' | 'broken'
       readonly backend?: 'herdr'
+      readonly env?: Readonly<Record<string, string>>
     }) =>
       Effect.gen(function* () {
+        const cliConfig = yield* ConfigProvider.ConfigProvider
         let access: KvmAccess = { kind: 'open' }
         const inMemory = yield* Effect.provide(Effect.service(Engine), makeInMemoryEngine().layer)
         const asked: string[] = []
@@ -2666,7 +2668,11 @@ describe('CLI commands', () => {
               return Effect.fail(new CliError({ message: 'its files are unreadable' }))
 
             return Effect.succeed(options.engine === false ? undefined : engine)
-          })
+          }),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            options.env === undefined ? cliConfig : ConfigProvider.fromEnvRecord(options.env)
+          )
         )
 
         // Another machine's Runner says nothing of this one.
@@ -2712,6 +2718,21 @@ describe('CLI commands', () => {
           ).toMatchObject({
             items: [
               { backend: 'herdr', status: 'ready', vms: 'no_kvm', vmsFix: expect.stringContaining('KERNEL=="kvm"') }
+            ]
+          })
+        })
+      )
+    )
+
+    it.live('still checks its own Runner when HOME is unset', () =>
+      cliTest(root =>
+        Effect.gen(function* () {
+          expect(
+            decodeJsonStringSync(yield* doctor({ json: true, engine: true, env: { XDG_CONFIG_HOME: root } }))
+          ).toMatchObject({
+            items: [
+              { id: 'runner-2', vms: '' },
+              { id: 'runner-1', vms: 'ready' }
             ]
           })
         })
