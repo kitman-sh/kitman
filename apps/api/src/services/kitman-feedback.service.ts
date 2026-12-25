@@ -1,5 +1,7 @@
 import {
+  type ConfirmedFeedbackFilerValue,
   FeedbackForwarder,
+  openFeedbackConfirmQuestionIn,
   feedbackSenderKey,
   KitmanDb,
   reconcileFeedbackFixes,
@@ -9,8 +11,12 @@ import {
 import { BugEvidenceRefused, type BugEvidence, type BugFailure } from '@kitman/core/bug-evidence'
 import { hmacSha256, timingSafeEqualText, digestSha256 } from '@kitman/core/crypto'
 import {
-  type AgentBugPayload,
+  AgentBugPayload,
   type FeedbackBlock,
+  type FeedbackBugPrepare,
+  type FeedbackConfirmQuestion,
+  type FeedbackConfirmRequest,
+  type PreparedBug,
   type FeedbackBlocker,
   type FeedbackBugSend,
   type FeedbackDraft,
@@ -45,7 +51,7 @@ import {
   type FeedbackIntakeStatus,
   validateFeedbackIntake
 } from '@kitman/core/kitman-feedback-intake'
-import { wallClockMillis } from '@kitman/core/time'
+import { currentDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentMaySendBug,
   createId,
@@ -64,6 +70,7 @@ import {
   taskThreadEntries,
   teamMembers,
   teams,
+  workUnits,
   workspaceFeedbackSettings
 } from '@kitman/db'
 import { versionContains } from '@kitman/core/release'
@@ -71,7 +78,7 @@ import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instan
 import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
-import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -84,7 +91,7 @@ import type { ActorContext } from '../auth/actor-context'
 import { BadRequestError, ForbiddenError, HttpError, NotFoundError, OperationalHttpError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { fixedWindowLimit } from '../infra/fixed-window-limit'
-import { releasedKitmanVersion, senderBugEvidence } from './bug-evidence'
+import { releasedKitmanVersion, runReadableBy, senderBugEvidence } from './bug-evidence'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
 export type FeedbackSender =
@@ -181,6 +188,7 @@ const asHttp = (error: Error): Error => {
         return new OperationalHttpError(503, 'feedback_forwarding_off', error.message)
       case 'not_feedback_task':
       case 'draft_not_found':
+      case 'bug_draft_not_found':
         return new NotFoundError(error.message)
       default:
         return new ForbiddenError(error.message)
@@ -398,6 +406,18 @@ interface KitmanFeedbackServiceValue {
     input: FeedbackDraftEdit
   ) => Effect.Effect<FeedbackDraft, Error>
   readonly discardDraft: (actor: ActorContext, workspaceId: string, draftId: string) => Effect.Effect<void, Error>
+  readonly prepareBug: (
+    actor: ActorContext,
+    workspaceId: string,
+    input: FeedbackBugPrepare
+  ) => Effect.Effect<PreparedBug, Error>
+  readonly confirmQuestion: (
+    actor: ActorContext,
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ) => Effect.Effect<FeedbackConfirmQuestion, Error>
+  readonly confirmedFiler: ConfirmedFeedbackFilerValue
   readonly resolve: (
     actor: ActorContext,
     taskId: string,
@@ -735,6 +755,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const draftReadableBy = (person: string, workspaceId: string) =>
       and(
         eq(feedbackDrafts.workspaceId, workspaceId),
+        eq(feedbackDrafts.kind, 'idea'),
         sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${feedbackDrafts.runId} AND ${runs.workspaceId} = ${workspaceId} AND ${readableRun({ person })})`
       )
 
@@ -928,6 +949,137 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
         yield* resolveDraftNotice(deleted)
       }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    /** The preparing Run, refused as missing to an actor who may not read it. */
+    const agentRun = (actor: ActorContext, workspaceId: string, runId: string) =>
+      Effect.gen(function* () {
+        const [run] = yield* db
+          .select()
+          .from(runs)
+          .where(and(eq(runs.id, runId), eq(runs.workspaceId, workspaceId)))
+
+        const runNotFound = new NotFoundError('Run not found')
+
+        if (run === undefined) return yield* runNotFound
+
+        yield* requireTeamContentAccessForActor(access, actor, { workspaceId, teamId: run.teamId }).pipe(
+          Effect.catchIf(
+            error => error instanceof NotFoundError,
+            () => Effect.fail(runNotFound)
+          )
+        )
+
+        if (!(yield* runReadableBy(db, actor, run.id))) return yield* runNotFound
+
+        if (!(yield* executes(actor, run.id))) return yield* refuse('not_preparing_run')
+
+        return run
+      })
+
+    /** Whether the agent's Runner holds a live lease on one of the Run's Steps. */
+    const executes = (actor: ActorContext, runId: string) =>
+      Effect.gen(function* () {
+        if (actor.actorType !== 'agent' || actor.runnerId === undefined) return false
+
+        const [held] = yield* db
+          .select({ id: workUnits.id })
+          .from(workUnits)
+          .where(
+            and(
+              eq(workUnits.runId, runId),
+              eq(workUnits.status, 'active'),
+              eq(workUnits.leaseOwnerId, actor.runnerId),
+              gt(workUnits.leaseExpiresAt, yield* currentDate)
+            )
+          )
+          .limit(1)
+
+        return held !== undefined
+      })
+
+    const prepareBug = (actor: ActorContext, workspaceId: string, input: FeedbackBugPrepare) =>
+      Effect.gen(function* () {
+        if (isPerson(actor)) return yield* refuse('person_prepare')
+
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        const run = yield* agentRun(actor, workspaceId, input.runId)
+
+        const payload: AgentBugPayload = {
+          kind: 'bug',
+          evidence: yield* deps.evidence(actor, { workspaceId, runIds: input.runIds }),
+          kitmanVersion: yield* releasedKitmanVersion(deps.kitmanVersion),
+          hosting
+        }
+
+        const [inserted] = yield* db
+          .insert(feedbackDrafts)
+          .values({ id: createId(), workspaceId, kind: 'bug', text: '', payload, runId: run.id })
+          .returning()
+
+        if (inserted === undefined) return yield* Effect.die('An insert returned no row')
+
+        return {
+          id: inserted.id,
+          kind: 'bug' as const,
+          payload,
+          runId: inserted.runId,
+          createdAt: inserted.createdAt.toISOString()
+        }
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const confirmQuestion = (
+      actor: ActorContext,
+      workspaceId: string,
+      draftId: string,
+      input: FeedbackConfirmRequest
+    ) =>
+      Effect.gen(function* () {
+        if (isPerson(actor)) return yield* refuse('person_prepare')
+
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        const [draft] = yield* db
+          .select()
+          .from(feedbackDrafts)
+          .where(
+            and(
+              eq(feedbackDrafts.id, draftId),
+              eq(feedbackDrafts.workspaceId, workspaceId),
+              eq(feedbackDrafts.kind, 'bug'),
+              isNull(feedbackDrafts.sentFeedbackId)
+            )
+          )
+
+        const payload = draft?.payload
+
+        if (draft === undefined || !Schema.is(AgentBugPayload)(payload)) return yield* refuse('bug_draft_not_found')
+
+        const run = yield* agentRun(actor, workspaceId, draft.runId).pipe(
+          Effect.catchIf(
+            error => error instanceof NotFoundError,
+            () => refuse('bug_draft_not_found')
+          )
+        )
+
+        const question = yield* db
+          .transaction(tx => openFeedbackConfirmQuestionIn(tx, run.id, { id: draft.id, payload }, input.to))
+          .pipe(Effect.provideService(Notifications, notifications), Effect.provideService(TaskProgress, progress))
+
+        return { questionId: question.id, draftId: draft.id }
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const confirmedFiler: ConfirmedFeedbackFilerValue = {
+      configured: destination !== undefined || config.feedbackIntakeUrl !== undefined,
+      file: feedback =>
+        file({
+          id: feedback.id,
+          submissionId: digestSha256(feedback.submissionId, 'hex'),
+          payload: feedback.payload,
+          workspaceId: feedback.workspaceId,
+          sender: { type: 'person', id: feedback.personId }
+        })
+    }
 
     const deps: KitmanFeedbackDeps = {
       requireWorkspaceMember: access.requireWorkspaceMember,
@@ -1380,6 +1532,9 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       drafts,
       editDraft,
       discardDraft,
+      prepareBug,
+      confirmQuestion,
+      confirmedFiler,
       resolve,
       block,
       intake,

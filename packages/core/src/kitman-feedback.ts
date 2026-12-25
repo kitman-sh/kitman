@@ -98,7 +98,10 @@ export const FeedbackRefusalReasons = [
   'forwarding_off',
   'agent_draft',
   'person_draft',
-  'draft_not_found'
+  'draft_not_found',
+  'person_prepare',
+  'bug_draft_not_found',
+  'not_preparing_run'
 ] as const
 
 export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('FeedbackRefused', {
@@ -133,6 +136,12 @@ export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('Feed
         return 'People send their own ideas with feedback.preview and feedback.send'
       case 'draft_not_found':
         return 'No unsent idea draft you may read has this id'
+      case 'person_prepare':
+        return 'People send their own bugs with feedback.preview and feedback.send; agents prepare one for a person'
+      case 'bug_draft_not_found':
+        return 'No unsent bug this agent prepared from a Run it may read has this id'
+      case 'not_preparing_run':
+        return 'Only an agent executing the Run prepares a bug from it and asks a person to send it'
     }
   }
 }
@@ -287,6 +296,37 @@ export const FeedbackDraftIdea = Schema.Struct({
 })
 
 export type FeedbackDraftIdea = typeof FeedbackDraftIdea.Type
+
+export const FeedbackBugPrepare = Schema.Struct({
+  runIds: FeedbackRunIds.check(Schema.isMinLength(1)),
+  /** The Run the agent prepares it from, which asks a person to send it; its credential names none of its own. */
+  runId: Schema.String.check(Schema.isMinLength(1))
+})
+
+export type FeedbackBugPrepare = typeof FeedbackBugPrepare.Type
+
+/** A bug an agent prepared, local to its Workspace until a person answers Send to its Question. */
+export const PreparedBug = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literal('bug'),
+  /** Exactly what a person's Send files as their Feedback. */
+  payload: AgentBugPayload,
+  runId: Schema.String,
+  createdAt: Schema.String
+})
+
+export type PreparedBug = typeof PreparedBug.Type
+
+export const FeedbackConfirmRequest = Schema.Struct({
+  /** The one person, who must be able to see the preparing Run, who is asked and may send it. */
+  to: Schema.String.check(Schema.isMinLength(1))
+})
+
+export type FeedbackConfirmRequest = typeof FeedbackConfirmRequest.Type
+
+export const FeedbackConfirmQuestion = Schema.Struct({ questionId: Schema.String, draftId: Schema.String })
+
+export type FeedbackConfirmQuestion = typeof FeedbackConfirmQuestion.Type
 
 export const FeedbackDraftEdit = Schema.Struct({ text: FeedbackText })
 

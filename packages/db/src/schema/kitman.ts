@@ -394,11 +394,18 @@ export const feedbackDrafts = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
+    /** An agent drafts ideas; it prepares bugs, which only a person sends through their Question. */
+    kind: text('kind').$type<'idea' | 'bug'>().default('idea').notNull(),
+    /** Empty for a bug: an agent never writes a bug's text. */
     text: text('text').notNull(),
+    /** A prepared bug's exact payload, as a person's send of it carries it. */
+    payload: jsonb('payload').$type<JsonValue>(),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     sentFeedbackId: text('sent_feedback_id'),
+    /** A person answered Don't send to its Question. */
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
@@ -2660,6 +2667,9 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
+    confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
+    confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
     pmMissionId: text('pm_mission_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),

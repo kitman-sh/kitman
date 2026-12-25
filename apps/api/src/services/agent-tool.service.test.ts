@@ -601,6 +601,9 @@ function createService(
         intake: () => Effect.die('not used'),
         intakeStatus: () => Effect.die('not used'),
         block: () => Effect.die('not used'),
+        prepareBug: () => Effect.die('not used'),
+        confirmQuestion: () => Effect.die('not used'),
+        confirmedFiler: { configured: false, file: () => Effect.die('not used') },
         draftIdea: (actualActor, workspaceId, draft) =>
           Effect.sync(() => {
             input.feedbackCalls?.push({ operation: 'draftIdea', actor: actualActor, args: { workspaceId, draft } })

@@ -174,6 +174,7 @@ export const forwardPendingFeedback = Effect.gen(function* () {
       submissionId: kitmanFeedback.submissionId,
       payload: kitmanFeedback.payload,
       senderWorkspaceId: kitmanFeedback.senderWorkspaceId,
+      senderType: kitmanFeedback.senderType,
       forwardAttempts: kitmanFeedback.forwardAttempts
     })
     .from(kitmanFeedback)
@@ -203,7 +204,7 @@ export const forwardPendingFeedback = Effect.gen(function* () {
     // One row that cannot be sent backs off instead of stopping the rows after it.
     const answer = yield* feedbackSenderKey(row.senderWorkspaceId).pipe(
       Effect.flatMap(senderKey =>
-        intake.submit(feedbackIntakeOf({ submissionId: row.submissionId, senderKey }, payload))
+        intake.submit(feedbackIntakeOf({ submissionId: row.submissionId, senderKey }, payload, row.senderType))
       ),
       Effect.orElseSucceed(() =>
         FeedbackIntakeAnswer.Unavailable({ reason: 'This Feedback could not be prepared to forward' })

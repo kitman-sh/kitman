@@ -356,6 +356,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -1079,6 +1083,26 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Effect.Effect<PreparedBug, KitmanClientError> {
+    return this.request('prepareFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Effect.Effect<FeedbackConfirmQuestion, KitmanClientError> {
+    return this.request(
+      'confirmFeedbackQuestion',
+      `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared/${segment(draftId)}/question`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
   }
 
   listFeedbackDrafts(

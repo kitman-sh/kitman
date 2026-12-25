@@ -102,7 +102,10 @@ const ApplicationConflictCodes = new Set([
   'owner_taken',
   'release_plan_changed',
   'run_file_unavailable',
-  'release_repository_moved'
+  'release_repository_moved',
+  'feedback_confirm_refused',
+  'feedback_confirm_pending',
+  'feedback_evidence_private'
 ])
 
 const ApplicationBadRequestCodes = new Set([
@@ -174,7 +177,8 @@ const ApplicationBadRequestCodes = new Set([
   'when_clause_required',
   'loop_input_invalid',
   'loop_capability_missing',
-  'when_clause_off'
+  'when_clause_off',
+  'question_addressee_refused'
 ])
 
 const ApplicationNotFoundCodes = new Set([
@@ -214,6 +218,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
   )
     return 403
@@ -222,6 +227,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'run_control_unavailable' ||
     error.code === 'asset_storage_unavailable' ||
     error.code === 'npm_unreachable' ||
+    error.code === 'feedback_sending_off' ||
     error.code === 'effect_unconfirmed'
   )
     return 503
