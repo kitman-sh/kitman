@@ -2,7 +2,7 @@ import { runActorId, safeFailureSummary, type Run } from '@kitman/core'
 import { substantiveCriteria } from '@kitman/core/question-split'
 import { redactCredentials } from '@kitman/core/redaction'
 import { labels, missions, proposalRevisions, questions, runs, stepAttempts, taskLabels, tasks } from '@kitman/db'
-import { readableRun, readableTeam } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import {
   isParkedByPm,
   MilestoneId,
@@ -54,6 +54,8 @@ export type DiagnosisGrounds = {
     readonly requestedByPerson: boolean
     readonly closed: boolean
     readonly parked: boolean
+    /** Not every reader of the calling Run may read its Team, so its content is left out. */
+    readonly withheld?: true
   }
   readonly mission: {
     readonly id: string
@@ -68,6 +70,8 @@ export type DiagnosisGrounds = {
     readonly status: Run['status']
     readonly failure?: string
     readonly steps: readonly { readonly name: string; readonly status: string; readonly failure?: string }[]
+    /** Not every reader of the calling Run may read its Team, so its Steps and failure are left out. */
+    readonly withheld?: true
   }[]
   readonly narrowed?: PurposedRun
   readonly takeover?: PurposedRun
@@ -98,7 +102,8 @@ export interface PmNonconvergenceStore {
   /**
    * What the Mission's PM diagnoses a Task from: the Task, the Mission's Promise and out-of-scope list, the Task's latest
    * Runs its Delivery Owner may read with their Steps and failures, and the latest narrowed rebuild and take-over a PM of
-   * the Mission ever started. The same authority as `parkTask`; a Task of a Team it may not read is not found.
+   * the Mission ever started. The content of a Task or Run whose Team not every reader of the calling Run may read is
+   * left out. The same authority as `parkTask`; a Task of a Team its Delivery Owner may not read is not found.
    */
   readonly diagnosisGrounds: (
     lease: ProgramLease,
@@ -168,10 +173,20 @@ const stepsOf = (tx: Transaction, runIds: readonly string[]) =>
     )
   })
 
-/** The latest Run of the Task with `purpose` that a PM of the Mission started; any Loop may start one with that purpose. */
+/** Whether everyone who may read the Run `runId` may read what `teamId` owns. */
+const sharedWithReadersOf = (tx: Transaction, runId: string, teamId: string | null) =>
+  Effect.map(
+    tx.execute<{ shared: boolean }>(sql`SELECT ${teamReadByEveryReaderOfRun(sql`${teamId}::text`, runId)} AS shared`),
+    ({ rows }) => rows[0]?.shared === true
+  )
+
+/**
+ * The latest Run of the Task with `purpose` that a PM of the Mission started; any Loop may start one with that purpose.
+ * Its steer is left out unless every reader of the calling Run may read its Team.
+ */
 const purposedRunOf = (
   tx: Transaction,
-  of: { readonly workspaceId: string; readonly missionId: string; readonly taskId: string },
+  of: { readonly workspaceId: string; readonly missionId: string; readonly taskId: string; readonly callerId: string },
   purpose: string
 ) =>
   Effect.gen(function* () {
@@ -179,6 +194,7 @@ const purposedRunOf = (
       .select({
         id: runs.id,
         status: runs.status,
+        teamId: runs.teamId,
         parentRunId: runs.parentRunId,
         startedByRunId: runs.startedByRunId
       })
@@ -191,7 +207,7 @@ const purposedRunOf = (
 
       if (starter === null || !(yield* anyPmRunOfIn(tx, of.workspaceId, of.missionId, [starter]))) continue
 
-      const [steer] = yield* steersOf(tx, run.id)
+      const [steer] = (yield* sharedWithReadersOf(tx, of.callerId, run.teamId)) ? yield* steersOf(tx, run.id) : []
 
       return { runId: run.id, status: run.status, ...(steer === undefined ? undefined : { steer: steer.text }) }
     }
@@ -240,11 +256,12 @@ export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContex
         if (readable === undefined)
           return yield* new ApplicationNotFoundError(`Task ${of.taskId} not found in Mission ${of.missionId}`)
 
+        const shared = yield* sharedWithReadersOf(tx, caller.id, task.teamId)
         const mission = yield* missionScopeOf(tx, of.missionId)
 
         const outOfScope = [
           ...(mission.proposed?.mission?.scope.out ?? []),
-          ...(yield* planOutOfScopeOf(tx, { origin: task.originJson }))
+          ...(shared ? yield* planOutOfScopeOf(tx, { origin: task.originJson }) : [])
         ]
 
         const carried = yield* tx
@@ -267,24 +284,40 @@ export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContex
           .orderBy(desc(runs.createdAt), desc(runs.id))
           .limit(groundsRuns)
 
-        const steps = yield* stepsOf(
-          tx,
-          latest.map(run => run.id)
+        const sharedRuns = new Set(
+          (yield* tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(
+                inArray(
+                  runs.id,
+                  latest.map(run => run.id)
+                ),
+                teamReadByEveryReaderOfRun(runs.teamId, caller.id)
+              )
+            )).map(run => run.id)
         )
 
-        const scope = { workspaceId: caller.workspaceId, missionId: of.missionId, taskId: task.id }
+        const steps = yield* stepsOf(tx, [...sharedRuns])
+
+        const scope = { workspaceId: caller.workspaceId, missionId: of.missionId, taskId: task.id, callerId: caller.id }
         const narrowed = yield* purposedRunOf(tx, scope, narrowedPurpose)
         const takeover = yield* purposedRunOf(tx, scope, takeoverPurpose)
 
         return {
           task: {
             id: task.id,
-            key: task.taskKey,
-            title: task.title,
-            ...(task.promise === null ? undefined : { promise: task.promise }),
-            ...(task.description === null ? undefined : { description: task.description }),
-            acceptanceCriteria: task.acceptanceCriteriaJson,
-            labels: carried.map(label => label.name),
+            ...(shared
+              ? {
+                  key: task.taskKey,
+                  title: task.title,
+                  ...(task.promise === null ? undefined : { promise: task.promise }),
+                  ...(task.description === null ? undefined : { description: task.description }),
+                  acceptanceCriteria: task.acceptanceCriteriaJson,
+                  labels: carried.map(label => label.name)
+                }
+              : { key: task.id, title: task.id, acceptanceCriteria: [], labels: [], withheld: true as const }),
             requestedByPerson: task.creatorActorType === 'human' || task.assigneeId !== null,
             closed: isClosedTask(task),
             parked: carried.some(isParkedByPm)
@@ -300,7 +333,7 @@ export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContex
             loop: run.loopId,
             ...(run.purpose === null ? undefined : { purpose: run.purpose }),
             status: run.status,
-            ...failureOf(run.failureSummary),
+            ...(sharedRuns.has(run.id) ? failureOf(run.failureSummary) : { withheld: true as const }),
             steps: steps.get(run.id) ?? []
           })),
           ...(narrowed === undefined ? undefined : { narrowed }),

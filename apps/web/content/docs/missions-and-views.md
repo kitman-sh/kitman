@@ -71,7 +71,9 @@ A PM diagnoses a Task whose Build fails again after its retry, or whose Run goes
 
 It parks a Task at once when nothing it can build would help, or when Kitman itself looks at fault, naming the Runs that show it.
 
-It asks the Mission's lead instead when the decision is theirs, with a recommendation and why. Dropping an acceptance criterion, or splitting off work the Mission leaves out of scope, changes the Mission's scope, so only a person answers that. A Question that is canceled or that nobody answers parks the Task. A standing order such as "never park Tasks labelled release-blocker" makes it ask, or narrow, instead of parking.
+It asks the Mission's lead instead when the decision is theirs, with a recommendation and why. Dropping an acceptance criterion, or splitting off work the Mission leaves out of scope, changes the Mission's scope, so only a person answers that. The Task waits until the Question settles, and is parked when it is canceled or settles with nobody answering. A standing order such as "never park Tasks labelled release-blocker" makes a diagnosis ask, or narrow a Task it has not narrowed before, instead of parking. It does not hold back step 3, which diagnoses nothing.
+
+When a Task's Team is private and someone who can read the PM's Run is not in it, the PM shows nothing of the Task and does not diagnose it: it asks the lead whether to rebuild it, take it over or park it.
 
 #### Standing orders
 

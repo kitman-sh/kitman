@@ -470,6 +470,16 @@ describe('a diagnosis that asks', () => {
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })
 
+  it.each<[string, DiagnosisGrounds, string]>([
+    ['Ask or Narrow before its narrowed rebuild', grounds(), 'return Ask or Narrow instead of Park'],
+    ['only Ask after it, as Narrow may then park it', grounds({}, rebuilt), 'return Ask, not Narrow or Park']
+  ])('tells the agent that a standing order against parking takes %s', async (_name, read, told) => {
+    const ran = await diagnosed(askLead, read)
+
+    expect(ran.agentLaunches[0]?.prompt).toContain(told)
+    expect(parks(ran)).toEqual([])
+  })
+
   it('takes the Task over once on "Take over"', async () => {
     const ran = await answered('Take over', askLead)
 
@@ -620,6 +630,107 @@ describe("a Narrow that changes the Mission's scope", () => {
     const ran = await diagnosed({ ...askLead, options: ['Narrow and rebuild', 'Take over'], narrow: fields })
 
     expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
+  })
+
+  it.each<[string, (typeof askLead)['options']]>([
+    ['no option', []],
+    ['one option', ['Park']]
+  ])('asks as mission_scope when an Ask with %s is widened to offer that narrowing', async (_name, options) => {
+    const { _tag, ...fields } = outside
+    const ran = await diagnosed({ ...askLead, options, narrow: fields })
+
+    expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
+    expect(ran.openedQuestions[0]?.request.options).toEqual(['Narrow and rebuild', 'Take over', 'Park'])
+    expect(ran.openedQuestions[0]?.request.prompt).toContain('Scheduled exports')
+  })
+
+  it.each<[string, NarrowDiagnosis, DiagnosisGrounds]>([
+    ['was narrowed before', keepsOne, grounds({}, rebuilt)],
+    ['would keep nothing to build', { ...keepsOne, keep: [] }, grounds()]
+  ])('keeps the kind of an Ask that cannot offer its narrowing, as the Task %s', async (_name, diagnosis, read) => {
+    const { _tag, ...fields } = diagnosis
+
+    const ran = await diagnosed(
+      { ...askLead, options: ['Narrow and rebuild', 'Take over', 'Park'], narrow: fields },
+      read
+    )
+
+    expect(ran.openedQuestions[0]?.request.options).toEqual(['Take over', 'Park'])
+    expect(ran.openedQuestions[0]?.request).toMatchObject({
+      recommendationReason: askLead.reason,
+      pm: { kind: 'person_approval' }
+    })
+    expect(ran.openedQuestions[0]?.request.humanOnly).toBeUndefined()
+  })
+})
+
+describe('a Task whose Team not every reader of the PM Run may read', () => {
+  const secret = 'The merger table is missing'
+
+  const withheld = (rest: Parameters<typeof grounds>[1] = {}, requestedByPerson = false) =>
+    grounds(
+      { key: 'task-1', title: 'task-1', acceptanceCriteria: [], withheld: true, requestedByPerson },
+      { runs: [], ...rest }
+    )
+
+  it('is asked about, with no agent reading it and nothing of its failure told', async () => {
+    const ran = await diagnosed(narrow, withheld(), {
+      recordedEvents: [
+        failedBuild({ runId: 'build-1', attempt: 2, retriedByRunId: 'pm-child-1', failureSummary: secret }),
+        completed()
+      ]
+    })
+
+    expect(ran.agentLaunches).toEqual([])
+    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: 'Park', pm: { kind: 'person_approval' } })
+    expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
+    expect(parks(ran)).toEqual([])
+    expect(kinds(ran)).toEqual(['handed_on', 'asked'])
+  })
+
+  it('is not diagnosed either when only its failed Run is withheld', async () => {
+    const [failedRun] = grounds().runs
+
+    if (failedRun === undefined) throw new Error('grounds() lists no Run')
+
+    const { failure: _failure, ...hidden } = failedRun
+
+    const ran = await diagnosed(narrow, grounds({}, { runs: [{ ...hidden, steps: [], withheld: true }] }), {
+      recordedEvents: [
+        failedBuild({ runId: 'build-1', attempt: 2, retriedByRunId: 'pm-child-1', failureSummary: secret }),
+        completed()
+      ]
+    })
+
+    expect(ran.agentLaunches).toEqual([])
+    expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
+    expect(kinds(ran)).toEqual(['handed_on', 'asked'])
+  })
+
+  it('is rebuilt with all its criteria on "Narrow and rebuild"', async () => {
+    const ran = await answered('Narrow and rebuild', narrow, withheld())
+
+    expect(requests(ran, 'narrow_task')).toEqual([])
+    expect(starts(ran)).toEqual([expect.objectContaining({ purpose: 'pm:narrowed' })])
+    expect(kinds(ran)).toEqual(['handed_on', 'asked', 'narrowed'])
+  })
+
+  it.each([
+    ['parked', false],
+    ['took_over', true]
+  ])('is %s after its rebuild failed, its failure left out', async (kind, requestedByPerson) => {
+    const ran = await run({
+      recordedEvents: [failedRebuild({ failureSummary: secret }), completed()],
+      hostSteps: {
+        'diagnosis_grounds:rebuild-1:1': withheld(
+          { narrowed: { runId: 'rebuild-1', status: 'failed' } },
+          requestedByPerson
+        )
+      }
+    })
+
+    expect(kinds(ran)).toEqual([kind])
+    expect(JSON.stringify([actions(ran), parks(ran), starts(ran)])).not.toContain(secret)
   })
 })
 

@@ -18690,6 +18690,97 @@ contract('ProgramRunStore journal against Postgres', () => {
               ).toBe('not_the_pm')
             })
           )
+
+          it.live("withholds a private Team's Task and Runs unless every reader of the PM Run may read that Team", () =>
+            Effect.gen(function* () {
+              const { pm, lease, missionId } = yield* run(drivenMission)
+              const hiddenTeam = yield* run(privateTeam('PMG'))
+
+              yield* run(
+                withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' }))
+              )
+
+              const taskId = yield* run(stuckTask(missionId, { title: 'Merger table', description: 'Secret terms' }))
+              const start = { loop: loopSlug, input: { name: 'Ada', taskId }, taskId }
+
+              const rebuild = yield* run(
+                withStore(store =>
+                  store.startRun(lease, { step: 'narrow', ...start, purpose: 'pm:narrowed', steer: 'Drop the merger' })
+                )
+              )
+
+              const grounds = withStore(store => store.diagnosisGrounds(lease, { taskId, missionId }))
+
+              const inHiddenTeam = (runId: string) =>
+                withDb(db => db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, runId)))
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({ status: 'failed', failureSummary: 'Secret cause' })
+                    .where(eq(runs.id, rebuild.runId))
+                )
+              )
+
+              const hiddenRun = {
+                id: rebuild.runId,
+                purpose: 'pm:narrowed',
+                status: 'failed',
+                steps: [],
+                withheld: true
+              }
+
+              expect(yield* run(grounds)).toMatchObject({
+                task: { title: 'Merger table' },
+                runs: [{ id: rebuild.runId, failure: 'Secret cause' }],
+                narrowed: { steer: 'Drop the merger' }
+              })
+
+              yield* run(inHiddenTeam(rebuild.runId))
+
+              const runHidden = yield* run(grounds)
+
+              expect(runHidden.task).toMatchObject({ title: 'Merger table' })
+              expect(runHidden.runs).toEqual([expect.objectContaining(hiddenRun)])
+              expect(runHidden.runs[0]?.failure).toBeUndefined()
+              expect(runHidden.narrowed).toEqual({ runId: rebuild.runId, status: 'failed' })
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(tasks)
+                    .set({ teamId: hiddenTeam, stateId: seededStateId(hiddenTeam, 'In Progress') })
+                    .where(eq(tasks.id, taskId))
+                )
+              )
+
+              const withheld = yield* run(grounds)
+
+              expect(withheld.task).toEqual({
+                id: taskId,
+                key: taskId,
+                title: taskId,
+                acceptanceCriteria: [],
+                labels: [],
+                withheld: true,
+                requestedByPerson: expect.any(Boolean),
+                closed: false,
+                parked: false
+              })
+              expect(withheld.runs).toEqual([expect.objectContaining(hiddenRun)])
+              expect(withheld.runs[0]?.failure).toBeUndefined()
+              expect(withheld.narrowed).toEqual({ runId: rebuild.runId, status: 'failed' })
+
+              yield* run(inHiddenTeam(pm.id))
+
+              const shared = yield* run(grounds)
+
+              expect(shared.task).toMatchObject({ title: 'Merger table', description: 'Secret terms' })
+              expect(shared.task.withheld).toBeUndefined()
+              expect(shared.narrowed?.steer).toBe('Drop the merger')
+            })
+          )
         })
       })
     })

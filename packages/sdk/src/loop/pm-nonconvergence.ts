@@ -9,7 +9,7 @@ const RunStatus = Schema.Literals(RunStatuses)
 export const PurposedRun = Schema.Struct({
   runId: Schema.String,
   status: RunStatus,
-  /** The steer it was started with. */
+  /** The steer it was started with; none when someone who may read the calling Run may not read this one's Team. */
   steer: Schema.optionalKey(Schema.String)
 })
 
@@ -30,7 +30,12 @@ export const DiagnosisGrounds = Schema.Struct({
     /** It is completed, canceled or a duplicate. */
     closed: Schema.Boolean,
     /** It carries the "Parked by PM" Label. */
-    parked: Schema.Boolean
+    parked: Schema.Boolean,
+    /**
+     * Someone who may read the calling Run may not read the Task's Team: its key and title are its id, and its Promise,
+     * description, criteria and Labels are left out.
+     */
+    withheld: Schema.optionalKey(Schema.Literal(true))
   }),
   mission: Schema.Struct({
     id: Schema.String,
@@ -48,7 +53,9 @@ export const DiagnosisGrounds = Schema.Struct({
       failure: Schema.optionalKey(Schema.String),
       steps: Schema.Array(
         Schema.Struct({ name: Schema.String, status: Schema.String, failure: Schema.optionalKey(Schema.String) })
-      )
+      ),
+      /** Someone who may read the calling Run may not read this one's Team: its Steps and failure are left out. */
+      withheld: Schema.optionalKey(Schema.Literal(true))
     })
   ),
   narrowed: Schema.optionalKey(PurposedRun),
@@ -137,7 +144,8 @@ export const StopIdleRunStep = defineStep({
 
 /**
  * What the Mission's PM diagnoses one of its Tasks from: the Task, the Mission's Promise and out-of-scope list, and the
- * Task's Runs with their Steps and failures. The same authority and refusals as `parkTask`, but a closed Task is read.
+ * Task's Runs with their Steps and failures. What someone who may read the calling Run may not read is left out, and the
+ * Task or Run marked `withheld`. The same authority and refusals as `parkTask`, but a closed Task is read.
  */
 export const diagnosisGrounds = (name: string, taskId: string, missionId: string) =>
   DiagnosisGroundsStep.step(name, { taskId, missionId })

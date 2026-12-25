@@ -4731,6 +4731,10 @@
               },
               "parked": {
                 "type": "boolean"
+              },
+              "withheld": {
+                "type": "boolean",
+                "enum": [true]
               }
             },
             "required": ["id", "key", "title", "acceptanceCriteria", "labels", "requestedByPerson", "closed", "parked"],
@@ -4797,6 +4801,10 @@
                     "required": ["name", "status"],
                     "additionalProperties": true
                   }
+                },
+                "withheld": {
+                  "type": "boolean",
+                  "enum": [true]
                 }
               },
               "required": ["id", "loop", "status", "steps"],

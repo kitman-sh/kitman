@@ -304,6 +304,9 @@ const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'Ta
     Effect.catchTag('StepFailed', refused => refusedStart(stuck, 'Take-over', refused))
   )
 
+/** Why a Run did not converge, where someone who may read the PM's Run may not read it. */
+const withheldWhy = 'its reason is not shown here, as not everyone who reads this Run may read its Team'
+
 /** Carries one outcome out, first stopping the Run when it is idle; one that moves again is left alone. */
 const carryOut = (stuck: Stuck, outcome: Outcome) =>
   Effect.gen(function* () {
@@ -335,13 +338,13 @@ const carryOut = (stuck: Stuck, outcome: Outcome) =>
   })
 
 /**
- * What Kitman records of the Task before the PM acts on it, or undefined when nothing is left to diagnose: journaled
- * `not_needed` for a Task that is closed, parked, or going on in its rebuild or take-over, and parked when its take-over
- * did not finish it.
+ * What Kitman records of the Task before the PM acts on it, with the stuck Task as the PM may tell of it: why it did not
+ * converge is left out when the Task or its Run is withheld. Undefined when nothing is left to diagnose: journaled `not_needed` for
+ * a Task that is closed, parked, or going on in its rebuild or take-over, and parked when its take-over did not finish it.
  */
-const openTask = (stuck: Stuck) =>
+const openTask = (reported: Stuck) =>
   Effect.gen(function* () {
-    const { needed, missionId, runId, key, why } = stuck
+    const { needed, missionId, runId, key } = reported
 
     const read = yield* diagnosisGrounds(`diagnosis_grounds:${key}`, needed.taskId, missionId).pipe(
       Effect.map(grounds => ({ grounds })),
@@ -349,15 +352,19 @@ const openTask = (stuck: Stuck) =>
     )
 
     if ('refused' in read) {
-      yield* carryOut(stuck, {
+      const unread = { ...reported, why: withheldWhy }
+
+      yield* carryOut(unread, {
         _tag: 'Park',
-        note: `Run ${runId} did not converge (${why}), and Kitman refused its diagnosis: ${read.refused}`
+        note: `Run ${runId} did not converge, and Kitman refused its diagnosis: ${read.refused}`
       })
 
       return undefined
     }
 
     const { task, narrowed, takeover, runs } = read.grounds
+    const withheld = task.withheld === true || runs.some(run => run.id === runId && run.withheld === true)
+    const stuck = withheld ? { ...reported, why: withheldWhy } : reported
     const notNeeded = (reason: string) => Effect.as(journal(stuck, 'not_needed', `Nothing to do: ${reason}`), undefined)
 
     if (task.closed) return yield* notNeeded('its Task is closed')
@@ -367,7 +374,7 @@ const openTask = (stuck: Stuck) =>
     if (narrowed !== undefined && narrowed.runId !== runId && !settledStatuses.has(narrowed.status))
       return yield* notNeeded(`its narrowed rebuild ${narrowed.runId} works on it`)
 
-    if (takeover === undefined) return read.grounds
+    if (takeover === undefined) return { stuck, grounds: read.grounds, withheld }
 
     const at = runs.findIndex(run => run.id === runId)
     const later = at !== -1 && at < runs.findIndex(run => run.id === takeover.runId)
@@ -377,7 +384,7 @@ const openTask = (stuck: Stuck) =>
 
     yield* carryOut(stuck, {
       _tag: 'Park',
-      note: `The PM narrowed and rebuilt this Task, then took it over in Run ${takeover.runId}, and it still did not converge: ${why}`
+      note: `The PM narrowed and rebuilt this Task, then took it over in Run ${takeover.runId}, and it still did not converge: ${stuck.why}`
     })
 
     return undefined
@@ -436,12 +443,14 @@ export const diagnosePrompt = ({ needed, runId, why, idle }: Stuck, grounds: Dia
           .map(run =>
             [
               `${run.loop} Run ${run.id}${run.purpose === undefined ? '' : ` (${run.purpose})`}: ${run.status}${run.failure === undefined ? '' : `: ${run.failure}`}`,
-              listOf(
-                run.steps.map(
-                  step => `${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
-                ),
-                '- no Steps'
-              )
+              run.withheld === true
+                ? '- withheld: not everyone who reads your Run may read it, so do not read or tell of it'
+                : listOf(
+                    run.steps.map(
+                      step => `${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
+                    ),
+                    '- no Steps'
+                  )
             ].join('\n')
           )
           .join('\n\n'),
@@ -458,7 +467,7 @@ export const diagnosePrompt = ({ needed, runId, why, idle }: Stuck, grounds: Dia
       '- KitmanFault: Kitman itself failed the Runs, not their work; name the Runs that show it and the cause you suspect.',
       `- Ask: a person decides. Its options are among "${narrowOption}", "${takeOverOption}" and "${parkOption}", and you recommend one of them and say why.`,
       'Ask with kind mission_scope, never Narrow, when the Task can only go on by dropping a criterion, moving work out of the Mission, splitting off work under one of its out-of-scope cases or changing its Promise.',
-      'Follow the standing orders in your brief over these defaults: where one forbids parking this Task, return Ask or Narrow instead of Park.'
+      `Follow the standing orders in your brief over these defaults: where one forbids parking this Task, ${narrowed === undefined ? 'return Ask or Narrow instead of Park' : 'return Ask, not Narrow or Park'}.`
     ].join('\n')
   ].join('\n\n')
 }
@@ -467,8 +476,24 @@ type Asking = {
   readonly kind: PmQuestionKind
   readonly recommendation: DiagnosisOption
   readonly reason: string
+  /** As `offeredOptions` gives them. */
   readonly options: readonly DiagnosisOption[]
   readonly narrowing: Narrowing
+}
+
+/** The options the Task still has: those of `wanted`, or all of them when that leaves fewer than two to choose from. */
+const offeredOptions = (
+  { narrowed }: DiagnosisGrounds,
+  narrowing: Narrowing,
+  wanted: readonly DiagnosisOption[] = DiagnosisOption.literals
+) => {
+  const open = DiagnosisOption.literals.filter(
+    option => option !== narrowOption || (narrowed === undefined && buildable(narrowing))
+  )
+
+  const chosen = open.filter(option => wanted.includes(option))
+
+  return chosen.length < 2 ? open : chosen
 }
 
 const optionWords = (option: DiagnosisOption, { keep, splitOff, dropped }: Narrowing) => {
@@ -493,23 +518,16 @@ const optionWords = (option: DiagnosisOption, { keep, splitOff, dropped }: Narro
 }
 
 /** Asks the lead how the Task goes on, and parks it when Kitman refuses the Question. */
-const ask = (stuck: Stuck, { task, narrowed }: DiagnosisGrounds, asking: Asking, asked: AskedDiagnoses) =>
+const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: AskedDiagnoses) =>
   Effect.gen(function* () {
     const { key, missionId, runId, why } = stuck
-    const { kind, narrowing } = asking
-
-    const open = DiagnosisOption.literals.filter(
-      option => option !== narrowOption || (narrowed === undefined && buildable(narrowing))
-    )
-
-    const chosen = open.filter(option => asking.options.includes(option))
-    const options = chosen.length < 2 ? open : chosen
+    const { kind, narrowing, options } = asking
     const recommendation = options.find(option => option === asking.recommendation) ?? options[0] ?? parkOption
     const reason = clipped(asking.reason)
 
     const refused = yield* pmAsk(`ask_diagnosis:${key}`, {
       kind,
-      prompt: `${task.key} ${task.title} does not converge: Run ${runId}: ${why}. How should its work go on?\n\n${asking.reason}`,
+      prompt: `${task.withheld === true ? `Task ${task.id}` : `${task.key} ${task.title}`} does not converge: Run ${runId}: ${why}. How should its work go on?\n\n${asking.reason}`,
       options: options.map(option => ({ value: option, description: optionWords(option, narrowing) })),
       recommendation,
       reason,
@@ -545,14 +563,16 @@ const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
  * Diagnoses a Task the PM's retry or recovery did not get through, with one pm agent Step, and carries out what it
  * returns: one narrowed rebuild ever, then a take-over or parking; a Kitman fault parks it; a decision that is the
  * lead's, a change of the Mission's scope among them, is asked. A diagnosis that fails is asked too, as a standing order
- * may forbid parking the Task.
+ * may forbid parking the Task, and so is a withheld Task or Run, which no agent of a Run others read may look into.
  */
-export const diagnose = (stuck: Stuck, asked: AskedDiagnoses) =>
+export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
   Effect.gen(function* () {
-    const { key, runId, needed } = stuck
-    const grounds = yield* openTask(stuck)
+    const { key, runId, needed } = reported
+    const opened = yield* openTask(reported)
 
-    if (grounds === undefined) return
+    if (opened === undefined) return
+
+    const { stuck, grounds, withheld } = opened
 
     const failed = (why: string): PmDiagnosis => ({
       diagnosis: {
@@ -564,15 +584,17 @@ export const diagnose = (stuck: Stuck, asked: AskedDiagnoses) =>
       }
     })
 
-    const { diagnosis } = yield* pm(`diagnose:${key}`, {
-      prompt: diagnosePrompt(stuck, grounds),
-      output: PmDiagnosis
-    }).pipe(
-      Effect.catchTags({
-        StepFailed: refused => Effect.succeed(failed(refused.reason)),
-        OutputInvalid: invalid => Effect.succeed(failed(invalid.message))
-      })
-    )
+    const { diagnosis } = withheld
+      ? failed('not everyone who reads this Run may read its Team')
+      : yield* pm(`diagnose:${key}`, {
+          prompt: diagnosePrompt(stuck, grounds),
+          output: PmDiagnosis
+        }).pipe(
+          Effect.catchTags({
+            StepFailed: refused => Effect.succeed(failed(refused.reason)),
+            OutputInvalid: invalid => Effect.succeed(failed(invalid.message))
+          })
+        )
 
     switch (diagnosis._tag) {
       case 'Park':
@@ -602,7 +624,7 @@ export const diagnose = (stuck: Stuck, asked: AskedDiagnoses) =>
             kind: 'mission_scope',
             recommendation: narrowOption,
             reason: `The PM would narrow it, but that is yours to decide: ${scopeChange}`,
-            options: DiagnosisOption.literals,
+            options: offeredOptions(grounds, narrowing),
             narrowing
           },
           asked
@@ -610,13 +632,14 @@ export const diagnose = (stuck: Stuck, asked: AskedDiagnoses) =>
       }
 
       case 'Ask': {
-        const { kind, recommendation, reason, options, narrow } = diagnosis
+        const { kind, recommendation, reason, narrow } = diagnosis
 
         const { narrowing, scopeChange } =
           narrow === undefined
             ? { narrowing: unchanged(grounds, reason), scopeChange: undefined }
             : narrowingOf(grounds, narrow)
 
+        const options = offeredOptions(grounds, narrowing, diagnosis.options)
         const changesScope = scopeChange !== undefined && options.includes(narrowOption)
 
         return yield* ask(
@@ -636,20 +659,23 @@ export const diagnose = (stuck: Stuck, asked: AskedDiagnoses) =>
   })
 
 /** The narrowed rebuild failed: takes the Task over when a person asked for it, else parks it. */
-export const followFailedRebuild = (stuck: Stuck) =>
+export const followFailedRebuild = (reported: Stuck) =>
   Effect.gen(function* () {
-    const grounds = yield* openTask(stuck)
+    const opened = yield* openTask(reported)
 
-    if (grounds !== undefined) yield* carryOut(stuck, afterRebuild(stuck, grounds))
+    if (opened !== undefined) yield* carryOut(opened.stuck, afterRebuild(opened.stuck, opened.grounds))
   })
 
 /** The take-over failed: parks the Task, and nothing further. */
-export const followFailedTakeover = (stuck: Stuck) =>
+export const followFailedTakeover = (reported: Stuck) =>
   Effect.gen(function* () {
-    const grounds = yield* openTask(stuck)
+    const opened = yield* openTask(reported)
 
-    if (grounds !== undefined)
-      yield* carryOut(stuck, { _tag: 'Park', note: `The PM took it over, and it still did not converge: ${stuck.why}` })
+    if (opened !== undefined)
+      yield* carryOut(opened.stuck, {
+        _tag: 'Park',
+        note: `The PM took it over, and it still did not converge: ${opened.stuck.why}`
+      })
   })
 
 /** Applies the lead's answer to a diagnosis Question once; one canceled, or answered by nobody, parks the Task. */
@@ -662,10 +688,11 @@ export const followDiagnosisAnswer = (settled: QuestionSettled, at: string, aske
     asked.delete(settled.questionId)
 
     const { narrowing, steer } = pending
-    const stuck: Stuck = { ...pending.stuck, key: `answer:${settled.questionId}`, at }
-    const grounds = yield* openTask(stuck)
+    const opened = yield* openTask({ ...pending.stuck, key: `answer:${settled.questionId}`, at })
 
-    if (grounds === undefined) return
+    if (opened === undefined) return
+
+    const { stuck, grounds } = opened
 
     const answer = settled.status === 'answered' ? settled.answer : undefined
 
