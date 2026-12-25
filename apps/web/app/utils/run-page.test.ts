@@ -903,6 +903,30 @@ describe('runFindings', () => {
     expect(down).toMatchObject({ severity: 'blocker', where: 'web' })
   })
 
+  test('lists each out-of-scope finding on one page of a Surface once, apart from another in the same words', () => {
+    const clipped = (name: string) => ({
+      id: `surface:web/settings/*/judged/clipping/button/${name}`,
+      severity: 'minor',
+      subject: {
+        kind: 'surface',
+        surface: 'web',
+        target: 'settings',
+        check: 'judged',
+        defect: { kind: 'clipping', element: { role: 'button', name } }
+      },
+      detail: 'A label is clipped',
+      seats: ['look']
+    })
+
+    const outOfScopeFindings = [clipped('Save'), clipped('Cancel')]
+
+    const findings = runFindings(
+      ['a-1', 'a-2'].map(id => artifact(id, 'review-findings', { findings: [], outOfScopeFindings }))
+    )
+
+    expect(findings.map(({ key }) => key)).toEqual(['a-2:out-of-scope:0', 'a-2:out-of-scope:1'])
+  })
+
   test('lists what reviews found in the Task’s out-of-scope cases last, told apart and once, as the latest review gave it', () => {
     const finding = { file: 'src/a.ts', line: 10, detail: 'Budget is lost on restart', seats: ['correctness'] }
 

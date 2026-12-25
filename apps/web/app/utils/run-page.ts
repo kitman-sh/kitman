@@ -417,6 +417,10 @@ const findingOf = (value: JsonValue) => {
   }
 }
 
+/** What tells apart two findings on one page of a Surface. */
+const surfaceIdOf = (value: JsonValue) =>
+  RuntimeType.isJsonObject(value) && value.subject !== undefined ? value.id : undefined
+
 type FindingsField = 'findings' | 'outOfScopeFindings' | 'approvedFindings'
 
 const findingsIn = (artifacts: readonly RunArtifact[], fields: readonly FindingsField[]) =>
@@ -445,6 +449,7 @@ const findingsIn = (artifacts: readonly RunArtifact[], fields: readonly Findings
         return [
           {
             finding: { key: `${prefix}:${index}`, ...finding, runId: artifact.runId },
+            surfaceId: surfaceIdOf(value),
             item,
             problem: problem ?? finding.detail,
             approved: field === 'approvedFindings'
@@ -458,9 +463,13 @@ type Listed = ReturnType<typeof findingsIn>[number]
 /** Each problem in each case as the latest review that repeats it gave it, from whichever list, so a severity it raised shows. */
 const saidOnce = (listed: readonly Listed[]) =>
   listed.filter(
-    ({ finding, item, problem }, index) =>
+    ({ finding, surfaceId, item, problem }, index) =>
       listed.findLastIndex(
-        other => other.finding.where === finding.where && other.problem === problem && other.item === item
+        other =>
+          other.finding.where === finding.where &&
+          other.surfaceId === surfaceId &&
+          other.problem === problem &&
+          other.item === item
       ) === index
   )
 

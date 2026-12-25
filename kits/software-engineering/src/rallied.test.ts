@@ -611,7 +611,7 @@ describe('rallied', () => {
         },
         children: {
           'rallied/reviewed/review': reviewed(raised),
-          'rallied/reviewed#2/review': reviewed(raised, [{ findingId: save.id, accepted: true }]),
+          'rallied/reviewed#2/review': reviewed([cancel], [{ findingId: save.id, accepted: true }]),
           'rallied/reviewed#3/review': reviewed(raised)
         }
       }

@@ -125,16 +125,20 @@ export const MergedFinding = Finding.mapMembers(
 
 export type MergedFinding = typeof MergedFinding.Type
 
-const subjectId = ({ surface, target = '*', variant = '*', check, defect }: SurfaceSubject) => {
+const idPart = (text: string) => text.replaceAll('%', '%25').replaceAll('/', '%2F')
+
+const placePart = (text = '') => (text.trim() === '' ? '*' : idPart(text))
+
+const subjectId = ({ surface, target, variant, check, defect }: SurfaceSubject) => {
   const name = defect?.element.name?.trim().replaceAll(/\s+/gu, ' ')
 
   return [
-    `surface:${surface}`,
-    target,
-    variant,
+    `surface:${idPart(surface)}`,
+    placePart(target),
+    placePart(variant),
     check,
-    ...(defect === undefined ? [] : [defect.kind, defect.element.role]),
-    ...(name === undefined || name === '' ? [] : [name])
+    ...(defect === undefined ? [] : [defect.kind, idPart(defect.element.role)]),
+    ...(name === undefined || name === '' ? [] : [idPart(name)])
   ].join('/')
 }
 
@@ -251,9 +255,12 @@ const isWorse = (finding: MergedFinding, than: MergedFinding) => rank[finding.se
 /** Only a Look ends or renews what stands on a Surface, so a finding it raises again keeps the worst severity it had. */
 const lookedAgain = (findings: readonly MergedFinding[], { surfaces, findings: raised }: Looked) => {
   const before = new Map(findings.map(finding => [finding.id, finding]))
+  const raisedIds = new Set(raised.map(finding => finding.id))
 
   return [
-    ...findings.filter(({ subject }) => subject === undefined || !surfaces.includes(subject.surface)),
+    ...findings.filter(
+      ({ id, subject }) => !raisedIds.has(id) && (subject === undefined || !surfaces.includes(subject.surface))
+    ),
     ...raised.map(finding => {
       const known = before.get(finding.id)
 

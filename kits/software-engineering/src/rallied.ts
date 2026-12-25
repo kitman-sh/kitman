@@ -713,6 +713,9 @@ export const rallied = step('rallied', {
 
         const settled = settledWith(checks)
 
+        // Review leaves a finding it withdrew out of `findings`, so only its verdict on the earlier one tells.
+        const upheld = settleRound({ findings: earlier, rebuttals, verdicts: found.verdicts }).withdrawn
+
         // Rounds that judged other criteria do not say whether this one is converging.
         if (
           last?.criteria !== undefined &&
@@ -746,7 +749,7 @@ export const rallied = step('rallied', {
           review: found.review
         }
 
-        withdrawn.push(...settled.withdrawn.map(entry => entry.finding))
+        withdrawn.push(...[...upheld, ...settled.withdrawn].map(entry => entry.finding))
 
         if (decision.stop && (!unseen || round >= maxRounds)) {
           const ended = {

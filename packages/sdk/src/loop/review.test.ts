@@ -3,6 +3,7 @@ import * as Schema from 'effect/Schema'
 import {
   AgentFinding,
   Finding,
+  findingId,
   grounded,
   mergeFindings,
   MergedFinding,
@@ -230,6 +231,16 @@ describe('a finding on a Surface', () => {
     ])
   })
 
+  it('gives each place its own id, whatever its names hold, and takes a blank target or variant as none', () => {
+    const ids = (...places: Parameters<typeof observed>[2][]) =>
+      places.map(place => findingId(observed('major', 'not_found', place)))
+
+    expect(ids({ target: '', variant: ' ' }, {})).toEqual(Array(2).fill('surface:web/*/*/not_found'))
+    expect(
+      ids({ target: 'a/b', variant: 'c' }, { target: 'a', variant: 'b/c' }, { target: 'a%2Fb', variant: 'c' })
+    ).toEqual(['surface:web/a%2Fb/c/not_found', 'surface:web/a/b%2Fc/not_found', 'surface:web/a%252Fb/c/not_found'])
+  })
+
   it('has a subject or a file and line, never both and never neither', () => {
     const onSurface = judgedDefect('major', 'Save')
     const onLine = finding('major', 'src/a.ts', 1)
@@ -310,6 +321,19 @@ describe('a finding on a Surface', () => {
       expect(
         standing(settleRound({ findings: raised, ...quiet, looked: { surfaces: ['admin'], findings: [] } }))
       ).toEqual([
+        [save, 'major'],
+        [cancel, 'major']
+      ])
+    })
+
+    it('stays one finding at its worst severity when a Look raises it without covering its Surface', () => {
+      const settled = settleRound({
+        findings: raised,
+        ...quiet,
+        looked: { surfaces: [], findings: mergeFindings({ look: [judgedDefect('minor', 'Cancel')] }) }
+      })
+
+      expect(standing(settled)).toEqual([
         [save, 'major'],
         [cancel, 'major']
       ])
