@@ -1,4 +1,4 @@
-import { NetworkHostStore, type NetworkHostActor } from '@kitman/application'
+import { NetworkHostStore } from '@kitman/application'
 import {
   NetworkHost,
   networkHostRefused,
@@ -9,13 +9,13 @@ import {
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
-import * as Match from 'effect/Match'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
-import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { teamResourceActor } from '../services/team-resource-actor'
+import type { WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type NetworkHostRouteContext = {
@@ -24,25 +24,6 @@ type NetworkHostRouteContext = {
 }
 
 const parseContext = createAuthenticatedRouteContextParser<NetworkHostRouteContext>()
-
-const hostActor = (actor: ActorContext, workspaceId: string) =>
-  Effect.gen(function* () {
-    const snapshot = yield* WorkspaceAccessService.use(access => access.requireWorkspaceMember(actor, workspaceId))
-
-    const userId = Match.value(actor).pipe(
-      Match.when({ actorType: 'human' }, human => human.userId),
-      Match.when({ actorType: 'delegated_agent' }, delegated => delegated.delegatedByUserId),
-      Match.orElse(() => undefined)
-    )
-
-    return {
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      ...(userId === undefined ? undefined : { userId }),
-      ...(snapshot.workspaceRole === undefined ? undefined : { workspaceRole: snapshot.workspaceRole }),
-      ...(snapshot.hiddenTeamIds === undefined ? undefined : { hiddenTeamIds: snapshot.hiddenTeamIds })
-    } satisfies NetworkHostActor
-  })
 
 const hostParams = standard(Schema.Struct({ workspaceId: Schema.String, host: NetworkHost }), {
   refused: networkHostRefused
@@ -67,7 +48,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const viewer = yield* hostActor(actor, params.workspaceId)
+          const viewer = yield* teamResourceActor(actor, params.workspaceId)
 
           return {
             items: [
@@ -98,7 +79,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, body, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const adder = yield* hostActor(actor, params.workspaceId)
+          const adder = yield* teamResourceActor(actor, params.workspaceId)
 
           return yield* NetworkHostStore.use(store =>
             store.add({ teamId: body.teamId, workspaceId: params.workspaceId, host: params.host, actor: adder })
@@ -119,7 +100,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
     ({ params, query, ...context }) =>
       runIn(context, actor =>
         Effect.gen(function* () {
-          const remover = yield* hostActor(actor, params.workspaceId)
+          const remover = yield* teamResourceActor(actor, params.workspaceId)
           yield* NetworkHostStore.use(store =>
             store.remove({ teamId: query.teamId, workspaceId: params.workspaceId, host: params.host, actor: remover })
           )

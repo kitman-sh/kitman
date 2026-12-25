@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|registry|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -84,6 +84,11 @@ export const Usage = [
   '  kitman secret list [--team <team>]',
   '  kitman secret move <name> [--team <team>] --to <team>|workspace',
   '',
+  'Registry Connections, push credentials for a container registry, for the Workspace or with --team for one Team; credentials are write-only:',
+  '  <command> | kitman registry add <name> --host <host> --username <user> [--path-prefix <path>] [--repository <path>] [--team <team>]   (reads the credential from stdin and checks that it can push to --repository, else to --path-prefix)',
+  '  kitman registry remove <name> [--team <team>]',
+  '  kitman registry list [--team <team>]',
+  '',
   "Network hosts a Team's agent Steps and checks may reach; a repository names its own in its kitman.config.ts:",
   '  kitman network-host list [--team <team>]',
   '  kitman network-host add <host> --team <team>   (example.com, example.com:8443 or *.example.com)',
@@ -163,7 +168,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, validate, verify, secret, claim, deploy, dev and kit command takes --json.'
+  'Every docs, run, loop, agent, validate, verify, secret, registry, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -378,6 +383,9 @@ const examples: readonly string[] = [
   'kitman secret delete NPM_TOKEN --team platform',
   'kitman secret list --team platform',
   'kitman secret move NPM_TOKEN --team platform --to workspace',
+  'printf %s "$TOKEN" | kitman registry add images --host registry.gitlab.com --username deployer --path-prefix acme/app --team platform',
+  'kitman registry remove images --team platform',
+  'kitman registry list --team platform',
   'kitman network-host list --team platform',
   'kitman network-host add registry.npmjs.org --team platform',
   'kitman network-host remove registry.npmjs.org --team platform',
