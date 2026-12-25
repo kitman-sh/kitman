@@ -419,6 +419,8 @@ export const RunnerCapabilities = Schema.Struct({
   sandboxUnavailable: Schema.optionalKey(Schema.Array(RunnerSandboxUnavailable).check(Schema.isMaxLength(10))),
   /** The platforms whose projects it runs; one that reports none runs Linux projects. */
   projectPlatforms: Schema.optionalKey(Schema.Array(ProjectPlatform).check(Schema.isMaxLength(10))),
+  /** Which Harnesses start in `srt`, reported by a Runner of macOS projects, whose Steps always run there. */
+  harnessesInSrt: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
   /** Namespaced native extension identities (id@version) the runner supports. */
   nativeExtensions: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(128))).check(Schema.isMaxLength(50))

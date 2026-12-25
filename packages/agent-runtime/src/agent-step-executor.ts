@@ -2321,7 +2321,7 @@ const stepAttempt =
 
       const backend = stepSandbox(
         hosted.work,
-        (Predicate.isFunction(input.sandbox) ? input.sandbox(work) : input.sandbox) ?? 'host',
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
         input.platform
       )
 

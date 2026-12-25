@@ -603,8 +603,13 @@ export const verificationsStore = ({
         if (repository === undefined)
           return yield* new ApplicationError('step_refused', `RepoBinding "${repoBindingId}" is not in the Workspace`)
 
-        if (elsewhere && repository.projectPlatform === 'windows')
-          return yield* new ApplicationError('step_refused', windowsRunRefusal)
+        const projectPlatform = (elsewhere ? null : run.projectPlatform) ?? repository.projectPlatform
+
+        if (projectPlatform === 'windows') return yield* new ApplicationError('step_refused', windowsRunRefusal)
+
+        // A Run that checks nothing out took no platform at its start.
+        if (!elsewhere && run.projectPlatform === null && projectPlatform !== null)
+          yield* tx.update(runs).set({ projectPlatform }).where(eq(runs.id, run.id))
 
         const baseHead = `origin/${(elsewhere ? null : run.baseBranch) ?? repository.defaultTargetBranch ?? 'HEAD'}`
         const revision = launch.revision ?? run.headRevision ?? baseHead

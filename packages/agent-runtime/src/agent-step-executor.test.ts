@@ -6998,6 +6998,29 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('prepares the sandbox of the platform its base branch states now, not the one Kitman held', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const asked: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        platform: 'darwin',
+        sandbox: step => {
+          asked.push(step.projectPlatform)
+
+          return 'host'
+        },
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin, { baseline: 'origin/main', projectPlatform: 'macos' }))
+
+      expect(asked).toEqual(['linux'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live('runs a Step whose platform alone could not be told to Kitman', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

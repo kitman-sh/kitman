@@ -51,6 +51,8 @@ type Claimant = TeamReach & {
   readonly personalOwnerUserId?: string
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string
+  /** Which of them start in `srt`, where the Runner reports it. */
+  readonly harnessesInSrt?: readonly string[]
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean

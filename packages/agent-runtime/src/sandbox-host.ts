@@ -85,6 +85,13 @@ export const hostProjectPlatforms = (
   platform: NodeJS.Platform = process.platform
 ): readonly ProjectPlatform[] => (platform === 'darwin' && backends.includes('srt') ? ['macos', 'linux'] : ['linux'])
 
+/** The host's platforms, without macOS while none of the Runner's Harnesses starts in `srt`. */
+export const runnerProjectPlatforms = (
+  backends: readonly RunnerExecutionBackend[],
+  harnessesInSrt: readonly string[],
+  platform?: NodeJS.Platform
+) => hostProjectPlatforms(backends, platform).filter(project => project !== 'macos' || harnessesInSrt.length > 0)
+
 /** Whether a project's work runs in `srt` on this host whatever its settings say, as a macOS project's does on a Mac. */
 export const alwaysInSrt = (
   projectPlatform: ProjectPlatform | undefined,

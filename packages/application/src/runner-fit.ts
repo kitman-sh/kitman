@@ -392,7 +392,8 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const { harnesses, defaultHarness } = harnessesThatCanRun(capabilities, projectNeeds(projectPlatform))
+      const needs = projectNeeds(projectPlatform)
+      const { harnesses, defaultHarness } = harnessesThatCanRun(capabilities, needs)
 
       const launchable = need.harnesses.some(harness =>
         harness === null ? defaultHarness !== undefined : harnesses.includes(harness)
@@ -404,7 +405,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
           harnesses: [...new Set(need.harnesses.flatMap(harness => (harness === null ? [] : [harness])))]
         }
 
-      return need.sandbox === null || capabilities.sandboxBackends.includes(need.sandbox)
+      return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
         : { kind: 'sandbox', sandbox: need.sandbox }
     }

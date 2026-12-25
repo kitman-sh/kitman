@@ -3,6 +3,7 @@ import * as Cause from 'effect/Cause'
 import { repoBindings, type integrations } from '@kitman/db'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { isString, type JsonValue } from '@kitman/core/runtime-type'
+import { sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -80,13 +81,16 @@ const gitlabConnection = {
 
 type Table = typeof repoBindings | typeof integrations
 
+const listed = <A>(items: readonly A[]) => {
+  const limit = () => Effect.succeed(items)
+
+  return Object.assign(Effect.succeed(items), { limit, orderBy: () => ({ limit }) })
+}
+
 /** The repo_bindings table and the Workspace's GitLab connection, in memory. */
 function gitlabDb() {
   const bindings: (typeof repoBindings.$inferSelect)[] = []
   const rows = (table: Table): readonly unknown[] => (table === repoBindings ? bindings : [gitlabConnection])
-
-  const listed = <A>(items: readonly A[]) =>
-    Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
 
   return {
     bindings,
@@ -119,6 +123,12 @@ function gitlabDb() {
       })
     })
   }
+}
+
+/** What a bind reads of a repository that was never bound. */
+const noRemovedBinding = {
+  select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: () => sql`` }) }) }) }),
+  update: () => ({ set: () => ({ where: () => ({ returning: () => Effect.succeed([]) }) }) })
 }
 
 const gitlabProject = {
@@ -180,6 +190,7 @@ describe('RepoBindingServiceLive', () => {
       let insertedValues: RepoBindingInsertValues | undefined
 
       const db = {
+        ...noRemovedBinding,
         insert: <TableType>(table: TableType) => {
           expect(table).toBe(repoBindings)
 
@@ -434,9 +445,6 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
     Effect.gen(function* () {
       const bindings: (typeof repoBindings.$inferSelect)[] = []
       const inserted: Table[] = []
-
-      const listed = <A>(items: readonly A[]) =>
-        Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
 
       const db = {
         insert: (table: Table) => ({

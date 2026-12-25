@@ -47,6 +47,20 @@ describe('herdr Runner capabilities', () => {
     ])
   })
 
+  test('report which Harnesses start in srt beside those the Runner offers, only where it runs macOS projects', () => {
+    const profile = {
+      harnesses: { harnesses: ['pi' as const, 'claude' as const], unavailable: [] },
+      agentSandbox: 'host' as const,
+      harnessesInSrt: ['claude']
+    }
+
+    expect(herdrRunnerCapabilities({ ...profile, projectPlatforms: ['macos', 'linux'] })).toMatchObject({
+      harnesses: ['pi', 'claude'],
+      harnessesInSrt: ['claude']
+    })
+    expect(herdrRunnerCapabilities({ ...profile, projectPlatforms: ['linux'] })).not.toHaveProperty('harnessesInSrt')
+  })
+
   test('take no agent Steps with no Harness, and still start', () => {
     const capabilities = herdrRunnerCapabilities({
       harnesses: { harnesses: [], unavailable: [{ harness: 'pi', missing: ['`pi` is not installed'] }] }

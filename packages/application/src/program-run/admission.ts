@@ -978,7 +978,10 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const repoBinding = yield* repoBindingFor(tx, input)
 
-    if (repoBinding?.projectPlatform === 'windows')
+    // A Run that checks nothing out only names its repository, so any Runner takes its Steps.
+    const projectPlatform = manifest.checkout === 'none' ? null : (repoBinding?.projectPlatform ?? null)
+
+    if (projectPlatform === 'windows')
       return yield* new ApplicationError('project_platform_unsupported', windowsRunRefusal)
 
     const named = namedChangeRequest(input.input)
@@ -1203,9 +1206,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
         ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),
-        ...(repoBinding === undefined
-          ? undefined
-          : { baseBranchLayer: base.layer, projectPlatform: repoBinding.projectPlatform }),
+        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer, projectPlatform }),
         ...(workBranch === undefined ? undefined : { headRevision: `origin/${workBranch.branch}` }),
         ...startRevisionOf(input.input),
         // A Run landing an epic works on the epic branch as it is on the forge, and never force-pushes it.

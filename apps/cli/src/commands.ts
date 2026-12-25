@@ -3135,6 +3135,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
       hostProjectPlatforms,
+      runnerProjectPlatforms,
       alwaysInSrt,
       stepSandbox,
       computeThreadBudget,
@@ -3477,8 +3478,8 @@ function startCanonicalHerdrRunnerCommand(input: {
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
 
-    const projectPlatformsNow = () =>
-      hostProjectPlatforms(host.backends).filter(platform => platform !== 'macos' || live.inSrt !== undefined)
+    const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
+    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
 
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
@@ -3490,7 +3491,8 @@ function startCanonicalHerdrRunnerCommand(input: {
         sandbox: host,
         shared: !personal,
         agentSandbox: live.sandbox,
-        projectPlatforms: projectPlatformsNow()
+        projectPlatforms: projectPlatformsNow(),
+        harnessesInSrt: harnessesInSrtNow()
       }
 
       const advertised =
@@ -4129,7 +4131,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       recordRefusal: refused,
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
-                      // An Agent that requires docker was offered only because this Runner advertises it.
+                      ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
                         backend: sandboxOf(work),
                         policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)

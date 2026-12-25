@@ -114,8 +114,9 @@ Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Run
 A project's Steps and checks go only to a Runner that runs its `platform`:
 
 - A Linux project runs on Linux, and on a Mac.
-- A macOS project runs only on a Mac that has `srt`. It always runs in `srt` there, whatever the Runner's sandbox setting, which is weaker isolation than a VM; its Run says so. A Harness that cannot run in `srt` is passed over. A Runner that started before this release takes no macOS projects until you update it.
+- A macOS project runs only on a Mac that has `srt`. It always runs in `srt` there, whatever the Runner's sandbox setting and even when its Agent requires `docker`, which is weaker isolation than a VM; its Run says so. A Harness that does not start in `srt` is passed over, and a Mac where none starts there takes no macOS projects. A Runner that started before this release takes no macOS projects until you update it.
 - A Windows project is refused when its Run starts.
+- A Loop that checks nothing out runs on any Runner, whatever its repository's `platform`, until it verifies or runs a command there.
 
 While no online Runner runs the project's platform, the Run says so. Kitman keeps the platform its Runners last read at the head of the repository's default branch. Until one has read it, any Runner may be offered the work: one that cannot run the project fails the Step and says why, and a retry goes to a Runner that can. No Run starts in a Windows project, so none reads the file again: once it names another platform, add the repository again with `kitman repo add`.
 

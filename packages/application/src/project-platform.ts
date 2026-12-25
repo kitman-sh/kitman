@@ -51,8 +51,12 @@ const storedPlatform = (repoBindingId: AnyColumn) =>
 /** The platform a Run goes by: its own, or its repository's while it has none. Reads `runs`. */
 export const runPlatform = sql<ProjectPlatform | null>`coalesce(${runs.projectPlatform}, ${storedPlatform(runs.repoBindingId)})`
 
-/** The platform an agent Step's project needs; none for a Step in no repository. Reads `step_attempts` and `runs`. */
-export const stepPlatform = sql<ProjectPlatform | null>`CASE WHEN ${stepAttempts.repoBindingId} IS NOT NULL THEN ${runPlatform} END`
+/** Whether an agent Step works in its repository; one that checks nothing out only names its Run's. */
+export const worksInProject = (step: Pick<typeof stepAttempts.$inferSelect, 'repoBindingId' | 'checkout'>) =>
+  step.repoBindingId !== null && step.checkout !== 'none'
+
+/** The platform an agent Step's project needs, none unless `worksInProject`. Reads `step_attempts` and `runs`. */
+export const stepPlatform = sql<ProjectPlatform | null>`CASE WHEN ${stepAttempts.repoBindingId} IS NOT NULL AND ${stepAttempts.checkout} IS DISTINCT FROM 'none' THEN ${runPlatform} END`
 
 /** The platform of the project a verification works on, which may be another than its Run's. Reads `run_verifications` and `runs`. */
 export const verificationPlatform = sql<ProjectPlatform | null>`CASE

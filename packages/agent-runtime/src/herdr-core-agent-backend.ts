@@ -842,7 +842,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       const token = yield* queue.grant({
         attemptId: attempt.id,
         workspace,
-        sandboxed: request.sandbox.backend !== 'host'
+        sandboxed: request.sandbox.backend !== 'host',
+        ...(request.projectPlatform === undefined ? undefined : { projectPlatform: request.projectPlatform })
       })
 
       return { queue, token }

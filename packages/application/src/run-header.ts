@@ -173,7 +173,8 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const [changeRequest] = changeRequested
     const [requester] = requested
     const baseBranch = run.baseBranch ?? repository[0]?.defaultBranch
-    const projectPlatform = run.projectPlatform ?? repository[0]?.projectPlatform
+    const checksOut = !RuntimeType.isJsonObject(manifest) || manifest.checkout !== 'none'
+    const projectPlatform = run.projectPlatform ?? (checksOut ? repository[0]?.projectPlatform : undefined)
 
     return {
       loopTitle:

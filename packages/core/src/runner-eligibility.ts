@@ -224,19 +224,30 @@ export const harnessMeets = (harness: string, needs: StepNeeds) =>
 export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly Choice[], needs: StepNeeds) =>
   choices.filter(choice => choice.harness === undefined || harnessMeets(choice.harness, needs))
 
+/** The Harnesses a Runner offers, its default, and which of them start in `srt` where it reports that. */
+export type HarnessSupply = Pick<RunnerCapabilities, 'harnesses'> & {
+  readonly defaultHarness?: string | undefined
+  readonly harnessesInSrt?: readonly string[] | undefined
+}
+
 /**
  * A Runner's Harnesses as a Step with these needs sees them: those that can run it, with its default among them, or else
  * the first of them Kitman would default to.
  */
 export function harnessesThatCanRun(
-  capabilities: Pick<RunnerCapabilities, 'harnesses'> & { readonly defaultHarness?: string | undefined },
+  capabilities: HarnessSupply,
   needs: StepNeeds
 ): Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'> {
   if (needs.toolless !== true && needs.srt !== true)
     return capabilities.defaultHarness === undefined
       ? { harnesses: capabilities.harnesses }
       : { harnesses: capabilities.harnesses, defaultHarness: capabilities.defaultHarness }
-  const harnesses = capabilities.harnesses.filter(harness => harnessMeets(harness, needs))
+  const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
+
+  const harnesses = capabilities.harnesses.filter(
+    harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
+  )
+
   const defaultHarness = runnerDefaultHarness(harnesses, capabilities.defaultHarness)
 
   return defaultHarness === undefined ? { harnesses } : { harnesses, defaultHarness }

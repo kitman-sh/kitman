@@ -1,6 +1,12 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { hostProjectPlatforms, probeSandboxHost, stepSandbox, type HostProbe } from './sandbox-host'
+import {
+  hostProjectPlatforms,
+  probeSandboxHost,
+  runnerProjectPlatforms,
+  stepSandbox,
+  type HostProbe
+} from './sandbox-host'
 
 /** A host with these commands, where bwrap may create a user namespace only when `namespaces`. */
 const host =
@@ -76,6 +82,12 @@ describe('the platform a project needs', () => {
     expect(hostProjectPlatforms(['host', 'srt', 'docker'], 'linux')).toEqual(['linux'])
     expect(hostProjectPlatforms(['host', 'srt'], 'darwin')).toEqual(['macos', 'linux'])
     expect(hostProjectPlatforms(['host', 'docker'], 'darwin')).toEqual(['linux'])
+  })
+
+  it('is not macOS on a Mac none of whose Harnesses starts in srt', () => {
+    expect(runnerProjectPlatforms(['host', 'srt'], [], 'darwin')).toEqual(['linux'])
+    expect(runnerProjectPlatforms(['host', 'srt'], ['claude'], 'darwin')).toEqual(['macos', 'linux'])
+    expect(runnerProjectPlatforms(['host', 'srt'], ['claude'], 'linux')).toEqual(['linux'])
   })
 
   it('runs a macOS project on a Mac in srt, whatever the Runner is set to and its Agent requires', () => {

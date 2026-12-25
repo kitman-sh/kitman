@@ -1,0 +1,2 @@
+DROP INDEX "repo_bindings_workspace_provider_host_owner_name_uidx";--> statement-breakpoint
+CREATE UNIQUE INDEX "repo_bindings_workspace_provider_host_owner_name_uidx" ON "repo_bindings" ("workspace_id","provider","host","owner","name") WHERE "status" = 'active';

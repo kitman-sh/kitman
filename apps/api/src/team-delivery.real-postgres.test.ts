@@ -174,7 +174,22 @@ contract('Team delivery on real PostgreSQL', () => {
               service.create(space, repository).pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
             )
 
-            expect(hidden.message).toContain('already connected')
+            expect(hidden).toMatchObject({ status: 403, message: 'You cannot add this repository' })
+
+            yield* service.remove(space, bound.id)
+
+            const rebound = yield* service
+              .create(space, repository)
+              .pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
+
+            // The private Team keeps its removed binding, and the history that hangs on it.
+            expect(rebound.id).not.toBe(bound.id)
+            expect(rebound).toMatchObject({ status: 'active' })
+            expect(rebound).not.toHaveProperty('teamId')
+            expect(yield* db.select().from(repoBindings).where(eq(repoBindings.id, bound.id))).toMatchObject([
+              { teamId: other, status: 'disabled' }
+            ])
+            expect((yield* service.create(space, { ...repository, teamId: other })).id).toBe(rebound.id)
           })
         )
       )

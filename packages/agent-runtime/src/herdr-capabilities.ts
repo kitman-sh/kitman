@@ -22,6 +22,8 @@ type HerdrRunnerProfile = {
   readonly agentSandbox?: 'host' | 'srt' | 'docker'
   /** The platforms whose projects it runs; what its host runs by default. */
   readonly projectPlatforms?: readonly ProjectPlatform[]
+  /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
+  readonly harnessesInSrt?: readonly string[]
 }
 
 const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
@@ -110,6 +112,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
   const unavailable = input.sandbox?.unavailable ?? []
   const { harnesses, unavailable: harnessUnavailable } = launchableHarnesses(input)
   const defaultHarness = runnerDefaultHarness(harnesses, undefined)
+  const projectPlatforms = input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends)
 
   return {
     harnesses: [...harnesses],
@@ -127,7 +130,10 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     executionBackends: ['host'],
     sandboxBackends,
     ...(unavailable.length === 0 ? undefined : { sandboxUnavailable: [...unavailable] }),
-    projectPlatforms: input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends),
+    projectPlatforms,
+    ...(input.harnessesInSrt === undefined || !projectPlatforms.includes('macos')
+      ? undefined
+      : { harnessesInSrt: [...input.harnessesInSrt] }),
     nativeExtensions: herdrNativeExtensionIds,
     deliveryTools: [],
     bun: { available: bunVersion !== undefined, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },

@@ -269,13 +269,9 @@ export const repoBindings = pgTable(
   table => [
     index('repo_bindings_workspace_id_idx').on(table.workspaceId),
     index('repo_bindings_team_idx').on(table.teamId),
-    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
-      table.workspaceId,
-      table.provider,
-      table.host,
-      table.owner,
-      table.name
-    )
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
+      .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
+      .where(sql`${table.status} = 'active'`)
   ]
 )
 

@@ -80,7 +80,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
-import { platformAmong, runPlatform, stepPlatform } from '../project-platform'
+import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
@@ -150,13 +150,13 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly projectPlatform?: ProjectPlatform
 }
 
-const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' | 'repoBindingId'>) =>
-  attempt.repoBindingId === null
-    ? Effect.succeed(null)
-    : Effect.map(
+const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' | 'repoBindingId' | 'checkout'>) =>
+  worksInProject(attempt)
+    ? Effect.map(
         tx.select({ platform: runPlatform }).from(runs).where(eq(runs.id, attempt.runId)).limit(1),
         ([run]) => run?.platform ?? null
       )
+    : Effect.succeed(null)
 
 export interface AgentStepsStore {
   /** Launches a program's agent Step as a StepAttempt; a replay gets back the one it already launched. */
@@ -206,6 +206,8 @@ export interface AgentStepsStore {
     readonly harnesses: readonly string[]
     /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
     readonly defaultHarness?: string
+    /** Which of them start in `srt`, where the Runner reports it: a macOS project's Step launches on no other. */
+    readonly harnessesInSrt?: readonly string[]
     /** Models opted out on this Runner; choices naming them are skipped. */
     readonly disabledModels?: readonly string[]
     /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
@@ -319,6 +321,7 @@ type StepClaimant = TeamReach & {
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string | undefined
+  readonly harnessesInSrt?: readonly string[] | undefined
   readonly disabledModels?: readonly string[] | undefined
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -512,6 +515,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     )`,
     or(
       sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
+      forcedIntoSrt,
       input.sandboxBackends.length === 0
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
@@ -744,6 +748,7 @@ export const agentStepsStore = ({
                   disabledModels: input.disabledModels,
                   runId: candidateRow.attempt.runId,
                   repoBindingId: candidateRow.attempt.repoBindingId,
+                  checkout: candidateRow.attempt.checkout,
                   launch: candidateLaunch,
                   now
                 })
@@ -1124,7 +1129,12 @@ export const agentStepsStore = ({
 
               const launchable = yield* launchableAt(
                 tx,
-                { runId: attempt.runId, repoBindingId: attempt.repoBindingId, launch: passed.launch },
+                {
+                  runId: attempt.runId,
+                  repoBindingId: attempt.repoBindingId,
+                  checkout: attempt.checkout,
+                  launch: passed.launch
+                },
                 lease.leaseOwnerId,
                 now
               )

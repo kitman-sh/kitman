@@ -11,11 +11,12 @@ import {
   type AgentChoice,
   type CustomModelEntry,
   type FleetRunnerSupply,
+  type HarnessSupply,
+  type LoopCheckout,
   type ModelProvider,
   type ResolvedAgent,
   type RouteModelChoicesResult,
   type RoutingRole,
-  type RunnerCapabilities,
   type RunnerHarnessHold,
   type StepRoutingSource,
   type ProjectPlatform,
@@ -37,7 +38,7 @@ import {
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { runPlatform } from '../project-platform'
+import { runPlatform, worksInProject } from '../project-platform'
 import { agentStepCapabilities, claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
 import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
@@ -396,7 +397,7 @@ export const routedThatCanRun = (
 export const canClaimAttemptAtFleetBest = (input: {
   readonly runner: {
     readonly id: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly holds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
   }
@@ -405,7 +406,7 @@ export const canClaimAttemptAtFleetBest = (input: {
   readonly work: WorkFor & { readonly heldIn: string | null }
   /** The repository the Step runs in, null for none. */
   readonly repoBindingId: string | null
-  /** The platform that repository's project needs, null for none or while unknown. */
+  /** The platform that repository's project needs, null while unknown or for a Step that checks nothing out. */
   readonly projectPlatform: ProjectPlatform | null
   readonly launch: ProgramStepLaunch
   readonly now: Date
@@ -457,11 +458,12 @@ export const runnerMeetsFleetBestForAttempt = (
   tx: Transaction,
   input: {
     readonly runnerId: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly ownHolds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
     readonly runId: string
     readonly repoBindingId: string | null
+    readonly checkout: LoopCheckout | null
     readonly launch: ProgramStepLaunch
     readonly now: Date
   }
@@ -514,7 +516,7 @@ export const runnerMeetsFleetBestForAttempt = (
       holdsByRunner,
       work: run,
       repoBindingId: input.repoBindingId,
-      projectPlatform: input.repoBindingId === null ? null : run.projectPlatform,
+      projectPlatform: worksInProject(input) ? run.projectPlatform : null,
       launch: input.launch,
       now: input.now
     })

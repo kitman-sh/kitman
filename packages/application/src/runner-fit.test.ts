@@ -147,6 +147,20 @@ describe('the platform a project needs', () => {
     )
     expect(unrunnable([codexMac], inTeam, { ...codexStep, projectPlatform: 'linux' })).toBeUndefined()
   })
+
+  test('leaves out a Harness the Mac reports does not start in srt', () => {
+    const failing = personal('bob', { projectPlatforms: ['macos', 'linux'], harnessesInSrt: [] })
+
+    expect(unrunnable([failing], inTeam, macosStep)?.why).toBe('Runner "bob-laptop" has none of its Harnesses (pi)')
+    expect(unrunnable([failing], inTeam, { ...macosStep, projectPlatform: 'linux' })).toBeUndefined()
+  })
+
+  test('puts srt before an Agent that requires docker for a macOS project, and no other', () => {
+    const docker = { ...macosStep, sandbox: 'docker' } as const
+
+    expect(unrunnable([mac], inTeam, docker)).toBeUndefined()
+    expect(unrunnable([mac], inTeam, { ...docker, projectPlatform: 'linux' })?.why).toContain('docker')
+  })
 })
 
 describe('why no online Runner can run a Work Unit', () => {

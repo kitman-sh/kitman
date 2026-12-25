@@ -50,6 +50,8 @@ export type VerificationQueueGrant = {
   readonly workspace: string
   /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
   readonly sandboxed: boolean
+  /** The platform its project needs, read at the base branch: the agent can edit what its workspace says. */
+  readonly projectPlatform?: ProjectPlatform
 }
 
 /** Default bounded wait window (8 minutes) so agent shells never hit a 10-minute timeout and kill checks mid-flight. */
@@ -95,6 +97,9 @@ export const LocalVerificationSubmitInput = Schema.Struct({
 
 export type LocalVerificationSubmitInput = typeof LocalVerificationSubmitInput.Type
 
+/** A submission as the queue takes it, with the platform its grant gives; no request can name one. */
+export type LocalVerificationSubmission = LocalVerificationSubmitInput & Pick<VerificationQueueGrant, 'projectPlatform'>
+
 export const LocalVerificationJobSnapshot = Schema.Struct({
   jobId: Schema.String,
   status: LocalVerificationJobStatus,
@@ -128,13 +133,13 @@ export type LocalVerificationRunOutcome = {
 }
 
 export type LocalVerificationRunRequest = {
-  readonly input: LocalVerificationSubmitInput
+  readonly input: LocalVerificationSubmission
   readonly onCheck: (name: string, command: string) => Effect.Effect<void>
   readonly onOutput: (text: string) => Effect.Effect<void>
 }
 
 export type LocalVerificationQueue = {
-  readonly submit: (input: LocalVerificationSubmitInput, owner?: string) => Effect.Effect<LocalVerificationJobSnapshot>
+  readonly submit: (input: LocalVerificationSubmission, owner?: string) => Effect.Effect<LocalVerificationJobSnapshot>
   readonly ownerOf: (jobId: string) => string | undefined
   readonly cancelOwnedBy: (owner: string) => Effect.Effect<void>
   readonly status: (jobId: string, offset?: number) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
@@ -436,8 +441,8 @@ export const defaultLocalVerificationExecutor =
     ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
     /** Starts the checks' Postgres, in the Runner's slice where it has one: `hostDocker` does not place it. */
     readonly postgres: StartCheckPostgres
-    /** Where a sandboxed agent's checks run, by the platform its checkout's project needs. */
-    readonly sandbox?: (projectPlatform: ProjectPlatform) => VerificationSandbox | undefined
+    /** Where a sandboxed agent's checks run, by the platform its grant gives. */
+    readonly sandbox?: (projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | undefined
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
@@ -472,7 +477,7 @@ export const defaultLocalVerificationExecutor =
           Effect.orElseSucceed(() => '')
         )
 
-        const activeSandbox = input.sandbox === true ? options.sandbox?.(resolved.platform) : undefined
+        const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
         const activeBudget = options.budget?.()
 
         const ran = yield* runLocalChecks({
@@ -560,7 +565,8 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
       checkout: checkout.value,
       ...(prefix === undefined ? undefined : { pathPrefix: prefix.value.slice(checkout.value.length + 1) }),
       attemptId: grant.attemptId,
-      ...(grant.sandboxed ? { sandbox: true } : undefined)
+      ...(grant.sandboxed ? { sandbox: true } : undefined),
+      ...(grant.projectPlatform === undefined ? undefined : { projectPlatform: grant.projectPlatform })
     }
   })
 

@@ -3,6 +3,7 @@ import {
   harnessesThatCanRun,
   firstHoldToEnd,
   JudgementNeeds,
+  type LoopCheckout,
   launchChoices,
   offeredChoice,
   type AgentChoice,
@@ -17,7 +18,7 @@ import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@
 import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { runPlatform } from '../project-platform'
+import { runPlatform, worksInProject } from '../project-platform'
 import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
 import { runRequester } from './shared'
 
@@ -164,6 +165,7 @@ export const launchableAt = (
   step: {
     readonly runId: string
     readonly repoBindingId: string | null
+    readonly checkout: LoopCheckout | null
     readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange'>
   },
   reportedBy: string,
@@ -186,7 +188,7 @@ export const launchableAt = (
 
     if (run === undefined) return undefined
 
-    const projectPlatform = step.repoBindingId === null ? null : run.projectPlatform
+    const projectPlatform = worksInProject(step) ? run.projectPlatform : null
     const needs = stepNeeds(step.launch, projectPlatform)
     const choices = choicesThatCanRun(openChoices(step.launch), needs)
 

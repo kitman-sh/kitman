@@ -1,0 +1,48 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "79849ce2-51e0-4b8b-b69b-95eedc3e66fd",
+  "prevIds": [
+    "03a28531-352e-4344-9b49-faa13ca8d89b"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_bindings",
+        "repo_bindings_workspace_provider_host_owner_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "n|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "e|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "n|rel|public.repo_bindings_workspace_provider_host_owner_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.repo_bindings.workspace_id",
+        "n|col|public.repo_bindings.provider",
+        "n|col|public.repo_bindings.host",
+        "n|col|public.repo_bindings.owner",
+        "n|col|public.repo_bindings.name"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.repo_bindings.host.name.owner.provider.workspace_id"
+      ],
+      "sqlHash": "245e8af1b533067a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"repo_bindings_workspace_provider_host_owner_name_uidx\"]",
+      "set": {
+        "where": "\"status\" = 'active'"
+      }
+    }
+  ]
+}
