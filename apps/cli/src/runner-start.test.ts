@@ -74,6 +74,7 @@ import {
   runnerRelease,
   unconnectable,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -768,6 +769,74 @@ describe('kitman runner start', () => {
     )
   )
 
+  const updatedUnits = [
+    { unit: 'starts this Runner', execStart: '/usr/bin/kitman runner start runner-1', mainPid: 1, restarts: true },
+    { unit: 'runs another program', execStart: '/usr/bin/ssh-agent -D', mainPid: 1, restarts: false },
+    { unit: 'runs this process by a script', execStart: '/opt/start.sh', mainPid: process.pid, restarts: true }
+  ]
+
+  for (const { unit, execStart, mainPid, restarts } of updatedUnits)
+    it.effect(`updated under systemd, it ${restarts ? 'restarts' : 'leaves'} the unit of its name, which ${unit}`, () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const unitName = 'kitman-runner-runner-1.service'
+            const release = runnerRelease(apiUrl, 'v2.0.0')
+            const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+            const services = fakeServiceManager('linux')
+            services.shown.set(unitName, `MainPID=${mainPid}\n`)
+            yield* storeRunnerCredential
+            yield* makeDir(`${home}/.local/bin`, { recursive: true })
+            yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
+            yield* writeText(`${home}/.config/systemd/user/${unitName}`, `[Service]\nExecStart=${execStart}\n`)
+
+            const { failure } = yield* runAdvancing(
+              start(kitman.fetch).pipe(
+                Effect.provideService(ContainerMarkers, []),
+                Effect.provideService(ServiceManager, services.manager)
+              )
+            )
+
+            expect(failure).toContain('Updated to kitman v2.0.0')
+            expect(services.calls.includes(`systemctl --user restart ${unitName}`)).toBe(restarts)
+          }),
+        { INVOCATION_ID: 'invocation' }
+      )
+    )
+
+  it.effect.each([
+    { unit: 'that systemd loaded from another directory and runs another program', elsewhere: true },
+    { unit: 'it cannot read', elsewhere: false }
+  ])('updated under systemd, it leaves a unit of its name $unit', ({ elsewhere }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const unitName = 'kitman-runner-runner-1.service'
+          const directory = `${home}/${elsewhere ? 'system' : '.config/systemd/user'}`
+          const release = runnerRelease(apiUrl, 'v2.0.0')
+          const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+          const services = fakeServiceManager('linux')
+          services.shown.set(unitName, `FragmentPath=${directory}/${unitName}\nMainPID=1\n`)
+          yield* storeRunnerCredential
+          yield* makeDir(`${home}/.local/bin`, { recursive: true })
+          yield* makeDir(directory, { recursive: true })
+          yield* writeText(`${directory}/${unitName}`, '[Service]\nExecStart=/usr/bin/ssh-agent -D\n')
+
+          const { failure } = yield* runAdvancing(
+            start(kitman.fetch).pipe(
+              Effect.provideService(ContainerMarkers, []),
+              Effect.provideService(ServiceManager, services.manager),
+              elsewhere ? effect => effect : withUnreadable(`${directory}/${unitName}`)
+            )
+          )
+
+          expect(failure).toContain('Updated to kitman v2.0.0')
+          expect(services.calls).not.toContain(`systemctl --user restart ${unitName}`)
+        }),
+      { INVOCATION_ID: 'invocation' }
+    )
+  )
+
   it.effect('in a container, reports update_required for the newer release Kitman offers it and keeps claiming', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -1198,6 +1267,7 @@ const fakeRunnerRpc = (
       settledRuns: () => Effect.succeed([]),
       settledRunStates: () => Effect.succeed([]),
       reportSteer: () => Effect.void,
+      reportSizes: () => Effect.void,
       appendTranscript: () => Effect.void,
       createCheckpointFile: unexpected('createCheckpointFile'),
       checkpointFileParts: unexpected('checkpointFileParts'),
@@ -1928,6 +1998,12 @@ describe('kitman runner start on herdr-core', () => {
         unit: 'a person wrote',
         definition: (home: string) =>
           installedBeforeSlices(home).replace('Description=Kitman Runner runner-1', 'Description=My Runner'),
+        fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
+      },
+      {
+        unit: 'that starts it by a script',
+        definition: (home: string) =>
+          installedBeforeSlices(home).replace(/^ExecStart=.*$/mu, 'ExecStart=/opt/start-runner.sh'),
         fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
       }
     ]
@@ -3175,7 +3251,7 @@ describe('kitman runner start without HOME', () => {
 })
 
 describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engine', () => {
-  it.live('measures the Environments of its installed Engine, whoever made them', () =>
+  it.live('measures the Environments of its installed Engine, whoever made them, and sends Kitman each size', () =>
     cliTest(home =>
       Effect.gen(function* () {
         const engine = `${home}/.kitman/runner/data/engines/runner-1`
@@ -3198,6 +3274,8 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
           }
         }
 
+        let machines = [machine]
+
         yield* Effect.acquireRelease(
           Effect.sync(() =>
             createServer(({ url = '' }, response) => {
@@ -3207,7 +3285,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
                   url.endsWith('/metrics')
                     ? { state: 'running', cpuMillis: 40, memoryMb: 321 }
                     : url.endsWith('/machines')
-                      ? { machines: [machine] }
+                      ? { machines }
                       : machine
                 )
               )
@@ -3217,9 +3295,17 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
         )
 
         const rpc = yield* fakeRunnerRpc(undefined)
+        const taken = yield* Deferred.make<Parameters<RunnerRpcClient['reportSizes']>[0]>()
+
+        const taking = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            reportSizes: (input: Parameters<RunnerRpcClient['reportSizes']>[0]) =>
+              Effect.asVoid(Deferred.succeed(taken, input))
+          }))
 
         const runner = yield* Effect.forkChild(
-          start(fakeKitman().fetch, rpc.open).pipe(
+          start(fakeKitman().fetch, taking).pipe(
             onCore(makeFakeHerdrCore()),
             Effect.provideService(ServiceManager, fakeServiceManager('linux').manager)
           )
@@ -3235,10 +3321,19 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engi
           })
         )
 
+        machines = []
+
+        const sent = yield* Effect.raceFirst(Deferred.await(taken), Fiber.join(runner)).pipe(
+          Effect.timeout('20 seconds')
+        )
+
         yield* Fiber.interrupt(runner)
 
         expect(sizes).toContain('"environment":"env-1"')
         expect(sizes).toContain('"peakMemoryMib":321')
+        expect(sent).toMatchObject({
+          sizes: [{ environment: 'env-1', workUnitId: 'unit-1', work: { kind: 'agent' }, peakMemoryMib: 321 }]
+        })
       })
     )
   )

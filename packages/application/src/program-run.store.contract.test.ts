@@ -18261,10 +18261,18 @@ contract('ProgramRunStore journal against Postgres', () => {
           yield* run(
             withDb(db =>
               Effect.gen(function* () {
+                const createdAt = toDate(wallClockMillis())
+
+                yield* db.insert(teams).values({
+                  id: own('team'),
+                  organizationId: workspaceId,
+                  name: 'Private',
+                  visibility: 'private',
+                  createdAt
+                })
                 yield* db
-                  .insert(teams)
-                  .values({ id: own('team'), workspaceId, name: 'Private', key: 'RSTR', visibility: 'private' })
-                yield* db.insert(teamMembers).values({ teamId: own('team'), userId: 'user-1' })
+                  .insert(teamMembers)
+                  .values({ id: own('member'), teamId: own('team'), userId: 'user-1', createdAt })
                 yield* db
                   .update(missions)
                   .set({ pmRunId: driving.id })

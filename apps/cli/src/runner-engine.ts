@@ -9,8 +9,10 @@ import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { SizeReportFailed, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/environment-image'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
+import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
@@ -19,6 +21,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
+import type { ReportedSize } from '@kitman/core'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
@@ -161,10 +164,11 @@ export const OpenRunnerEngine = Context.Reference<
 })
 
 /**
- * Runner `runnerId`'s Engine, which measures its Environments while it is open; undefined without one, or when it
- * cannot be found, which never keeps the Runner from starting.
+ * Runner `runnerId`'s Engine, which measures its Environments while it is open; undefined without one, or
+ * when it cannot be found, which never keeps the Runner from starting. Each finished size goes to `report`, again after
+ * a failure.
  */
-export const openMeasuredEngine = (runnerId: string) =>
+export const openMeasuredEngine = (runnerId: string, report: (size: ReportedSize) => Effect.Effect<void, Error>) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return undefined
     const engine = yield* (yield* OpenRunnerEngine)(runnerId)
@@ -176,7 +180,18 @@ export const openMeasuredEngine = (runnerId: string) =>
 
     const measured = yield* Layer.build(
       measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
-        Layer.provide(Layer.succeed(EngineService, engine))
+        Layer.provide(Layer.succeed(EngineService, engine)),
+        Layer.provide(
+          Layer.succeed(SizeReports, {
+            report: size => {
+              const reported = reportedSize(size)
+
+              return reported === undefined
+                ? Effect.void
+                : Effect.mapError(report(reported), error => new SizeReportFailed({ reason: error.message }))
+            }
+          })
+        )
       )
     )
 

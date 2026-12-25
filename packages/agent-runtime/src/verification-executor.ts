@@ -3293,9 +3293,7 @@ export const verificationExecutor =
         })
       }),
       Effect.flatMap((outcome: WorkUnitOutcome) =>
-        input.disks === undefined
-          ? Effect.succeed(outcome)
-          : Effect.map(input.disks, disks => verifiedOnHost(outcome, disks))
+        Effect.map(input.disks ?? Effect.succeed([]), disks => verifiedOnHost(outcome, disks))
       ),
       Effect.scoped
     )

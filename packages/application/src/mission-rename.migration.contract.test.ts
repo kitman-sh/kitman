@@ -121,7 +121,7 @@ const verifyRequestMigration = '20261209164702_verify_request'
 
 const resourceClassesMigration = '20261224093630_resource_classes'
 
-const workUnitHostCauseMigration = '20261225131612_work_unit_host_cause'
+const workUnitHostCauseMigration = '20261225150234_work_unit_host_cause'
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
