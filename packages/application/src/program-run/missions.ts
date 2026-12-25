@@ -1,12 +1,31 @@
-import { eventSequences, members, missions, pmRuns, runs, teams, visions } from '@kitman/db'
-import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
-import { and, eq, inArray, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import type { ReleaseTrigger } from '@kitman/core/release-trigger'
+import {
+  changeRequests,
+  eventSequences,
+  members,
+  missions,
+  pmRuns,
+  repoBindings,
+  runs,
+  tasks,
+  teams,
+  visions
+} from '@kitman/db'
+import {
+  readableMission,
+  readableRun,
+  readableTeam,
+  readableVision,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
+import { and, desc, eq, gte, inArray, isNull, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
 import type { Transaction } from '../program-journal'
+import { missionBranchTriggerIn, repositoriesMergedIn, resolveReleaseTriggerIn } from '../release-trigger'
 import { endPmTurnsHeldByIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
@@ -25,6 +44,13 @@ export type PmMission = {
 }
 
 export type PmMissionWithPermissions = PmMission & {
+  /** The Mission's own branch its Tasks merge into, when it has one. */
+  readonly targetBranch?: string
+  /** Its done Tasks over all of them, canceled and duplicate ones left out. */
+  readonly progress: { readonly completed: number; readonly total: number }
+  readonly releaseTrigger: ReleaseTrigger
+  /** Once every Task is done: where its Tasks merged into its branch, and what already delivers the branch there. */
+  readonly branchRepositories?: readonly BranchRepository[]
   /** What the calling Run's Delivery Owner may do to the Mission. */
   readonly may: { readonly updateTargetDate: boolean; readonly moveGateToPickup: boolean }
 }
@@ -90,7 +116,8 @@ const missionColumns = {
   gateTaskId: missions.gateTaskId,
   gateReadyTaskId: missions.gateReadyTaskId,
   pmChildRunId: missions.pmChildRunId,
-  proposalId: missions.proposalId
+  proposalId: missions.proposalId,
+  targetBranch: missions.targetBranch
 }
 
 type MissionRow = {
@@ -104,6 +131,7 @@ type MissionRow = {
   readonly gateReadyTaskId: string | null
   readonly pmChildRunId: string | null
   readonly proposalId: string | null
+  readonly targetBranch: string | null
 }
 
 const pmMissionOf = (row: MissionRow): PmMission => ({
@@ -193,6 +221,131 @@ export const visibleMissions = (
       )
     )
     .orderBy(missions.createdAt, missions.id)
+
+const landLoop = 'land'
+
+type BranchRepository = {
+  readonly repoBindingId: string
+  /** When Release runs for the work there, as the Mission's, its Tasks' Team's or the Workspace's setting says. */
+  readonly releaseTrigger: ReleaseTrigger
+  readonly openDelivery?: string
+  /** The open ChangeRequest that delivers the branch there, which a Land continues in that ChangeRequest's Team. */
+  readonly changeRequestId?: string
+}
+
+/**
+ * The repositories `reader` may see where the Mission's work reached `branch`, directly or through a Milestone's branch,
+ * and it is not the default branch; each with the Land Run that will still merge it, if any.
+ * A held Land merges nothing, and one that already merged delivers no Task finished since.
+ */
+const branchRepositoriesOf = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly missionId: string; readonly branch: string },
+  reader: TeamReaderValue
+) =>
+  Effect.gen(function* () {
+    const { workspaceId, missionId, branch } = scope
+    const worked = yield* repositoriesMergedIn(tx, workspaceId, missionId)
+
+    if (worked.length === 0) return []
+
+    const candidates = yield* tx
+      .select({ repoBindingId: repoBindings.id, defaultBranch: repoBindings.defaultTargetBranch })
+      .from(repoBindings)
+      .where(
+        and(
+          eq(repoBindings.workspaceId, workspaceId),
+          inArray(repoBindings.id, worked),
+          ne(repoBindings.defaultTargetBranch, branch),
+          readableTeam(repoBindings.teamId, reader)
+        )
+      )
+      .orderBy(repoBindings.id)
+
+    const merged = (yield* Effect.forEach(candidates, candidate =>
+      Effect.map(
+        missionBranchTriggerIn(
+          tx,
+          { workspaceId, projectId: missionId, repoBindingId: candidate.repoBindingId, branch },
+          reader
+        ),
+        resolved => (resolved === undefined ? [] : [{ ...candidate, releaseTrigger: resolved.trigger.trigger }])
+      )
+    )).flat()
+
+    if (merged.length === 0) return []
+
+    const openLands = yield* tx
+      .select({ id: runs.id, repoBindingId: runs.repoBindingId })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, workspaceId),
+          eq(runs.loopId, landLoop),
+          inArray(
+            runs.repoBindingId,
+            merged.map(row => row.repoBindingId)
+          ),
+          inArray(runs.status, [...unsettledStatuses]),
+          sql`${runs.inputJson} ->> 'source' = ${branch}`,
+          sql`${runs.inputJson} ->> 'hold' is distinct from 'true'`,
+          notExists(
+            tx
+              .select({ id: changeRequests.id })
+              .from(changeRequests)
+              .where(
+                and(
+                  eq(changeRequests.workspaceId, workspaceId),
+                  readableTeam(changeRequests.teamId, reader),
+                  eq(changeRequests.repoBindingId, runs.repoBindingId),
+                  eq(changeRequests.sourceBranch, branch),
+                  eq(changeRequests.status, 'merged'),
+                  gte(changeRequests.mergedAt, runs.createdAt)
+                )
+              )
+          ),
+          readableRun(reader)
+        )
+      )
+      .orderBy(runs.id)
+
+    const openDeliveries = yield* tx
+      .select({
+        id: changeRequests.id,
+        repoBindingId: changeRequests.repoBindingId,
+        targetBranch: changeRequests.targetBranch
+      })
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.workspaceId, workspaceId),
+          inArray(
+            changeRequests.repoBindingId,
+            merged.map(row => row.repoBindingId)
+          ),
+          eq(changeRequests.sourceBranch, branch),
+          eq(changeRequests.status, 'open'),
+          sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`,
+          readableTeam(changeRequests.teamId, reader)
+        )
+      )
+      .orderBy(desc(changeRequests.createdAt), desc(changeRequests.id))
+
+    return merged.map(({ repoBindingId, defaultBranch, releaseTrigger }): BranchRepository => {
+      const land = openLands.find(run => run.repoBindingId === repoBindingId)
+
+      const delivering = openDeliveries.find(
+        change => change.repoBindingId === repoBindingId && change.targetBranch === defaultBranch
+      )
+
+      return {
+        repoBindingId,
+        releaseTrigger,
+        ...(land === undefined ? undefined : { openDelivery: `Land Run ${land.id}` }),
+        ...(delivering === undefined ? undefined : { changeRequestId: delivering.id })
+      }
+    })
+  })
 
 /** Locks the Mission and checks the leased Run is its current PM Run. */
 const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
@@ -315,8 +468,36 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
         // As the gate Task's commands allow: its Mission's lead, its Vision's owner or an admin.
         const mayStartGate = leadOrAdmin || (reader.person !== undefined && reader.person === vision?.ownerId)
 
+        const [progress] = yield* tx
+          .select({
+            completed: sql<number>`count(*) filter (where ${tasks.stateCategory} = 'completed')::int`,
+            total: sql<number>`count(*)::int`
+          })
+          .from(tasks)
+          .where(and(eq(tasks.missionId, missionId), notInArray(tasks.stateCategory, ['canceled', 'duplicate'])))
+
+        const releaseTrigger = yield* resolveReleaseTriggerIn(tx, {
+          workspaceId: run.workspaceId,
+          projectId: missionId
+        })
+
+        const finished = progress !== undefined && progress.total > 0 && progress.completed === progress.total
+
+        const branchRepositories =
+          row.targetBranch === null || !finished
+            ? undefined
+            : yield* branchRepositoriesOf(
+                tx,
+                { workspaceId: run.workspaceId, missionId, branch: row.targetBranch },
+                { person: reader.person }
+              )
+
         return {
           ...mission,
+          ...(row.targetBranch === null ? undefined : { targetBranch: row.targetBranch }),
+          ...(branchRepositories === undefined ? undefined : { branchRepositories }),
+          progress: { completed: progress?.completed ?? 0, total: progress?.total ?? 0 },
+          releaseTrigger: releaseTrigger.trigger,
           may: { updateTargetDate: leadOrAdmin, moveGateToPickup: mayStartGate && row.gateTaskId !== null }
         }
       })

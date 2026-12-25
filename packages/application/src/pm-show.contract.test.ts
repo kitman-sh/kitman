@@ -770,6 +770,37 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         })
     )
 
+    it.live("gives a reader outside a private Team no Land the PM did not start in that Team's repository", () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Refused Lands')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pm = yield* pmRunOf(subject, 1400)
+        const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+        const hidden = yield* privateTeam('HIDL')
+        const cut = yield* runLike(pm, 'release')
+        const hiddenRepository = (yield* releasedIn('unlanded-hidden', hidden.teamId, cut)).repoBindingId
+        const openRepository = (yield* releasedIn('unlanded-open', teamId, cut)).repoBindingId
+
+        const refused = (minutes: number, reason: string) =>
+          actionAt(minutes, 'land_not_started', 'mission', missionId, reason)
+
+        const inHidden = 'Kitman refused it: Loop "land" reads Secrets with no value: HIDDEN_TOKEN'
+        const inOpen = 'Kitman refused it: Loop "land" reads Secrets with no value: OPEN_TOKEN'
+        const naming = `Kitman refused it: RepoBinding "${hiddenRepository}" is not active in the Workspace`
+
+        yield* journalAction(child, `land_not_started:start:${hiddenRepository}`, refused(1411, inHidden))
+        yield* journalAction(child, `land_not_started:start:${openRepository}`, refused(1412, inOpen))
+        yield* journalAction(child, 'land_not_started:7', refused(1413, naming))
+
+        const shown = (reader: string) =>
+          Effect.map(show(subject, reader), view => view.actions.items.map(item => item.reason))
+
+        expect(yield* shown(outsider)).toEqual([inOpen])
+        expect(yield* shown(insider)).toEqual([naming, inOpen, inHidden])
+      })
+    )
+
     it.live("gives a reader outside a private Team no reason that names that Team's Run inside punctuation", () =>
       Effect.gen(function* () {
         yield* seedOnce

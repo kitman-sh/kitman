@@ -1,4 +1,5 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { toJsonObject } from '@kitman/core/runtime-type'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import {
@@ -41,6 +42,7 @@ import {
   agents,
   auditEvents,
   controlCommands,
+  forgeTokens as forgeTokenRows,
   integrations,
   organizations,
   teams,
@@ -100,19 +102,26 @@ import * as Logger from 'effect/Logger'
 import * as Predicate from 'effect/Predicate'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
+import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import * as Schedule from 'effect/Schedule'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 import { RpcClient, RpcTest } from 'effect/rpc'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { GateStarted, refusedStep, requested } from '@kitman-sh/sdk/program'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { type AgentBindings, AgentBindingsLive } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
+import { AppConfig } from '../infra/config'
 import { Db, DbLive } from '../infra/db'
 import { ContextPackService } from '../services/context-pack.service'
+import { recordedTokenCall } from '../forge-gateway/replay.test-support'
+import { CredentialEncryptionServiceLive } from '../services/credential-encryption.service'
 import { ForgeConnectionService, type RepositoryAccess } from '../services/forge-connection.service'
+import { ForgeTokens, ForgeTokensLive } from '../services/forge-tokens.service'
+import { HostResolver } from '../services/forge-http'
 import { createLiveEventFanoutRuntime, LiveEventFanoutService } from '../services/live-event-fanout.service'
 import { LiveEventServiceLive } from '../services/live-event.service'
 import { BadRequestError, HttpError } from '../http-error'
@@ -303,6 +312,106 @@ const storageOrigin = 'http://storage.localhost:3999'
 
 const isRunnerRpcError = Schema.is(RunnerRpcError)
 
+/** A GitLab from before fine-grained tokens. */
+const olderGitlab = 'gitlab.older.test'
+
+const TokenRequest = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    expires_at: Schema.String,
+    granular_scopes: Schema.Array(
+      Schema.Struct({
+        access: Schema.String,
+        permissions: Schema.Array(Schema.String),
+        project_ids: Schema.Array(Schema.Finite)
+      })
+    )
+  })
+)
+
+/** The status GitLab refuses a token's making or its revocation with, when it does. */
+type GitlabRefusals = { make?: number | undefined; revoke?: number | undefined }
+
+type MadeToken = {
+  readonly id: string
+  readonly token: string
+  readonly name: string
+  readonly permissions: readonly string[]
+  readonly projects: readonly number[]
+  revoked: boolean
+}
+
+/** GitLab.com and an older GitLab, answering with the recorded calls; each token it makes has an id of its own. */
+const fakeGitlab = () => {
+  const tokens: MadeToken[] = []
+  const versionsAsked: string[] = []
+  const refuses: GitlabRefusals = {}
+  let requests = 0
+
+  const answer = (url: URL, method: string, body: string) => {
+    if (url.pathname === '/api/v4/version') {
+      versionsAsked.push(url.hostname)
+
+      return Response.json({ version: url.hostname === olderGitlab ? '18.11.2-ee' : '19.8.0-pre' })
+    }
+
+    if (method === 'GET' && url.pathname.startsWith('/api/v4/projects/')) return Response.json({ id: 1001 })
+
+    if (method === 'POST' && url.pathname === '/api/v4/user/personal_access_tokens') {
+      if (refuses.make !== undefined)
+        return Response.json({ message: 'Not permitted to create' }, { status: refuses.make })
+
+      const asked = Option.getOrThrow(Schema.decodeOption(TokenRequest)(body))
+      const permissions = asked.granular_scopes.flatMap(scope => scope.permissions)
+      const projects = asked.granular_scopes.flatMap(scope => scope.project_ids)
+      const recorded = recordedTokenCall(permissions.includes('push_code') ? 'make-push' : 'make-download').response
+
+      const made = {
+        id: String(3000 + tokens.length),
+        token: `made-${tokens.length}`,
+        name: asked.name,
+        permissions,
+        projects
+      }
+
+      tokens.push({ ...made, revoked: false })
+
+      return Response.json(
+        {
+          ...toJsonObject(recorded.body),
+          id: Number(made.id),
+          token: made.token,
+          granular_scopes: projects.map(project_id => ({ access: 'selected_memberships', permissions, project_id }))
+        },
+        { status: recorded.status }
+      )
+    }
+
+    const revoked = tokens.find(token => url.pathname === `/api/v4/personal_access_tokens/${token.id}`)
+
+    if (method === 'DELETE' && revoked !== undefined) {
+      if (refuses.revoke !== undefined) return Response.json({ message: 'refused' }, { status: refuses.revoke })
+      revoked.revoked = true
+
+      return new Response(null, { status: recordedTokenCall('revoke-download').response.status })
+    }
+
+    return Response.json({ message: `Nothing recorded for ${method} ${url.href}` }, { status: 501 })
+  }
+
+  const fetch: typeof globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      requests += 1
+
+      return request.text().then(body => answer(new URL(request.url), request.method, body))
+    },
+    { preconnect: () => undefined }
+  )
+
+  return { fetch, tokens, refuses, versionsAsked, requests: () => requests }
+}
+
 contract('Runner RPC group against Postgres', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
   const kitmanDb = KitmanDbLive.pipe(Layer.provide(client))
@@ -377,6 +486,36 @@ contract('Runner RPC group against Postgres', () => {
   /** Connections whose forge gives no token, by id, with what it answers. */
   const tokenFailures = new Map<string, Error>()
 
+  // SAFETY: test double; Kitman asks a connection only for its token here.
+  const forgeConnections = Layer.succeed(ForgeConnectionService, {
+    access: (connection: typeof integrations.$inferSelect, repository?: RepositoryAccess) =>
+      Effect.suspend(() => {
+        tokensAsked.push(repository)
+        const failure = tokenFailures.get(connection.id)
+
+        return failure === undefined
+          ? Effect.succeed({ token: 'issued-token', scopes: undefined })
+          : Effect.fail(failure)
+      })
+  } as never)
+
+  const forgeTokens = ForgeTokensLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        db,
+        forgeConnections,
+        CredentialEncryptionServiceLive.pipe(
+          // SAFETY: test double; encryption reads only its key.
+          Layer.provide(
+            Layer.succeed(AppConfig, { credentialEncryptionKey: Redacted.make(`${id}-credential-key`) } as never)
+          )
+        )
+      )
+    )
+  )
+
+  const gitlab = fakeGitlab()
+
   const runnerService = RunnerServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -392,18 +531,7 @@ contract('Runner RPC group against Postgres', () => {
         secrets,
         NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
-        // SAFETY: test double; issuing a git credential asks only for the connection's token.
-        Layer.succeed(ForgeConnectionService, {
-          access: (connection: typeof integrations.$inferSelect, repository?: RepositoryAccess) =>
-            Effect.suspend(() => {
-              tokensAsked.push(repository)
-              const failure = tokenFailures.get(connection.id)
-
-              return failure === undefined
-                ? Effect.succeed({ token: 'issued-token', scopes: undefined })
-                : Effect.fail(failure)
-            })
-        } as never),
+        forgeTokens,
         Layer.succeed(Notifications, silentNotifications),
         ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_VERSION: '1.1.0' }))
       )
@@ -427,7 +555,10 @@ contract('Runner RPC group against Postgres', () => {
     Layer.mergeAll(
       db,
       runnerService,
+      forgeTokens,
       programs,
+      Layer.succeed(FetchHttpClient.Fetch, gitlab.fetch),
+      Layer.succeed(HostResolver, () => Effect.succeed(['93.184.215.14'])),
       KitStoreLive.pipe(Layer.provide(kitmanDb)),
       AgentBindingsLive.pipe(Layer.provide(db)),
       // SAFETY: test double; only getAgentSession is called for an agent bearer.
@@ -438,14 +569,18 @@ contract('Runner RPC group against Postgres', () => {
   afterAll(() => runtime.dispose())
 
   const inRuntime = <A, E>(
-    effect: Effect.Effect<A, E, AgentBindings | BetterAuthService | Db | KitStore | ProgramRunStore | RunnerService>
+    effect: Effect.Effect<
+      A,
+      E,
+      AgentBindings | BetterAuthService | Db | ForgeTokens | KitStore | ProgramRunStore | RunnerService
+    >
   ) => Effect.promise(() => runtime.runPromise(effect))
 
   const rpcClient = Effect.gen(function* () {
     const services = yield* inRuntime(Effect.context<AgentBindings | BetterAuthService | RunnerService>())
     const { layer } = yield* runnerRpcLayer.pipe(Effect.provideContext(services))
 
-    return yield* RpcTest.makeClient(RunnerRpcs).pipe(Effect.provide(layer))
+    return yield* RpcTest.makeClient(RunnerRpcs).pipe(Effect.provide(layer), Effect.provideContext(services))
   })
 
   it.live(
@@ -2454,7 +2589,7 @@ contract('Runner RPC group against Postgres', () => {
                 id: `${workspace}-repo`,
                 workspaceId: workspace,
                 provider: 'gitlab',
-                host: 'gitlab.com',
+                host: olderGitlab,
                 owner: workspace,
                 name: 'platform',
                 defaultTargetBranch: 'main',
@@ -2466,7 +2601,7 @@ contract('Runner RPC group against Postgres', () => {
                 workspaceId: workspace,
                 provider: 'gitlab',
                 status: 'connected',
-                settingsJson: { host: 'GitLab.com', authKind: 'gitlab_oauth' },
+                settingsJson: { host: 'GitLab.older.test', authKind: 'gitlab_oauth' },
                 createdAt: now,
                 updatedAt: now
               })
@@ -2571,7 +2706,7 @@ contract('Runner RPC group against Postgres', () => {
    * A Workspace of its own whose Runner has claimed the one Run admitted there; a `verifying` Run's Loop may verify,
    * and its Team has a repository with one approved check.
    */
-  const claimedRun = (name: string, verifying = false) =>
+  const claimedRun = (name: string, verifying = false, host = 'gitlab.com') =>
     Effect.gen(function* () {
       const runner = yield* inRuntime(ownRunner(name, 'workspace'))
       const team = `${runner.workspaceId}-team`
@@ -2594,7 +2729,7 @@ contract('Runner RPC group against Postgres', () => {
               workspaceId: runner.workspaceId,
               teamId: team,
               provider: 'gitlab',
-              host: 'gitlab.com',
+              host,
               owner: team,
               name: 'platform',
               defaultTargetBranch: 'main',
@@ -2609,7 +2744,7 @@ contract('Runner RPC group against Postgres', () => {
               digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
               loopSlug: 'files',
               manifest: verifying
-                ? { id: 'files', capabilities: ['verify'], checkout: 'write' }
+                ? { id: 'files', capabilities: ['verify', 'agent_work'], checkout: 'write' }
                 : { id: 'files', capabilities: ['agent_work'], checkout: 'none' },
               bundle: 'fixture'
             }),
@@ -3041,7 +3176,7 @@ contract('Runner RPC group against Postgres', () => {
       "lets a verification fetch, and push only as a command that changes the Run's branch or as a train",
       () =>
         Effect.gen(function* () {
-          const mine = yield* claimedRun(`${id}-forge-verify`, true)
+          const mine = yield* claimedRun(`${id}-forge-verify`, true, olderGitlab)
           const { workspaceId } = mine.runner
 
           yield* inRuntime(
@@ -3053,7 +3188,7 @@ contract('Runner RPC group against Postgres', () => {
                 workspaceId,
                 provider: 'gitlab',
                 status: 'connected',
-                settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' },
+                settingsJson: { host: olderGitlab, authKind: 'gitlab_oauth' },
                 createdAt: now,
                 updatedAt: now
               })
@@ -3415,6 +3550,390 @@ contract('Runner RPC group against Postgres', () => {
           expect(yield* refusalOf(fetch)).toMatchObject({ code: 'not_found' })
           expect(yield* refusalOf(cleanup)).toMatchObject({ code: 'not_found' })
           expect(yield* listed).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+  })
+
+  describe('a GitLab token for one project', () => {
+    /** A verification a Runner holds in a repository of `host`, which its Workspace is connected to by OAuth. */
+    const heldVerification = (name: string, host = 'gitlab.com') =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-${name}`, true, host)
+        const { workspaceId, runnerId, replicaId } = mine.runner
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+
+            yield* (yield* Db).insert(integrations).values({
+              id: `${workspaceId}-gitlab`,
+              workspaceId,
+              provider: 'gitlab',
+              status: 'connected',
+              settingsJson: { host, authKind: 'gitlab_oauth' },
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* (yield* ProgramRunStore).startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1',
+              checks: ['e2e']
+            })
+          })
+        )
+
+        const claimed = (key: string) =>
+          Effect.gen(function* () {
+            const { workUnit } = yield* mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot: 'slot-2',
+                pool: 'compute',
+                idempotencyKey: `${runnerId}-${key}`,
+                leaseDurationSeconds: 600
+              })
+            )
+
+            if (workUnit?.kind !== 'verification') return yield* new TestFailure({ message: 'expected a verification' })
+
+            // Such a command's change goes to the Run's branch, so the verification may push.
+            yield* inRuntime(
+              Effect.flatMap(Db, db =>
+                db
+                  .update(runVerifications)
+                  .set({ commandJson: { run: 'format', branch: 'kitman/run-1' } })
+                  .where(eq(runVerifications.id, workUnit.id))
+              )
+            )
+            const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
+
+            return { ...lease, workUnitId: workUnit.id }
+          })
+
+        type Lease = Effect.Success<ReturnType<typeof claimed>>
+
+        return {
+          ...mine,
+          claimed,
+          repoBindingId: `${workspaceId}-team-repo`,
+          connectionId: `${workspaceId}-gitlab`,
+          ask: (lease: Lease, purpose: 'fetch' | 'push') => mine.as(mine.rpc.ForgeAccess({ lease, purpose })),
+          settle: ({ workUnitId, ...lease }: Lease) =>
+            mine.as(
+              mine.rpc.Complete({
+                workUnitId,
+                lease,
+                idempotencyKey: `${workUnitId}-complete`,
+                outcome: { status: 'failed', failureSummary: 'It broke' }
+              })
+            )
+        }
+      })
+
+    const madeFor = (holder: string) => gitlab.tokens.filter(token => token.name.endsWith(holder))
+
+    const sweep = inRuntime(Effect.flatMap(ForgeTokens, tokens => tokens.revokeEnded()))
+
+    const storedFor = (runnerId: string) =>
+      inRuntime(Effect.flatMap(Db, db => db.select().from(forgeTokenRows).where(eq(forgeTokenRows.runnerId, runnerId))))
+
+    /** Waits for a revocation that runs beside the call that ended the Work Unit. */
+    const eventually = (holds: Effect.Effect<boolean>) =>
+      Effect.filterOrFail(
+        holds,
+        held => held,
+        () => new TestFailure({ message: 'it never came to hold' })
+      ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 100 }))
+
+    /** Sets back what a revocation's next try waits for. */
+    const retryDue = (runnerId: string) =>
+      inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .update(forgeTokenRows)
+            .set({ revokeTriedAt: toDate(wallClockMillis() - 3_600_000) })
+            .where(eq(forgeTokenRows.runnerId, runnerId))
+        )
+      )
+
+    const refusing = (refusal: 'make' | 'revoke', status: number) =>
+      Effect.acquireRelease(
+        Effect.sync(() => void (gitlab.refuses[refusal] = status)),
+        () => Effect.sync(() => void (gitlab.refuses[refusal] = undefined))
+      )
+
+    it.live(
+      "is made on first need with only the purpose's permission, and shared by the Work Unit's transfers",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-made')
+          const lease = yield* mine.claimed('first')
+
+          expect(madeFor(lease.workUnitId)).toEqual([])
+
+          const fetches = yield* Effect.all([mine.ask(lease, 'fetch'), mine.ask(lease, 'fetch')], {
+            concurrency: 'unbounded'
+          })
+
+          const push = yield* mine.ask(lease, 'push')
+          const [fetchToken, pushToken, ...others] = madeFor(lease.workUnitId)
+
+          expect(others).toEqual([])
+          expect([fetchToken, pushToken]).toMatchObject([
+            { permissions: ['download_code'], projects: [1001] },
+            { permissions: ['push_code'], projects: [1001] }
+          ])
+          expect(fetches).toEqual([
+            { username: 'oauth2', password: fetchToken?.token },
+            { username: 'oauth2', password: fetchToken?.token }
+          ])
+          expect(push).toEqual({ username: 'oauth2', password: pushToken?.token })
+          expect(yield* mine.ask(lease, 'push')).toEqual(push)
+
+          const stored = yield* storedFor(mine.runner.runnerId)
+
+          expect(stored.map(row => row.externalId).sort()).toEqual([fetchToken?.id, pushToken?.id])
+          expect(encodeJsonStringSync(stored.map(row => ({ ...row.encryptedTokenJson })))).not.toContain('made-')
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is revoked when its Work Unit settles, and not before',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-settled')
+          const lease = yield* mine.claimed('first')
+          yield* mine.ask(lease, 'fetch')
+          yield* mine.ask(lease, 'push')
+
+          yield* sweep
+          expect(madeFor(lease.workUnitId).map(token => token.revoked)).toEqual([false, false])
+
+          yield* mine.settle(lease)
+          yield* eventually(Effect.sync(() => madeFor(lease.workUnitId).every(token => token.revoked)))
+          yield* eventually(Effect.map(storedFor(mine.runner.runnerId), rows => rows.length === 0))
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is revoked by the sweep when the first try failed, tried again until GitLab agrees',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-missed')
+          const lease = yield* mine.claimed('first')
+          yield* mine.ask(lease, 'fetch')
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* refusing('revoke', 500)
+              yield* mine.settle(lease)
+              yield* eventually(
+                Effect.map(storedFor(mine.runner.runnerId), rows => rows.every(row => row.revokeTriedAt !== null))
+              )
+              yield* retryDue(mine.runner.runnerId)
+              yield* sweep
+              expect(yield* storedFor(mine.runner.runnerId)).toHaveLength(1)
+            })
+          )
+
+          expect(madeFor(lease.workUnitId).map(token => token.revoked)).toEqual([false])
+          yield* retryDue(mine.runner.runnerId)
+          yield* sweep
+          expect(madeFor(lease.workUnitId).map(token => token.revoked)).toEqual([true])
+          expect(yield* storedFor(mine.runner.runnerId)).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is revoked by the sweep when its Run is stopped, its lease goes to another, or its Work Unit is gone',
+      () =>
+        Effect.gen(function* () {
+          const stopped = yield* heldVerification('token-stopped')
+          const stoppedLease = yield* stopped.claimed('first')
+          yield* stopped.ask(stoppedLease, 'push')
+          yield* inRuntime(Effect.flatMap(ProgramRunStore, store => store.stop(stopped.run.id)))
+          yield* sweep
+          expect(madeFor(stoppedLease.workUnitId).map(token => token.revoked)).toEqual([true])
+
+          const lapsed = yield* heldVerification('token-lapsed')
+          const lapsedLease = yield* lapsed.claimed('first')
+          yield* lapsed.ask(lapsedLease, 'fetch')
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(workUnits)
+                .set({ leaseExpiresAt: toDate(wallClockMillis() - 1_000) })
+                .where(eq(workUnits.id, lapsedLease.workUnitId))
+            )
+          )
+          // This Runner takes no command.
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runVerifications)
+                .set({ commandJson: null })
+                .where(eq(runVerifications.id, lapsedLease.workUnitId))
+            )
+          )
+          const next = yield* lapsed.claimed('second')
+          expect(next.workUnitId).toBe(lapsedLease.workUnitId)
+          yield* lapsed.ask(next, 'fetch')
+          yield* sweep
+          expect(madeFor(next.workUnitId).map(token => token.revoked)).toEqual([true, false])
+
+          yield* inRuntime(Effect.flatMap(Db, db => db.delete(workUnits).where(eq(workUnits.id, next.workUnitId))))
+          yield* sweep
+          expect(madeFor(next.workUnitId).map(token => token.revoked)).toEqual([true, true])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "never gives a Runner the connection's token for a GitLab of 19.2 or newer, also when GitLab makes none",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-refused')
+          const lease = yield* mine.claimed('first')
+          const { runnerId } = mine.runner
+
+          const calls = [
+            mine.ask(lease, 'fetch'),
+            mine.ask(lease, 'push'),
+            mine.as(mine.rpc.GitCredential({ repoBindingId: mine.repoBindingId })),
+            mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
+          ]
+
+          for (const [status, answered] of [
+            [422, 400],
+            [403, 400],
+            [503, 503]
+          ] as const)
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* refusing('make', status)
+
+                for (const call of calls) {
+                  const refused = yield* Effect.flip(call)
+
+                  expect(refused).toMatchObject({ status: answered })
+                  expect(refused.message).toContain(String(status))
+                }
+              })
+            )
+
+          const given = yield* Effect.forEach(calls, call => Effect.map(call, credential => credential?.password))
+          expect(given).toEqual(given.map(() => expect.stringMatching(/^made-/)))
+          expect(new Set(given).size).toBe(calls.length)
+          expect(madeFor(`runner-${runnerId}`).map(token => token.permissions)).toEqual([
+            ['download_code', 'push_code'],
+            ['download_code']
+          ])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'lets the checkpoint cleanup push and no more, also when GitLab makes no token',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-cleanup')
+          const { runnerId, workspaceId } = mine.runner
+          const ask = mine.as(mine.rpc.CheckpointCleanupAccess({ repoBindingId: mine.repoBindingId }))
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const db = yield* Db
+
+              const { stepAttemptId } = yield* (yield* ProgramRunStore).startAgentStep(mine.lease, {
+                step: 'build',
+                deferredName: 'agent_work/build',
+                role: 'implementer',
+                agentId: 'agent-implementer',
+                prompt: 'Build it',
+                outputSchema: { type: 'object' }
+              })
+
+              yield* db.insert(stepAttemptCheckpoints).values({
+                stepAttemptId,
+                workspaceId,
+                runId: mine.run.id,
+                stepKey: 'build',
+                attempt: 1,
+                repoBindingId: mine.repoBindingId,
+                ref: 'refs/kitman/checkpoints/run-1/attempt-1'
+              })
+              yield* db.update(stepAttempts).set({ status: 'completed' }).where(eq(stepAttempts.id, stepAttemptId))
+              yield* db.update(runs).set({ status: 'completed' }).where(eq(runs.id, mine.run.id))
+            })
+          )
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* refusing('make', 422)
+              expect(yield* Effect.flip(ask)).toMatchObject({ status: 400 })
+            })
+          )
+
+          expect(yield* ask).toEqual({ username: 'oauth2', password: expect.stringMatching(/^made-/) })
+          expect(madeFor(`runner-${runnerId}`).map(token => token.permissions)).toEqual([['push_code']])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "shares a Runner's own token for an hour and revokes it an hour later",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-own')
+          const { runnerId } = mine.runner
+          const ask = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
+
+          const aged = (minutes: number) =>
+            inRuntime(
+              Effect.flatMap(Db, db =>
+                db
+                  .update(forgeTokenRows)
+                  .set({ createdAt: toDate(wallClockMillis() - minutes * 60_000) })
+                  .where(eq(forgeTokenRows.runnerId, runnerId))
+              )
+            )
+
+          const revoked = () => madeFor(`runner-${runnerId}`).map(token => token.revoked)
+
+          const first = yield* ask
+          yield* aged(59)
+          expect(yield* ask).toEqual(first)
+
+          yield* aged(61)
+          yield* sweep
+          expect(revoked()).toEqual([false])
+          expect(yield* ask).not.toEqual(first)
+
+          yield* aged(121)
+          yield* sweep
+          expect(revoked()).toEqual([true, true])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is not made at an older GitLab, which is served as before',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-older', olderGitlab)
+          const lease = yield* mine.claimed('first')
+          const issued = { username: 'oauth2', password: 'issued-token' }
+
+          expect(yield* mine.ask(lease, 'fetch')).toEqual(issued)
+          expect(yield* mine.ask(lease, 'push')).toEqual(issued)
+          expect(yield* mine.as(mine.rpc.GitCredential({ repoBindingId: mine.repoBindingId }))).toEqual(issued)
+          expect(madeFor(lease.workUnitId)).toEqual([])
+          expect(yield* storedFor(mine.runner.runnerId)).toEqual([])
         }).pipe(Effect.scoped),
       30_000
     )

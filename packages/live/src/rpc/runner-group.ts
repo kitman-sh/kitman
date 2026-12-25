@@ -305,7 +305,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
-  /** For Runners older than the calls above: a credential as wide as the Workspace's ForgeConnection. */
+  /** For Runners older than the calls above: a credential to fetch and push, as narrow as the forge can make it. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
     success: Schema.UndefinedOr(GitCredential),

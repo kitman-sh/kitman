@@ -4,6 +4,7 @@ import type { FetchLike } from 'forges'
 import github from './recorded/github.json' with { type: 'json' }
 import forgejo from './recorded/forgejo.json' with { type: 'json' }
 import gitlab from './recorded/gitlab.json' with { type: 'json' }
+import gitlabTokens from './recorded/gitlab-tokens.json' with { type: 'json' }
 import { forgeProvider, type KitmanForge } from './provider'
 
 export interface Exchange {
@@ -33,6 +34,15 @@ export function recorded(forge: RecordedForge, step: string): readonly Exchange[
   if (!Array.isArray(exchanges)) throw new Error(`No ${forge} recording named ${step}`)
 
   return exchanges
+}
+
+/** What GitLab answered for `step` of making, using and revoking a token for one project. */
+export function recordedTokenCall(step: keyof typeof gitlabTokens): Exchange {
+  const [exchange] = gitlabTokens[step]
+
+  if (exchange === undefined) throw new Error(`No token recording named ${step}`)
+
+  return exchange
 }
 
 export function recordedDelivery(forge: RecordedForge): RecordedDelivery {
