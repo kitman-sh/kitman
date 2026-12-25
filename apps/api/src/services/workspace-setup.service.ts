@@ -1,6 +1,6 @@
 import { DefaultRunnerHeartbeatStaleAfterSeconds, ForgeKinds, type WorkspaceSetup } from '@kitman/core'
 import { currentDate, toDate } from '@kitman/core/time'
-import { approvedVerifications, integrations, members, repoBindings, runners, runs } from '@kitman/db'
+import { integrations, members, repoBindings, runners, runs } from '@kitman/db'
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -42,7 +42,7 @@ export const WorkspaceSetupServiceLive = Layer.effect(
         const now = yield* currentDate
         const fresh = toDate(now.getTime() - DefaultRunnerHeartbeatStaleAfterSeconds * 1000)
 
-        const [connections, [binding], [verification], [runner], [teammate], [run], [membership]] = yield* Effect.all(
+        const [connections, [binding], [runner], [teammate], [run], [membership]] = yield* Effect.all(
           [
             db
               .select()
@@ -57,11 +57,6 @@ export const WorkspaceSetupServiceLive = Layer.effect(
               .from(repoBindings)
               .where(eq(repoBindings.workspaceId, workspaceId))
               .orderBy(asc(repoBindings.createdAt), asc(repoBindings.id))
-              .limit(1),
-            db
-              .select({ id: approvedVerifications.id })
-              .from(approvedVerifications)
-              .where(and(eq(approvedVerifications.workspaceId, workspaceId), eq(approvedVerifications.kind, 'check')))
               .limit(1),
             person === undefined
               ? Effect.succeed([])
@@ -116,7 +111,6 @@ export const WorkspaceSetupServiceLive = Layer.effect(
         return {
           forgeConnected: connections.some(row => toConnection(row).status === 'connected'),
           firstRepoBinding: binding ?? null,
-          verificationsApproved: verification !== undefined,
           machine: {
             ready: runner !== undefined,
             harnesses: [...(runner?.capabilities.harnesses ?? [])],

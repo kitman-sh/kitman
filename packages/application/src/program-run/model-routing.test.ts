@@ -516,6 +516,7 @@ describe('a designer Step', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: runner.id, capabilities: runner.capabilities, holds: held },
         onlineRunners: [runner],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work: { teamId: 'team-1', requestedByUserId: 'user-1', heldFor: null, heldIn: null },
         launch: baseLaunch({ role: 'designer', agentId: 'designer', choices }),
@@ -566,6 +567,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -577,6 +579,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: host.id, capabilities: host.capabilities, holds: [] },
         onlineRunners: [host, docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -604,6 +607,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
+        repoBindingId: null,
         holdsByRunner: new Map([[host.id, [hold]]]),
         work,
         launch: backendLaunch,
@@ -616,6 +620,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [{ ...host, takesWork: false }, docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -633,6 +638,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [hostOptedOut, docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -645,12 +651,32 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: { ...backendLaunch, sandbox: 'docker' },
         now
       })
     ).toBe(true)
+  })
+
+  test('counts for a Step in a repository only the Runners that read its Repository Profile', () => {
+    const older = onlineRunner('host-1', { capabilities: { harnesses: ['antigravity', 'claude'] } })
+    const current = onlineRunner('docker-1', { capabilities: { harnesses: ['claude'], profile: true } })
+
+    const claims = (repoBindingId: string | null) =>
+      canClaimAttemptAtFleetBest({
+        runner: { id: current.id, capabilities: current.capabilities, holds: [] },
+        onlineRunners: [older, current],
+        repoBindingId,
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+
+    expect(claims('repo-1')).toBe(true)
+    expect(claims(null)).toBe(false)
   })
 
   test('respects the claiming runner disabledModels and step-level cannotServe pass-overs', () => {
@@ -668,6 +694,7 @@ describe('best-available-in-fleet claiming', () => {
           disabledModels: ['claude/opus']
         },
         onlineRunners: [docker],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -694,6 +721,7 @@ describe('best-available-in-fleet claiming', () => {
       canClaimAttemptAtFleetBest({
         runner: { id: dockerEnabled.id, capabilities: dockerEnabled.capabilities, holds: [] },
         onlineRunners: [host, dockerEnabled],
+        repoBindingId: null,
         holdsByRunner: new Map(),
         work,
         launch: passedOverLaunch,

@@ -1446,12 +1446,20 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const afterMerge = { command: 'bun run db:rebase -- --target' }
+    const repositoryConfig = (body: string) =>
+      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
 
-    it.effect("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
+    const afterMerge = 'bun run db:rebase -- --target'
+
+    /** A target whose `kitman.config.ts` declares `afterMerge`. */
+    const declaringAfterMerge = {
+      'kitman.config.ts': repositoryConfig(`{ commands: { 'after-merge': '${afterMerge}' } }`)
+    }
+
+    it.live("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const ran: { command: string; args: readonly string[]; merged: string }[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1469,11 +1477,11 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'rebased\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
-        expect(ran).toEqual([{ command: afterMerge.command, args: [main], merged: 'only on main' }])
+        expect(ran).toEqual([{ command: afterMerge, args: [main], merged: 'only on main' }])
         expect(yield* branchAt(origin)).toBe(synced.revision)
         expect(yield* runCommand('git', ['-C', origin, 'show', `${synced.revision}:MIGRATION.sql`])).toBe(
           'regenerated\n'
@@ -1492,10 +1500,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const repositoryConfig = (body: string) =>
-      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-    it.live("runs the after-merge command of the target's kitman.config.ts in place of the approved one", () =>
+    it.live("runs the after-merge command of the target's kitman.config.ts in its directory", () =>
       Effect.gen(function* () {
         const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', {
           'kitman.config.ts': repositoryConfig(
@@ -1515,7 +1520,7 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'regenerated\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(ran).toEqual([{ command: 'make regenerate', workingDirectory: 'db', args: [main] }])
         expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
@@ -1561,7 +1566,7 @@ describe('agentStepExecutor', () => {
             heartbeat: () => Effect.die('a sync that failed asked for a heartbeat'),
             runAgent: () => Effect.die('a sync whose target does not evaluate started the agent'),
             runAfterMerge: () => Effect.die('a sync whose target does not evaluate ran its after-merge')
-          })({ ...mergeStep(origin, branchHead), afterMerge })
+          })(mergeStep(origin, branchHead))
 
           expect(synced).toMatchObject({
             status: 'failed',
@@ -1572,10 +1577,10 @@ describe('agentStepExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
+    it.live('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: (readonly string[] | undefined)[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1597,7 +1602,7 @@ describe('agentStepExecutor', () => {
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
               fs.remove(`${worktree}/TARGET.md`)
             ]).pipe(Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }))
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
@@ -1621,7 +1626,7 @@ describe('agentStepExecutor', () => {
     /** The note the agent starts with when a clean merge's after-merge comes to `runAfterMerge`. */
     const failedAfterMergeNote = (runAfterMerge: AfterMergeRun | undefined) =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: string[] = []
 
         yield* agentStepExecutor({
@@ -1630,7 +1635,7 @@ describe('agentStepExecutor', () => {
           runAgent: (_work, _worktree, session) =>
             Effect.sync(() => notes.push(...(session.notes ?? []))).pipe(Effect.as({ status: 'finished' as const })),
           ...(runAfterMerge === undefined ? undefined : { runAfterMerge })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         return notes.join('\n')
       })
@@ -1651,7 +1656,7 @@ describe('agentStepExecutor', () => {
       ]
     ]
 
-    it.effect.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
+    it.live.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
       Effect.gen(function* () {
         const note = yield* failedAfterMergeNote(runAfterMerge)
 
@@ -1660,7 +1665,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
+    it.live("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
       Effect.gen(function* () {
         const token = ['glpat', 'abcdefghij0123456789'].join('-')
         const end = `\nused ${token}\nfailed`
@@ -1676,9 +1681,9 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('gives after-merge the commit it merged when another fetch has moved the target since', () =>
+    it.live('gives after-merge the commit it merged when another fetch has moved the target since', () =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const given: (readonly string[])[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1690,14 +1695,14 @@ describe('agentStepExecutor', () => {
               Effect.andThen(Effect.sync(() => given.push(args))),
               Effect.as({ exitCode: 0, output: '' })
             )
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(given).toEqual([[main]])
         expect(synced).toMatchObject({ status: 'completed', syncedTarget: main })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts an agent only for a conflict or a failing after-merge', () =>
+    it.live('starts an agent only for a conflict or a failing after-merge', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         let launches = 0
@@ -1705,7 +1710,7 @@ describe('agentStepExecutor', () => {
 
         const sync = (
           moved: { readonly origin: string; readonly rootDir: string; readonly branchHead: string },
-          after: { readonly command?: typeof afterMerge; readonly exitCode?: number }
+          after: { readonly exitCode?: number }
         ) =>
           agentStepExecutor({
             rootDir: moved.rootDir,
@@ -1719,10 +1724,7 @@ describe('agentStepExecutor', () => {
                 Effect.as({ status: 'finished' as const })
               ),
             runAfterMerge: () => Effect.succeed({ exitCode: after.exitCode ?? 0, output: '' })
-          })({
-            ...mergeStep(moved.origin, moved.branchHead),
-            ...(after.command === undefined ? undefined : { afterMerge: after.command })
-          })
+          })(mergeStep(moved.origin, moved.branchHead))
 
         const counted = (moved: Parameters<typeof sync>[0], after: Parameters<typeof sync>[1]) =>
           Effect.gen(function* () {
@@ -1736,10 +1738,10 @@ describe('agentStepExecutor', () => {
         const clean = yield* movedOn('hello\n')
         const noAfterMerge = yield* counted(clean, {})
         const upToDate = yield* counted({ ...clean, branchHead: yield* branchAt(clean.origin) }, {})
-        const passing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge })
-        const failing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge, exitCode: 2 })
-        const conflicting = yield* movedOn('target\n')
-        const conflict = yield* counted(conflicting, { command: afterMerge })
+        const passing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), {})
+        const failing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), { exitCode: 2 })
+        const conflicting = yield* movedOn('target\n', declaringAfterMerge)
+        const conflict = yield* counted(conflicting, {})
 
         expect(lastNotes?.at(-1)?.split('\n').at(-1)).toBe(
           `Once they are settled, run the repository's after-merge command, \`bun run db:rebase -- --target ${conflicting.main}\`, before you answer merged.`
