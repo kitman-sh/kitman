@@ -686,12 +686,6 @@ describe('a unit that starts a Runner Kitman no longer has, by what systemd load
       removed: false
     },
     { dropIn: 'is gone from disk', name: 'gone.conf', text: undefined, removed: false },
-    {
-      dropIn: 'names another control plane',
-      name: 'url.conf',
-      text: `[Service]\nEnvironment=KITMAN_API_URL=${otherApiUrl}\n`,
-      removed: false
-    },
     { dropIn: 'sets something else', name: 'memory.conf', text: '[Service]\nMemoryMax=8G\n', removed: true }
   ])('with a drop-in from elsewhere that $dropIn: removed is $removed', ({ name, text, removed }) =>
     cliTest(home =>
@@ -715,6 +709,41 @@ describe('a unit that starts a Runner Kitman no longer has, by what systemd load
         expect(changes(services.calls).length > 0).toBe(removed)
       })
     )
+  )
+
+  it.live.each([
+    { setting: `Environment=KITMAN_API_URL=${otherApiUrl}`, option: true, removed: true },
+    { setting: `Environment=KITMAN_API_URL=${otherApiUrl}`, option: false, removed: false },
+    { setting: `Environment=LANG=C \\\n  KITMAN_API_URL=${otherApiUrl}`, option: false, removed: false },
+    { setting: 'PassEnvironment=KITMAN_API_URL', option: true, removed: true },
+    { setting: 'PassEnvironment=KITMAN_API_URL', option: false, removed: false },
+    { setting: 'EnvironmentFile=/etc/runner.env', option: true, removed: true },
+    { setting: 'EnvironmentFile=/etc/runner.env', option: false, removed: false },
+    { setting: 'Environment=LANG=C', option: true, removed: true },
+    { setting: 'Environment=LANG=C', option: false, removed: true },
+    { setting: 'PassEnvironment=LANG', option: false, removed: true }
+  ])(
+    'with a drop-in from elsewhere that sets $setting, its command giving --api-url is $option: removed is $removed',
+    ({ setting, option, removed }) =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, [])
+          const file = unitPath(home, 'runner-2')
+          const dropIn = `${home}/service.d/all.conf`
+          const command = `/usr/bin/kitman runner start runner-2${option ? ` --api-url ${apiUrl}` : ''}`
+          yield* writeText(file, unit(command))
+          yield* makeDir(`${home}/service.d`, { recursive: true })
+          yield* writeText(dropIn, `[Service]\n${setting}\n`)
+          const { services, kitman } = setup([])
+          services.shown.set(loadedName, `FragmentPath=${file}\nDropInPaths=${dropIn}\n`)
+          const fs = yield* FileSystem.FileSystem
+
+          yield* kitman(['runner', 'status'])
+
+          expect(yield* fs.exists(file)).toBe(!removed)
+          expect(changes(services.calls).length > 0).toBe(removed)
+        })
+      )
   )
 
   it.live.each([{ action: 'status' }, { action: 'restart' }, { action: 'install' }, { action: 'remove' }])(

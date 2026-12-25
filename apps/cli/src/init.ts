@@ -38,7 +38,7 @@ import { installManagedKitman, managedKitmanPath, runningManagedInstall } from '
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
 import { toStoredSession } from './oauth'
-import { serviceRunnerStart } from './runner-service-command'
+import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
 import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
@@ -845,11 +845,19 @@ export const foreignRunnerServiceFile = (runnerId: string) =>
     return yield* foreignLoadedFile(runnerId, loaded)
   })
 
+/** Whether a systemd drop-in sets `KITMAN_API_URL`, or takes an environment from a file, which is not read. */
+const mayNameControlPlane = (dropIn: string) =>
+  unitLines(dropIn, ['EnvironmentFile']).some(line => line.assigns) ||
+  unitLines(dropIn, ['Environment', 'PassEnvironment']).some(
+    line => line.assigns && line.text.includes('KITMAN_API_URL')
+  )
+
 /**
- * Whether a drop-in systemd loaded for the unit `file` from outside its own drop-in directory may change its command or
- * control plane, neither of which `runnerServiceDefinition` then shows; so too when systemd cannot be asked.
+ * Whether a drop-in systemd loaded for the unit `file` from outside its own drop-in directory may change its command, or
+ * the control plane when the command, `start`, names none, neither of which `runnerServiceDefinition` then shows; so
+ * too when systemd cannot be asked.
  */
-export const runnerServiceChangedElsewhere = (runnerId: string, file: string) =>
+export const runnerServiceChangedElsewhere = ({ runnerId, apiUrl }: RunnerStart, file: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return false
     const { dropIns } = yield* loadedRunnerService(runnerServiceName(runnerId))
@@ -859,7 +867,8 @@ export const runnerServiceChangedElsewhere = (runnerId: string, file: string) =>
     return texts.some(
       text =>
         text === undefined ||
-        unitLines(text, ['ExecStart', 'Environment', 'EnvironmentFile', 'PassEnvironment']).some(line => line.assigns)
+        unitLines(text, ['ExecStart']).some(line => line.assigns) ||
+        (apiUrl === undefined && mayNameControlPlane(text))
     )
   }).pipe(Effect.orElseSucceed(() => true))
 

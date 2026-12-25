@@ -58,9 +58,7 @@ const machineRunnerServices = Effect.gen(function* () {
 
         if (start?.runnerId !== runnerId || (yield* foreignRunnerServiceFile(runnerId)) !== undefined) return []
 
-        return [
-          { ...start, apiUrlUnread: start.apiUrlUnread || (yield* runnerServiceChangedElsewhere(runnerId, file)) }
-        ]
+        return [{ ...start, apiUrlUnread: start.apiUrlUnread || (yield* runnerServiceChangedElsewhere(start, file)) }]
       })
   )
 

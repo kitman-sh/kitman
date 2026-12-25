@@ -65,7 +65,9 @@ a Runner that systemd runs from such a unit restarts it to update itself.
 
 `kitman pair` and `kitman runner status` also leave a service as it is when it
 sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
-control plane that names, so cannot tell whether its Runner still exists.
+control plane that names, so cannot tell whether its Runner still exists. So too
+when a drop-in from outside `<unit>.d` sets `EnvironmentFile=` and the command
+gives no `--api-url`.
 
 On a machine:
 
