@@ -718,17 +718,18 @@ export const clearSettledCheckpoints = (
 const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: string) =>
   Effect.gen(function* () {
     const repository = yield* checkouts.clone(repoBinding)
-    const env = yield* checkouts.transferEnv(repoBinding, 'push')
 
-    const onOrigin = Effect.map(
-      runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env }),
-      listed => listed.trim() !== ''
+    const onOrigin = Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
+      Effect.map(
+        runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env }),
+        listed => listed.trim() !== ''
+      )
     )
 
     if (yield* onOrigin)
       yield* gitTransfer(
         ['-C', repository, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref],
-        env
+        yield* checkouts.transferEnv(repoBinding, 'push')
       ).pipe(
         // Another sweep, here or on another replica, may delete the ref between the check and the push.
         Effect.catch(failed =>
@@ -959,9 +960,10 @@ export const pushWork = (
   step: string,
   shared: boolean,
   signOff: boolean,
-  env: TransferEnv
+  transferEnv: (purpose: ForgeAccessPurpose) => Effect.Effect<TransferEnv, Error>
 ) =>
   Effect.gen(function* () {
+    const env = yield* transferEnv('push')
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
 
     yield* stageAll(worktree, git)
@@ -998,7 +1000,11 @@ export const pushWork = (
     if (!shared) yield* push
     else if (Exit.isFailure(yield* Effect.exit(push))) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
-      yield* gitTransfer(['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], env)
+      // A credential to push need not read.
+      yield* gitTransfer(
+        ['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`],
+        yield* transferEnv('fetch')
+      )
       const ours = (yield* git('rev-parse', 'HEAD')).trim()
 
       yield* git(
@@ -2190,13 +2196,8 @@ const stepAttempt =
           const mergeCommit =
             merge === undefined ? undefined : (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
 
-          const pushed = yield* pushWork(
-            worktree,
-            branch,
-            work.stepKey,
-            sharedBranch(work),
-            signOff,
-            yield* checkouts.transferEnv(repoBinding, 'push')
+          const pushed = yield* pushWork(worktree, branch, work.stepKey, sharedBranch(work), signOff, purpose =>
+            checkouts.transferEnv(repoBinding, purpose)
           ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
 
           if (pushed instanceof BranchConflict)
