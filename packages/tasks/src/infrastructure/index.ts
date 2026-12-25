@@ -45,6 +45,7 @@ import { SavedViewRepositoryLive } from './saved-view-repository'
 import { TaskDeliveryRepositoryLive } from './task-delivery-repository'
 import { TaskRelationRepositoryLive } from './task-relation-repository'
 import { TaskEventSinkLive, TaskKeyRegistryLive, TaskRepositoryLive } from './task-repository'
+import { TaskStatusesLive } from './task-statuses'
 import { TaskTemplateRepositoryLive } from './task-template-repository'
 import { TaskTypeRepositoryLive } from './task-type-repository'
 import { TeamDirectoryLive } from './team-directory'
@@ -56,6 +57,8 @@ export { TasksDb, TasksDbLive } from './db'
 export { SettingsPublisher, announceMissionDelivery, announceSettings, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
+
+export { TaskRuns, type TaskRunFacts } from './task-statuses'
 
 export { makeMissionCompletion } from './mission-completion'
 
@@ -104,7 +107,9 @@ const Adapters = Layer.mergeAll(
     Layer.provide(TasksDbLive)
   ),
   CatalogMeasuresLive.pipe(Layer.provide(TasksDbLive)),
-  MissionCompletionLive.pipe(Layer.provide(TasksDbLive))
+  MissionCompletionLive.pipe(Layer.provide(TasksDbLive)),
+  // Not among `Records`, which are also built for the layers that provide `TaskRuns`, and so before it.
+  TaskStatusesLive
 ).pipe(Layer.provideMerge(NotificationsPgLive))
 
 const Services = Layer.mergeAll(

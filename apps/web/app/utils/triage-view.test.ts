@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from 'vitest'
 import { focusAfterLeaving } from './inbox-view'
@@ -30,6 +31,7 @@ const task = (overrides: Partial<TeamTask> = {}): TeamTask => ({
   acceptanceCriteria: [],
   type: { id: 'type-feature', name: 'Feature', color: '#000' },
   state: state('triage', 'triage'),
+  projectedStatus: shownTaskStatus(state('triage', 'triage')),
   priority: 'none',
   creator: { type: 'human', id: 'bob' },
   origin: { kind: 'manual' },

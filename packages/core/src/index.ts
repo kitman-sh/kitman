@@ -230,6 +230,8 @@ export * from './run-display-since'
 
 export * from './run-status'
 
+export * from './task-status'
+
 export * from './release-outcome'
 
 export * from './run-queue'

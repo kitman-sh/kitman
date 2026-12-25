@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
 import { describe, expect, test, vi } from 'vitest'
@@ -23,6 +24,7 @@ const card = (overrides: Partial<TeamTask>): TeamTask => ({
   acceptanceCriteria: [],
   type: { id: 'type-1', name: 'Feature', color: '#000000' },
   state,
+  projectedStatus: shownTaskStatus(state),
   priority: 'none',
   creator: { type: 'agent', id: 'run:1' },
   origin: { kind: 'manual' },

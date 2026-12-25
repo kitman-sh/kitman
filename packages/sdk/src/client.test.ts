@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type {
   Runner,
   RunnerCapabilities,
@@ -1536,6 +1537,7 @@ function taskResponse(overrides: Partial<Task> = {}): Task {
     title: 'Fix auth callback',
     acceptanceCriteria: [],
     state: { id: 'state-1', name: 'Backlog', category: 'backlog' },
+    projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
     priority: 'none',
     creator: { type: 'human', id: 'user-1' },
     origin: { kind: 'manual' },

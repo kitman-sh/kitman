@@ -29,6 +29,7 @@ import {
   ScheduleVersionStoreLive,
   TaskEventAdmissionLive,
   MissionEventsLive,
+  TaskRunsLive,
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   TranscriptStoreLive,
@@ -110,7 +111,8 @@ const OrchestrationPortsAppLive = Layer.mergeAll(
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   RunLauncherLive,
-  MissionEventsLive
+  MissionEventsLive,
+  TaskRunsLive
 ).pipe(Layer.provide(Layer.merge(ApplicationDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const TasksAppLive = TasksLive.pipe(
@@ -239,7 +241,7 @@ const DecisionServiceAppLive = DecisionServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive))
 )
 
-const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(InfraLive))
+const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(Layer.merge(InfraLive, TasksAppLive)))
 
 const FollowingServiceAppLive = FollowingServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))

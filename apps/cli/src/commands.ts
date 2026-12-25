@@ -1,7 +1,7 @@
 import { homedir, hostname, tmpdir } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { Compression } from '@kitman/core/compression'
-import { waitingOnWords } from '@kitman/core/waiting-on'
+import { waitingOnWords, type WaitingOn } from '@kitman/core/waiting-on'
 import { drainWaitRunLabel, otherRunsWords, queueWords } from '@kitman/core/run-queue'
 import { type JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -4887,8 +4887,8 @@ function taskCommand(args: readonly string[]) {
         tasks.push(...page.items)
       }
 
-      return yield* printRows(
-        tasks.flatMap(task => (inState(task, command.flags.status) ? [taskRow(task)] : [])),
+      return yield* printTasks(
+        tasks.filter(task => inState(task, command.flags.status)),
         command.flags.json
       )
     }
@@ -4903,10 +4903,7 @@ function taskCommand(args: readonly string[]) {
       const task = yield* client.getTask(teamTask?.id ?? taskRef)
       const { waitingOn } = teamTask ?? (yield* client.getTeamTask(task.workspaceId, task.id))
 
-      return yield* printRows(
-        [{ ...taskRow(task), ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) }) }],
-        command.flags.json
-      )
+      return yield* printTasks([{ ...task, waitingOn }], command.flags.json)
     }
 
     if (command.action === 'thread') {
@@ -8212,13 +8209,22 @@ const runnerDoctorRowOnThisMachine = (runner: Runner) =>
     ...(service === undefined ? undefined : { service })
   }))
 
-function taskRow(task: Task) {
+type ShownTask = Task & { readonly waitingOn?: WaitingOn | undefined }
+
+/** Tasks as a read returned them: `--json` carries each projected status whole, for a program to read. */
+const printTasks = (tasks: readonly ShownTask[], json?: boolean) =>
+  json
+    ? printJson({ items: tasks.map(task => ({ ...taskRow(task), projectedStatus: task.projectedStatus })) })
+    : printRows(tasks.map(taskRow))
+
+function taskRow(task: ShownTask) {
   return {
     id: task.id,
     key: task.taskKey,
     title: task.title,
     state: task.state.name,
-    priority: task.priority
+    priority: task.priority,
+    ...(task.waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(task.waitingOn) })
   }
 }
 
