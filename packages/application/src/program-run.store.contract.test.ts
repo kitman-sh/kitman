@@ -16801,15 +16801,15 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         it.live(
-          "names a Mission's latest top-level Plan Run a PM of it or its Vision started, that its Delivery Owner may read",
+          "names a Mission's latest top-level Plan Run any PM started, also before it changed Vision, that its Delivery Owner may read",
           () =>
             Effect.gen(function* () {
               const pm = yield* run(admit())
               const lease = leaseOf(yield* run(claimRun(pm.id)))
               const visionId = yield* run(visionOf('Planned'))
-              const missionId = yield* run(missionOf('Planned', { visionId }))
+              const earlierVisionId = yield* run(visionOf('Earlier'))
+              const missionId = yield* run(missionOf('Planned', { visionId: earlierVisionId }))
               const hiddenTeam = yield* run(privateTeam('TPH'))
-              const otherVisionId = yield* run(visionOf('Elsewhere'))
               let minute = 0
 
               const pmRunOf = (subject: { readonly visionId: string } | { readonly missionId: string }) =>
@@ -16827,7 +16827,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               const visionPm = yield* run(pmRunOf({ visionId }))
               const missionPm = yield* run(pmRunOf({ missionId }))
-              const otherPm = yield* run(pmRunOf({ visionId: otherVisionId }))
+              const earlierVisionPm = yield* run(pmRunOf({ visionId: earlierVisionId }))
               const { id: noPm } = yield* run(releaseRun({ loopId: 'dev', status: 'running' }))
 
               const planRun = (more: {
@@ -16869,7 +16869,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                   .list({ visionId })
                   .pipe(Effect.map(({ missions }) => missions.find(mission => mission.id === missionId)?.planRunId))
 
+              yield* run(withDb(db => db.update(missions).set({ visionId }).where(eq(missions.id, missionId))))
+
               expect(yield* run(planRunIdOf())).toBeUndefined()
+
+              const beforeTheMove = yield* run(planRun({ startedByRunId: earlierVisionPm }))
+
+              expect(yield* run(planRunIdOf())).toBe(beforeTheMove)
 
               const byMissionPm = yield* run(planRun({ startedByRunId: missionPm }))
 
@@ -16879,7 +16885,6 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               yield* run(planRun({ loopId: 'dev' }))
               yield* run(planRun({ startedByRunId: noPm }))
-              yield* run(planRun({ startedByRunId: otherPm }))
               yield* run(planRun({ startedByRunId: null }))
 
               yield* run(planRun({ purpose: 'pm:other' }))

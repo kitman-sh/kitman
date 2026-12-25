@@ -106,13 +106,13 @@ const pmPlanLoop = 'plan'
 const missionColumn = (column: string) => sql`${missions}.${sql.identifier(column)}`
 
 /**
- * The latest top-level Plan Run a PM Run of the Mission or its Vision started for the Mission that `person` may read. Any
- * Loop may start a Run with the PM's purpose, so the purpose alone does not make it the PM's.
+ * The latest top-level Plan Run any PM Run started for the Mission that `person` may read. Any Loop may start a Run with
+ * the PM's purpose, so its starter must be a PM Run, also one of a Vision the Mission has since left.
  */
 const planRunIdOf = (person: string | undefined) =>
   sql<
     string | null
-  >`(SELECT plan_run.id FROM ${runs} AS plan_run WHERE plan_run.workspace_id = ${missionColumn('workspace_id')} AND plan_run.parent_run_id IS NULL AND plan_run.loop_id = ${pmPlanLoop} AND plan_run.purpose = ${pmPlanPurpose} AND plan_run.context_json -> 'mission' ->> 'id' = ${missionColumn('id')} AND EXISTS (SELECT 1 FROM ${pmRuns} AS pm_run WHERE pm_run.run_id = plan_run.started_by_run_id AND (pm_run.mission_id = ${missionColumn('id')} OR pm_run.vision_id = ${missionColumn('vision_id')})) AND ${readableRunAs('plan_run', { person })} ORDER BY plan_run.created_at DESC, plan_run.id DESC LIMIT 1)`
+  >`(SELECT plan_run.id FROM ${runs} AS plan_run WHERE plan_run.workspace_id = ${missionColumn('workspace_id')} AND plan_run.parent_run_id IS NULL AND plan_run.loop_id = ${pmPlanLoop} AND plan_run.purpose = ${pmPlanPurpose} AND plan_run.context_json -> 'mission' ->> 'id' = ${missionColumn('id')} AND EXISTS (SELECT 1 FROM ${pmRuns} AS pm_run WHERE pm_run.run_id = plan_run.started_by_run_id AND pm_run.workspace_id = plan_run.workspace_id) AND ${readableRunAs('plan_run', { person })} ORDER BY plan_run.created_at DESC, plan_run.id DESC LIMIT 1)`
 
 type MissionRow = {
   readonly id: string
