@@ -272,7 +272,9 @@ export const engineSuite = <E>(
 
           expect(before.memoryMib).toBeGreaterThan(0)
           expect(before.cpuMillis).toBeGreaterThan(0)
+          expect(before.pausedCpuMillis).toBe(0)
           expect(paused.memoryMib).toBe(0)
+          expect(paused.pausedCpuMillis).toBe(paused.cpuMillis)
           expect(paused.cpuMillis).toBeGreaterThanOrEqual(before.cpuMillis)
           expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ state: 'paused' }])
           expect((yield* Effect.flip(engine.run(environment, { command: suiteCommands.fails })))._tag).toBe(

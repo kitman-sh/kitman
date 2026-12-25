@@ -94,6 +94,14 @@ cgroup below the service's own. smolvm also binds a loopback port for its
 guests, 10081 unless told otherwise; install picks a free one from 20000 to
 29999, so several Engines fit on one machine.
 
+While it runs, a Runner whose Engine was installed when it started measures its
+Environments once a second: the highest memory in use, the processor time and the
+duration of each Work Unit's work in an Environment, and of its setup and each
+check. It keeps these sizes in `sizes/<runner-id>.json` of its data directory,
+through restarts. A size whose Environment was lost, or went unsampled for over 10
+seconds, is marked `partial`. Nothing takes the sizes yet
+([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
 Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
