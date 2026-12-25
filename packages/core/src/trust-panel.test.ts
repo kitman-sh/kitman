@@ -273,6 +273,32 @@ describe('trustPanel', () => {
     })
   })
 
+  test('counts each excluded finding on a Surface once, apart from another in the same words', () => {
+    const excluded = (id: string) => ({
+      id,
+      severity: 'major',
+      subject: { kind: 'surface', surface: 'web' },
+      detail: 'Is clipped.',
+      seats: ['look'],
+      item: 'SAML'
+    })
+
+    const outOfScopeFindings = [excluded('surface:web/a/*/not_found'), excluded('surface:web/b/*/not_found')]
+
+    const panel = trustPanel(
+      input({
+        findings: ['review-1', 'review-2'].map(id => ({
+          ...review(id, []),
+          data: { findings: [], outOfScopeFindings }
+        }))
+      })
+    )
+
+    expect(panel.rows.find(row => row.kind === 'review')).toMatchObject({
+      detail: '2 rounds · 0 findings · 2 out of scope · none open'
+    })
+  })
+
   test('counts the criteria Review judged out of scope as reported, never as met', () => {
     const criteriaOf = (output: Run['output']) =>
       trustPanel(input({ run: run(output), findings: reviewed })).rows.find(row => row.kind === 'criteria')

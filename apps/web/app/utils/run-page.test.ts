@@ -877,6 +877,56 @@ describe('runFindings', () => {
     ])
   })
 
+  test('lists a finding on a Surface by its place there, as it has no file', () => {
+    const page = { kind: 'surface', surface: 'web', target: 'settings', variant: 'phone-dark' }
+
+    const [missing, down] = runFindings([
+      artifact('a-1', 'review-findings', {
+        findings: [
+          {
+            severity: 'major',
+            subject: { ...page, check: 'not_found' },
+            detail: 'No page answered',
+            seats: ['look']
+          },
+          {
+            severity: 'blocker',
+            subject: { kind: 'surface', surface: 'web', check: 'not_up' },
+            detail: 'Down',
+            seats: []
+          }
+        ]
+      })
+    ])
+
+    expect(missing).toMatchObject({ severity: 'major', detail: 'No page answered', where: 'web, settings, phone-dark' })
+    expect(down).toMatchObject({ severity: 'blocker', where: 'web' })
+  })
+
+  test('lists each out-of-scope finding on one page of a Surface once, apart from another in the same words', () => {
+    const clipped = (name: string) => ({
+      id: `surface:web/settings/*/judged/clipping/button/${name}`,
+      severity: 'minor',
+      subject: {
+        kind: 'surface',
+        surface: 'web',
+        target: 'settings',
+        check: 'judged',
+        defect: { kind: 'clipping', element: { role: 'button', name } }
+      },
+      detail: 'A label is clipped',
+      seats: ['look']
+    })
+
+    const outOfScopeFindings = [clipped('Save'), clipped('Cancel')]
+
+    const findings = runFindings(
+      ['a-1', 'a-2'].map(id => artifact(id, 'review-findings', { findings: [], outOfScopeFindings }))
+    )
+
+    expect(findings.map(({ key }) => key)).toEqual(['a-2:out-of-scope:0', 'a-2:out-of-scope:1'])
+  })
+
   test('lists what reviews found in the Task’s out-of-scope cases last, told apart and once, as the latest review gave it', () => {
     const finding = { file: 'src/a.ts', line: 10, detail: 'Budget is lost on restart', seats: ['correctness'] }
 

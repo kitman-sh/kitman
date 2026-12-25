@@ -514,7 +514,7 @@ An [acceptance criterion](#acceptance-criteria) whose result can only be seen on
 
 ## Blocking finding
 
-A review finding that is a blocker or a major, which a Build fixes before its change lands. A finding blocks only when it names what it breaks: a stated acceptance criterion, a rule the repository states, or behaviour that worked before, meaning a regression or a security problem. Any other finding is a minor, never fixed in the Build and listed in one follow-up Task.
+A review finding that is a blocker or a major, which a Build fixes before its change lands. A finding blocks only when it names what it breaks: a stated acceptance criterion, a rule the repository states, or behaviour that worked before, meaning a regression or a security problem. One Kitman itself observed on a [Surface](#surface), such as a page that is missing, needs no such basis, and a defect an agent judged on one blocks only on a rule, such as its guide's. Any other finding is a minor, never fixed in the Build and listed in one follow-up Task.
 
 ## Review Loop
 
