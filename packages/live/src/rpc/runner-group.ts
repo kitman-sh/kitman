@@ -8,6 +8,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  DecisionDeclaration,
   MeasurePlan,
   QuestionEvidence,
   ResolveSpec,
@@ -54,7 +55,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
 
 /** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
-export const RunnerRpcProtocolVersion = 6
+export const RunnerRpcProtocolVersion = 7
 
 /**
  * The older client protocols whose Runner may still finish the Work it holds: this release reads every replica-group
@@ -62,9 +63,10 @@ export const RunnerRpcProtocolVersion = 6
  * (`heldWorkRoute` in apps/api/src/plugins/actor.ts). Whoever raises the protocol sets it after checking the schemas
  * of all of those.
  * 5 reads all of them: protocol 6 split a Runner's slots into pools, which only Claim and a Runner's settings carry, and
- * the heartbeat leaves those settings out for it. Not 4: protocol 5 changed WorkUnitHeartbeatInput's `secrets`.
+ * the heartbeat leaves those settings out for it. So does 6: protocol 7 added only the program procedure
+ * PutDecisionQuestion. Not 4: protocol 5 changed WorkUnitHeartbeatInput's `secrets`.
  */
-export const HeldWorkProtocolVersions: readonly number[] = [5]
+export const HeldWorkProtocolVersions: readonly number[] = [5, 6]
 
 /** A refused Runner call, with the HTTP status the same call would have returned. */
 export class RunnerRpcError extends Schema.TaggedError<RunnerRpcError>()('RunnerRpcError', {
@@ -434,6 +436,25 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       to: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({ questionId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** Asks in the decision schema; `PutQuestion` serves the bundles built before protocol 7. */
+  Rpc.make('PutDecisionQuestion', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      prompt: Schema.String,
+      decision: DecisionDeclaration,
+      /** The deferred its answer resolves; left out, its settling is recorded as `question.settled` instead. */
+      deferredName: Schema.optionalKey(Schema.String),
+      /** Only a person may answer it. */
+      humanOnly: Schema.optionalKey(Schema.Literal(true)),
+      /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
+      questions: Schema.optionalKey(Schema.Literal('refuse')),
+      /** The one person it is addressed to, who must be able to see the Run. */
+      to: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Struct({ questionId: Schema.String, runId: Schema.String }),
     error: RunnerRpcError
   }),
   Rpc.make('StartAgentStep', {

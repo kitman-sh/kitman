@@ -756,6 +756,15 @@ export const runnerRpcLayer = Effect.gen(function* () {
           })
           .pipe(Effect.map(question => ({ questionId: question.id })))
       ),
+    PutDecisionQuestion: ({ lease, step, deferredName, ...question }, { client }) =>
+      journal(client.id, lease, store =>
+        deferredName === undefined
+          ? store.openQuestion(lease, step, question)
+          : Effect.map(store.putQuestion(lease, { ...question, step, deferredName }), ({ id, runId }) => ({
+              questionId: id,
+              runId
+            }))
+      ),
     StartAgentStep: ({ lease, ...step }, { client }) =>
       journal(client.id, lease, store => store.startAgentStep(lease, step)),
     StartCapture: ({ lease, ...capture }, { client }) =>

@@ -66,8 +66,8 @@ describe('--team', () => {
         yield* kitman(['secret', 'list', '--team', 'platform'], api.fetch)
 
         expect(api.requests).toEqual([
-          { url: `${apiUrl}/v1/workspaces/workspace-1/teams`, protocol: '6' },
-          { url: `${apiUrl}/v1/workspaces/workspace-1/secrets?teamId=team-1`, protocol: '6' }
+          { url: `${apiUrl}/v1/workspaces/workspace-1/teams`, protocol: '7' },
+          { url: `${apiUrl}/v1/workspaces/workspace-1/secrets?teamId=team-1`, protocol: '7' }
         ])
         expect(yield* logged).toContain('GRAFANA_TOKEN  team team-1')
       })
