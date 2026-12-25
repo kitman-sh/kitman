@@ -1,13 +1,13 @@
 import type { RepositoryCheck } from '@kitman/core'
-import { runVerifications } from '@kitman/db'
+import { repoBindings, runVerifications } from '@kitman/db'
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import type { Transaction } from './program-journal'
 
 /**
- * The checks of the Repository Profile a Runner last read for each of these repositories, at a Run's base branch head;
- * a repository none has been read for yet has none.
+ * The checks of the Repository Profile a Runner last read for each of these repositories at the head of its default
+ * target branch; a repository none has been read for there yet has none.
  */
 export const repositoryProfileChecks = (db: KitmanDbValue | Transaction, repoBindingIds: readonly string[]) =>
   repoBindingIds.length === 0
@@ -18,6 +18,13 @@ export const repositoryProfileChecks = (db: KitmanDbValue | Transaction, repoBin
           checks: runVerifications.profileChecksJson
         })
         .from(runVerifications)
+        .innerJoin(
+          repoBindings,
+          and(
+            eq(repoBindings.id, runVerifications.repoBindingId),
+            eq(repoBindings.defaultTargetBranch, runVerifications.profileBranch)
+          )
+        )
         .where(
           and(
             inArray(runVerifications.repoBindingId, [...repoBindingIds]),

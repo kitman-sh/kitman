@@ -1744,7 +1744,8 @@ export const HostEffectsLive = Layer.effect(
 
           const { head, result } = yield* programs.verifiedPipeline(lease, {
             step: verification,
-            repoBindingId: target.repository.repoBindingId
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
           })
 
           const actor = { actorType: 'agent', actorId: runActorId(target.runId) } as const

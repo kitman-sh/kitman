@@ -918,9 +918,8 @@ checks run, srt's route must reach Postgres itself, so a tunnel that cannot open
 socat's reason, instead of every check. A Replica removes the check databases of Replicas that are stopped or have
 not beaten within 120 seconds when it starts and every 2 minutes after, never those of a live Replica of the same
 Runner. A Runner without docker fails
-such a verification and says why. A check the file names under `"checks"` (`{"services": ["postgres"], "checks":
-["test"]}`) that fails at the head on that Postgres, with each failed test passing at the baseline, runs once more in a
-clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
+such a verification and says why. A check `sandbox.services` names that fails at the head on that Postgres, with
+each failed test passing at the baseline, runs once more in a clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
 its JUnit report shows it passed there, or, named only in output, when that run passed with no report. When every one
 did, the evidence passes and keeps the first run's exit code, output end and those tests as `tests.environmentFailure`,
 with any test that failed only the second time after passing the first as `retryFailedTests`; otherwise the tests that

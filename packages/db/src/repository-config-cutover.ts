@@ -39,13 +39,17 @@ export type HeldRecords = {
   readonly hosts: readonly string[]
 }
 
-/** What a kitman.config.ts declares that Kitman held: the names of its checks and commands, and its service kinds. */
+/** What `.kitman/checks.json` could say of a check in changed mode. */
+export type CheckRule = { readonly changedCommand?: string; readonly paths?: readonly string[] }
+
+/** What a kitman.config.ts declares that Kitman or the repository's `.kitman` files held, as a Runner reads it. */
 export type DeclaredProfile = {
-  readonly checks: readonly string[]
+  readonly checks: readonly (CheckRule & { readonly name: string })[]
   readonly commands: readonly string[]
   readonly constraints: readonly string[]
   readonly network: readonly string[]
-  readonly services: readonly string[]
+  /** The names of the checks its sandbox gives a Postgres. */
+  readonly postgresChecks: readonly string[]
 }
 
 /** A RepoBinding's kitman.config.ts, from the repository's root, with what it declares or why it does not evaluate. */
@@ -56,20 +60,25 @@ export type BaseConfig =
 /** What a RepoBinding's base branch head holds of what the cutover moves, or why it could not be read. */
 export type BaseFiles =
   | {
-      /** Its nearest kitman.config.ts that exports defineRepository. */
+      /** The kitman.config.ts a Runner reads for it. */
       readonly config: BaseConfig | undefined
       readonly deployScript: boolean
+      /** The text of its `.kitman/checks.json`. */
       readonly checkServices: string | undefined
     }
   | { readonly unreadable: string }
 
 export type RepositoryProbe = (binding: CutoverBinding) => Effect.Effect<BaseFiles>
 
-/** What the kitman.config.ts at `file` in the checkout at `checkout` declares, or why it does not evaluate. */
-export type ConfigEvaluator = (
+/** The kitman.config.ts a Runner reads at `pathPrefix` in `checkout`, evaluated as it does; none when none applies. */
+export type ConfigReader = (
   checkout: string,
-  file: string
-) => Effect.Effect<DeclaredProfile, string, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+  pathPrefix: string
+) => Effect.Effect<
+  BaseConfig | undefined,
+  never,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
 
 type BindingRow = {
   readonly id: string
@@ -255,45 +264,134 @@ export const readHeldRecords = Effect.gen(function* () {
 const isEmpty = (held: HeldRecords) =>
   held.checks.length === 0 && held.commands.length === 0 && held.constraints.length === 0 && held.hosts.length === 0
 
-const declaresPostgres = (checkServices: string | undefined) =>
-  checkServices !== undefined && postgresChecks(checkServices, []) !== undefined
+/** The `.kitman/checks.json` Runners read before the cutover. */
+const decodeCheckSettings = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      services: Schema.optionalKey(Schema.Array(Schema.Literal('postgres'))),
+      checks: Schema.optionalKey(Schema.Array(Schema.String)),
+      rules: Schema.optionalKey(
+        Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            changedCommand: Schema.optionalKey(Schema.NonEmptyString),
+            paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString))
+          })
+        )
+      )
+    })
+  )
+)
 
-/** Its records, `.kitman/checks.json` and `.kitman/deploy` that no merged kitman.config.ts says, with why; none when it says them all. */
-const unexported = (
-  held: HeldRecords,
-  files: BaseFiles
-): { readonly held: HeldRecords; readonly files: BaseFiles; readonly reason?: string } | undefined => {
-  if ('unreadable' in files) return { held, files }
-
-  const nothingHeld = isEmpty(held) && !files.deployScript && files.checkServices === undefined
-
-  if (files.config === undefined) return nothingHeld ? undefined : { held, files }
-
-  if ('invalid' in files.config)
-    return { held, files, reason: `${files.config.file} does not evaluate: ${files.config.invalid}` }
-
-  const declared = files.config.declared
-  const missing = (said: readonly string[]) => (value: string) => !said.includes(value)
-
-  const left: HeldRecords = {
-    binding: held.binding,
-    checks: held.checks.filter(check => missing(declared.checks)(check.name)),
-    commands: held.commands.filter(command => missing(declared.commands)(command.name)),
-    constraints: held.constraints.filter(missing(declared.constraints)),
-    hosts: held.hosts.filter(missing(declared.network))
-  }
-
-  const leftFiles = {
-    config: files.config,
-    deployScript: files.deployScript && !declared.commands.includes('deploy'),
-    checkServices:
-      declaresPostgres(files.checkServices) && !declared.services.includes('postgres') ? files.checkServices : undefined
-  }
-
-  return isEmpty(left) && !leftFiles.deployScript && leftFiles.checkServices === undefined
-    ? undefined
-    : { held: left, files: leftFiles }
+/** What a `.kitman/checks.json` says that no merged kitman.config.ts does. */
+type CheckSettings = {
+  /** The checks to give a Postgres, empty when nothing names them; undefined when none is left to give. */
+  readonly postgres: readonly string[] | undefined
+  readonly rules: readonly (readonly [name: string, rule: CheckRule])[]
+  /** The file is not one a Runner could read, so a person says what it meant. */
+  readonly malformed: boolean
 }
+
+const noCheckSettings: CheckSettings = { postgres: undefined, rules: [], malformed: false }
+
+const saysNothing = (settings: CheckSettings) =>
+  settings.postgres === undefined && settings.rules.length === 0 && !settings.malformed
+
+const declaresRule = (declared: DeclaredProfile, name: string, rule: CheckRule) => {
+  const check = declared.checks.find(check => check.name === name)
+  const paths = new Set(rule.paths)
+
+  return (
+    check !== undefined &&
+    (rule.changedCommand === undefined || check.changedCommand === rule.changedCommand) &&
+    (paths.size === 0 ||
+      (new Set(check.paths).size === paths.size && check.paths?.every(path => paths.has(path)) === true))
+  )
+}
+
+/** Whether a Runner gives a Postgres to every check in `named`, or to any check of the config when none is named. */
+const givesPostgres = (declared: DeclaredProfile, named: readonly string[]) =>
+  declared.postgresChecks.some(name => declared.checks.some(check => check.name === name)) &&
+  named.every(name => declared.postgresChecks.includes(name))
+
+const unexportedSettings = (
+  source: string | undefined,
+  held: HeldRecords,
+  declared: DeclaredProfile | undefined
+): CheckSettings => {
+  if (source === undefined) return noCheckSettings
+  const settings = Option.getOrUndefined(decodeCheckSettings(source))
+
+  if (settings === undefined) return { ...noCheckSettings, malformed: true }
+
+  const named = [...new Set(settings.checks ?? [])]
+  const known = [...new Set([...held.checks, ...(declared?.checks ?? [])].map(check => check.name))]
+
+  const asksForPostgres =
+    settings.services?.includes('postgres') === true && (declared === undefined || !givesPostgres(declared, named))
+
+  return {
+    // Without names, the file gave its Postgres to every check.
+    postgres: asksForPostgres ? (named.length > 0 ? named : known) : undefined,
+    rules: Object.entries(settings.rules ?? {}).filter(
+      ([name, rule]) =>
+        (rule.changedCommand !== undefined || (rule.paths ?? []).length > 0) &&
+        (declared === undefined || !declaresRule(declared, name, rule))
+    ),
+    malformed: false
+  }
+}
+
+/** What a RepoBinding holds that no merged kitman.config.ts says. */
+type Unexported = {
+  readonly held: HeldRecords
+  readonly deployScript: boolean
+  readonly settings: CheckSettings
+  /** The merged kitman.config.ts that leaves it out. */
+  readonly config?: BaseConfig
+  readonly unreadable?: string
+}
+
+/** Its records, `.kitman/checks.json` and `.kitman/deploy` that no merged kitman.config.ts says; none when it says them all. */
+const unexported = (held: HeldRecords, files: BaseFiles): Unexported | undefined => {
+  if ('unreadable' in files)
+    return { held, deployScript: false, settings: noCheckSettings, unreadable: files.unreadable }
+
+  const { config } = files
+
+  if (config !== undefined && 'invalid' in config)
+    return {
+      held,
+      deployScript: files.deployScript,
+      settings: unexportedSettings(files.checkServices, held, undefined),
+      config
+    }
+
+  const declared = config?.declared
+  const missing = (said: readonly string[] | undefined) => (value: string) => said?.includes(value) !== true
+  const missingCheck = missing(declared?.checks.map(check => check.name))
+  const missingCommand = missing(declared?.commands)
+  const missingConstraint = missing(declared?.constraints)
+  const missingHost = missing(declared?.network)
+
+  const left: Unexported = {
+    held: {
+      binding: held.binding,
+      checks: held.checks.filter(check => missingCheck(check.name)),
+      commands: held.commands.filter(command => missingCommand(command.name)),
+      constraints: held.constraints.filter(text => missingConstraint(text.trim())),
+      hosts: held.hosts.filter(host => missingHost(host.toLowerCase()))
+    },
+    deployScript: files.deployScript && missingCommand('deploy'),
+    settings: unexportedSettings(files.checkServices, held, declared),
+    ...(config === undefined ? undefined : { config })
+  }
+
+  return hasSomethingToSay(left) ? left : undefined
+}
+
+const hasSomethingToSay = ({ held, deployScript, settings }: Unexported) =>
+  !isEmpty(held) || deployScript || !saysNothing(settings)
 
 /** Each RepoBinding `unexported` lists, with whether Kitman still takes writes to the records. */
 const unexportedBindings = (probe: RepositoryProbe) =>
@@ -318,17 +416,23 @@ const describeBinding = ({ binding }: HeldRecords) =>
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 
-const heldSummary = (held: HeldRecords, files: BaseFiles) =>
-  [
+const summaryOf = ({ held, deployScript, settings, config, unreadable }: Unexported) => {
+  if (unreadable !== undefined) return `base unreadable (${unreadable})`
+
+  const parts = [
     held.checks.length === 0 ? undefined : plural(held.checks.length, 'check'),
     held.commands.length === 0 ? undefined : plural(held.commands.length, 'command'),
     held.constraints.length === 0 ? undefined : plural(held.constraints.length, 'constraint'),
     held.hosts.length === 0 ? undefined : plural(held.hosts.length, 'network host'),
-    'unreadable' in files || files.checkServices === undefined ? undefined : '.kitman/checks.json',
-    'unreadable' in files || !files.deployScript ? undefined : '.kitman/deploy'
-  ]
-    .filter(part => part !== undefined)
-    .join(', ')
+    saysNothing(settings) ? undefined : `.kitman/checks.json${settings.malformed ? ' (not in its format)' : ''}`,
+    deployScript ? '.kitman/deploy' : undefined
+  ].filter(part => part !== undefined)
+
+  const invalid =
+    config !== undefined && 'invalid' in config ? `${config.file} does not evaluate: ${config.invalid}` : undefined
+
+  return [parts.join(', '), invalid].filter(part => part !== undefined && part !== '').join('; ')
+}
 
 const writesLine: Readonly<Record<RepositorySettingsWrites, string>> = {
   open: 'Repository settings writes: open; once nothing is listed, run the check with --freeze',
@@ -349,14 +453,7 @@ export const repositoryConfigCutoverCheck = (probe: RepositoryProbe) =>
       ok: listed.length === 0 && writes !== 'open',
       lines: [
         `RepoBindings with records no merged kitman.config.ts says: ${listed.length}; write theirs with db:repository-config-drafts and merge it`,
-        ...listed.map(
-          ({ held, files, reason }) =>
-            `  ${describeBinding(held)}: ${
-              'unreadable' in files
-                ? `base unreadable (${files.unreadable})`
-                : [heldSummary(held, files), reason].filter(part => part !== undefined && part !== '').join('; ')
-            }`
-        ),
+        ...listed.map(entry => `  ${describeBinding(entry.held)}: ${summaryOf(entry)}`),
         writesLine[writes]
       ]
     }
@@ -375,37 +472,33 @@ const fromConfig = (path: Path.Path, configDirectory: string, workingDirectory: 
   return relative === '' ? undefined : relative
 }
 
-type Entry = {
+type Entry = CheckRule & {
   readonly command: string
   readonly directory?: string | undefined
   readonly pipeline?: boolean
   readonly readsTarget?: boolean
 }
 
-const entry = ({ command, directory, pipeline, readsTarget }: Entry) =>
-  `{ ${[
-    `command: ${literal(command)}`,
-    ...(directory === undefined ? [] : [`directory: ${literal(directory)}`]),
+const list = (values: readonly string[]) => `[${values.map(literal).join(', ')}]`
+
+const ruleFields = ({ changedCommand, paths }: CheckRule) => [
+  ...(changedCommand === undefined ? [] : [`changedCommand: ${literal(changedCommand)}`]),
+  ...(paths === undefined || paths.length === 0 ? [] : [`paths: ${list(paths)}`])
+]
+
+const directoryField = (directory: string | undefined) =>
+  directory === undefined ? [] : [`directory: ${literal(directory)}`]
+
+/** The entry as a config writes it: its command alone when it says nothing else. */
+const entry = ({ command, directory, pipeline, readsTarget, ...rule }: Entry) => {
+  const fields = [
+    ...ruleFields(rule),
+    ...directoryField(directory),
     ...(pipeline === true ? ['pipeline: true'] : []),
     ...(readsTarget === true ? ['readsTarget: true'] : [])
-  ].join(', ')} }`
+  ]
 
-const decodeServices = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      services: Schema.Array(Schema.String),
-      checks: Schema.optionalKey(Schema.Array(Schema.String))
-    })
-  )
-)
-
-/** The checks a `.kitman/checks.json` gives a Postgres: those it names, else all of them; none without one. */
-const postgresChecks = (declaration: string | undefined, checks: readonly string[]) => {
-  const declared = declaration === undefined ? undefined : Option.getOrUndefined(decodeServices(declaration))
-
-  if (declared === undefined || !declared.services.includes('postgres')) return undefined
-
-  return declared.checks ?? checks
+  return fields.length === 0 ? literal(command) : `{ ${[`command: ${literal(command)}`, ...fields].join(', ')} }`
 }
 
 /** The directory, from the repository's root, where a RepoBinding's kitman.config.ts goes: its path prefix. */
@@ -415,68 +508,65 @@ export const configDirectory = (path: Path.Path, binding: CutoverBinding) => {
   return normalized === '.' ? '' : normalized
 }
 
+/** A section of a config, or none without lines. */
+const section = (open: string, lines: readonly string[], close: string) =>
+  lines.length === 0 ? [] : [open, ...lines, close]
+
+const postgresLines = (checks: readonly string[] | undefined) =>
+  checks === undefined
+    ? []
+    : checks.length === 0
+      ? ["  // Name the checks that need a Postgres: sandbox: { services: [{ kind: 'postgres', checks: [] }] },"]
+      : [`  sandbox: { services: [{ kind: 'postgres', checks: ${list(checks)} }] },`]
+
 /**
- * The kitman.config.ts that says what Kitman holds for a RepoBinding, and the `.kitman/checks.json` and executable
- * `.kitman/deploy` at its base, for a person to review and merge.
+ * The kitman.config.ts that says what a RepoBinding holds, its `.kitman/checks.json` and executable `.kitman/deploy`
+ * included, for a person to review and merge. A comment stands for what it needs a person to complete.
  */
-export const draftConfig = (path: Path.Path, held: HeldRecords, files: BaseFiles) => {
+const draftConfig = (path: Path.Path, { held, deployScript, settings, config }: Unexported) => {
   const directory = configDirectory(path, held.binding)
   const inDirectory = (workingDirectory: string | null) => fromConfig(path, directory, workingDirectory)
-  const present = 'unreadable' in files ? undefined : files
+  const rules = new Map(settings.rules)
 
-  const check = (held: HeldCheck) => {
-    const directory = inDirectory(held.workingDirectory)
-
-    return directory === undefined && !held.pipeline && !held.readsTarget
-      ? literal(held.command)
-      : entry({ command: held.command, directory, pipeline: held.pipeline, readsTarget: held.readsTarget })
-  }
-
-  const command = (held: HeldCommand) => {
-    const directory = inDirectory(held.workingDirectory)
-
-    return directory === undefined ? literal(held.command) : entry({ command: held.command, directory })
-  }
+  const checks = [
+    ...held.checks.map(
+      ({ name, command, workingDirectory, pipeline, readsTarget }) =>
+        `    ${key(name)}: ${entry({ ...rules.get(name), command, directory: inDirectory(workingDirectory), pipeline, readsTarget })},`
+    ),
+    ...settings.rules
+      .filter(([name]) => !held.checks.some(check => check.name === name))
+      .map(([name, rule]) => `    // Add to the check ${literal(name)}: ${ruleFields(rule).join(', ')}`)
+  ]
 
   const commands = [
-    ...held.commands.map(held =>
-      held.name === 'start'
-        ? `    // start needs the URL that answers once it is ready: start: { command: ${literal(held.command)}, url: '' },`
-        : `    ${key(held.name)}: ${command(held)},`
-    ),
-    ...(present?.deployScript === true && !held.commands.some(held => held.name === 'deploy')
-      ? [`    deploy: ${literal(directory === '' ? '.kitman/deploy' : path.relative(directory, '.kitman/deploy'))},`]
+    ...held.commands.map(({ name, command, workingDirectory }) => {
+      const directory = inDirectory(workingDirectory)
+
+      return name === 'start'
+        ? `    // start needs the URL that answers once it is ready: start: { ${[`command: ${literal(command)}`, ...directoryField(directory), "url: ''"].join(', ')} },`
+        : `    ${key(name)}: ${entry({ command, directory })},`
+    }),
+    ...(deployScript && !held.commands.some(command => command.name === 'deploy')
+      ? [`    deploy: ${entry({ command: '.kitman/deploy', directory: inDirectory(null) })},`]
       : [])
   ]
 
-  const postgres = postgresChecks(
-    present?.checkServices,
-    held.checks.map(check => check.name)
-  )
-
-  const body = [
-    held.checks.length === 0
-      ? undefined
-      : ['  checks: {', ...held.checks.map(held => `    ${key(held.name)}: ${check(held)},`), '  },'],
-    commands.length === 0 ? undefined : ['  commands: {', ...commands, '  },'],
-    held.constraints.length === 0
-      ? undefined
-      : ['  constraints: [', ...held.constraints.map(text => `    ${literal(text)},`), '  ],'],
-    held.hosts.length === 0 ? undefined : ['  network: [', ...held.hosts.map(host => `    ${literal(host)},`), '  ],'],
-    postgres === undefined
-      ? undefined
-      : [`  sandbox: { services: [{ kind: 'postgres', checks: [${postgres.map(literal).join(', ')}] }] },`]
-  ].flatMap(lines => lines ?? [])
+  const listed = (values: readonly string[]) => values.map(value => `    ${literal(value)},`)
 
   return [
     `// Drafted from what Kitman held for RepoBinding ${held.binding.id}. Review it, then merge it to ${held.binding.defaultTargetBranch}.`,
-    ...(present?.config === undefined
-      ? []
-      : [`// ${present.config.file} there does not say these yet; merge them into it.`]),
+    ...(config === undefined ? [] : [`// ${config.file} there does not say these yet; merge them into it.`]),
+    ...(settings.malformed
+      ? ['// .kitman/checks.json there is not in its format; say here what it meant, then delete it.']
+      : []),
     "import { defineRepository } from '@kitman-sh/sdk/repository'",
     '',
     'export default defineRepository({',
-    ...body,
+    ...section('  checks: {', checks, '  },'),
+    ...section('  commands: {', commands, '  },'),
+    ...section('  constraints: [', listed(held.constraints), '  ],'),
+    ...section('  network: [', listed(held.hosts), '  ],'),
+    ...postgresLines(settings.postgres),
     '})',
     ''
   ].join('\n')
@@ -495,51 +585,26 @@ export const repositoryConfigDrafts = (probe: RepositoryProbe) =>
     const path = yield* Path.Path
     const { listed } = yield* unexportedBindings(probe)
 
-    return listed
-      .filter(
-        ({ held, files }) =>
-          !isEmpty(held) || ('config' in files && (files.deployScript || files.checkServices !== undefined))
-      )
-      .map(({ held, files }) => ({
-        binding: held.binding,
-        file: path.join(
-          pathSegment(held.binding.workspaceId),
-          pathSegment(held.binding.host),
-          pathSegment(held.binding.owner),
-          pathSegment(held.binding.name),
-          configDirectory(path, held.binding),
-          'kitman.config.ts'
-        ),
-        unreadable: 'unreadable' in files ? files.unreadable : undefined,
-        source: draftConfig(path, held, files)
-      }))
+    return listed.filter(hasSomethingToSay).map(entry => ({
+      binding: entry.held.binding,
+      file: path.join(
+        pathSegment(entry.held.binding.workspaceId),
+        pathSegment(entry.held.binding.host),
+        pathSegment(entry.held.binding.owner),
+        pathSegment(entry.held.binding.name),
+        configDirectory(path, entry.held.binding),
+        'kitman.config.ts'
+      ),
+      unreadable: entry.unreadable,
+      source: draftConfig(path, entry)
+    }))
   })
-
-const configFile = 'kitman.config.ts'
-
-/** The kitman.config.ts paths at and above a directory, nearest first. */
-export const configCandidates = (path: Path.Path, directory: string) => {
-  const candidates: string[] = []
-  let current = directory
-
-  for (;;) {
-    candidates.push(current === '' ? configFile : path.join(current, configFile))
-
-    if (current === '') return candidates
-    const parent = path.dirname(current)
-    current = parent === '.' ? '' : parent
-  }
-}
-
-const exportsKit = (source: string) => /\bdefineKit\b/u.test(source)
-
-const exportsRepository = (source: string) => /\bdefineRepository\b/u.test(source)
 
 /**
  * Reads a RepoBinding's base branch head with the operator's own git credentials: a shallow, blobless clone of the
- * repository at `repositoryUrl`, else `https://<host>/<owner>/<name>.git`, checked out to evaluate its kitman.config.ts.
+ * repository at `repositoryUrl`, else `https://<host>/<owner>/<name>.git`, checked out for `readConfig`.
  */
-export const gitRepositoryProbe = (evaluate: ConfigEvaluator) =>
+export const gitRepositoryProbe = (readConfig: ConfigReader) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const fs = yield* FileSystem.FileSystem
@@ -553,7 +618,11 @@ export const gitRepositoryProbe = (evaluate: ConfigEvaluator) =>
       Effect.scoped(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(
-            ChildProcess.make('git', args, { stdin: 'ignore', extendEnv: true, env: { GIT_TERMINAL_PROMPT: '0' } })
+            ChildProcess.make('git', args, {
+              stdin: 'ignore',
+              extendEnv: true,
+              env: { GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' }
+            })
           )
 
           const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -592,37 +661,17 @@ export const gitRepositoryProbe = (evaluate: ConfigEvaluator) =>
           if (cloned.exitCode !== 0)
             return { unreadable: cloned.stderr.trim().split('\n').at(-1) ?? `git clone exited ${cloned.exitCode}` }
 
-          const evaluateAt = (file: string) =>
-            Effect.gen(function* () {
-              const checkedOut = yield* git(['-C', dir, 'checkout', '--quiet', 'HEAD'])
+          const checkedOut = yield* git(['-C', dir, 'checkout', '--quiet', 'HEAD'])
 
-              if (checkedOut.exitCode !== 0)
-                return { file, invalid: checkedOut.stderr.trim().split('\n').at(-1) ?? 'git checkout failed' }
-
-              return yield* evaluate(dir, file).pipe(
-                Effect.provideContext(services),
-                Effect.map((declared): BaseConfig => ({ file, declared })),
-                Effect.catch(invalid => Effect.succeed<BaseConfig>({ file, invalid }))
-              )
-            })
+          if (checkedOut.exitCode !== 0)
+            return { unreadable: checkedOut.stderr.trim().split('\n').at(-1) ?? 'git checkout failed' }
 
           const show = (file: string) =>
             Effect.map(git(['-C', dir, 'show', `HEAD:${file}`]), shown =>
               shown.exitCode === 0 ? shown.stdout : undefined
             )
 
-          let configFile: string | undefined
-
-          for (const candidate of configCandidates(path, configDirectory(path, binding))) {
-            const source = yield* show(candidate)
-
-            if (source === undefined || exportsKit(source)) continue
-
-            if (exportsRepository(source)) configFile = candidate
-            break
-          }
-
-          const config = configFile === undefined ? undefined : yield* evaluateAt(configFile)
+          const config = yield* readConfig(dir, configDirectory(path, binding)).pipe(Effect.provideContext(services))
 
           const deploy = yield* git(['-C', dir, 'ls-tree', 'HEAD', '--', '.kitman/deploy'])
 

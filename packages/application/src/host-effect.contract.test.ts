@@ -4401,6 +4401,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 revision: head,
                 checksJson: [{ name: pipeline.name, command: pipeline.command, pipeline: true }],
                 profileChecksJson,
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: 'tree-aaa',
                 resultJson: { revision: head.toUpperCase(), tree: 'tree-aaa', passed: false, checks: [] }
@@ -4495,6 +4496,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 revision: head,
                 checksJson,
                 profileChecksJson,
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: 'tree-aaa',
                 resultJson: { revision: head, tree: 'tree-aaa', passed: true, checks: [] }
@@ -4506,6 +4508,38 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
           expect(notPipeline instanceof ApplicationError && notPipeline.message).toContain(
             "did not run exactly the repository's pipeline checks"
+          )
+        }
+
+        // Nor is the pipeline of another branch's Profile, or of one read at no known branch.
+        for (const profileBranch of ['release/next', null]) {
+          const step = `other-branch:${profileBranch}`
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.insert(runVerifications).values({
+                id: createId(),
+                workspaceId,
+                teamId,
+                runId,
+                repoBindingId,
+                step,
+                deferredName: `verify/${step}`,
+                revision: head,
+                checksJson: [pipeline],
+                profileChecksJson,
+                profileBranch,
+                status: 'completed',
+                treeFingerprint: 'tree-aaa',
+                resultJson: { revision: head, tree: 'tree-aaa', passed: true, checks: [] }
+              })
+            )
+          )
+
+          const otherBranch = yield* run(Effect.flip(report(step)))
+
+          expect(otherBranch instanceof ApplicationError && otherBranch.message).toContain(
+            "not from the ChangeRequest's target branch main"
           )
         }
 
@@ -4553,6 +4587,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 revision: head,
                 checksJson: [pipeline],
                 profileChecksJson: [pipeline],
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: tree,
                 resultJson: { revision: head, tree, passed: false, checks: [] }

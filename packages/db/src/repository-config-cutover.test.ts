@@ -5,10 +5,10 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { databaseBefore, migrationNamed, Migrations } from './migration-test-support'
 import {
-  configCandidates,
   freezeRepositorySettings,
   gitRepositoryProbe,
   repositoryConfigCutoverCheck,
@@ -27,12 +27,29 @@ const migration = await Effect.runPromise(migrationNamed('repository_profile_cut
 
 const noFiles: BaseFiles = { config: undefined, deployScript: false, checkServices: undefined }
 
-const nothingDeclared: DeclaredProfile = { checks: [], commands: [], constraints: [], network: [], services: [] }
+const nothingDeclared: DeclaredProfile = {
+  checks: [],
+  commands: [],
+  constraints: [],
+  network: [],
+  postgresChecks: []
+}
+
+type Declaring = Partial<Omit<DeclaredProfile, 'checks'>> & {
+  readonly checks?: readonly (string | DeclaredProfile['checks'][number])[]
+}
 
 /** A merged kitman.config.ts at the repository's root that declares `declared`. */
-const configDeclaring = (declared: Partial<DeclaredProfile>): BaseFiles => ({
+const configDeclaring = ({ checks = [], ...declared }: Declaring) => ({
   ...noFiles,
-  config: { file: 'kitman.config.ts', declared: { ...nothingDeclared, ...declared } }
+  config: {
+    file: 'kitman.config.ts',
+    declared: {
+      ...nothingDeclared,
+      ...declared,
+      checks: checks.map(check => (Predicate.isString(check) ? { name: check } : check))
+    }
+  }
 })
 
 /** A probe that answers each RepoBinding from `files` by id, and none for the rest. */
@@ -260,6 +277,23 @@ contract('repository config cutover', () => {
       }).pipe(Effect.provide(BunServices.layer))
     )
 
+    it.effect("keeps a monorepo RepoBinding's deploy script and commands in the directory they ran in", () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+
+        yield* sql`INSERT INTO approved_verifications (id, workspace_id, team_id, repo_binding_id, name, command, working_directory, pipeline, reads_target, kind, approved_by_user_id) VALUES
+          ('web-start', 'acme', 'eng', 'web', 'start', 'bun dev', NULL, false, false, 'command', 'ada')`
+
+        const drafts = yield* repositoryConfigDrafts(probeOf({ web: { ...noFiles, deployScript: true } }))
+        const web = drafts.find(draft => draft.binding.id === 'web')?.source
+
+        yield* sql`DELETE FROM approved_verifications WHERE id = 'web-start'`
+
+        expect(web).toContain('    deploy: { command: ".kitman/deploy", directory: "../.." },')
+        expect(web).toContain('start: { command: "bun dev", directory: "../..", url: \'\' },')
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
     it.effect(
       'drafts only what a merged config leaves out, inside the directory whatever a Workspace named its repository',
       () =>
@@ -306,6 +340,133 @@ contract('repository config cutover', () => {
           yield* sql`DELETE FROM approved_verifications WHERE repo_binding_id = 'escape'`
           yield* sql`DELETE FROM repo_bindings WHERE id = 'escape'`
         }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    const everythingOfApi = {
+      checks: ['test', 'migration-history'],
+      commands: ['after-merge'],
+      constraints: ['Never edit generated files by hand'],
+      network: ['registry.example.com']
+    }
+
+    const postgres = '{ "services": ["postgres"] }'
+    const postgresForTest = '{ "services": ["postgres"], "checks": ["test"] }'
+    const postgresForBoth = '{ "services": ["postgres"], "checks": ["test", "e2e"] }'
+    const testRule = { changedCommand: 'bun test --changed', paths: ['src/**'] }
+    const rules = JSON.stringify({ rules: { test: testRule } })
+
+    it.effect.each<
+      readonly [says: string, checkServices: string, declared: Declaring | undefined, left: string | undefined]
+    >([
+      ['gives no check the Postgres', postgres, { checks: ['test'] }, '.kitman/checks.json'],
+      [
+        'gives a check it lacks the Postgres',
+        postgres,
+        { checks: ['test'], postgresChecks: ['tset'] },
+        '.kitman/checks.json'
+      ],
+      ['gives a check the Postgres', postgres, { checks: ['test', 'lint'], postgresChecks: ['test'] }, undefined],
+      [
+        'gives another check the Postgres',
+        postgresForTest,
+        { checks: ['test', 'lint'], postgresChecks: ['lint'] },
+        '.kitman/checks.json'
+      ],
+      [
+        'gives one of two the Postgres',
+        postgresForBoth,
+        { checks: ['test', 'e2e'], postgresChecks: ['test'] },
+        '.kitman/checks.json'
+      ],
+      [
+        'gives both the Postgres',
+        postgresForBoth,
+        { checks: ['test', 'e2e'], postgresChecks: ['e2e', 'test'] },
+        undefined
+      ],
+      ['leaves out a rule', rules, { checks: ['test'] }, '.kitman/checks.json'],
+      ['leaves out half a rule', rules, { checks: [{ name: 'test', paths: ['src/**'] }] }, '.kitman/checks.json'],
+      [
+        'says another rule',
+        rules,
+        { checks: [{ name: 'test', ...testRule, paths: ['lib/**'] }] },
+        '.kitman/checks.json'
+      ],
+      ['says the rule', rules, { checks: [{ name: 'test', ...testRule }] }, undefined],
+      ['is missing, beside a rule', rules, undefined, '.kitman/checks.json'],
+      ['is missing, beside a file that says nothing', '{}', undefined, undefined],
+      [
+        'cannot say what a malformed file meant',
+        '{ "services": ["redis"] }',
+        { checks: ['test'] },
+        '.kitman/checks.json (not in its format)'
+      ]
+    ])('checks a .kitman/checks.json against a config that %s', ([, checkServices, declared, left]) =>
+      Effect.gen(function* () {
+        const { lines } = yield* repositoryConfigCutoverCheck(
+          probeOf({ docs: { ...(declared === undefined ? noFiles : configDeclaring(declared)), checkServices } })
+        )
+
+        expect(lines.filter(line => line.startsWith('  docs '))).toEqual(
+          left === undefined ? [] : [`  docs in Workspace acme: gitlab.com/acme/docs on main: ${left}`]
+        )
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect('drafts what a .kitman/checks.json gives checks, whether or not a merged config declares them', () =>
+      Effect.gen(function* () {
+        const draftOf = (binding: string, files: BaseFiles) =>
+          Effect.map(
+            repositoryConfigDrafts(probeOf({ [binding]: files })),
+            drafts => drafts.find(draft => draft.binding.id === binding)?.source
+          )
+
+        // Its checks are declared, so the draft holds the Postgres alone, for every one of them.
+        expect(yield* draftOf('api', { ...configDeclaring(everythingOfApi), checkServices: postgres })).toBe(
+          [
+            '// Drafted from what Kitman held for RepoBinding api. Review it, then merge it to main.',
+            '// kitman.config.ts there does not say these yet; merge them into it.',
+            "import { defineRepository } from '@kitman-sh/sdk/repository'",
+            '',
+            'export default defineRepository({',
+            '  sandbox: { services: [{ kind: \'postgres\', checks: ["migration-history", "test"] }] },',
+            '})',
+            ''
+          ].join('\n')
+        )
+
+        expect(yield* draftOf('api', { ...noFiles, checkServices: rules })).toContain(
+          '    test: { command: "bun run test", changedCommand: "bun test --changed", paths: ["src/**"] },'
+        )
+
+        const ruleComment = '    // Add to the check "test": changedCommand: "bun test --changed", paths: ["src/**"]'
+
+        expect(yield* draftOf('api', { ...configDeclaring(everythingOfApi), checkServices: rules })).toContain(
+          ruleComment
+        )
+        expect(yield* draftOf('docs', { ...noFiles, checkServices: rules })).toContain(ruleComment)
+
+        // Conventional checks are not among the records, so a person names them.
+        expect(yield* draftOf('docs', { ...noFiles, checkServices: postgres })).toContain(
+          '  // Name the checks that need a Postgres:'
+        )
+        expect(yield* draftOf('docs', { ...noFiles, checkServices: 'services: postgres' })).toContain(
+          '// .kitman/checks.json there is not in its format'
+        )
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect('compares constraints and hosts as a Runner normalizes them', () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+
+        yield* sql`UPDATE standing_constraints SET text = ' Never edit generated files by hand ' WHERE id = 'api-generated'`
+        yield* sql`UPDATE network_hosts SET host = 'Registry.Example.com' WHERE id = 'api-registry'`
+
+        const { lines } = yield* repositoryConfigCutoverCheck(probeOf({ api: configDeclaring(everythingOfApi) }))
+
+        expect(lines.filter(line => line.startsWith('  api '))).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
     )
 
     it.effect(
@@ -362,7 +523,7 @@ const binding = (repositoryUrl: string, pathPrefix: string | null): CutoverBindi
 
 describe('gitRepositoryProbe', () => {
   it.effect(
-    "reads the base branch's nearest repository config, skipping a Kit's, and its .kitman files",
+    "hands a checkout of the base branch to the config reader at the RepoBinding's path prefix, and reads its .kitman files",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -371,52 +532,36 @@ describe('gitRepositoryProbe', () => {
           const repo = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-probe-' })
 
           yield* git(repo, ['init', '--quiet', '--initial-branch', 'main'])
-          yield* fs.makeDirectory(path.join(repo, 'kits/own'), { recursive: true })
           yield* fs.makeDirectory(path.join(repo, '.kitman'))
-          yield* fs.writeFileString(
-            path.join(repo, 'kitman.config.ts'),
-            "export default defineRepository({ checks: { test: 'bun test' } })\n"
-          )
-          yield* fs.writeFileString(path.join(repo, 'kits/own/kitman.config.ts'), 'export default defineKit({})\n')
+          yield* fs.writeFileString(path.join(repo, 'kitman.config.ts'), 'export default {}\n')
           yield* fs.writeFileString(path.join(repo, '.kitman/deploy'), '#!/bin/sh\n')
           yield* fs.chmod(path.join(repo, '.kitman/deploy'), 0o755)
           yield* fs.writeFileString(path.join(repo, '.kitman/checks.json'), '{ "services": ["postgres"] }')
           yield* git(repo, ['add', '.'])
           yield* git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '--quiet', '-m', 'init'])
 
-          const declared = { checks: ['test'], commands: [], constraints: [], network: [], services: [] }
-
-          const probe = yield* gitRepositoryProbe((checkout, file) =>
-            Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path.join(checkout, file))).pipe(
-              Effect.mapError(error => error.message),
-              Effect.flatMap(source =>
-                source.includes("test: 'bun test'") ? Effect.succeed(declared) : Effect.fail('no test')
-              )
+          // Stands in for the Runner's reader, naming the prefix and what the checkout holds.
+          const probe = yield* gitRepositoryProbe((checkout, pathPrefix) =>
+            Effect.flatMap(FileSystem.FileSystem, fs =>
+              fs.readFileString(path.join(checkout, 'kitman.config.ts'))
+            ).pipe(
+              Effect.orDie,
+              Effect.map(source => ({ file: pathPrefix, invalid: source }))
             )
           )
 
           const url = `file://${repo}`
 
-          expect(yield* probe(binding(url, 'kits/own'))).toEqual({
-            config: { file: 'kitman.config.ts', declared },
+          expect(yield* probe(binding(url, 'kits/own/'))).toEqual({
+            config: { file: 'kits/own', invalid: 'export default {}\n' },
             deployScript: true,
             checkServices: '{ "services": ["postgres"] }'
           })
+          expect(yield* probe(binding(url, null))).toHaveProperty('config.file', '')
 
           expect(yield* probe({ ...binding(url, null), defaultTargetBranch: 'gone' })).toHaveProperty('unreadable')
         })
       ).pipe(Effect.provide(BunServices.layer)),
     60_000
-  )
-
-  it.effect('names the kitman.config.ts files at and above a directory, nearest first', () =>
-    Effect.map(Path.Path, path => {
-      expect(configCandidates(path, 'apps/web')).toEqual([
-        'apps/web/kitman.config.ts',
-        'apps/kitman.config.ts',
-        'kitman.config.ts'
-      ])
-      expect(configCandidates(path, '')).toEqual(['kitman.config.ts'])
-    }).pipe(Effect.provide(BunServices.layer))
   )
 })

@@ -339,6 +339,14 @@ describe('KitmanClient', () => {
           method: 'GET'
         },
         {
+          name: 'listNetworkHosts for a repository, which the types refuse',
+          // @ts-expect-error A repository names its hosts in its kitman.config.ts.
+          call: client => client.listNetworkHosts('ws_1', { repoBindingId: 'repo-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts',
+          method: 'GET'
+        },
+        {
           name: 'addNetworkHost',
           call: client => client.addNetworkHost('ws_1', '*.rune.dev', { teamId: 'team-1' }),
           response: { host: '*.rune.dev' },

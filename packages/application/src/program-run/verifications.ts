@@ -416,6 +416,14 @@ export const selectChecks = (
     : { checks: selected.map(check => selectedIn(tier, check)) }
 }
 
+/** The verifications a Runner takes from the Repository Profile at the Run's base branch head. */
+export const readsBaseProfile = or(
+  isNotNull(runVerifications.requestJson),
+  isNotNull(runVerifications.commandJson),
+  isNotNull(runVerifications.deployJson),
+  isNotNull(runVerifications.measureJson)
+)
+
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -499,20 +507,15 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
         ),
-    // A Runner from before Repository Profiles would run a command or verify without the base's Profile, and pass a
-    // verify that Kitman has yet to select checks for.
+    // A Runner from before Repository Profiles would run these without the base's Profile: it would pass a verify that
+    // Kitman has yet to select checks for, and deploy with an undeclared `.kitman/deploy`.
     input.readsProfiles === true
       ? undefined
       : notExists(
           q
             .select({ id: runVerifications.id })
             .from(runVerifications)
-            .where(
-              and(
-                eq(runVerifications.id, workUnits.id),
-                or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
-              )
-            )
+            .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
         ),
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),

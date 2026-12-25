@@ -314,7 +314,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',
-  profile: 'checks from kitman.config.ts',
+  profile: 'work that reads kitman.config.ts',
   isolate: 'isolated checks',
   applyChange: 'applyChange Steps'
 }

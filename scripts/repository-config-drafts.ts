@@ -9,7 +9,7 @@ import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { gitRepositoryProbe, repositoryConfigDrafts } from '@kitman/db/repository-config-cutover'
-import { evaluateDeclaredProfile } from './repository-config-evaluator'
+import { readDeclaredProfile } from './repository-config-evaluator'
 
 /**
  * `bun run db:repository-config-drafts [directory]`, read-only against the control plane's POSTGRES_URL: writes each
@@ -20,7 +20,7 @@ Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const out = process.argv[2] ?? 'kitman-config-drafts'
-  const probe = yield* gitRepositoryProbe(evaluateDeclaredProfile)
+  const probe = yield* gitRepositoryProbe(readDeclaredProfile)
 
   const drafts = yield* repositoryConfigDrafts(probe).pipe(
     Effect.provide(kitmanPgClientLayer({ url, applicationName: 'kitman-repository-config-drafts' }))

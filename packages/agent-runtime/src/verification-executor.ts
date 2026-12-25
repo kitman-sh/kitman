@@ -2557,17 +2557,17 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
     const { read, at } = yield* profileAtBaseWhere(work, checkouts)
     const setup = yield* setupCommand(read)
 
-    if (Option.isNone(read)) return { setup }
+    const none: ProfileChecks = { checks: [], ...at }
+
+    if (Option.isNone(read)) return { setup, profile: none }
 
     const checks = yield* profileChecks(read.value)
 
-    if (isConventions(read.value))
-      return checks.length === 0
-        ? { setup }
-        : {
-            setup,
-            profile: { file: checksSource(read.value), checks, conventional: true, ...at } satisfies ProfileChecks
-          }
+    if (isConventions(read.value)) {
+      const conventional: ProfileChecks = { file: checksSource(read.value), checks, conventional: true, ...at }
+
+      return { setup, profile: checks.length === 0 ? none : conventional }
+    }
 
     return {
       setup,
@@ -2621,7 +2621,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /** A `command` Step with the command line it runs. */
-type RunnableCommand = CommandWork & { readonly command: string }
+type RunnableCommand = CommandWork & { readonly command: string; readonly workingDirectory?: string }
 
 /**
  * Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a
@@ -2629,7 +2629,7 @@ type RunnableCommand = CommandWork & { readonly command: string }
  */
 const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
   Effect.succeed<ResolvedChecks>(
-    profile === undefined || profile.conventional === true
+    profile?.file === undefined || profile.conventional === true
       ? { checks: work.checks }
       : { refused: `This Runner cannot ask Kitman to select checks from ${profile.file}.` }
   )

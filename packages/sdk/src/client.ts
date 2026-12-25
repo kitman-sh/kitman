@@ -1261,10 +1261,7 @@ export class KitmanClient {
     return this.run(this.effectClient.setSecret(workspaceId, name, input))
   }
 
-  listNetworkHosts(
-    workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
-  ): Promise<NetworkHostList> {
+  listNetworkHosts(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<NetworkHostList> {
     return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
   }
 

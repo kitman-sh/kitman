@@ -72,7 +72,11 @@ import {
 } from './program-run.store'
 import { runBaseRevisionIn } from './program-run/agent-steps'
 import { offeredVerification } from './program-run/verifications'
-import { repositoryProfileChecksAt } from './repository-profile-checks'
+import {
+  repositoryProfileChecks,
+  repositoryProfileChecksAt,
+  repositoryProfileChecksOn
+} from './repository-profile-checks'
 import { RunFileStore, runFileStoreLayer, type RunFileScope } from './run-file.store'
 import { RunOperations, RunOperationsLive } from './run-operations'
 import { deployedLoop } from './deployed-loop.test-support'
@@ -1307,7 +1311,11 @@ contract('Evidence against Postgres', () => {
         yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
         /** The Run's deploys a claimant is offered now. */
-        const offeredTo = (claimant: { readonly deploys: boolean; readonly personalOwnerUserId?: string }) =>
+        const offeredTo = (claimant: {
+          readonly deploys: boolean
+          readonly personalOwnerUserId?: string
+          readonly readsProfiles?: boolean
+        }) =>
           Effect.map(
             run(
               Effect.flatMap(KitmanDb, db =>
@@ -1320,7 +1328,15 @@ contract('Evidence against Postgres', () => {
                       eq(workUnits.runId, admitted.id),
                       offeredVerification(
                         db,
-                        { workspaceId, teamIds: [teamId], runnerId, measures: true, resolves: true, ...claimant },
+                        {
+                          workspaceId,
+                          teamIds: [teamId],
+                          runnerId,
+                          measures: true,
+                          resolves: true,
+                          readsProfiles: true,
+                          ...claimant
+                        },
                         toDate(wallClockMillis())
                       )
                     )
@@ -1392,6 +1408,8 @@ contract('Evidence against Postgres', () => {
 
         // A Runner that does not deploy is offered neither; any that does is offered both, a shared one too.
         expect(yield* offeredTo({ deploys: false, personalOwnerUserId: 'user-1' })).toEqual([])
+        // One from before Repository Profiles would run a script the repository's kitman.config.ts does not declare.
+        expect(yield* offeredTo({ deploys: true, personalOwnerUserId: 'user-1', readsProfiles: false })).toEqual([])
         expect(yield* offeredTo({ deploys: true })).toEqual(['deploy/other-deploy', 'deploy/run-deploy'])
         expect(yield* offeredTo({ deploys: true, personalOwnerUserId: 'user-2' })).toEqual([
           'deploy/other-deploy',
@@ -1435,110 +1453,120 @@ contract('Evidence against Postgres', () => {
       })
   )
 
-  it.live("tells no one a found deploy waits when the Run owner's personal deploying Runner is online", () =>
-    Effect.gen(function* () {
-      const { run: admitted, lease } = yield* run(orchestrate())
-      const personal = `${id}-personal-runner`
-      const now = toDate(wallClockMillis())
+  it.live.each([
+    { reads: 'reads', profile: true, told: 0 },
+    { reads: 'does not read', profile: false, told: 1 }
+  ])(
+    'tells the Run owner a found deploy waits when their online deploying Runner $reads Repository Profiles: $told',
+    ({ profile, told }) =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+        const personal = createId()
+        const now = toDate(wallClockMillis())
 
-      yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          Effect.gen(function* () {
-            yield* db
-              .insert(users)
-              .values({ id: 'user-1', name: 'User', email: 'user-1@example.com' })
-              .onConflictDoNothing()
-            yield* db
-              .insert(members)
-              .values({ id: `${id}-user-1`, organizationId: workspaceId, userId: 'user-1', createdAt: now })
-            yield* db.insert(agents).values({
-              id: `${personal}-agent`,
-              name: 'personal',
-              hostId: `${id}-host`,
-              mode: 'autonomous',
-              publicKey: '{}',
-              metadata: encodeJsonStringSync({ workspaceId, runnerId: personal }),
-              createdAt: now,
-              updatedAt: now
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db
+                .insert(users)
+                .values({ id: 'user-1', name: 'User', email: 'user-1@example.com' })
+                .onConflictDoNothing()
+              yield* db
+                .insert(members)
+                .values({ id: `${id}-user-1`, organizationId: workspaceId, userId: 'user-1', createdAt: now })
+                .onConflictDoNothing()
+              yield* db.insert(agents).values({
+                id: `${personal}-agent`,
+                name: 'personal',
+                hostId: `${id}-host`,
+                mode: 'autonomous',
+                publicKey: '{}',
+                metadata: encodeJsonStringSync({ workspaceId, runnerId: personal }),
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runners).values({
+                id: personal,
+                workspaceId,
+                agentIdentityId: `${personal}-agent`,
+                scopeKind: 'personal',
+                ownerUserId: 'user-1',
+                teamAccessMode: 'all',
+                name: 'Personal runner',
+                status: 'active',
+                capabilitiesJson: {
+                  harnesses: [],
+                  configWriters: [],
+                  sandboxBackends: [],
+                  deliveryTools: [],
+                  bun: { available: true },
+                  secretProviderTypes: [],
+                  resourceLimits: {},
+                  deploy: true,
+                  profile
+                },
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runnerReplicas).values({
+                id: `${personal}-replica`,
+                workspaceId,
+                runnerId: personal,
+                name: `${personal}-replica`,
+                status: 'active',
+                healthStatus: 'healthy',
+                drainState: 'accepting',
+                capacityJson: {},
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
             })
-            yield* db.insert(runners).values({
-              id: personal,
-              workspaceId,
-              agentIdentityId: `${personal}-agent`,
-              scopeKind: 'personal',
-              ownerUserId: 'user-1',
-              teamAccessMode: 'all',
-              name: 'Personal runner',
-              status: 'active',
-              capabilitiesJson: {
-                harnesses: [],
-                configWriters: [],
-                sandboxBackends: [],
-                deliveryTools: [],
-                bun: { available: true },
-                secretProviderTypes: [],
-                resourceLimits: {},
-                deploy: true
-              },
-              lastHeartbeatAt: now,
-              createdAt: now,
-              updatedAt: now
+          )
+        )
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, { step: 'deploy', deferredName: 'deploy/deploy', deploy: { tag: 'v3.0.0' } })
+          )
+        )
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        let claimed = yield* run(claimVerificationAs(true, true, true))
+
+        while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+          const leftover = claimed
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          claimed = yield* run(claimVerificationAs(true, true, true))
+        }
+
+        if (claimed === undefined) return yield* Effect.die('the deploy was not offered')
+        const found = claimed
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(found), {
+              status: 'completed',
+              evidence: { head: { revision: 'b'.repeat(40), tree: tree('main'), checks: [] }, deployScriptFound: true }
             })
-            yield* db.insert(runnerReplicas).values({
-              id: `${personal}-replica`,
-              workspaceId,
-              runnerId: personal,
-              name: `${personal}-replica`,
-              status: 'active',
-              healthStatus: 'healthy',
-              drainState: 'accepting',
-              capacityJson: {},
-              lastHeartbeatAt: now,
-              createdAt: now,
-              updatedAt: now
-            })
-          })
+          )
         )
-      )
 
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(lease, { step: 'deploy', deferredName: 'deploy/deploy', deploy: { tag: 'v3.0.0' } })
+        const notices = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: notifications.id })
+              .from(notifications)
+              .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.kind, 'no_runner')))
+          )
         )
-      )
-      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
-      let claimed = yield* run(claimVerificationAs(true, true, true))
-
-      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
-        const leftover = claimed
-        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
-        claimed = yield* run(claimVerificationAs(true, true, true))
-      }
-
-      if (claimed === undefined) return yield* Effect.die('the deploy was not offered')
-      const found = claimed
-
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.completeVerification(verificationLease(found), {
-            status: 'completed',
-            evidence: { head: { revision: 'b'.repeat(40), tree: tree('main'), checks: [] }, deployScriptFound: true }
-          })
+        expect(notices).toHaveLength(told)
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, personal)))
         )
-      )
-
-      const notices = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .select({ id: notifications.id })
-            .from(notifications)
-            .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.kind, 'no_runner')))
-        )
-      )
-
-      expect(notices).toEqual([])
-    })
+      })
   )
 
   it.live('runs agent-suggested checks, labelled as such, only on a repository with no checks', () =>
@@ -1724,6 +1752,55 @@ contract('Evidence against Postgres', () => {
         expect(yield* at({ branch: 'main', revision })).toBeUndefined()
         expect(yield* at({ branch, revision: '1234567890abcdef1234567890abcdef12345678' })).toBeUndefined()
       })
+  )
+
+  it.live("forgets a branch's checks once its head declares none, and never takes another branch's for them", () =>
+    Effect.gen(function* () {
+      const checks = [{ name: 'test', command: 'bun run test', pipeline: true }]
+      const revisions = { declared: 'a'.repeat(40), removed: 'b'.repeat(40), elsewhere: 'c'.repeat(40) }
+
+      const readBy = (step: string, profile: ProfileChecks) =>
+        run(
+          Effect.gen(function* () {
+            const admitted = yield* orchestrate(loopSlug, { repoBindingId: bareRepoBindingId })
+
+            yield* Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(admitted.lease, { step, deferredName: `verify/${step}`, revision: 'head-x' })
+            )
+            yield* resolvedChecksOf(admitted.run.id, profile)
+            yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
+          })
+        )
+
+      const known = run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.all({
+            repository: Effect.map(repositoryProfileChecks(db, [bareRepoBindingId]), read =>
+              read.get(bareRepoBindingId)
+            ),
+            main: repositoryProfileChecksOn(db, { repoBindingId: bareRepoBindingId, branch: 'main' })
+          })
+        )
+      )
+
+      yield* readBy('declared', { file: 'kitman.config.ts', checks, branch: 'main', revision: revisions.declared })
+      yield* readBy('elsewhere', { checks: [], branch: 'release/next', revision: revisions.elsewhere })
+      expect(yield* known).toEqual({ repository: checks, main: checks })
+
+      yield* readBy('removed', { checks: [], branch: 'main', revision: revisions.removed })
+      expect(yield* known).toEqual({ repository: [], main: [] })
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            repositoryProfileChecksAt(db, {
+              repoBindingId: bareRepoBindingId,
+              branch: 'main',
+              revision: revisions.removed
+            })
+          )
+        )
+      ).toEqual([])
+    })
   )
 
   it.live(

@@ -313,7 +313,8 @@ const seed = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     lastHeartbeatAt: now,
     createdAt: now,
@@ -350,7 +351,8 @@ const seed = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     createdAt: now,
     updatedAt: now
@@ -1594,6 +1596,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           : { defaultHarness: (input.harnesses ?? ['pi'])[0] }),
         sandboxBackends: input.sandboxBackends ?? ['srt'],
         appliesChanges: input.appliesChanges ?? true,
+        readsProfiles: true,
         leaseDurationSeconds: 60,
         ...(input.owner === undefined ? undefined : { personalOwnerUserId: input.owner }),
         ...(input.now === undefined ? undefined : { now: input.now })
@@ -5768,7 +5771,8 @@ contract('ProgramRunStore journal against Postgres', () => {
                   deliveryTools: [],
                   bun: { available: true },
                   secretProviderTypes: [],
-                  resourceLimits: {}
+                  resourceLimits: {},
+                  profile: true
                 },
                 createdAt: now,
                 updatedAt: now
@@ -8188,6 +8192,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             bun: { available: true },
             secretProviderTypes: [],
             resourceLimits: {},
+            profile: true,
             ...(repoBinding === undefined
               ? undefined
               : {

@@ -20,7 +20,7 @@
     "./test-tasks": "./src/test-tasks.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "bun ../../scripts/with-threads.ts bun check --no-script",
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run",
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",

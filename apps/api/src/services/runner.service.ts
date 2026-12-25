@@ -4660,13 +4660,18 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, turn })
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, turn })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
             const claimFinishedJudgement = Effect.fnUntraced(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, finishedJudgement: true })
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                finishedJudgement: true
+              })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
