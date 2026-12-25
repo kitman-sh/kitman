@@ -1,5 +1,5 @@
 import { remoteChecks } from '@kitman/agent-runtime/repository-readiness'
-import { ForgeWrites, VerificationStore } from '@kitman/application'
+import { ForgeWrites } from '@kitman/application'
 import type { RepoBinding, RepositoryReadiness } from '@kitman/core'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
@@ -20,7 +20,6 @@ const forgeReadingTtlMillis = 5 * 60 * 1000
 export const RepositoryReadinessServiceLive = Layer.effect(RepositoryReadinessService)(
   Effect.gen(function* () {
     const forges = yield* ForgeWrites
-    const verifications = yield* VerificationStore
     const forgeReadings = new Map<string, { readonly at: number; readonly readiness: RepositoryReadiness }>()
 
     const fromForge = (binding: RepoBinding & { readonly provider: Exclude<RepoBinding['provider'], 'generic_git'> }) =>
@@ -50,10 +49,6 @@ export const RepositoryReadinessServiceLive = Layer.effect(RepositoryReadinessSe
     return RepositoryReadinessService.of({
       of: binding =>
         Effect.gen(function* () {
-          const approved = (yield* verifications.list(binding.id)).filter(item => item.kind !== 'command')
-
-          if (approved.length > 0) return { checks: 'resolved', sources: ['approved in Kitman'] } as const
-
           if (binding.provider === 'generic_git') return unknown
 
           const key = [binding.id, binding.defaultTargetBranch, binding.pathPrefix ?? ''].join('\0')

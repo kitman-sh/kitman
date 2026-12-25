@@ -244,7 +244,6 @@ describe('public SDK operation descriptors', () => {
       addNetworkHost: 'authority',
       removeNetworkHost: 'authority',
       deleteDeployBinding: 'destructive',
-      approveVerification: 'governance',
       moveSecret: 'authority',
       updateTeamDeliverySettings: 'governance',
       approveProposal: 'governance',

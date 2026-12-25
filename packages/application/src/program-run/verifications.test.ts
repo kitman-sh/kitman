@@ -75,7 +75,7 @@ describe('the checks a verify that names none runs (KIT-942)', () => {
   const repository: readonly RepositoryCheck[] = [integration, prePush, targetRead]
 
   const verified = (request: Parameters<typeof selectChecks>[1]) => {
-    const selected = selectChecks(repository, request, {})
+    const selected = selectChecks(repository, request, 'kitman.config.ts')
 
     return 'checks' in selected ? selected.checks.map(check => check.name) : selected.refused
   }
@@ -88,7 +88,7 @@ describe('the checks a verify that names none runs (KIT-942)', () => {
 
   it("runs the agent's suggested checks only where the repository has none", () => {
     const suggested = [{ name: 'frontoffice', command: 'bun --cwd frontends/frontoffice test' }]
-    const selected = selectChecks([], { suggested }, {})
+    const selected = selectChecks([], { suggested }, undefined)
 
     expect(selected).toEqual({ checks: [{ ...suggested[0], suggested: true }] })
   })
@@ -104,7 +104,7 @@ describe('the tier a verify runs', () => {
   const repository: readonly RepositoryCheck[] = [test, lint, slow, pipeline, history, cheapHistory]
 
   const selected = (request: Parameters<typeof selectChecks>[1], checks = repository) =>
-    selectChecks(checks, request, {})
+    selectChecks(checks, request, 'kitman.config.ts')
 
   const names = (request: Parameters<typeof selectChecks>[1], checks = repository) => {
     const found = selected(request, checks)
@@ -126,7 +126,7 @@ describe('the tier a verify runs', () => {
     expect(selected({ tier: 'inner' }, [test])).toEqual({ checks: [affected] })
     expect(selected({ tier: 'all' }, [test])).toEqual({ checks: [whole] })
     expect(selected({ checks: ['test'] }, [test])).toEqual({ checks: [whole] })
-    // An agent names the check by its approved command, and still gets it as the tier runs it.
+    // An agent names the check by the repository's command, and still gets it as the tier runs it.
     expect(selected({ tier: 'inner', checks: [], extra: [whole] }, [test])).toEqual({ checks: [affected] })
   })
 
