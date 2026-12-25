@@ -8,8 +8,8 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "test": "vitest run",
-    "typecheck": "nuxt prepare && bun run --parallel --no-exit-on-error 'node scripts/vue-tsc.cjs --noEmit -p .nuxt/tsconfig.app.json' 'bun ../../scripts/with-threads.ts bun check -i --no-script -p .nuxt/tsconfig.server.json' 'bun ../../scripts/with-threads.ts bun check -i --no-script -p .nuxt/tsconfig.shared.json' 'bun ../../scripts/with-threads.ts bun check -i --no-script -p .nuxt/tsconfig.node.json'",
-    "lint:templates": "eslint ."
+    "typecheck": "nuxt prepare && bun ../../scripts/with-threads.ts bun check -i --no-script --runExternalCode -b tsconfig.typecheck.json",
+    "lint:templates": "vize lint -c vize-lint.config.ts -q 'app/**/*.vue'"
   },
   "dependencies": {
     "@comark/vue": "^0.8.1",
@@ -37,12 +37,10 @@
     "vue-router": "^5.4.0"
   },
   "devDependencies": {
-    "@nuxt/eslint": "^1.17.0",
     "@nuxt/test-utils": "^4.3.4",
     "@vue/test-utils": "2.5.1",
-    "eslint": "^10.14.0",
     "happy-dom": "21.0.4",
     "typescript": "^6.0.3",
-    "vue-tsc": "3.3.13"
+    "vize": "0.935.0"
   }
 }

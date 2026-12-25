@@ -9,7 +9,7 @@
     "./*": "./src/*.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "bun ../../scripts/with-threads.ts bun check --no-script",
     "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
     "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts",
     "generate:error-classes": "bun scripts/generate-error-classes.ts"

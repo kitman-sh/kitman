@@ -57,7 +57,7 @@ const prompt = (target: string) =>
 /**
  * Merges the target branch's head into the Run's branch, so a review sees what will merge and a conflict is met while
  * it is small. The Runner merges outside the agent's sandbox, which cannot write the git directory. After a clean merge
- * it runs the repository's approved command `after-merge`, when it has one, with the target commit it merged as its
+ * it runs the repository's command `after-merge`, when it has one, with the target commit it merged as its
  * argument, and pushes what that changed after the merge. `agent` starts, in one short Step, only to settle a conflict or
  * to do what a failed `after-merge` could not; it is handed no steers or Corrections, which wait for the next Step that
  * works on the change. The Runner commits the merge only on `merged`, so `conflict` comes back with the branch unchanged.

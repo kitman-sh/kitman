@@ -63,7 +63,7 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
-Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks and commands it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
 
 ```sh
 kitman validate
@@ -78,30 +78,22 @@ kitman verify run
 kitman verify run test --json
 ```
 
-Approve the verifications Runs use in the current repository, and list them with `kitman verify list --approved`:
+A repository's checks and the commands a Loop's `command` Step runs by name are declared in its `kitman.config.ts`, reviewed and merged with its code; Kitman keeps none of them. Mark a check as the repository's pipeline with `pipeline: true`, for a forge that runs none, or as reading the target branch with `readsTarget: true`, such as a migration history test, so its result is never reused:
 
-```sh
-kitman verify list --approved
-kitman verify add test "bun run test"
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: {
+    test: 'bun run test',
+    quality: { command: 'scripts/check.sh', pipeline: true },
+    'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
+  },
+  commands: { changelog: '.kitman/changelog' }
+})
 ```
 
-For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Conductor runs it on a Runner for each ChangeRequest head and reports the result:
-
-```sh
-kitman verify add quality scripts/check.sh --pipeline
-```
-
-Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Conductor also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
-
-```sh
-kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
-```
-
-Approve a command that a Loop's `command` Step runs by name, with its own arguments, with `--command`. `verify` never runs it as a check, so `--pipeline` and `--reads-target` are refused with it. Approving the name again without `--command` keeps it a command:
-
-```sh
-kitman verify add changelog .kitman/changelog --command
-```
+`kitman validate` checks the file and lists what it gives.
 
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 
@@ -118,7 +110,7 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
-Each `run`, `loop`, `agent`, `verify`, `constraint`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+Each `run`, `loop`, `agent`, `verify`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs
 

@@ -12,7 +12,7 @@ bun.lockb
 dist
 coverage
 *.log
-*.tsbuildinfo
 .bundles
 .benchmark/
 .benchmark-checks/
+*.tsbuildinfo

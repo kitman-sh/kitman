@@ -1418,20 +1418,19 @@ const automergedTree = (worktree: string, conflicted: readonly string[]) =>
 
 /**
  * The `after-merge` and `setup` commands of the Repository Profile at the head of the branch a base sync merges: its
- * `kitman.config.ts`'s, or without one the `after-merge` Kitman approved, else its conventional tasks. A file that
- * does not evaluate fails the Step with its error.
+ * `kitman.config.ts`'s, or without one its conventional tasks. A file that does not evaluate fails the Step with its
+ * error.
  */
 const afterMergeAtTarget = (
   checkouts: RunCheckouts,
   work: AgentStepWorkUnit,
   repoBinding: RepoBinding,
   worktree: string,
-  target: string,
-  approved: AfterMergeCommand | undefined
+  target: string
 ) =>
   Effect.gen(function* () {
     if (!(yield* describesItself(worktree, `origin/${target}`, repoBinding.pathPrefix)))
-      return { command: approved, setup: undefined }
+      return { command: undefined, setup: undefined }
 
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -1445,7 +1444,7 @@ const afterMergeAtTarget = (
         const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
 
         return {
-          command: yield* repositoryCommand(read, afterMergeCommandName, approved),
+          command: yield* repositoryCommand(read, afterMergeCommandName),
           setup: yield* setupCommand(read)
         }
       })
@@ -2096,8 +2095,8 @@ const stepAttempt =
 
       const afterMerge =
         merging === undefined || repoBinding === undefined
-          ? { command: work.afterMerge, setup: undefined }
-          : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging, work.afterMerge)
+          ? { command: undefined, setup: undefined }
+          : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging)
 
       if ('unreachable' in afterMerge) return forgeUnreachableOutcome(afterMerge.unreachable)
 
