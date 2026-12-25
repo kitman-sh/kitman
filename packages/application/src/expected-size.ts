@@ -1,4 +1,13 @@
-import type { ReportedSize, RunnerSize, RunnerSizes, SizedWork, WorkSize } from '@kitman/core'
+import {
+  defaultSizes,
+  sizeInTurn,
+  type ReportedSize,
+  type RunnerSize,
+  type RunnerSizes,
+  type SizedWork,
+  type VerificationToSize,
+  type WorkSize
+} from '@kitman/core/runner-size'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import { repoBindings, runnerSizes } from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
@@ -16,28 +25,12 @@ const recordedCheckDays = 30
 
 const dayMs = 86_400_000
 
-const minuteMs = 60_000
-
-const checkDefault: WorkSize = { memoryMib: 6 * 1024, cores: 3, durationMillis: 30 * minuteMs }
-
-/** Just above the 90th percentiles measured on one Runner in December 2026. */
-const defaults: Readonly<Record<SizedWork['kind'], WorkSize>> = {
-  agent: { memoryMib: 8 * 1024, cores: 1, durationMillis: 60 * minuteMs },
-  program: { memoryMib: 1024, cores: 0.25, durationMillis: 60 * minuteMs },
-  check: checkDefault,
-  setup: checkDefault,
-  measure: checkDefault,
-  command: checkDefault,
-  after_merge: checkDefault,
-  preparation: checkDefault
-}
-
 /** The value nine tenths of `values` do not exceed, which is always one of them. */
 const percentile90 = (values: readonly number[]) =>
   values.toSorted((a, b) => a - b)[Math.ceil((values.length * 9) / 10) - 1] ?? 0
 
 const expectedFrom = (kind: SizedWork['kind'], sizes: readonly WorkSize[]): WorkSize => {
-  const least = defaults[kind]
+  const least = defaultSizes[kind]
 
   const expected = (value: keyof WorkSize) => {
     const seen = sizes.map(size => size[value])
@@ -101,15 +94,7 @@ export type WorkToSize = {
   readonly runnerId: string
   /** `undefined` for work without a repository. */
   readonly repoBindingId: string | undefined
-  readonly work:
-    | SizedWork
-    | {
-        readonly kind: 'verification'
-        /** The names of its checks, when they are known before it runs. */
-        readonly checks?: readonly string[]
-        /** `false` when its repository is known to have none. */
-        readonly setup?: boolean
-      }
+  readonly work: SizedWork | VerificationToSize
 }
 
 /**
@@ -166,20 +151,14 @@ export const expectedSize = (
     )
 
     // It runs some check, even where none was recorded.
-    if (work.checks === undefined && checks.length === 0) checks.push(checkDefault)
+    if (work.checks === undefined && checks.length === 0) checks.push(defaultSizes.check)
 
     const setup =
       work.setup === false
         ? []
         : [expectedFrom('setup', latest({ repoBindingId: repository, ...keyOf({ kind: 'setup' }) }))]
 
-    const parts = [...setup, ...checks]
-
-    return {
-      memoryMib: Math.max(0, ...parts.map(part => part.memoryMib)),
-      cores: Math.max(0, ...parts.map(part => part.cores)),
-      durationMillis: parts.reduce((sum, part) => sum + part.durationMillis, 0)
-    } satisfies WorkSize
+    return sizeInTurn([...setup, ...checks])
   })
 
 /**
