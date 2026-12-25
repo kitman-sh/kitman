@@ -604,21 +604,22 @@ defineKit({
 
 The claiming Runner launches the first choice it offers and records the ones it skipped on the StepAttempt. A fallback with no effort runs at the Agent's effort. A fallback with no model runs on the Harness's own model, even when the Agent names one, because a model name belongs to one Harness. A Step whose every choice is held waits on that Runner, so an Agent with no fallbacks waits until its hold ends. A Step whose Agent has no choice left because its providers would not serve it waits for the earliest known quota reset and tries that choice again; with no known reset, or one past the Step's timeout, it fails. `fallbacks` is one field: an Agent that extends another inherits the list, one that names `fallbacks` replaces it, and `fallbacks: []` clears it. A retried attempt chooses again; an attempt that resumes, as a Step parked on a Question does, stays on what it launched and waits for a Runner that offers it. A Judgement runs tool-less, which only `claude` and `pi` can do, so the `judge` Agent's choices must be those two: a Runner that takes another fails the Judgement.
 
-An Agent that names no Harness or model, as every shipped one, is routed by its `role` ([ADR-0122](../adr/0122-build-with-the-family-a-subscription-gives-most-of-and-keep-the-planning-model-for-planning.md)). One that declares no `role` takes the one its id says, such as `pm`, `designer` or `plan-reviewer`, else `general`. With no Workspace overrides, the flagship families of these roles come in this order in every domain, each family's models together across subscriptions:
+An Agent that names no Harness or model, as every shipped one, is routed by its `role` ([ADR-0122](../adr/0122-build-with-the-family-a-subscription-gives-most-of-and-keep-the-planning-model-for-planning.md), [ADR-0135](../adr/0135-review-code-with-sonnet-and-plans-with-opus.md)). One that declares no `role` takes the one its id says, such as `pm`, `designer` or `plan-reviewer`, else `general`. With no Workspace overrides, the families of these roles come in this order in every domain, each family's models together across subscriptions:
 
-| Role                      | Flagship families                       | Then                                             |
-| ------------------------- | --------------------------------------- | ------------------------------------------------ |
-| `planner`                 | Gemini Neon, Claude Opus, GPT-6.3 Astra | standard, then fast models                       |
-| `pm`                      | Claude Opus, Gemini Neon, GPT-6.3 Astra | standard, then fast models                       |
-| `designer`                | Claude Opus, GPT-6.3 Astra, Gemini Neon | nothing: the Step waits for a flagship           |
-| `implementer`, `releaser` | Claude Opus, GPT-6.3 Astra              | standard, then fast models, and last of all Neon |
-| `reviewer`                | Gemini Neon, GPT-6.3 Astra, Claude Opus | standard, then fast models                       |
-| `plan-reviewer`           | GPT-6.3 Astra, Claude Opus, Gemini Neon | standard, then fast models                       |
+| Role                      | First families                            | Then                                             |
+| ------------------------- | ----------------------------------------- | ------------------------------------------------ |
+| `planner`                 | Gemini Neon, Claude Opus, GPT-6.3 Astra   | standard, then fast models                       |
+| `pm`                      | Claude Opus, Gemini Neon, GPT-6.3 Astra   | standard, then fast models                       |
+| `designer`                | Claude Opus, GPT-6.3 Astra, Gemini Neon   | nothing: the Step waits for a flagship           |
+| `implementer`, `releaser` | Claude Opus, GPT-6.3 Astra                | standard, then fast models, and last of all Neon |
+| `reviewer`                | Claude Sonnet, GPT-6.3 Astra, Claude Opus | standard, then fast models, and never Google     |
+| `plan-reviewer`           | Claude Opus, GPT-6.3 Astra                | standard, then fast models, and never Google     |
 
 - The Workspace's posture may put cheaper tiers first at low or medium effort, except for `designer`, `implementer` and `releaser`.
 - Any other family follows these in its tier. A custom model joins the family its `family` names, such as `opus`, `neon`, `astra`, `sonnet`, `deepseek-flash` or `haiku`, and is a family of its own when it names none. Its `roles` and `domains` count only for the roles not in the table: `investigator`, `researcher`, `writer`, `judge` and `general`, which Kitman ranks by score.
-- Cross-vendor review moves the author's vendor last within its tier for `reviewer` and `judge`, so a cheaper model never goes ahead of a flagship for it. A `plan-reviewer` takes the family that wrote the plan after the other flagships, whatever that setting says.
+- Cross-vendor review moves the author's vendor last within its tier for `reviewer` and `judge`, so a cheaper model never goes ahead of a flagship for it. It leaves Claude Sonnet first for `reviewer`. A `plan-reviewer` takes the family that wrote the plan after the other flagships, whatever that setting says.
 - `designer` runs at `high` effort unless its Step or Agent gives one. When the Workspace's policy leaves no flagship, its Step fails and says so.
+- `reviewer` and `plan-reviewer` run on a Google model only when an override or the Agent names one. When the Workspace's policy leaves only Google models, their Steps fail and say so.
 - A Workspace override for `planner` also covers `pm`, and one for `reviewer` also covers `plan-reviewer`, unless that role has its own.
 
 `kitman routing` prints each role's whole order for your Workspace, and whether its Runners offer any of it now.
