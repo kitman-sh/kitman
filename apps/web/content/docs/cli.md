@@ -63,7 +63,7 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
-Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from and a `build` command with its platforms, and exits 1 naming the key path of each error. `--json` prints the resolved value:
 
 ```sh
 kitman validate

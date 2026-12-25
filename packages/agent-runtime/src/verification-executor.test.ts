@@ -4140,6 +4140,35 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('runs the command line of a build with platforms, in its directory, for a command Step naming build', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const host = yield* configured({
+        main: {
+          'kitman.config.ts': config(
+            "{ commands: { build: { command: 'printf \"built %s in $(basename \"$(pwd)\")\"', directory: 'ops', platforms: ['linux/amd64', 'linux/arm64'], emulate: true } } }"
+          ),
+          'ops/README.md': 'ops\n'
+        },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('a command looks up no evidence')
+      })({ ...work(host.origin, 'origin/main'), checks: [], command: { run: 'build', args: ['v1.0.0'] } })
+
+      expect(outcome.evidence?.commanded).toMatchObject({
+        status: 'exited',
+        exitCode: 0,
+        outputTail: 'built v1.0.0 in ops'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live("fails a command Step with its evaluation error when the base branch's file does not evaluate", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
