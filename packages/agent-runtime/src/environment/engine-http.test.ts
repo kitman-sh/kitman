@@ -14,7 +14,7 @@ import { createServer, type Server } from 'node:http'
 import { dirname } from 'node:path'
 import { temporaryDirectories } from '../temporary-directory.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
-import { Engine, EngineRefused, type EnvironmentSpec, GiB } from './engine'
+import { Engine, EngineRefused, EnvironmentImage, type EnvironmentSpec, GiB } from './engine'
 import { engineLayer } from './engine-http'
 import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
 
@@ -31,13 +31,15 @@ type Machine = {
   readonly sessions: Set<number>
 }
 
-const missingImage = 'registry.test/missing'
+const testImage = (name: string) => EnvironmentImage.make(`registry.test/${name}@sha256:${'0'.repeat(64)}`)
+
+const missingImage = testImage('missing')
 
 type Received = { readonly method: string; readonly path: string; readonly body: string }
 
 /**
  * Stands in for smolvm 1.45.0 on `socket`, with the answers recorded from it. Each machine's `/var/tmp` is a directory
- * of its own on this host, where its commands really run.
+ * of its own on this host, where its commands really run, with the programs in `bin` before the host's.
  */
 const stubEngine = (directory: string) => {
   const machines = new Map<string, Machine>()
@@ -58,12 +60,13 @@ const stubEngine = (directory: string) => {
   }
 
   const exec = (machine: Machine, given: { command: string[]; env: Record<string, string> }) => {
-    const [program = '', ...args] = given.command.map(word => inMachine(machine, word))
+    const command = given.command.map(word => inMachine(machine, word))
 
-    const { status, stdout, stderr } = spawnSync(program, args, {
-      env: { ...process.env, ...given.env },
-      maxBuffer: 4 * 1024 * 1024
-    })
+    const { status, stdout, stderr } = spawnSync(
+      'sh',
+      ['-c', 'PATH="$0:$PATH" exec "$@"', `${directory}/bin`, ...command],
+      { env: { ...process.env, ...given.env }, maxBuffer: 4 * 1024 * 1024 }
+    )
 
     for (const name of new Bun.Glob('*/id').scanSync({ cwd: machine.directory }))
       machine.sessions.add(Number.parseInt(readFileSync(`${machine.directory}/${name}`, 'utf8'), 10))
@@ -261,7 +264,7 @@ const servedStub = (prefix: string) =>
 const spec: EnvironmentSpec = {
   runnerId: 'runner-1',
   work: { kind: 'agent', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'binding-1' },
-  image: 'registry.test/image',
+  image: testImage('image'),
   cpus: 2,
   memory: GiB.make(3)
 }
@@ -273,7 +276,7 @@ engineSuite(
       Layer.merge(
         engineLayer(stub.socket),
         Layer.succeed(EngineUnderTest, {
-          image: 'image',
+          image: testImage('image'),
           kill: environment => Effect.sync(() => stub.kill(environment)),
           restart: Effect.gen(function* () {
             stub.stop()
@@ -320,7 +323,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* Effect.flatMap(Engine, engine => engine.create(spec)).pipe(Effect.provide(engineLayer(stub.socket)))
 
         expect(yield* created(stub.received[0]?.body ?? '')).toMatchObject({
-          image: 'registry.test/image',
+          image: spec.image,
           cpus: 2,
           memoryMb: 3072,
           networkBackend: 'virtio-net',
@@ -361,6 +364,30 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(yield* Effect.flip(engine.start(id))).toEqual(
           new EngineRefused({ operation: 'start an Environment', reason: 'image not found in the registry' })
+        )
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+
+  it.live('starts an Environment only once its image says it is ready, and says why one never is', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const bin = `${stub.directory}/bin`
+      const ready = `${bin}/kitman-environment-ready`
+
+      mkdirSync(bin)
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+
+        writeFileSync(ready, `#!/bin/sh\nsleep 0.3\ntouch ${bin}/docker-answers\n`, { mode: 0o755 })
+        yield* engine.start(id)
+        expect(statSync(`${bin}/docker-answers`).isFile()).toBe(true)
+
+        writeFileSync(ready, '#!/bin/sh\necho Docker did not answer >&2\nexit 1\n')
+        expect(yield* Effect.flip(engine.start(id))).toEqual(
+          new EngineRefused({ operation: 'start an Environment', reason: 'Docker did not answer' })
         )
       }).pipe(Effect.provide(engineLayer(stub.socket)))
     })

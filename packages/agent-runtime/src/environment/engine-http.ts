@@ -67,6 +67,12 @@ const filePath = (environment: string, path: string) =>
 
 const jsonBody = (value: Schema.Json) => ({ type: 'application/json', content: JSON.stringify(value) }) as const
 
+/** Waits until an Environment is ready for work; only an image with something to wait for, such as Docker, has the program. */
+const awaitReady = {
+  command: ['sh', '-c', 'if command -v kitman-environment-ready >/dev/null; then exec kitman-environment-ready; fi'],
+  env: {}
+} as const
+
 /** Starting an Environment pulls its image first, and a file may be large. */
 const slow: Duration.Input = '30 minutes'
 
@@ -322,6 +328,8 @@ const engineOver = (socket: string): EngineValue => {
 
         if (workloadError !== undefined && workloadError !== null)
           return yield* new EngineRefused({ operation, reason: `its image did not start: ${workloadError}` })
+
+        yield* execute(environment, operation, awaitReady)
       }),
     pause: environment =>
       Effect.gen(function* () {

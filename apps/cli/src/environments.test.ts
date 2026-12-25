@@ -1,12 +1,13 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect, it } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { Engine, GiB } from '@kitman/agent-runtime/environment/engine'
-import { engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
+import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
+import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { requestEngine } from '@kitman/agent-runtime/environment/engine-request'
 import {
   EngineUnderTest,
@@ -15,6 +16,7 @@ import {
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Config from 'effect/Config'
+import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -24,8 +26,15 @@ import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
 import { engineUnit, freePort } from './runner-engine'
 
-/** A mirror of Docker Hub. Each start of a VM asks it for the image's digest, which Amazon's mirror soon answers with 429. */
-const registry = 'mirror.gcr.io/library'
+/** From a mirror of Docker Hub, which refuses many pulls. */
+const images = {
+  alpine: EnvironmentImage.make(
+    'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
+  ),
+  docker: EnvironmentImage.make(
+    'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  )
+}
 
 const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
@@ -46,6 +55,17 @@ const obstacle = await Effect.runPromise(
   }).pipe(Effect.provide(BunServices.layer))
 )
 
+/** Why this machine cannot build Kitman's Environment image, if it cannot. */
+const buildObstacle =
+  obstacle ??
+  (await Effect.runPromise(
+    runCommand('docker', ['info']).pipe(
+      Effect.as(undefined),
+      Effect.orElseSucceed(() => 'no Docker answers to build the image with'),
+      Effect.provide(BunServices.layer)
+    )
+  ))
+
 /** The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. */
 const engineService = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -64,6 +84,7 @@ const engineService = Effect.gen(function* () {
   const units = `${runtime}/systemd/user`
 
   yield* installEngineVersion(files)
+  yield* fs.makeDirectory(files.images)
   yield* fs.makeDirectory(units, { recursive: true })
 
   yield* Effect.acquireRelease(
@@ -101,15 +122,19 @@ const machineProcess = (socket: string, environment: string) =>
     Effect.map(({ pid }) => pid)
   )
 
+/** Where the Engine under test has its files, for what its own interface does not give. */
+class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineFiles>()('EngineFilesUnderTest') {}
+
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
     const { files, unit } = yield* engineService
 
-    return Layer.merge(
+    return Layer.mergeAll(
       engineLayer(files.socket),
+      Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
-        image: `${registry}/alpine:3.22`,
+        image: images.alpine,
         restart: Effect.asVoid(systemctl('restart', unit)).pipe(Effect.orDie, Effect.provide(services)),
         kill: environment =>
           machineProcess(files.socket, environment).pipe(
@@ -131,13 +156,81 @@ const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_ENVIRON
   Option.contains('required')
 )
 
-it.runIf(required)('can start VMs on this machine', () => {
+/** Runs a container from files the Environment has, as it reaches no registry. */
+const containerRun = `tar -chC / $(ldd /bin/sh | grep -o '/[^ ]*') bin/sh 2>/dev/null | docker import - local >/dev/null
+docker run --rm local /bin/sh -c 'echo hello'`
+
+/** What mise finds a checkout to name, of tools it could not have fetched. */
+const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
+echo 26.15.1 >.nvmrc
+echo 3.14.11 >.python-version
+echo 1.5.0 >.bun-version
+printf '[tools]\\njq = "1.8.2"\\n' >mise.toml
+MISE_OFFLINE=1 mise ls --current --no-header | awk '{ print $1, $2 }'`
+
+it.runIf(required)('can start VMs on this machine, and build the image they boot', () => {
   expect(obstacle).toBeUndefined()
+  expect(buildObstacle).toBeUndefined()
 })
 
 engineSuite('the Engine as its service, with real VMs', realEngine, {
   skip: obstacle !== undefined,
-  more: it =>
+  more: it => {
+    it.effect(
+      "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(buildObstacle !== undefined, buildObstacle)
+
+          const engine = yield* Engine
+          const files = yield* EngineFilesUnderTest
+
+          yield* runCommand(
+            `${import.meta.dirname}/../../../scripts/platform-images.sh`,
+            ['archive', environmentImageArchive(files)],
+            { timeout: '10 minutes' }
+          )
+
+          const { id } = yield* Effect.acquireRelease(
+            engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'other' },
+              image: yield* defaultEnvironmentImage(files),
+              cpus: 2,
+              memory: GiB.make(2)
+            }),
+            environment => Effect.orDie(engine.remove(environment.id))
+          )
+
+          const shell = (script: string) =>
+            Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
+
+          const succeeds = { exit: { exitCode: 0 } }
+
+          yield* engine.start(id)
+
+          expect(yield* shell('docker info >/dev/null 2>&1 && id -un')).toMatchObject({
+            output: 'kitman\n',
+            ...succeeds
+          })
+          expect(yield* shell(containerRun)).toMatchObject({ output: 'hello\n', ...succeeds })
+          expect(yield* shell('git lfs version')).toMatchObject({
+            output: expect.stringMatching(/^git-lfs\/\d/u),
+            ...succeeds
+          })
+          expect(yield* shell('mise --version')).toMatchObject({
+            output: expect.stringMatching(/^\d+\.\d+\.\d+ linux-/u),
+            ...succeeds
+          })
+          expect(yield* shell('docker buildx version && docker compose version')).toMatchObject(succeeds)
+          expect(yield* shell(versionFiles)).toMatchObject({
+            output: 'bun 1.5.0\njq 1.8.2\nnode 26.15.1\npython 3.14.11\n',
+            ...succeeds
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     it.effect('runs `docker run` inside an Environment', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
@@ -146,7 +239,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           engine.create({
             runnerId: 'runner-1',
             work: { kind: 'other' },
-            image: `${registry}/docker:28-dind`,
+            image: images.docker,
             cpus: 2,
             memory: GiB.make(2)
           }),
@@ -162,4 +255,5 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         })
       })
     )
+  }
 })
