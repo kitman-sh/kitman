@@ -9,7 +9,6 @@ import {
   judgeMeasurement,
   notRunBeyond,
   scriptedFailure,
-  suggestVerification,
   testLoop,
   verify,
   type LoopOutcome,
@@ -307,7 +306,7 @@ describe('evidenceGate', () => {
       })
       expect(yield* gate(undefined, { ...green, head: result('head') })).toEqual({
         settled: false,
-        reasons: ['No approved verification ran on the head tree tree-head']
+        reasons: ['No check ran on the head tree tree-head']
       })
     })
   )
@@ -369,37 +368,4 @@ describe('notRunBeyond', () => {
     ).toEqual([skipped('t2', 'b'), 'e2e: not configured'])
     expect(notRunBeyond(['e2e: not configured'], ['e2e: not configured'])).toEqual([])
   })
-})
-
-describe('suggestVerification', () => {
-  const suggesting = defineLoop({
-    id: 'suggesting',
-    title: 'Suggesting',
-    input: Schema.Struct({}),
-    output: Schema.String,
-    agents: {},
-    checkout: 'none',
-    capabilities: ['ask'],
-    run: () => suggestVerification('approve:e2e', { name: 'e2e', command: 'bun run e2e' })
-  })
-
-  it.effect('asks a human and returns their decision', () =>
-    Effect.gen(function* () {
-      const approved = yield* testLoop(suggesting, { input: {}, answers: { 'approve:e2e': 'Approve' } })
-      const rejected = yield* testLoop(suggesting, { input: {}, answers: { 'approve:e2e': 'Reject' } })
-
-      expect(Exit.isSuccess(approved.result) && approved.result.value).toBe('approved')
-      expect(Exit.isSuccess(rejected.result) && rejected.result.value).toBe('rejected')
-    })
-  )
-
-  it.effect('declares its approval human-only, so full auto never answers it', () =>
-    Effect.gen(function* () {
-      const unanswered = yield* testLoop(suggesting, { input: {}, fullAuto: true })
-
-      expect(unanswered.questions[0]?.humanOnly).toBe(true)
-      expect(unanswered.answers).toEqual([])
-      expect(Exit.isFailure(unanswered.result)).toBe(true)
-    })
-  )
 })

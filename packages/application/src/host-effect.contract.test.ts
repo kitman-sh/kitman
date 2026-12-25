@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { refusedStep } from '@kitman-sh/sdk/program'
-import { createId, surfaceDefinitionDigest, type SurfaceDefinition, type SurfaceRef } from '@kitman/core'
+import {
+  createId,
+  surfaceDefinitionDigest,
+  type RepositoryCheck,
+  type SurfaceDefinition,
+  type SurfaceRef
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -11,7 +17,6 @@ import type { Notifications } from '@kitman/tasks/application'
 import {
   agentHosts,
   agents,
-  approvedVerifications,
   appliedTaskMilestones,
   changeRequestReviews,
   changeRequests,
@@ -861,6 +866,26 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       return yield* Effect.die(`no orchestration for ${admitted.id}`)
     })
+
+  /** Records the checks a Runner read from the repository's `kitman.config.ts` for a verification of the Run. */
+  const profileRead = (runId: string, profileChecksJson: readonly RepositoryCheck[], profileBranch = 'main') =>
+    Effect.flatMap(KitmanDb, db =>
+      db.insert(runVerifications).values({
+        id: createId(),
+        workspaceId,
+        teamId,
+        runId,
+        repoBindingId,
+        step: `profile:${createId()}`,
+        deferredName: `verify/profile:${createId()}`,
+        revision: 'profile',
+        checksJson: [],
+        profileChecksJson: [...profileChecksJson],
+        profileBranch,
+        profileRevision: 'abcdef1',
+        status: 'completed'
+      })
+    )
 
   const post = (lease: ProgramLease, step: string, body: string) =>
     Effect.flatMap(HostEffects, effects =>
@@ -4299,27 +4324,21 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
   it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>
     Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate(conductor))
+      const { runId, lease } = yield* run(orchestrate(conductor))
       const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
-      const check = {
-        id: createId(),
-        workspaceId,
-        teamId,
-        repoBindingId,
-        name: 'migration-history',
-        command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
-        readsTarget: true,
-        approvedByUserId: 'user-1'
-      }
-
       yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .insert(approvedVerifications)
-            .values([check, { ...check, id: createId(), name: 'lint', command: 'bun run lint', readsTarget: false }])
-        )
+        profileRead(runId, [
+          {
+            name: 'migration-history',
+            command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
+            readsTarget: true
+          },
+          { name: 'lint', command: 'bun run lint' }
+        ])
       )
+      // A newer profile of another branch does not stand in for the target's.
+      yield* run(profileRead(runId, [{ name: 'lint', command: 'bun run lint' }], 'release/next'))
 
       host.pipelines.set('123', { head: 'aaa0002', jobs: [{ name: 'build', status: 'success' }] })
       // Green and mergeable, it still names the target's head, so a push straight to the target shows on the next read.
@@ -4331,7 +4350,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       yield* run(
         Effect.flatMap(KitmanDb, db =>
-          db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+          db
+            .update(runVerifications)
+            .set({ profileChecksJson: null })
+            .where(eq(runVerifications.repoBindingId, repoBindingId))
         )
       )
       const without = yield* run(read)
@@ -4353,27 +4375,11 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             effects.reportPipeline(as, { step: `report:${verification}`, changeRequestId, verification })
           )
 
-        const pipeline = {
-          id: createId(),
-          workspaceId,
-          teamId,
-          repoBindingId,
-          name: 'platform-quality',
-          command: 'scripts/check.sh',
-          pipeline: true,
-          approvedByUserId: 'user-1'
-        }
+        const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
+        const profileChecksJson = [pipeline, { name: 'lint', command: 'bun run lint' }]
 
-        yield* run(
-          Effect.flatMap(KitmanDb, db =>
-            db
-              .insert(approvedVerifications)
-              .values([
-                pipeline,
-                { ...pipeline, id: createId(), name: 'lint', command: 'bun run lint', pipeline: false }
-              ])
-          )
-        )
+        yield* run(profileRead(runId, profileChecksJson))
+        yield* run(profileRead(runId, [{ name: 'lint', command: 'bun run lint' }], 'release/next'))
 
         host.pipelines.set('123', { head, jobs: [] })
         expect(yield* run(read)).toEqual({
@@ -4403,6 +4409,8 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 deferredName: 'verify/pipeline-run:1',
                 revision: head,
                 checksJson: [{ name: pipeline.name, command: pipeline.command, pipeline: true }],
+                profileChecksJson,
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: 'tree-aaa',
                 resultJson: { revision: head.toUpperCase(), tree: 'tree-aaa', passed: false, checks: [] }
@@ -4496,6 +4504,8 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 deferredName: `verify/${step}`,
                 revision: head,
                 checksJson,
+                profileChecksJson,
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: 'tree-aaa',
                 resultJson: { revision: head, tree: 'tree-aaa', passed: true, checks: [] }
@@ -4506,7 +4516,39 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           const notPipeline = yield* run(Effect.flip(report(step)))
 
           expect(notPipeline instanceof ApplicationError && notPipeline.message).toContain(
-            "did not run exactly the repository's approved pipeline checks"
+            "did not run exactly the repository's pipeline checks"
+          )
+        }
+
+        // Nor is the pipeline of another branch's Profile, or of one read at no known branch.
+        for (const profileBranch of ['release/next', null]) {
+          const step = `other-branch:${profileBranch}`
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.insert(runVerifications).values({
+                id: createId(),
+                workspaceId,
+                teamId,
+                runId,
+                repoBindingId,
+                step,
+                deferredName: `verify/${step}`,
+                revision: head,
+                checksJson: [pipeline],
+                profileChecksJson,
+                profileBranch,
+                status: 'completed',
+                treeFingerprint: 'tree-aaa',
+                resultJson: { revision: head, tree: 'tree-aaa', passed: true, checks: [] }
+              })
+            )
+          )
+
+          const otherBranch = yield* run(Effect.flip(report(step)))
+
+          expect(otherBranch instanceof ApplicationError && otherBranch.message).toContain(
+            "not from the ChangeRequest's target branch main"
           )
         }
 
@@ -4517,7 +4559,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         yield* run(
           Effect.flatMap(KitmanDb, db =>
-            db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+            db
+              .update(runVerifications)
+              .set({ profileChecksJson: null })
+              .where(eq(runVerifications.repoBindingId, repoBindingId))
           )
         )
       })
@@ -4531,16 +4576,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const head = 'aaa0042'
         const tree = 'tree-long-tail'
 
-        const pipeline = {
-          id: createId(),
-          workspaceId,
-          teamId,
-          repoBindingId,
-          name: 'platform-quality',
-          command: 'scripts/check.sh',
-          pipeline: true,
-          approvedByUserId: 'user-1'
-        }
+        const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
 
         const header = 'Failed in parallel: `bun run test:ci-job` exited with code 1.'
         const outputTail = `${header}\n${`${'x'.repeat(3970)}\nFAIL 7 test files failed run-list`.slice(-4000)}`
@@ -4549,7 +4585,6 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         yield* run(
           Effect.flatMap(KitmanDb, db =>
             Effect.gen(function* () {
-              yield* db.insert(approvedVerifications).values(pipeline)
               yield* db.insert(runVerifications).values({
                 id: verificationId,
                 workspaceId,
@@ -4559,7 +4594,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 step: 'pipeline-run:long',
                 deferredName: 'verify/pipeline-run:long',
                 revision: head,
-                checksJson: [{ name: pipeline.name, command: pipeline.command, pipeline: true }],
+                checksJson: [pipeline],
+                profileChecksJson: [pipeline],
+                profileBranch: 'main',
                 status: 'completed',
                 treeFingerprint: tree,
                 resultJson: { revision: head, tree, passed: false, checks: [] }
@@ -4611,7 +4648,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         Effect.ensuring(
           run(
             Effect.flatMap(KitmanDb, db =>
-              db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+              db
+                .update(runVerifications)
+                .set({ profileChecksJson: null })
+                .where(eq(runVerifications.repoBindingId, repoBindingId))
             )
           ).pipe(Effect.orDie)
         )

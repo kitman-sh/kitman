@@ -34,9 +34,10 @@ export const withoutOutput = (head: VerifyResult): VerifyResult => ({
 export const brokenChecks = (head: VerifyResult) =>
   head.unchanged === true ? [] : head.checks.filter(check => check.status === 'failed' && !check.preExisting)
 
-/** Kitman's refusals of a verify that has no check of its own to run, such as one whose approved checks are all pipeline checks. */
+/** Kitman's refusals of a verify that has no check of its own to run, such as one whose kitman.config.ts declares none. */
 const nothingToVerify = (reason: string) =>
-  reason.includes('has no approved verifications') || reason.includes('approved verifications are all pipeline checks')
+  reason.includes('has no kitman.config.ts and no conventional checks') ||
+  reason.includes('declares no checks; add some to its checks')
 
 /**
  * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
@@ -230,7 +231,7 @@ export const evidenceTable = (head: VerifyResult) => {
     ...(head.checks.some(entry => entry.suggested === true)
       ? [
           '',
-          "The repository has no approved verifications, so these are the agent's suggestions; check them, and approve the ones to keep with `kitman verify add`."
+          "The repository has no checks, so these are the agent's suggestions; check them, and add the ones to keep to its kitman.config.ts."
         ]
       : [])
   ].join('\n')

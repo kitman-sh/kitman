@@ -126,7 +126,6 @@ export const WorkspaceSetup = Schema.Struct({
   forgeConnected: Schema.Boolean,
   /** The first repository bound in the Workspace; a first Research Run reads it. */
   firstRepoBinding: Schema.NullOr(Schema.Struct({ id: Id, owner: Schema.String, name: Schema.String })),
-  verificationsApproved: Schema.Boolean,
   /** The caller's own Runner heartbeating now, the Harnesses it offers, and what each other Harness lacks. */
   machine: Schema.Struct({
     ready: Schema.Boolean,

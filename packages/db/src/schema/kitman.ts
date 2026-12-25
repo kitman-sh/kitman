@@ -102,7 +102,6 @@ import type {
   StepAttemptStatus,
   TaskMemberCapability,
   TaskMemberRole,
-  ApprovedCheck,
   QuestionSplit,
   AgentSandboxNetwork,
   LoopLayer,
@@ -215,8 +214,6 @@ export type ProgramStepLaunch = {
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
   /** The Surfaces the Runner brings up before the agent starts. */
   readonly surfaces?: readonly SurfaceRef[]
-  /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
-  readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
@@ -2578,8 +2575,6 @@ export const questions = pgTable(
     /** An agent's `ask` from its StepAttempt, which reads the answer back. */
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     options: text('options').array(),
-    /** Approving this Question approves the verification an agent suggested. */
-    suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
     /** Answering `Split` approves this split of the Task it was checked against. */
     splitJson: jsonb('split_json').$type<QuestionSplit>(),
     freeText: boolean('free_text').default(false).notNull(),
