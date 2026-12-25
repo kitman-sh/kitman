@@ -3,6 +3,7 @@ import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import {
+  type AgentEvent,
   type AgentStepWorkUnit,
   ForgeAccessPurpose,
   type ProjectPlatform,
@@ -7093,6 +7094,165 @@ describe('gitRemote', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
+})
+
+describe("an agent Step's web search from the base branch's Repository Profile", () => {
+  /** Runs one Step and returns what was blocked for its agent, and what its Transcript says of web search. */
+  const policiesOfStep = (
+    rootDir: string,
+    unit: AgentStepWorkUnit,
+    input: Partial<Parameters<typeof agentStepExecutor>[0]> = {}
+  ) =>
+    Effect.gen(function* () {
+      const started: AgentStepWorkUnit['policies'][] = []
+      const said: AgentEvent[] = []
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        transcripts: (_work, entries) =>
+          Effect.sync(
+            () => void said.push(...entries.flatMap(({ event }) => (event.kind === 'no_web_search' ? [event] : [])))
+          ),
+        runAgent: hosted =>
+          Effect.sync(() => {
+            started.push(hosted.policies)
+
+            return { status: 'finished' as const }
+          }),
+        ...input
+      })(unit)
+
+      return { outcome, started, said }
+    })
+
+  const blocking = { 'kitman.config.ts': repositoryConfig("{ sandbox: { webSearch: 'blocked' } }") }
+
+  const replica = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return { origin: yield* forge, rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }) }
+  })
+
+  it.live.each(['write', 'read', 'none'] as const)(
+    "blocks web search for a Step with checkout %s when the base branch's file does",
+    checkout =>
+      Effect.gen(function* () {
+        const { origin, rootDir } = yield* replica
+
+        yield* committed(origin, 'main', blocking)
+
+        const { started } = yield* policiesOfStep(rootDir, work(origin, { checkout, baseline: 'origin/main' }))
+
+        expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live("reads it with the Runner's own access for a Step whose lease reaches no repository", () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+      const asked: string[] = []
+
+      yield* committed(origin, 'main', blocking)
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { checkout: 'none' }), {
+        forgeAccess: () =>
+          Effect.fail(new KitmanAnswer({ message: 'No checkout', code: 'capability_denied', status: 403 })),
+        repositoryAccess: repoBinding => Effect.sync(() => void asked.push(repoBinding.id))
+      })
+
+      expect(new Set(asked)).toEqual(new Set(['repo-1']))
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('runs a Step with no checkout, without web search, when its repository cannot be read', () =>
+    Effect.gen(function* () {
+      const { rootDir } = yield* replica
+
+      const unit = work('/no/such/origin', { checkout: 'none' })
+
+      const { outcome, started } = yield* policiesOfStep(rootDir, {
+        ...unit,
+        brief: { ...unit.brief, harness: 'claude' }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('claims no block for a Harness without web search when its repository cannot be read', () =>
+    Effect.gen(function* () {
+      const { rootDir } = yield* replica
+      const unit = work('/no/such/origin', { checkout: 'none' })
+
+      const { started, said } = yield* policiesOfStep(rootDir, { ...unit, brief: { ...unit.brief, harness: 'pi' } })
+
+      expect(started).toEqual([undefined])
+      expect(said).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live("leaves it to the base branch, whatever the change's own file says", () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'kitman/run/run-1', blocking)
+
+      const added = yield* policiesOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(added.outcome.status).toBe('completed')
+      expect(added.started).toEqual([undefined])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('stays blocked when the change takes the block out', () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'main', blocking)
+      yield* committed(origin, 'kitman/run/run-1', { 'kitman.config.ts': repositoryConfig('{}') })
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    ['workspace', 'workspace'],
+    ['team', 'team'],
+    ['run', 'repository'],
+    ['agent', 'repository']
+  ] as const)("names the higher level when Kitman's %s blocks it too", ([level, named]) =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'main', blocking)
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { policies: { webSearch: { level } } }))
+
+      expect(started).toEqual([{ webSearch: { level: named } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('says on the Run that a Harness has no web search of its own to switch off, and only then', () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+      const policies = { webSearch: { level: 'team' as const } }
+
+      const saidBy = (harness: string, overrides: Partial<AgentStepWorkUnit>) =>
+        Effect.map(
+          policiesOfStep(rootDir, work(origin, { ...overrides, brief: { ...work(origin).brief, harness } })),
+          ({ said }) => said
+        )
+
+      expect(yield* saidBy('pi', { policies })).toEqual([{ kind: 'no_web_search', harness: 'pi', level: 'team' }])
+      expect(yield* saidBy('codex', { policies })).toEqual([])
+      expect(yield* saidBy('pi', {})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
 })
 
 describe("an agent Step's network from the base branch's Repository Profile", () => {

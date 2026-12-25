@@ -80,6 +80,7 @@ definePageMeta({ layout: 'dashboard' })
               <dt>Model</dt><dd>{{ agent.model ?? 'Default' }}</dd>
               <dt>Network</dt><dd>{{ network }}</dd>
               <template v-if="agent.sandbox"><dt>Sandbox</dt><dd>{{ agent.sandbox }}</dd></template>
+              <template v-if="agent.webSearch"><dt>Web search</dt><dd>Blocked</dd></template>
             </dl>
           </section>
           <section class="kitman-record-section" aria-labelledby="agent-loops">

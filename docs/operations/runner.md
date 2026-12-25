@@ -747,6 +747,15 @@ port. Kitman sends the blocked hosts beside the allowed ones, each with the leve
 refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
 
+Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
+through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with
+the Work Unit as `policies.webSearch`, and the Runner adds `sandbox.webSearch` of the `kitman.config.ts` at the head of
+the Run's base branch. A Step with no checkout is held to that file too, read with the Runner's own access to the
+repository; if it cannot be read, a Harness with web search runs without it and the Runner logs `runner_repository_policy_unread`.
+Every sandbox gets the same launch: Claude Code with `--disallowedTools WebSearch`, Codex with `web_search="disabled"` and
+Antigravity with a hook that denies `search_web`. Pi and OpenCode have no search of their own, which the Transcript says.
+A Runner too old to know policies ignores them.
+
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
 `~/.claude/projects/<worktree>`: the Runner empties that directory before the Step and reads only real files inside

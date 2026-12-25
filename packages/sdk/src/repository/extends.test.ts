@@ -302,6 +302,14 @@ describe('extends', () => {
       { dockerfile: 'first/kitman.config.ts', platform: 'second/kitman.config.ts' }
     ],
     [
+      'an inherited web search block, which the config cannot lift',
+      "{ platform: 'linux' }",
+      "{ webSearch: 'blocked' }",
+      '{}',
+      { webSearch: 'blocked', platform: 'linux' },
+      { webSearch: 'first/kitman.config.ts', platform: 'kitman.config.ts' }
+    ],
+    [
       "the config's own registry in place of an inherited one",
       "{ registry: 'own' }",
       "{ registry: 'shared', platform: 'macos' }",

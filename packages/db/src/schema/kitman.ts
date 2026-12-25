@@ -61,6 +61,7 @@ import type {
   ExternalEffectProviderTargetIdentity,
   ForgeAccessPurpose,
   LoopStepOutput,
+  PolicyValue,
   ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
@@ -150,6 +151,8 @@ export type ProgramStepLaunch = {
   readonly model?: string
   readonly network?: AgentSandboxNetwork
   readonly sandbox?: 'docker'
+  /** The Agent switches its own web search off. */
+  readonly webSearch?: PolicyValue
   /** The Agent's tool capabilities beyond the base tools. */
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */

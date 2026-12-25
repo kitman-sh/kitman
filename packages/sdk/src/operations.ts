@@ -217,6 +217,7 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'Policy',
   'RegistryConnection',
   'GithubConnection',
   'GitlabConnection',
@@ -229,6 +230,8 @@ const authorityVerbs = new Set([
   'join',
   'add',
   'remove',
+  'block',
+  'unblock',
   'mint',
   'redeem',
   'set',
@@ -1673,6 +1676,30 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['network-hosts'],
     summary:
       "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listPolicies',
+    parameters: ['workspaceId', 'scope'],
+    namespacePath: ['policies', 'list'],
+    tags: ['policies'],
+    summary:
+      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+  },
+  {
+    name: 'blockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'block'],
+    tags: ['policies'],
+    summary:
+      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+  },
+  {
+    name: 'unblockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'unblock'],
+    tags: ['policies'],
+    summary:
+      "Lifts the block the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId) set itself, and no other level's. Only a person may, never an agent. Audited."
   },
   {
     name: 'listRegistryConnections',

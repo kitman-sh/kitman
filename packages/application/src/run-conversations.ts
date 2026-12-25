@@ -1,4 +1,5 @@
 import {
+  type BlockedPolicies,
   type ConversationGrant,
   type ConversationGrantSubject,
   converseCredentialMatches,
@@ -7,7 +8,8 @@ import {
   decodeConversationGrant,
   journalSuccess,
   runFileReferences,
-  validateAgentOutput
+  validateAgentOutput,
+  withPolicyBlock
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -20,6 +22,7 @@ import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './erro
 import { leaseExpiry } from './lease'
 import { resolveProgramAgent } from './loop-catalog'
 import { deliveryOwnerOf } from './notifications'
+import { blockedPoliciesOf } from './policy.store'
 import { settleDeferred, type Transaction } from './program-journal'
 import type { Notifications } from '@kitman/tasks/application'
 
@@ -32,6 +35,7 @@ export type OpenConversation = {
   readonly agent: { readonly id: string; readonly role: string } & JsonObject
   readonly output: JsonValue
   readonly grants?: readonly ConversationGrant[]
+  readonly policies?: BlockedPolicies
   /** A lease is live, so a claim needs `takeOver`. */
   readonly attached: boolean
 }
@@ -162,7 +166,7 @@ const agentOf = (tx: Transaction, run: typeof runs.$inferSelect, row: Conversati
     pinnedVersionId: run.kitVersionId,
     agent: row.agentId
   }).pipe(
-    Effect.map(resolved => {
+    Effect.map((resolved): OpenConversation['agent'] => {
       // SAFETY: an Agent's fields are the JSON its Kit declared.
       return { ...(resolved?.agent as JsonObject | undefined), id: row.agentId, role: row.role }
     })
@@ -226,13 +230,17 @@ export const conversationOperations = (
         const run = yield* starterRun(tx, input.runId, input.userId)
         const row = yield* requireOpen(tx, run)
         const now = yield* currentDate
+        const agent = yield* agentOf(tx, run, row)
+        const blocked = yield* blockedPoliciesOf(tx, run)
+        const policies = agent.webSearch === 'blocked' ? withPolicyBlock(blocked, 'webSearch', 'agent') : blocked
 
         return {
           runId: run.id,
           step: row.step,
           prompt: row.prompt,
-          agent: yield* agentOf(tx, run, row),
+          agent,
           output: row.outputSchemaJson,
+          ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(row.grants === null ? undefined : { grants: grantsOf(row) }),
           attached: leaseLive(row, now)
         } satisfies OpenConversation

@@ -30,4 +30,6 @@ export * from './storage'
 
 export * from './network-host'
 
+export * from './policy'
+
 export * from './registry-connection'
