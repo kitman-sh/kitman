@@ -174,12 +174,14 @@ export const networkHostsAtom = Atom.family((workspaceId: string) =>
     .pipe(Atom.withReactivity([networkHostsKey(workspaceId)]))
 )
 
+/** A Run's hosts are added from the CLI or the API. */
+export type SettingsNetworkHostScope = Exclude<NetworkHostScope, { readonly runId: string }>
+
 export const networkHostChangeAtom = kitmanRuntime.fn(
   (change: {
     readonly kind: 'add' | 'remove'
     readonly workspaceId: string
-    /** A Run's hosts are added from the CLI or the API. */
-    readonly scope: Exclude<NetworkHostScope, { readonly runId: string }>
+    readonly scope: SettingsNetworkHostScope
     readonly effect: NetworkHostEffect
     readonly host: string
   }) => {
