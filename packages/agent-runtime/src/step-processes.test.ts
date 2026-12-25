@@ -93,10 +93,16 @@ const herdrCoreRuns =
     )
   ))
 
-/** A `/proc` whose files of a process are those of its last look, one look at its environment after the other. */
+/**
+ * A `/proc` whose files of a process are those of its last look, one look at its environment after the other. An
+ * `undefined` environment is refused.
+ */
 const fakeProc = (
   processes: Readonly<
-    Record<string, readonly { readonly environ: string; readonly cmdline: string; readonly startCode: number }[]>
+    Record<
+      string,
+      readonly { readonly environ: string | undefined; readonly cmdline: string; readonly startCode: number }[]
+    >
   >,
   stat = 'S 1 1 1 0 -1 4194304'
 ) => {
@@ -117,7 +123,9 @@ const fakeProc = (
         return new TextEncoder().encode(`${pid} (a (name) of its own) ${stat} ${fieldsBetween}${look?.startCode} 0`)
       }
 
-      return new TextEncoder().encode(file === 'environ' ? look?.environ : look?.cmdline)
+      const text = file === 'environ' ? look?.environ : look?.cmdline
+
+      return text === undefined ? undefined : new TextEncoder().encode(text)
     }
   }
 
@@ -157,11 +165,23 @@ describe('Looking for processes in /proc', () => {
     })
   )
 
-  it.live('finds a process that finished starting between two reads', () =>
+  it.live('finds a process that refuses its environment while starting', () =>
     Effect.gen(function* () {
-      const { files } = fakeProc({ 7: [bareProcess, started] })
+      const refused = { ...starting, environ: undefined }
+      const { files } = fakeProc({ 7: [refused, refused, started] })
 
       expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
+    })
+  )
+
+  it.live('finds a process that finished starting between two reads', () =>
+    Effect.gen(function* () {
+      const { files } = fakeProc({ 7: [bareProcess, started], 8: [{ ...started, environ: undefined }, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([
+        { pid: 7, command: 'sleep 300' },
+        { pid: 8, command: 'sleep 300' }
+      ])
     })
   )
 
@@ -174,13 +194,15 @@ describe('Looking for processes in /proc', () => {
     })
   )
 
-  it.live('does not wait for a process with no environment, a zombie or a kernel thread', () =>
+  it.live('does not wait for a process with no environment, one of another user, a zombie or a kernel thread', () =>
     Effect.gen(function* () {
       const bare = fakeProc({ 7: [bareProcess] })
+      // Linux shows a `start_code` of 1 to a user who may not inspect the process.
+      const anotherUsers = fakeProc({ 7: [{ ...started, environ: undefined, startCode: 1 }] })
       const zombie = fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304')
       const kernelThread = fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984')
 
-      for (const { files, looks } of [bare, zombie, kernelThread]) {
+      for (const { files, looks } of [bare, anotherUsers, zombie, kernelThread]) {
         expect(yield* scanProcMarked(files, [marker])).toEqual([])
         expect(looks.get('7')).toBe(2)
       }

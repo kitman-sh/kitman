@@ -175,10 +175,11 @@ export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Ef
     const inspect = (pid: string) => {
       let environ = files.read(`/proc/${pid}/environ`)
 
-      if (environ?.length === 0) {
+      // Linux shows an empty environment during an `exec`, and for a moment refuses it.
+      if (environ === undefined || environ.length === 0) {
         if (isStarting(pid)) return true
 
-        // It started with no environment, or finished starting between the two reads.
+        // It may have finished starting between the two reads.
         environ = files.read(`/proc/${pid}/environ`)
       }
 
