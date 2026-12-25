@@ -24,10 +24,12 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { ActionEntry } from '@kitman-sh/sdk/loop'
-import { and, desc, eq, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, getTableName, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { missionOfRun } from './mission-of-run'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
 import { latestLoopOf, moveHeldBackIn, onDevVersion } from './program-run/pm-loop-upgrade'
@@ -48,6 +50,14 @@ export type PmSpend = {
   /** Tasks released into those Missions while a PM Run of the subject was on. */
   readonly releasedTasks: number
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
+}
+
+/** Questions the subject's PM Runs asked or handed on to a person, and how their addressees rated them. */
+export type PmInterruptions = {
+  readonly asked: number
+  readonly rated: number
+  /** Rated as the addressee's to decide. */
+  readonly mine: number
 }
 
 /** A Run of the PM on now, with the Loop version it runs. */
@@ -82,6 +92,7 @@ export type PmShow = {
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
+  readonly interruptions: PmInterruptions
 }
 
 export type PmShowRequest = {
@@ -176,6 +187,76 @@ const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
           ? eq(pmRuns.missionId, subject.id)
           : or(eq(pmRuns.missionId, subject.id), eq(pmRuns.visionId, mission.visionId))
     }
+  })
+
+const interruptionRun = alias(runs, 'interrupting_run')
+
+/**
+ * The PM interruptions the subject's own PM Runs and their Child Runs asked or handed on, and, for a Mission, those of
+ * the pm-mission Child Runs that drove it. Attributed by the Run that made each, so a restarted PM or a Mission that
+ * moved on keeps them where they were made. Counted only in Runs the reader can read, about Missions they can see.
+ */
+const interruptionsIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly subject: PmSubject
+    readonly own: readonly string[]
+    readonly drivers: readonly string[]
+  }
+) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+    const { workspaceId, subject, own, drivers } = input
+
+    const children =
+      own.length === 0 && drivers.length === 0
+        ? []
+        : yield* tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              or(
+                own.length === 0 ? undefined : inArray(runs.parentRunId, [...own]),
+                subject.kind === 'mission' && drivers.length > 0
+                  ? and(
+                      inArray(runs.parentRunId, [...drivers]),
+                      eq(runs.loopId, pmMissionLoop),
+                      sql`${runs.inputJson}->>'missionId' = ${subject.id}`
+                    )
+                  : undefined
+              )
+            )
+
+    const attributed = [...own, ...children.map(row => row.id)]
+
+    if (attributed.length === 0) return { asked: 0, rated: 0, mine: 0 } satisfies PmInterruptions
+
+    const aboutMission = sql`coalesce(${questions.pmMissionId}, ${interruptionRun.inputJson}->>'missionId', ${missionOfRun(questions.runId)})`
+
+    const [counts] = yield* tx
+      .select({
+        asked: sql<number>`count(*)::int`,
+        rated: sql<number>`count(${questions.pmRatedMine})::int`,
+        mine: sql<number>`(count(*) FILTER (WHERE ${questions.pmRatedMine}))::int`
+      })
+      .from(questions)
+      .innerJoin(runs, eq(runs.id, questions.runId))
+      .leftJoin(
+        interruptionRun,
+        eq(interruptionRun.id, sql`coalesce(${questions.handedOnByRunId}, ${questions.askedByRunId})`)
+      )
+      .where(
+        and(
+          eq(questions.workspaceId, workspaceId),
+          isNotNull(questions.pmKind),
+          or(inArray(questions.askedByRunId, attributed), inArray(questions.handedOnByRunId, attributed)),
+          readableRunAs(getTableName(runs), reader),
+          readableMission(aboutMission, reader)
+        )
+      )
+
+    return { asked: counts?.asked ?? 0, rated: counts?.rated ?? 0, mine: counts?.mine ?? 0 } satisfies PmInterruptions
   })
 
 /**
@@ -342,6 +423,13 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const actions = page.flatMap(row => (isJournaledAction(row.exit) ? [{ ...row.exit.value, runId: row.runId }] : []))
 
+    const interruptions = yield* interruptionsIn(tx, {
+      workspaceId,
+      subject,
+      own: recorded.filter(row => row.own).map(row => row.runId),
+      drivers: driverIds
+    })
+
     const [current] =
       found.pmRunId === null
         ? []
@@ -465,6 +553,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
                 cached: (BigInt(tokens.cached) / BigInt(releasedTasks)).toString(),
                 incomplete: unreportedAttempts > 0
               }
-      }
+      },
+      interruptions
     } satisfies PmShow
   })
