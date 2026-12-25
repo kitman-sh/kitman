@@ -257,10 +257,10 @@ describe('a Task whose Build failed again after its retry', () => {
       {
         taskId: 'task-1',
         missionId,
-        note: 'Kitman itself looks at fault, in Runs build-1: The Runner dropped its Output.'
+        note: 'Kitman itself looks at fault, in Runs build-1: its blocker Task holds the evidence'
       }
     ])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked'])
+    expect(kinds(ran).slice(0, 2)).toEqual(['handed_on', 'parked'])
   })
 
   it('is asked about, not parked, when the diagnose Step fails, as a standing order may forbid parking it', async () => {

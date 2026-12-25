@@ -8,6 +8,16 @@ export const splitKind = 'split'
 /** The follow-up kind of a Task the narrowTask Step files. */
 export const narrowedKind = 'narrowed'
 
+/** The follow-up kind of the blocker Task the fileKitmanBug Step files. */
+export const kitmanFaultKind = 'kitman-fault'
+
+/** The follow-up kinds that are a Step's own, by the Step. */
+export const reservedFollowUpKinds: ReadonlyMap<string, string> = new Map([
+  [splitKind, 'splitOff'],
+  [narrowedKind, 'narrowTask'],
+  [kitmanFaultKind, 'fileKitmanBug']
+])
+
 /** The source Task's split-off Tasks that still hold their criteria: every one but the canceled and duplicate. */
 export const splitOffsOf = (tx: Pick<Transaction, 'select'>, workspaceId: string, sourceTaskId: string) =>
   tx

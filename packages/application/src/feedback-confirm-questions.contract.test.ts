@@ -149,6 +149,8 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
 
       return ConfirmedFeedbackFiler.of({
         configured: true,
+        hosting: 'cloud',
+        kitmanVersion: '0.10.67',
         file: feedback =>
           Effect.gen(function* () {
             yield* db
@@ -159,8 +161,8 @@ contract('A person confirms sending a prepared Kitman bug through a human-only Q
                 kind: 'bug',
                 payload: feedback.payload,
                 senderWorkspaceId: feedback.workspaceId,
-                senderType: 'person',
-                senderId: feedback.personId,
+                senderType: feedback.sender.type,
+                senderId: feedback.sender.id,
                 status: 'received'
               })
               .onConflictDoNothing()

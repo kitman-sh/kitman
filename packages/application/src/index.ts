@@ -191,6 +191,8 @@ export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './conf
 
 export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
 
+export { agentMaySendBugIn, feedbackFingerprint } from './feedback-bugs'
+
 export * from './feedback-fixes'
 
 export * from './web-push'

@@ -271,7 +271,7 @@ const addresseeOf = (
  * or `question.settled`, in delivery's order, so the PM's Runs it then locks come after it, as they do when an Event
  * wakes them.
  */
-const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
+export const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
   Effect.gen(function* () {
     const [leased] = yield* tx
       .select({ run: runs })

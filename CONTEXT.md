@@ -609,7 +609,7 @@ The decision that makes a proposed Design the approved one: approve, request cha
 
 ## PM Loop
 
-The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note and the `Parked by PM` Label if not, where it stays until someone moves it on; the PM never edits code itself. It uses only Steps a user's Loop can use.
+The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note and the `Parked by PM` Label if not, where it stays until someone moves it on. A Task Kitman itself failed is parked behind a blocker Task, `Kitman bug: <error class>`, one per fault in the Mission, whose bug the PM sends as [Kitman Feedback](#kitman-feedback) or asks the lead to, and is moved back to pickup once the running Kitman contains the fix. The PM never edits code itself. It uses only Steps a user's Loop can use.
 
 ## Kitman Feedback
 

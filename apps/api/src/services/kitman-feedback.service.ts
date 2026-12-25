@@ -1,10 +1,12 @@
 import {
+  agentMaySendBugIn,
   type ConfirmedFeedbackFilerValue,
+  feedbackFingerprint,
   FeedbackForwarder,
   openFeedbackConfirmQuestionIn,
   feedbackSenderKey,
   KitmanDb,
-  reconcileFeedbackFixes,
+  reconcileCommittedFeedback,
   type FeedbackFixScope,
   settledFeedbackStatuses
 } from '@kitman/application'
@@ -52,13 +54,7 @@ import {
   validateFeedbackIntake
 } from '@kitman/core/kitman-feedback-intake'
 import { currentDate, wallClockMillis } from '@kitman/core/time'
-import {
-  agentMaySendBug,
-  createId,
-  DefaultKitmanHosting,
-  type KitmanHosting,
-  type TaskStateCategory
-} from '@kitman/core'
+import { createId, DefaultKitmanHosting, type KitmanHosting, type TaskStateCategory } from '@kitman/core'
 import { deliveryOwnerOf } from '@kitman/application'
 import {
   feedbackBlockers,
@@ -70,8 +66,7 @@ import {
   taskThreadEntries,
   teamMembers,
   teams,
-  workUnits,
-  workspaceFeedbackSettings
+  workUnits
 } from '@kitman/db'
 import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
@@ -79,7 +74,6 @@ import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
 import { and, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
-import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -457,10 +451,6 @@ type PublishedResolution = { readonly resolution: string | null; readonly fixRel
 
 const feedbackActor = { type: 'system', id: 'kitman_feedback' } as const
 
-/** Taken without the Kitman version, so one failure folds across versions. */
-const fingerprintOf = (failure: NonNullable<ReturnType<typeof canonicalFailure>>) =>
-  digestSha256(`kitman-feedback-fingerprint.v1:${failure.errorClass}:${failure.stepKind}:${failure.harnessKind}`, 'hex')
-
 const FiledEvidence = Schema.Struct({
   evidence: Schema.Struct({ failures: Schema.Array(Schema.Struct({ runId: Schema.String })) })
 })
@@ -496,8 +486,6 @@ const isFeedbackStatus = Schema.is(FeedbackStatus)
 
 /** How long reading Feedback waits for the intake before it answers with the statuses it already has. */
 const intakeRefreshWaitMs = 5_000
-
-const reconcileRetries = 2
 
 /** How long a status request with `after` waits for a change before it answers anyway. */
 export const intakeStatusWaitMs = 25_000
@@ -723,7 +711,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         }
 
         const failure = canonicalFailure(feedback.payload)
-        const fingerprint = failure === undefined ? undefined : fingerprintOf(failure)
+        const fingerprint = failure === undefined ? undefined : feedbackFingerprint(failure)
 
         return yield* db.transaction(tx =>
           Effect.gen(function* () {
@@ -1071,13 +1059,15 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
     const confirmedFiler: ConfirmedFeedbackFilerValue = {
       configured: destination !== undefined || config.feedbackIntakeUrl !== undefined,
+      hosting,
+      kitmanVersion: config.build?.version,
       file: feedback =>
         file({
           id: feedback.id,
           submissionId: digestSha256(feedback.submissionId, 'hex'),
           payload: feedback.payload,
           workspaceId: feedback.workspaceId,
-          sender: { type: 'person', id: feedback.personId }
+          sender: feedback.sender
         })
     }
 
@@ -1088,17 +1078,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       tokenSecret,
       configured: destination !== undefined || config.feedbackIntakeUrl !== undefined,
       evidence: (actor, input) => senderBugEvidence(actor, input).pipe(Effect.provideContext(context)),
-      agentMaySendBug: workspaceId =>
-        db
-          .select({ agentFeedbackBugs: workspaceFeedbackSettings.agentFeedbackBugs })
-          .from(workspaceFeedbackSettings)
-          .where(eq(workspaceFeedbackSettings.workspaceId, workspaceId))
-          .pipe(
-            Effect.map(rows =>
-              agentMaySendBug({ hosting, ...(rows[0] ? { agentFeedbackBugs: rows[0].agentFeedbackBugs } : undefined) })
-            ),
-            Effect.mapError(toError)
-          ),
+      agentMaySendBug: workspaceId => agentMaySendBugIn(db, workspaceId, hosting).pipe(Effect.mapError(toError)),
       file,
       readableDraft,
       claimDraft,
@@ -1329,15 +1309,11 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         return yield* refuse('not_feedback_task')
       }).pipe(Effect.mapError(error => asHttp(toError(error))))
 
-    /** After its trigger committed, so a failure leaves that write standing; the next start reconciles again. */
     const reconcileFixes = (scope: FeedbackFixScope) =>
-      reconcileFeedbackFixes(config.build?.version, scope).pipe(
+      reconcileCommittedFeedback(config.build?.version, scope).pipe(
         Effect.provideService(KitmanDb, db),
         Effect.provideService(TaskProgress, progress),
-        Effect.provideService(Notifications, notifications),
-        Effect.retry({ times: reconcileRetries }),
-        Effect.catchCause(cause => Effect.logWarning('feedback_fix_reconcile_failed', Cause.pretty(cause))),
-        Effect.asVoid
+        Effect.provideService(Notifications, notifications)
       )
 
     /**
