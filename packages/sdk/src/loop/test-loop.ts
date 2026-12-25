@@ -213,6 +213,7 @@ export type HostActivities = {
     readonly record: RunOf<typeof RecordDeployStep>
     readonly target: RunOf<typeof DeployTargetStep>
   }
+  readonly startRun: { readonly run: RunOf<typeof StartRunStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -260,7 +261,8 @@ const overriddenSteps = (
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
-    liveBranches: overrides.changeRequestRead?.liveBranches
+    liveBranches: overrides.changeRequestRead?.liveBranches,
+    startRun: overrides.startRun?.run
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))

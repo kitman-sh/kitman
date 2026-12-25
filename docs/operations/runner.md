@@ -8,6 +8,8 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
+
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or
 refused credential is replaced: `kitman pair` provisions a new key pair with the
@@ -84,24 +86,58 @@ data directory, which only the Runner's user can open:
 - `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
   path to 107 bytes, so install refuses a data directory that is too deep.
 - `state`: its machines, images and database, apart from any smolvm you run.
+- `images`: the only directory whose image archives it boots. A released Runner
+  leaves it empty.
 
 It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
 Runner's unit, so restarting or updating the Runner leaves it running. systemd
 restarts it on failure, and `KillMode=process` keeps its Environments running
-meanwhile. smolvm also binds a loopback port for its guests, 10081 unless told
-otherwise; install picks a free one from 20000 to 29999, so several Engines fit
-on one machine.
+meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
+cgroup below the service's own. smolvm also binds a loopback port for its
+guests, 10081 unless told otherwise; install picks a free one from 20000 to
+29999, so several Engines fit on one machine.
+
+While it runs, a Runner whose Engine was installed when it started measures its
+Environments once a second: the highest memory in use, the processor time and the
+duration of each Work Unit's work in an Environment, and of its setup and each
+check. It keeps these sizes in `sizes/<runner-id>.json` of its data directory,
+through restarts. A size whose Environment was lost, or went unsampled for over 10
+seconds, is marked `partial`. Nothing takes the sizes yet
+([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
 Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
+A project that names no image gets Kitman's own: Debian stable with Docker Engine,
+buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
+tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
+`kitman` release pins that image by digest, and a Runner refuses one named without
+a digest. `kitman runner engine status` shows the image. A `kitman` run from a
+checkout pins none: it boots `images/environment.tar`, which
+`scripts/platform-images.sh archive <path of that file>` builds.
+
 `kitman runner engine remove` stops it, ends any Environment it left running,
 and deletes its unit, socket, state and every version. `kitman runner remove`
 leaves the Engine and prints this command, which still works once the Runner is
 gone.
+
+#### Access to KVM
+
+The Engine needs `/dev/kvm`. Linux sends a change event for it at every VM start
+and stop, and udev then sets its owner and mode again, so access given with
+`chmod` or `chown` works for the first VM and is then lost. `no_kvm` says which
+of these it is: the device is missing, this user may not open it (with the owner,
+group and mode found), access was lost after a VM, which needs a udev rule, or the
+Engine could not start the VM. Kitman never changes the machine's udev rules.
+
+A Runner makes the same check when it starts, and each heartbeat opens the device
+again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
+Runner whose work uses VMs, which no setting turns on yet.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -640,9 +676,15 @@ herdr-core's environment does not reach the agent. It reaches only:
 - npm, PyPI, crates.io, the Go module proxy, RubyGems and Maven Central;
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
-- the network hosts the Run's Team allows in Kitman (`kitman network-host`, the API, the SDK, or Settings → Agent
-  boundaries), which Kitman sends with each of that Team's Work Units;
+- the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
+  Agent boundaries for a Team's), which Kitman sends with each of their Work Units;
 - the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
+
+It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
+`checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
+port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
+refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+enforces no network, so it enforces no block either.
 
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
@@ -831,7 +873,8 @@ An allowlisted Step's container sits on a docker network with no route out (`--i
 egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which tunnels
 HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's `HTTPS_PROXY` and
 `HTTP_PROXY` point at it. Plain `http://` through the proxy is refused. An Agent with `network: 'open'` runs on
-the bridge with normal egress.
+the bridge with normal egress, unless its Workspace or Team blocks a host: its container then goes through the proxy too,
+which sends to every host but the blocked ones, so only what speaks through an HTTP proxy works.
 
 A docker Step with Secrets holds references, as in srt: its environment, and the files the Runner writes in its home
 such as Codex's `auth.json`, hold `secret://team/<NAME>` or `secret://workspace/<NAME>`, and the values stay in the
@@ -939,8 +982,8 @@ the rest, and again those whose evidence is of a check that could not start or o
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches
-Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Team allows in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
-fetch pinned Kit sources from `github.com`). A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
+Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Workspace and Team allow in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
+fetch pinned Kit sources from `github.com`), less the hosts its Workspace or Team blocks. A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
 its backend, so a repository's tests can skip what needs the operator's own machine; Kitman's skip the real
 herdr-core and the installed Pi and Codex. A repository whose kitman.config.ts declares `sandbox: { services: [{ kind: 'postgres', checks: [...] }] }`
 gets a disposable Postgres per checkout for the checks it names: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as

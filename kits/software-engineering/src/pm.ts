@@ -368,7 +368,13 @@ export default defineLoop({
               scope: { in: [...scope.in], out: [...scope.out] },
               teamId
             },
-            { purpose: 'pm:plan', idempotencyKey: key, scope: { missionId: accepted.missionId }, teamId }
+            {
+              purpose: 'pm:plan',
+              idempotencyKey: key,
+              scope: { missionId: accepted.missionId },
+              teamId,
+              defaultRepository: true
+            }
           ).pipe(Effect.catchTag('StepFailed', failure => Effect.succeed(failure)))
 
           if (started instanceof StepFailed)

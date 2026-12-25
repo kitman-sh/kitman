@@ -1,12 +1,20 @@
-import type { Run } from '@kitman/core'
+import { isReleaseRun, type Run } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { missions, repoBindings, runs, teamDeliverySettings, teams, visions } from '@kitman/db'
-import { readableMission, readableRun, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { missions, releases, repoBindings, runs, teamDeliverySettings, teams, visions } from '@kitman/db'
+import {
+  readableMission,
+  readableRun,
+  readableTeam,
+  readableVision,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { publicationsOf } from '../release-runs'
 import { settledResultOf } from '../run-events'
 import { admitIn, namedTask, refuseSecondRun } from './admission'
 import { readerOf } from './missions'
@@ -21,11 +29,13 @@ export type StartRunRequest = {
   /** Finds the Run any earlier start with the same key by a Run of the same Delivery Owner started, instead. */
   readonly idempotencyKey?: string
   readonly taskId?: string
+  /** The Team a Run with no Task is in, whose privacy it takes; the calling Run's when left out. */
+  readonly teamId?: string
   /** The Mission or Vision a Run with no Task works for. */
   readonly missionId?: string
   readonly visionId?: string
-  /** The Team the Run starts in instead of the caller's, working in that Team's default repository. */
-  readonly teamId?: string
+  /** Refuses the start with repo_binding_not_found unless its Team has an active default repository. */
+  readonly defaultRepository?: boolean
 }
 
 export type StartedRun = {
@@ -41,6 +51,20 @@ export type RunResult = {
   readonly status: Run['status']
   readonly parentRunId?: string
   readonly startedByRunId?: string
+  readonly taskId?: string
+  readonly teamId?: string
+  readonly input?: JsonValue
+  readonly repoBindingId?: string
+  /** What a Release Run, or the Release it continued, published, however it ended; `runId` names the Run that did. */
+  readonly published?: {
+    readonly runId: string
+    readonly tag: string
+    readonly revision?: string
+    readonly previousTag?: string
+    readonly url?: string
+  }
+  /** It published, in a Team the Delivery Owner may not see. */
+  readonly publishedHidden?: true
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
@@ -73,6 +97,18 @@ const ownerOf = (run: typeof runs.$inferSelect) => {
 
 const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, request: StartRunRequest) =>
   Effect.gen(function* () {
+    if (request.teamId !== undefined) {
+      const [seen] = yield* tx
+        .select({ id: teams.id })
+        .from(teams)
+        .where(
+          and(eq(teams.id, request.teamId), eq(teams.organizationId, workspaceId), readableTeam(teams.id, { person }))
+        )
+        .limit(1)
+
+      if (seen === undefined) return yield* new ApplicationError('team_not_found', 'Team not found')
+    }
+
     if (request.missionId !== undefined) {
       const [seen] = yield* tx
         .select({ id: missions.id })
@@ -106,32 +142,58 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
     }
   })
 
-/** Refuses a Team the Delivery Owner cannot see, or one with no active default repository they can. */
-const requireTeamWithDefault = (tx: Transaction, workspaceId: string, person: string, teamId: string) =>
+/** Refuses a Team with no active default repository the Delivery Owner can see. */
+const requireDefaultRepository = (tx: Transaction, workspaceId: string, person: string, teamId: string | null) =>
   Effect.gen(function* () {
-    const [team] = yield* tx
-      .select({ defaultRepoBindingId: repoBindings.id })
-      .from(teams)
-      .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, teams.id))
-      .leftJoin(
-        repoBindings,
-        and(
-          eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId),
-          eq(repoBindings.workspaceId, workspaceId),
-          eq(repoBindings.status, 'active'),
-          readableTeam(repoBindings.teamId, { person })
-        )
-      )
-      .where(and(eq(teams.id, teamId), eq(teams.organizationId, workspaceId), readableTeam(teams.id, { person })))
-      .limit(1)
+    const [found] =
+      teamId === null
+        ? []
+        : yield* tx
+            .select({ id: repoBindings.id })
+            .from(teamDeliverySettings)
+            .innerJoin(repoBindings, eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId))
+            .where(
+              and(
+                eq(teamDeliverySettings.teamId, teamId),
+                eq(repoBindings.workspaceId, workspaceId),
+                eq(repoBindings.status, 'active'),
+                readableTeam(repoBindings.teamId, { person })
+              )
+            )
+            .limit(1)
 
-    if (team === undefined) return yield* new ApplicationError('team_not_found', `Team ${teamId} not found`)
-
-    if (team.defaultRepoBindingId === null)
+    if (found === undefined)
       return yield* new ApplicationError(
         'repo_binding_not_found',
-        `Team ${teamId} has no active default RepoBinding to start the Run in`
+        'The Team has no active default RepoBinding to start the Run in'
       )
+  })
+
+/** What a Release Run, or the Release it continued, published in its repository, as the reader may see it. */
+const publishedBy = (tx: Transaction, row: typeof runs.$inferSelect, reader: TeamReaderValue) =>
+  Effect.gen(function* () {
+    if (!isReleaseRun(row)) return undefined
+
+    const continues = RuntimeType.isJsonObject(row.inputJson) ? row.inputJson.continues : undefined
+    const continued = RuntimeType.isJsonObject(continues) ? continues.runId : undefined
+
+    const run = {
+      id: row.id,
+      repoBindingId: row.repoBindingId,
+      continuedRunId: RuntimeType.isString(continued) ? continued : null
+    }
+
+    const { published, hidden } = (yield* publicationsOf(
+      tx,
+      row.workspaceId,
+      [run],
+      readableTeam(releases.teamId, reader)
+    ))(run)
+
+    return {
+      ...(published === undefined ? undefined : { published }),
+      ...(hidden ? { publishedHidden: true as const } : undefined)
+    }
   })
 
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
@@ -175,13 +237,13 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
           yield* requireScopeSeen(tx, caller.workspaceId, owner, request)
 
-          if (request.teamId !== undefined) yield* requireTeamWithDefault(tx, caller.workspaceId, owner, request.teamId)
+          const teamId = request.teamId ?? caller.teamId
 
-          const teamId = request.teamId ?? caller.teamId ?? undefined
+          if (request.defaultRepository === true) yield* requireDefaultRepository(tx, caller.workspaceId, owner, teamId)
 
           const run = yield* admitIn(tx, {
             workspaceId: caller.workspaceId,
-            ...(teamId === undefined ? undefined : { teamId }),
+            ...(teamId === null ? undefined : { teamId }),
             loop: request.loop,
             input: request.input,
             actor: { actorType: 'human', actorId: owner },
@@ -215,12 +277,19 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
         if (row === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
+        const published = yield* publishedBy(tx, row, { person: reader.person })
+
         return {
           runId: row.id,
           loop: row.loopId,
           status: row.status,
           ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
           ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
+          ...(row.taskId === null ? undefined : { taskId: row.taskId }),
+          ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+          ...(row.inputJson === null ? undefined : { input: row.inputJson }),
+          ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
+          ...published,
           ...(unsettledStatuses.includes(row.status) ? undefined : yield* settledResultOf(tx, row))
         }
       })

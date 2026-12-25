@@ -7,7 +7,7 @@ import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
-import { NetworkHost } from './network-host'
+import { BlockedNetworkHost, NetworkHost } from './network-host'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
@@ -60,6 +60,11 @@ export const WorkUnitLeaseInput = Schema.Struct({
   capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
+/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
+export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
+
 const WorkUnitStatus = Schema.Union([
   Schema.Literal('pending'),
   Schema.Literal('claimed'),
@@ -76,6 +81,9 @@ export const LoopCheckout = Schema.Union([Schema.Literal('none'), Schema.Literal
 
 /** Kitman's public storage origin, which Run File uploads go to; every sandbox allows its host. */
 const StorageOrigin = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)))
+
+/** Hosts the Run's Workspace and Team block, which its sandbox refuses on an open network too. */
+const BlockedHosts = Schema.optionalKey(Schema.Array(BlockedNetworkHost))
 
 /**
  * Whose a Step's Secret is, which names its reference, the hosts that reference may be swapped for its value at, and
@@ -174,8 +182,9 @@ export const AgentStepWorkUnit = Schema.Struct({
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   /** The Agent's own network; the Runner adds the defaults. */
   network: Schema.optionalKey(AgentSandboxNetwork),
-  /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -221,6 +230,7 @@ export const OrchestrationWorkUnit = Schema.Struct({
   journal: RunJournal,
   /** The hosts the Loop declares besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin,
   /** The Runner spawns the Run's bundle with this Loop id and credential. */
   program: Schema.Struct({
@@ -229,8 +239,11 @@ export const OrchestrationWorkUnit = Schema.Struct({
   })
 })
 
-/** What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. */
-export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program']))
+/**
+ * What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. Blocked hosts are left
+ * out: a Kit built against an older SDK refuses a Work Unit with a field it does not know.
+ */
+export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program', 'blockedHosts']))
 
 export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 
@@ -346,7 +359,11 @@ export const ResolvedChecks = Schema.Union([
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
-  Schema.Struct({ refused: Schema.String })
+  Schema.Struct({
+    refused: Schema.String,
+    /** The base branch declares no checks and the verification was given none, so its Step fails with this as its code. */
+    failureClass: Schema.optionalKey(Schema.Literal('NoChecks'))
+  })
 ])
 
 const MetricName = Schema.String.check(
@@ -718,8 +735,9 @@ export const VerificationWorkUnit = Schema.Struct({
    * log for each check at the head, at the baseline and run again. All of them when left out.
    */
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin
 })
 
@@ -789,9 +807,10 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a verify with
+ * nothing to run as the base branch declares no checks.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled', 'NoChecks'])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
