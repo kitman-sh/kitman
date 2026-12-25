@@ -142,6 +142,17 @@ const egress = Effect.map(egressDecider, ({ address, flows }) => ({
   binding: (digit: string): EgressBinding => ({ address, token: digit.repeat(64), mediated: true })
 }))
 
+/** A started machine whose connections a decider of its own decides on. */
+const startedMachine = Effect.gen(function* () {
+  const { image } = yield* EngineUnderTest
+  const machines = yield* Machines
+  const { binding, flows } = yield* egress
+  const machine = yield* machines.create(image)
+  const { pid, mediationMachineId } = yield* machines.start(machine, binding('a'))
+
+  return { machines, machine, pid, mediationMachineId, binding, flows }
+})
+
 /** A UDP port of this machine, and what arrives there. */
 const udpListener = Effect.gen(function* () {
   const received: string[] = []
@@ -187,11 +198,8 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
     it.effect('keeps its VMs and their detached commands through a restart of its server', () =>
       Effect.gen(function* () {
-        const { image, restart } = yield* EngineUnderTest
-        const machines = yield* Machines
-        const { binding } = yield* egress
-        const machine = yield* machines.create(image)
-        const { pid } = yield* machines.start(machine, binding('a'))
+        const { restart } = yield* EngineUnderTest
+        const { machines, machine, pid } = yield* startedMachine
         const detached = yield* machines.shell(machine, detach)
         yield* restart
 
@@ -238,11 +246,8 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
     it.effect('resumes a paused VM with its egress binding, files and processes after a restart of its server', () =>
       Effect.gen(function* () {
-        const { image, restart } = yield* EngineUnderTest
-        const machines = yield* Machines
-        const { binding, flows } = yield* egress
-        const machine = yield* machines.create(image)
-        yield* machines.start(machine, binding('a'))
+        const { restart } = yield* EngineUnderTest
+        const { machines, machine, binding, flows } = yield* startedMachine
         const detached = yield* machines.shell(machine, detach)
         yield* machines.pause(machine)
         yield* restart
@@ -264,11 +269,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
     it.effect('names the VM and its parent for each mediated connection', () =>
       Effect.gen(function* () {
-        const { image } = yield* EngineUnderTest
-        const machines = yield* Machines
-        const { binding, flows } = yield* egress
-        const parent = yield* machines.create(image)
-        const parentId = (yield* machines.start(parent, binding('a'))).mediationMachineId
+        const { machines, machine: parent, mediationMachineId: parentId, flows } = yield* startedMachine
         const child = yield* machines.branch(parent)
         const childId = (yield* machines.inspect(child)).mediationMachineId
 
@@ -286,12 +287,8 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
     it.effect('refuses UDP from a mediated VM', () =>
       Effect.gen(function* () {
-        const { image } = yield* EngineUnderTest
-        const machines = yield* Machines
-        const { binding, flows } = yield* egress
+        const { machines, machine, flows } = yield* startedMachine
         const { port, received } = yield* udpListener
-        const machine = yield* machines.create(image)
-        yield* machines.start(machine, binding('a'))
 
         // The VM's gateway is this machine's loopback.
         const gateway = (yield* machines.shell(machine, "ip route | awk '/^default/ { print $3 }'")).trim()
@@ -316,11 +313,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       it.effect('answers from a VM started from saved state in under 5 s', () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const { image } = yield* EngineUnderTest
-          const machines = yield* Machines
-          const { binding } = yield* egress
-          const source = yield* machines.create(image)
-          yield* machines.start(source, binding('a'))
+          const { machines, machine: source, binding } = yield* startedMachine
           const detached = yield* machines.shell(source, detach)
           const saved = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-saved-' })}/state.checkpoint`
           yield* fs.writeFile(saved, yield* machines.checkpoint(source))

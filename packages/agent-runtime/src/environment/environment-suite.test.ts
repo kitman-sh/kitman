@@ -24,7 +24,7 @@ describe('the environment suite record', () => {
   })
 
   it.each([
-    { change: 'version', release: { ...pinnedEngine, version: '1.45.1' } },
+    { change: 'version', release: { ...pinnedEngine, version: `${pinnedEngine.version}-other` } },
     { change: 'x64 hash', release: withHash('x64') },
     { change: 'arm64 hash', release: withHash('arm64') }
   ])('is not of an Engine with another $change', ({ release }) => {

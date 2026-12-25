@@ -49,6 +49,7 @@ export const suites: readonly Suite[] = [
     run: 'bun run test:test-environments',
     reads: [
       'scripts/test-environments.ts',
+      'scripts/script.ts',
       'scripts/environment-suite-fixture.test.ts',
       'packages/agent-runtime/src/environment/*'
     ]

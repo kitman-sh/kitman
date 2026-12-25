@@ -1,14 +1,12 @@
 import { EngineConnectionFailed, requestEngine } from '@kitman/agent-runtime/environment/engine-request'
-import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import { CliError } from './errors'
 
 /** Where smolvm asks what may leave a VM. A VM made to be mediated never starts or resumes without it. */
 export type EgressBinding = { readonly address: string; readonly token: string; readonly mediated: true }
-
-class MachineRequestFailed extends Data.TaggedError('MachineRequestFailed')<{ readonly message: string }> {}
 
 const Machine = Schema.Struct({
   name: Schema.String,
@@ -40,7 +38,7 @@ export const mediatedMachines = (socket: string) => {
       Effect.filterOrFail(
         ({ status }) => status >= 200 && status < 300,
         ({ status, body: said }) =>
-          new MachineRequestFailed({ message: `${method} ${path} answered ${status}: ${said.toString('utf8')}` })
+          new CliError({ message: `${method} ${path} answered ${status}: ${said.toString('utf8')}` })
       ),
       Effect.map(answer => answer.body)
     )
@@ -88,8 +86,7 @@ export const mediatedMachines = (socket: string) => {
       ask(Executed, 'POST', `/${name}/exec`, { command: ['sh', '-c', script], autoStart: false }).pipe(
         Effect.filterOrFail(
           ({ exitCode }) => exitCode === 0,
-          ({ exitCode, stderr }) =>
-            new MachineRequestFailed({ message: `${script} exited with ${exitCode}: ${stderr}` })
+          ({ exitCode, stderr }) => new CliError({ message: `${script} exited with ${exitCode}: ${stderr}` })
         ),
         Effect.map(({ stdout }) => stdout)
       )
