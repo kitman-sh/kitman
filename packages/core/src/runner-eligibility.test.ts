@@ -412,6 +412,17 @@ describe('a tool-less Step', () => {
     })
   })
 
+  test('for a Step in srt, are those the Runner reports start there, or every one srt supports', () => {
+    const offered = { harnesses: ['codex', 'pi', 'claude'], defaultHarness: 'pi' }
+
+    expect(harnessesThatCanRun(offered, { srt: true })).toEqual({ harnesses: ['pi', 'claude'], defaultHarness: 'pi' })
+    expect(harnessesThatCanRun({ ...offered, harnessesInSrt: ['codex', 'claude'] }, { srt: true })).toEqual({
+      harnesses: ['claude'],
+      defaultHarness: 'claude'
+    })
+    expect(harnessesThatCanRun({ ...offered, harnessesInSrt: [] }, {}).harnesses).toEqual(offered.harnesses)
+  })
+
   test('falls back past a Harness that cannot run it and one the Runner holds out of quota', () => {
     const runnable = harnessesThatCanRun(
       { harnesses: ['antigravity', 'claude', 'pi'], defaultHarness: 'antigravity' },

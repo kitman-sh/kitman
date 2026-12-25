@@ -2492,7 +2492,11 @@ describe('herdr-core Agent Backend in docker', () => {
         const attempt = yield* Effect.forkChild(
           AgentBackend.use(agents =>
             agents.execute(
-              request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+              request({
+                sharedRunner: true,
+                projectPlatform: 'macos',
+                sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) }
+              })
             )
           ).pipe(
             Effect.provide(
@@ -2520,7 +2524,13 @@ describe('herdr-core Agent Backend in docker', () => {
 
         expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
         expect(queue.grants).toEqual([
-          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, blockedHosts: [] }
+          {
+            attemptId: 'attempt-1',
+            workspace: '/runner/worktree/task-1',
+            sandboxed: true,
+            blockedHosts: [],
+            projectPlatform: 'macos'
+          }
         ])
 
         yield* core.report('t1', 'done')

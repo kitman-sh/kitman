@@ -18,6 +18,7 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
   SecretKeyringLive,
@@ -67,6 +68,7 @@ import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marke
 import { RepositoryReadinessServiceLive } from './services/repository-readiness.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
+import { ForgeTokensLive } from './services/forge-tokens.service'
 import { DataLifecycleServiceLive } from './services/data-lifecycle.service'
 import { forgeHttpClient } from './services/forge-http'
 import { FollowingServiceLive } from './services/following.service'
@@ -93,7 +95,7 @@ import { TaskLinkServiceLive } from './services/task-link.service'
 import { TaskThreadServiceLive } from './services/task-thread.service'
 import { WorkspaceAccessServiceLive } from './services/workspace-access.service'
 import { WorkspaceServiceLive } from './services/workspace.service'
-import { KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
+import { KitmanFeedbackService, KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
 import { WorkspaceSetupServiceLive } from './services/workspace-setup.service'
 import { PairingServiceLive } from './services/pairing.service'
 import { SignInOnboardingLive } from './services/sign-in-onboarding'
@@ -216,6 +218,10 @@ const CredentialEncryptionServiceAppLive = CredentialEncryptionServiceLive.pipe(
 
 const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, AppConfigLive))
+)
+
+const ForgeTokensAppLive = ForgeTokensLive.pipe(
+  Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, ForgeConnectionServiceAppLive))
 )
 
 const ChangeRequestServiceAppLive = ChangeRequestServiceLive.pipe(
@@ -356,8 +362,23 @@ const DriftLayer = DriftAppLive.pipe(Layer.provide(NotifyingDbLive))
 
 const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
 
+const ConfirmedFeedbackFilerAppLive = Layer.effect(
+  ConfirmedFeedbackFiler,
+  Effect.gen(function* () {
+    return (yield* KitmanFeedbackService).confirmedFiler
+  })
+).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, TasksAppLive, ObjectStorageAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      ApplicationDbLive,
+      SecretStoreAppLive,
+      TasksAppLive,
+      ObjectStorageAppLive,
+      ConfirmedFeedbackFilerAppLive
+    )
+  )
 )
 
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))
@@ -418,7 +439,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
       TranscriptStoreAppLive,
       HostEffectsAppLive,
       ForgeContentAccessAppLive,
-      ForgeConnectionServiceAppLive,
+      ForgeTokensAppLive,
       MemoryServiceAppLive,
       ProposalServiceAppLive,
       TasksAppLive,
@@ -481,6 +502,7 @@ const AppServices = Layer.mergeAll(
   DeliveryOperationServiceAppLive,
   RepoBindingServiceAppLive,
   ForgeConnectionServiceAppLive,
+  ForgeTokensAppLive,
   GithubAppServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(ForgeConnectionServiceAppLive, ChangeRequestProviderServiceAppLive, WorkspaceAccessAppLive)

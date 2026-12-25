@@ -45,7 +45,11 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
+import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { humanOnlyClass } from './human-only'
+import { readerOf, visibleMissions } from './missions'
+import { requireMissionPm } from './park-task'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
@@ -198,13 +202,27 @@ export type PmHandOff = {
   readonly reason: string
 }
 
-/** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
+/** What a PM's Question declares: its kind, recommendation and reason, and the Mission of that PM's it is about. */
 export type PmQuestionInput = {
   readonly kind: NonNullable<Question['pm']>['kind']
   readonly recommendation: string
   readonly reason: string
   readonly missionId?: string
 }
+
+/** Refuses a Mission the Run's Delivery Owner cannot see, or that the Run is not the PM of. */
+const requireOwnMission = (tx: Transaction, run: typeof runs.$inferSelect, missionId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, missionId, 'asks a Question about it')
+  })
 
 /** Who a Question goes to and may answer it: its `to`, or a PM's recipient; undefined for the Run's requester. */
 const addresseeOf = (
@@ -238,6 +256,8 @@ const addresseeOf = (
     }
 
     if (question.pm === undefined) return undefined
+
+    if (question.pm.missionId !== undefined) yield* requireOwnMission(tx, run, question.pm.missionId)
 
     return yield* pmQuestionRecipientIn(
       tx,
@@ -633,7 +653,7 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
-export const questionsStore = ({ db, noticed, ...context }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -716,7 +736,8 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
                     pmKind: question.pm.kind,
                     pmRecommendation: question.pm.recommendation,
                     pmReason: question.pm.reason,
-                    askedByRunId: run.id
+                    askedByRunId: run.id,
+                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId })
                   })
             })
             .onConflictDoNothing()
@@ -765,7 +786,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
       .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -778,12 +799,17 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     Effect.gen(function* () {
       const answered = yield* db
         .transaction(tx =>
-          answerIn(tx, input.questionId, {
-            value: input.value,
-            answeredByUserId: input.answeredByUserId,
-            ...(input.byAgent === true ? { byAgent: true } : undefined),
-            idempotencyKey: input.idempotencyKey
-          })
+          answerIn(
+            tx,
+            input.questionId,
+            {
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              ...(input.byAgent === true ? { byAgent: true } : undefined),
+              idempotencyKey: input.idempotencyKey
+            },
+            feedbackFiler
+          )
         )
         .pipe(noticed)
 
@@ -792,7 +818,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, ...context }).fileApprovedSplit(answered.id)
+        yield* planTasksStore({ db, noticed, feedbackFiler, ...context }).fileApprovedSplit(answered.id)
 
       return answered
     }),
@@ -1141,11 +1167,21 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           eq(questions.status, 'open')
         )
       )
-      .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
+      .returning({
+        id: questions.id,
+        stepKey: questions.stepKey,
+        settlesAsEvent: questions.settlesAsEvent,
+        pmMissionId: questions.pmMissionId
+      })
 
     for (const question of canceled)
       if (question.settlesAsEvent)
-        yield* questionSettledIn(tx, run, { id: question.id, name: question.stepKey, at: now }, { status: 'canceled' })
+        yield* questionSettledIn(
+          tx,
+          run,
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
+          { status: 'canceled' }
+        )
   })
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
@@ -1162,7 +1198,7 @@ const takenBy = (answer: Answer) =>
         : 'person'
 
 /** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
       .select({
@@ -1194,6 +1230,16 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (question.deferredName === null && question.stepAttemptId === null)
       return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+    // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
+    if (
+      question.status !== 'open' &&
+      question.confirmsFeedbackDraftId !== null &&
+      answer.value === sendOption &&
+      question.answerJson?.value === sendOption &&
+      question.answerJson.answeredByUserId === answer.answeredByUserId
+    )
+      return questionFromRow(question)
 
     if (run !== undefined) yield* refuseClosed(run)
 
@@ -1241,6 +1287,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
+
+    const confirms = question.confirmsFeedbackDraftId
+
+    const feedbackId =
+      confirms === null
+        ? undefined
+        : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
+
     const now = yield* currentDate
 
     if (question.deferredName !== null && resumes)
@@ -1264,6 +1318,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
           ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
+          ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
@@ -1285,11 +1340,12 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         yield* questionSettledIn(
           tx,
           asker,
-          { id: question.id, name: question.stepKey, at: now },
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           {
             status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
             answer: answer.value,
-            by: takenBy(answer)
+            by: takenBy(answer),
+            ...(feedbackId === undefined ? undefined : { feedbackId })
           }
         )
     } else if (resumes) yield* offerResume(tx, question.runId, now)

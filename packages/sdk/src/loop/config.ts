@@ -33,7 +33,10 @@ export type AgentConfig = {
   readonly skills?: readonly string[]
   /** Hosts its sandboxed Steps may reach beyond the defaults, or `open` for an Agent that browses. */
   readonly network?: { readonly hosts: readonly string[] } | 'open'
-  /** Runs its Steps only on Runners that run agents in docker, for services or a team image. */
+  /**
+   * Runs its Steps only on Runners that run agents in docker, for services or a team image; those in a macOS project
+   * run in srt all the same.
+   */
   readonly sandbox?: 'docker'
 }
 

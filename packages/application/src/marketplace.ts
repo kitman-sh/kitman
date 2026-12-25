@@ -251,7 +251,10 @@ const configuration = (db: KitmanDbValue, target: Target, layer: string) =>
     if (repositories.length === 0)
       return yield* refused(`Deploy a Kit to ${layer} first: the Marketplace adds Loops through its configuration`)
 
-    const bindings = yield* db.select().from(repoBindings).where(eq(repoBindings.workspaceId, target.workspaceId))
+    const bindings = yield* db
+      .select()
+      .from(repoBindings)
+      .where(and(eq(repoBindings.workspaceId, target.workspaceId), eq(repoBindings.status, 'active')))
 
     const binding = repositories
       .map(key => bindings.find(row => repositoryKey(`${row.host}/${row.owner}/${row.name}`) === key))

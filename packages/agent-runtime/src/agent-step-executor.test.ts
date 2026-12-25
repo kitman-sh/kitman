@@ -2,7 +2,14 @@ import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
+import {
+  type AgentStepWorkUnit,
+  ForgeAccessPurpose,
+  type ProjectPlatform,
+  type RunFileRecord,
+  type TranscriptAppendEntry,
+  type WorkUnitHeartbeatResult
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
@@ -36,6 +43,7 @@ import {
   clearSettledCheckpoints,
   gitRemote,
   listenForSignals,
+  pushWork,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
@@ -5140,6 +5148,91 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  /** Each git transfer `run` starts: the purpose its env names, or else the one last asked for, and git's command. */
+  const transfersOf = <A, E, R>(
+    run: (asks: (purpose: ForgeAccessPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
+  ) =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const transfers: string[] = []
+      let asked: ForgeAccessPurpose | undefined
+
+      yield* run(purpose =>
+        Effect.sync(() => {
+          asked = purpose
+
+          return undefined
+        })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(command => {
+            const transfer = Predicate.isTagged(command, 'StandardCommand')
+              ? command.args.find(arg => arg === 'fetch' || arg === 'ls-remote' || arg === 'push')
+              : undefined
+
+            if (transfer !== undefined && Predicate.isTagged(command, 'StandardCommand')) {
+              const named = ForgeAccessPurpose.literals.find(
+                purpose => purpose === command.options.env?.['TEST_PURPOSE']
+              )
+
+              transfers.push(`${named ?? asked}: ${transfer}`)
+            }
+
+            return real.spawn(command)
+          })
+        )
+      )
+
+      return transfers
+    })
+
+  it.live('reads the forge with access to fetch, never with access to push, when it deletes a checkpoint ref', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+
+      const transfers = yield* transfersOf(asks =>
+        clearSettledCheckpoints(
+          {
+            settledCheckpoints: Effect.succeed([
+              { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+            ]),
+            forgetCheckpoints: () => Effect.void
+          },
+          runCheckouts(rootDir, (_binding, purpose) => asks(purpose))
+        )
+      )
+
+      expect(transfers.slice(-2)).toEqual(['fetch: ls-remote', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('reads the forge with access to fetch when the branch it pushes to has moved', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const theirs = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const ours = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const author = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com']
+
+      for (const clone of [theirs, ours]) yield* runCommand('git', ['clone', '--quiet', origin, clone])
+      yield* runCommand('git', ['-C', theirs, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'Their commit'])
+      yield* runCommand('git', ['-C', theirs, 'push', '--quiet', 'origin', 'HEAD:refs/heads/fix/theirs'])
+      yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
+
+      const transfers = yield* transfersOf(() =>
+        pushWork(ours, 'fix/theirs', 'build', true, false, purpose => Effect.succeed({ TEST_PURPOSE: purpose }))
+      )
+
+      expect(transfers).toEqual(['push: push', 'fetch: fetch', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   const sweepOneCheckpoint = (rejection: 'after another sweep deleted the ref' | 'outright') =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -6913,12 +7006,122 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           })
       })(work(origin, { baseline: 'origin/main' }))
 
-      expect(asked).toEqual([{ file: 'kitman.config.ts', constraints: ['No new dependencies', 'Keep the API'] }])
+      expect(asked).toEqual([
+        {
+          file: 'kitman.config.ts',
+          constraints: ['No new dependencies', 'Keep the API'],
+          platform: 'linux',
+          branch: 'main'
+        }
+      ])
       expect(notes).toEqual([
         [
           "The repository's kitman.config.ts at the Run's base branch holds the Run to these standing constraints too, as part of its Intent:\n- No new dependencies"
         ]
       ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('tells Kitman a platform it did not know, and starts no agent for a project the Runner does not run', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const told: unknown[] = []
+      const started: unknown[] = []
+
+      const stepOn = (projectPlatforms: readonly ProjectPlatform[], id: string, known?: ProjectPlatform) =>
+        agentStepExecutor({
+          rootDir,
+          projectPlatforms,
+          heartbeat: () => Effect.succeed(submitted),
+          holdConstraints: (_work, { platform, branch }) =>
+            Effect.sync(() => {
+              told.push({ id, platform, branch })
+
+              return { added: [] }
+            }),
+          runAgent: step =>
+            Effect.sync(() => {
+              started.push({ id, projectPlatform: step.projectPlatform })
+
+              return { status: 'finished' as const }
+            })
+        })(
+          work(origin, {
+            id,
+            baseline: 'origin/main',
+            ...(known === undefined ? undefined : { projectPlatform: known })
+          })
+        )
+
+      yield* stepOn(['linux'], 'no-config')
+      yield* stepOn(['linux'], 'known', 'linux')
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ sandbox: { platform: 'macos' } }") })
+
+      expect(yield* stepOn(['linux'], 'on-linux')).toEqual({
+        status: 'failed',
+        failureSummary: expect.stringContaining('is a macOS project, which this Runner does not run')
+      })
+
+      yield* stepOn(['macos', 'linux'], 'on-a-mac')
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ sandbox: { platform: 'windows' } }") })
+
+      expect(yield* stepOn(['macos', 'linux'], 'windows', 'macos')).toEqual({
+        status: 'failed',
+        failureSummary: expect.stringContaining('is a Windows project')
+      })
+      expect(told).toEqual([
+        { id: 'no-config', platform: 'linux', branch: 'main' },
+        { id: 'on-linux', platform: 'macos', branch: 'main' },
+        { id: 'on-a-mac', platform: 'macos', branch: 'main' },
+        { id: 'windows', platform: 'windows', branch: 'main' }
+      ])
+      expect(started).toEqual([
+        { id: 'no-config', projectPlatform: 'linux' },
+        { id: 'known', projectPlatform: 'linux' },
+        { id: 'on-a-mac', projectPlatform: 'macos' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('prepares the sandbox of the platform its base branch states now, not the one Kitman held', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const asked: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        platform: 'darwin',
+        sandbox: step => {
+          asked.push(step.projectPlatform)
+
+          return 'host'
+        },
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin, { baseline: 'origin/main', projectPlatform: 'macos' }))
+
+      expect(asked).toEqual(['linux'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('runs a Step whose platform alone could not be told to Kitman', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        holdConstraints: () => Effect.fail(new LeaseFault({ message: 'Kitman is away', code: 'unavailable' })),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin))
+
+      expect(outcome.status).toBe('completed')
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

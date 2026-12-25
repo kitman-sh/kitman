@@ -1,9 +1,13 @@
 import {
   type RunnerUpdateDrainReport,
   claimCapabilities,
+  harnessesThatCanRun,
+  projectNeeds,
+  projectPlatformsOf,
   runnerOwnershipFromStorage,
   runnerTakesAgentSteps,
   servesSelectedTeams,
+  type ProjectPlatform,
   type RunnerCapabilities
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
@@ -36,6 +40,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
+import { stepPlatform, verificationPlatform } from './project-platform'
 import { attachedToWorkspace, ownerReadsTeam, runsBesideSlots, takesCompute, takesWork } from './runner-eligibility'
 
 /** A replica that has not heartbeated for this long is not online. */
@@ -271,6 +276,8 @@ export type WorkNeed = {
   readonly pool?: ResourcePool
   /** Each capability the claim's offer requires, the most specific to the work first. */
   readonly capabilities?: readonly RunnerCapability[]
+  /** The platform the project it works on needs, null for none or while unknown. */
+  readonly projectPlatform?: ProjectPlatform | null
 } &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
   (
@@ -293,7 +300,8 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 /** What `agentStepCapabilities` reads of an agent Step. */
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
-  inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`
+  inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
+  stepPlatform
 }
 
 /** What an agent Step needs of its Runner: one in a repository is held to the base's Repository Profile. */
@@ -316,7 +324,8 @@ export const verificationNeedColumns = {
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   resourceClass: workUnits.resourceClass,
-  requestedByUserId: runRequester
+  requestedByUserId: runRequester,
+  verificationPlatform
 }
 
 type VerificationNeeds = {
@@ -330,6 +339,7 @@ type VerificationNeeds = {
   readonly profile: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
+  readonly verificationPlatform: ProjectPlatform | null
 }
 
 /** Each capability `offeredVerification` requires for the verification. */
@@ -355,6 +365,7 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   kind: 'verification',
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
+  projectPlatform: verification.verificationPlatform,
   ...(verification.deployScriptFound && (verification.deploy || verification.command)
     ? { personalOf: verification.requestedByUserId }
     : undefined)
@@ -364,6 +375,10 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
   const missing = need.capabilities?.find(capability => capabilities[capability] !== true)
+  const projectPlatform = need.projectPlatform ?? null
+
+  if (projectPlatform !== null && !projectPlatformsOf(capabilities).includes(projectPlatform))
+    return { kind: 'platform', platform: projectPlatform }
 
   switch (need.kind) {
     case 'orchestration':
@@ -377,8 +392,11 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
+      const needs = projectNeeds(projectPlatform)
+      const { harnesses, defaultHarness } = harnessesThatCanRun(capabilities, needs)
+
       const launchable = need.harnesses.some(harness =>
-        harness === null ? capabilities.defaultHarness !== undefined : capabilities.harnesses.includes(harness)
+        harness === null ? defaultHarness !== undefined : harnesses.includes(harness)
       )
 
       if (!launchable)
@@ -387,7 +405,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
           harnesses: [...new Set(need.harnesses.flatMap(harness => (harness === null ? [] : [harness])))]
         }
 
-      return need.sandbox === null || capabilities.sandboxBackends.includes(need.sandbox)
+      return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
         : { kind: 'sandbox', sandbox: need.sandbox }
     }

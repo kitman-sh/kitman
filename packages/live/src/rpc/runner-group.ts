@@ -11,6 +11,8 @@ import {
   ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
+  ReportedSize,
+  reportedSizesMax,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -42,8 +44,17 @@ import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
 import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 
-/** The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`. */
-export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
+/**
+ * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
+ * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none. `settings` names
+ * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none.
+ */
+export const RunnerHeaders = {
+  runnerId: 'x-kitman-runner-id',
+  protocolVersion: 'x-kitman-rpc-protocol',
+  sandboxes: 'x-kitman-runner-sandboxes',
+  settings: 'x-kitman-runner-settings'
+} as const
 
 /** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
 export const RunnerRpcProtocolVersion = 6
@@ -217,6 +228,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.Void,
     error: RunnerRpcError
   }),
+  /**
+   * What finished work used in its Environments. Each size is stored once, by its id, so resending one changes nothing.
+   * It names no lease: one can use several Environments, and a size may come after its lease ended.
+   */
+  Rpc.make('ReportSizes', {
+    payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
   /** A slot to upload the StepAttempt's compressed Harness session as its checkpoint file, under its lease; gzip unless it says zstd. */
   Rpc.make('CreateCheckpointFile', {
     payload: {
@@ -277,9 +297,24 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * As `ForgeAccess`, for a RepoBinding the Runner serves: for transfers that belong to no Work Unit, and for Runners
-   * older than `ForgeAccess`.
+   * As `ForgeAccess` for `fetch`, for a RepoBinding the Runner may serve: for the transfers that belong to no Work
+   * Unit, which are its probe of whether it reaches the repository and the clone it deletes checkpoint refs from.
    */
+  Rpc.make('RepositoryFetchAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess` for `push`, to delete checkpoint refs of settled Runs: only for a RepoBinding the Runner may
+   * serve while `SettledCheckpoints` has a ref there for it.
+   */
+  Rpc.make('CheckpointCleanupAccess', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /** For Runners older than the calls above: a credential to fetch and push, as narrow as the forge can make it. */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
     success: Schema.UndefinedOr(GitCredential),

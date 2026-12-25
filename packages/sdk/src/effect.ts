@@ -130,6 +130,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -315,8 +316,10 @@ import type {
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   ForgeTokenConnect,
@@ -353,6 +356,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -1080,6 +1087,26 @@ export class KitmanEffectClient {
     })
   }
 
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Effect.Effect<PreparedBug, KitmanClientError> {
+    return this.request('prepareFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Effect.Effect<FeedbackConfirmQuestion, KitmanClientError> {
+    return this.request(
+      'confirmFeedbackQuestion',
+      `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared/${segment(draftId)}/question`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
   listFeedbackDrafts(
     workspaceId: string,
     options: FeedbackDraftListQuery = {}
@@ -1193,6 +1220,14 @@ export class KitmanEffectClient {
 
   redeemPairingCode(input: PairingRedeem): Effect.Effect<PairingRedemption, KitmanClientError> {
     return this.request('redeemPairingCode', '/pairing-codes/redeem', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reportPairingProgress(input: PairingReport): Effect.Effect<PairingProgress, KitmanClientError> {
+    return this.request('reportPairingProgress', '/pairing-codes/report', {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
@@ -4074,6 +4109,12 @@ export class KitmanEffectClient {
 
   listRunnerSettingsHistory(runnerId: string): Effect.Effect<RunnerSettingsHistory, KitmanClientError> {
     return this.request('listRunnerSettingsHistory', `/runners/${segment(runnerId)}/settings/history`, {
+      headers: this.headers()
+    })
+  }
+
+  listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
+    return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
       headers: this.headers()
     })
   }

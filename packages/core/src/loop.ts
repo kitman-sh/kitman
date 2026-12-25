@@ -1318,6 +1318,8 @@ export const QuestionAnswer = Schema.Struct({
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
   evidence: Schema.optionalKey(QuestionEvidence),
+  /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+  feedbackId: Schema.optionalKey(Id),
   answeredAt: Timestamp,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
@@ -1407,6 +1409,8 @@ export const Question = Schema.Struct({
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
+  feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
@@ -1802,7 +1806,9 @@ export const RunHeader = Schema.Struct({
   /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
   integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
-  inputSources: Schema.optionalKey(Schema.Array(InputSource))
+  inputSources: Schema.optionalKey(Schema.Array(InputSource)),
+  /** What to know of how its work is isolated, as when a macOS project's runs in `srt` rather than a VM. */
+  isolationNotice: Schema.optionalKey(Schema.String)
 })
 
 export type RunHeader = (typeof RunHeader)['Type']

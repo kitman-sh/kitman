@@ -117,6 +117,52 @@ describe('which online Runner claims an agent Step', () => {
   })
 })
 
+describe('the platform a project needs', () => {
+  const inTeam = { ...teamless, teamId: 'team-1' }
+  const macosStep = { ...codexStep, harnesses: ['pi'], projectPlatform: 'macos' } as const
+  const linux = personal('ada', { projectPlatforms: ['linux'] })
+  const mac = personal('bob', { projectPlatforms: ['macos', 'linux'] })
+
+  test('is named as why none fits when only Linux Runners are online for a macOS project', () => {
+    expect(unrunnable([linux, personal('eve')], inTeam, macosStep)?.why).toBe(
+      'Runner "ada-laptop" runs no macOS projects; Runner "eve-laptop" runs no macOS projects'
+    )
+    expect(unrunnable([linux, mac], inTeam, macosStep)).toBeUndefined()
+  })
+
+  test('leaves out a Linux project only where a Runner reports platforms without it', () => {
+    const step = { ...macosStep, projectPlatform: 'linux' } as const
+
+    expect(unrunnable([personal('ada')], inTeam, step)).toBeUndefined()
+    expect(unrunnable([personal('ada', { projectPlatforms: ['macos'] })], inTeam, step)?.why).toBe(
+      'Runner "ada-laptop" runs no Linux projects'
+    )
+  })
+
+  test('leaves a Harness that cannot run in srt out of a macOS project, which always runs there', () => {
+    const codexMac = personal('bob', { harnesses: ['codex'], projectPlatforms: ['macos', 'linux'] })
+
+    expect(unrunnable([codexMac], inTeam, { ...codexStep, projectPlatform: 'macos' })?.why).toBe(
+      'Runner "bob-laptop" has none of its Harnesses (codex)'
+    )
+    expect(unrunnable([codexMac], inTeam, { ...codexStep, projectPlatform: 'linux' })).toBeUndefined()
+  })
+
+  test('leaves out a Harness the Mac reports does not start in srt', () => {
+    const failing = personal('bob', { projectPlatforms: ['macos', 'linux'], harnessesInSrt: [] })
+
+    expect(unrunnable([failing], inTeam, macosStep)?.why).toBe('Runner "bob-laptop" has none of its Harnesses (pi)')
+    expect(unrunnable([failing], inTeam, { ...macosStep, projectPlatform: 'linux' })).toBeUndefined()
+  })
+
+  test('puts srt before an Agent that requires docker for a macOS project, and no other', () => {
+    const docker = { ...macosStep, sandbox: 'docker' } as const
+
+    expect(unrunnable([mac], inTeam, docker)).toBeUndefined()
+    expect(unrunnable([mac], inTeam, { ...docker, projectPlatform: 'linux' })?.why).toContain('docker')
+  })
+})
+
 describe('why no online Runner can run a Work Unit', () => {
   const verification = {
     deploy: true,
@@ -128,7 +174,8 @@ describe('why no online Runner can run a Work Unit', () => {
     command: false,
     profile: false,
     resourceClass: 'compute' as const,
-    requestedByUserId: null
+    requestedByUserId: null,
+    verificationPlatform: null
   }
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {

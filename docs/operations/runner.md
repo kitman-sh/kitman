@@ -8,6 +8,8 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
+
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or
 refused credential is replaced: `kitman pair` provisions a new key pair with the
@@ -43,10 +45,31 @@ that serves no Runner binaries (a dev API) gets no service.
 
 `kitman pair` and `kitman runner status` also adopt this user's older Runner
 services. A service that runs anything but the managed `kitman` is rewritten to
-it and restarted, if this machine holds its Runner's credential. A service whose
-Runner is in none of its owner's Workspaces is stopped and removed with its
-stored credential. Nothing is removed unless every Workspace's Runners could be
-listed.
+it and restarted, if this machine holds its Runner's credential and no drop-in of
+its unit sets `ExecStart=`. A service whose Runner is in none of its owner's
+Workspaces is stopped and removed with its stored credential. Nothing is removed
+unless every Workspace's Runners could be listed.
+
+A unit or plist only named like a Runner's service is not one: unless its command
+is `kitman runner start` with the id in its name, Kitman never stops, changes or
+deletes it, and `kitman runner status` does not show it. The same holds for one that
+systemd or launchd loaded under that name from another directory, and for one whose
+file or drop-in Kitman cannot read. Kitman also recognises
+that command in a shell, such as `bash -lc '… kitman runner start <id>'`, and
+behind `env`, `exec`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`,
+`systemd-inhibit`, `systemd-cat`, `caffeinate`, `command`, `timeout`, `taskset`,
+`chrt`, `dbus-run-session`, `sudo` and `mise exec … --`. It reads a unit's own
+drop-ins (`<unit>.d/*.conf`) with it. It does not look inside a script file, and
+leaves a service with a credential file alone. `kitman pair` and
+`kitman runner remove` say when they leave such a file as it is, and
+`kitman runner doctor` shows it as `not a Kitman Runner service`. One exception:
+a Runner that systemd runs from such a unit restarts it to update itself.
+
+`kitman pair` and `kitman runner status` also leave a service as it is when it
+sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
+control plane that names, so cannot tell whether its Runner still exists. So too
+when a drop-in from outside `<unit>.d` sets `EnvironmentFile=` and the command
+gives no `--api-url`.
 
 On a machine:
 
@@ -84,6 +107,8 @@ data directory, which only the Runner's user can open:
 - `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
   path to 107 bytes, so install refuses a data directory that is too deep.
 - `state`: its machines, images and database, apart from any smolvm you run.
+- `images`: the only directory whose image archives it boots. A released Runner
+  leaves it empty.
 
 It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
@@ -98,8 +123,15 @@ While it runs, a Runner whose Engine was installed when it started measures its
 Environments once a second: the highest memory in use, the processor time and the
 duration of each Work Unit's work in an Environment, and of its setup and each
 check. It keeps these sizes in `sizes/<runner-id>.json` of its data directory,
-through restarts. A size whose Environment was lost, or went unsampled for over 10
-seconds, is marked `partial`. Nothing takes the sizes yet
+through restarts, until Kitman has taken them. A size whose Environment was lost,
+or went unsampled for over 10 seconds, is marked `partial` and not counted.
+
+Kitman keeps sizes for 90 days and learns from them what work is expected to need
+on that Runner, by repository and kind of work or by check: the 90th percentile of
+the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
+`kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
+what is expected and the highest seen, for the repositories you may read. Nothing
+starts by it yet
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
 Without a systemd user manager it can reach, install fails and says so. The
@@ -107,10 +139,34 @@ service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
+A project that names no image gets Kitman's own: Debian stable with Docker Engine,
+buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
+tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
+`kitman` release pins that image by digest, and a Runner refuses one named without
+a digest. `kitman runner engine status` shows the image. A `kitman` run from a
+checkout pins none: it boots `images/environment.tar`, which
+`scripts/platform-images.sh archive <path of that file>` builds.
+
 `kitman runner engine remove` stops it, ends any Environment it left running,
 and deletes its unit, socket, state and every version. `kitman runner remove`
 leaves the Engine and prints this command, which still works once the Runner is
 gone.
+
+#### Access to KVM
+
+The Engine needs `/dev/kvm`. Linux sends a change event for it at every VM start
+and stop, and udev then sets its owner and mode again, so access given with
+`chmod` or `chown` works for the first VM and is then lost. `no_kvm` says which
+of these it is: the device is missing, this user may not open it (with the owner,
+group and mode found), access was lost after a VM, which needs a udev rule, or the
+Engine could not start the VM. Kitman never changes the machine's udev rules.
+
+A Runner makes the same check when it starts, and each heartbeat opens the device
+again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
+Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
+starts its test VM when it next restarts.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -168,7 +224,7 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …] [--memory …] [--cpu …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
@@ -177,11 +233,43 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `ioConcurrency`           | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                       | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `computeConcurrency`      | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                                            | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `sandbox`                 | Where agents and checks run: `srt`, `docker`, `vm` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one); see [VMs](#vms-for-agents-and-checks) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it | For the checks it starts after the next heartbeat |
 | `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
 | `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
 | `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
 | `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `memoryGib`, `cpuCores`   | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                             | Nothing starts by them yet; it reports what they come to in each heartbeat     |
+
+### Memory and processor
+
+`memoryGib` and `cpuCores` say how much of its machine a Runner may use ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+They change nothing about what it starts yet: `ioConcurrency` and `computeConcurrency` still decide that.
+
+- A number applies as it is, up to what the machine has, or its container or cgroup lets the Runner have.
+- `auto` leaves room for the machine's other users. Memory is all of it, less 2 GiB or a tenth, whichever is more, less
+  what processes outside the Runner's slices use now. Processor is all cores, less those such processes used on average
+  over the last minute. Where a limit on the Runner already leaves others memory or cores, only what they use beyond
+  that is taken off. When others need more, `auto` falls, and nothing that runs is ended for it.
+
+The Engine and its Environments run in the Runner's slice, so they are not other users; nor are its containers under a
+root Docker daemon that puts them in the Runner's slice of the system's systemd. Memory the kernel can take back, such
+as page cache, counts as nobody's. Another Runner on the machine is another user. Without a slice, as in a container, on
+macOS or without a systemd user manager, the Runner cannot tell others from itself: `auto` then leaves only the 2 GiB or
+tenth.
+
+The Runner works both out at each heartbeat and reports them in `appliedSettings.memoryGib`, `appliedSettings.cpuCores`
+and, for what others use, `appliedSettings.othersUse`. `kitman runner show <runner>` prints them. A Runner with several
+replicas shows what the last one to heartbeat reported, and one that is offline shows none. A Runner whose kitman is older
+than these settings is not sent them.
+
+### VMs for agents and checks
+
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs neither in a VM yet, so a
+Runner set to `vm` works in `srt` or `docker` instead, as one whose sandbox is missing does, and reports
+`sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm), an [Engine](#the-engine), or a
+kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+`appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
 ### Resource classes
 
@@ -650,8 +738,8 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
 - the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
-  Agent boundaries for a Team's), and those allowed for the Run or a Run above it that has not settled, which Kitman
-  sends with each of their Work Units;
+  Agent boundaries), and those allowed for the Run or a Run above it that has not settled, which Kitman sends with each
+  of their Work Units;
 - the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
 
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's

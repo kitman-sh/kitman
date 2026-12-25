@@ -2284,6 +2284,7 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                       and(
                         eq(repoBindings.workspaceId, input.workspaceId),
                         eq(repoBindings.provider, input.provider),
+                        eq(repoBindings.status, 'active'),
                         eq(repoBindings.host, host),
                         sql`lower(${repoBindings.owner}) = ${delivery.owner.toLowerCase()}`,
                         sql`lower(${repoBindings.name}) = ${delivery.name.toLowerCase()}`,

@@ -90,8 +90,8 @@ describe('dynamic step routing and domain inference', () => {
       priorAttempts: [
         priorAttempt({
           launchJson: baseLaunch({
-            harness: 'antigravity',
-            model: 'gemini-4-neon',
+            harness: 'codex',
+            model: 'gpt-6.3-astra',
             changedPaths: ['apps/web/src/components/Button.vue', 'apps/web/src/pages/index.vue']
           })
         })
@@ -104,9 +104,9 @@ describe('dynamic step routing and domain inference', () => {
       domainSource: 'paths',
       posture: 'best',
       source: 'auto',
-      crossVendorAvoided: 'google'
+      crossVendorAvoided: 'openai'
     })
-    expect(frontendResult.choices[0]?.harness).not.toBe('antigravity')
+    expect(frontendResult.choices.slice(0, 2)).toMatchObject([{ model: 'sonnet' }, { model: 'opus' }])
 
     const backendResult = resolveStepRouting({
       policy: defaultWorkspaceModelRoutingPolicy,
@@ -442,7 +442,6 @@ describe('reviewing a plan', () => {
       ({ harness, model }) => `${harness}/${model}`
     )
 
-  const neon = 'antigravity/gemini-4-neon'
   const opus = ['claude/opus', 'antigravity/claude-opus-5-5']
   const astra = ['codex/gpt-6.3-astra', 'pi/openai-codex/gpt-6.3-astra']
 
@@ -451,20 +450,20 @@ describe('reviewing a plan', () => {
     crossVendorReview => {
       const policy = { crossVendorReview }
 
-      const flagshipsAfter = (launch: Partial<ProgramStepLaunch>) => reviewers([planned(launch)], policy).slice(0, 5)
+      const flagshipsAfter = (launch: Partial<ProgramStepLaunch>) => reviewers([planned(launch)], policy).slice(0, 4)
 
-      expect(flagshipsAfter({ harness: 'antigravity', model: 'gemini-4-neon' })).toEqual([...astra, ...opus, neon])
-      expect(flagshipsAfter({ harness: 'claude', model: 'opus' })).toEqual([...astra, neon, ...opus])
-      expect(flagshipsAfter({ harness: 'codex', model: 'gpt-6.3-astra' })).toEqual([...opus, neon, ...astra])
+      expect(flagshipsAfter({ harness: 'antigravity', model: 'gemini-4-neon' })).toEqual([...opus, ...astra])
+      expect(flagshipsAfter({ harness: 'claude', model: 'opus' })).toEqual([...astra, ...opus])
+      expect(flagshipsAfter({ harness: 'codex', model: 'gpt-6.3-astra' })).toEqual([...opus, ...astra])
     }
   )
 
   test('reads the family the planner ran, and what it launched on when that names none', () => {
     const launched = { harness: 'antigravity', model: 'gemini-4-neon' }
 
-    expect(reviewers([planned({ ...launched, ranModel: 'gpt-6.3-astra' })])[0]).toBe('claude/opus')
-    expect(reviewers([planned({ harness: 'codex', model: 'gpt-6.3-astra', ranModel: 'unnamed' })])[0]).toBe(
-      'claude/opus'
+    expect(reviewers([planned({ ...launched, ranModel: 'claude-opus-5-5' })])[0]).toBe('codex/gpt-6.3-astra')
+    expect(reviewers([planned({ harness: 'claude', model: 'opus', ranModel: 'unnamed' })])[0]).toBe(
+      'codex/gpt-6.3-astra'
     )
   })
 
@@ -472,11 +471,11 @@ describe('reviewing a plan', () => {
     const byAstra = { harness: 'codex', model: 'gpt-6.3-astra' }
     const byOpus = { harness: 'claude', model: 'opus' }
 
-    expect(reviewers([planned(byOpus), planned(byAstra)]).slice(0, 5)).toEqual([...astra, neon, ...opus])
-    expect(reviewers([planned(byAstra, { status: 'failed' }), planned(byOpus)])[0]).toBe('codex/gpt-6.3-astra')
-    expect(reviewers([planned(byAstra, { deferredName: 'sync/base' })])[0]).toBe('codex/gpt-6.3-astra')
-    expect(reviewers([planned(byAstra, { runId: 'run-parent' })])[0]).toBe('codex/gpt-6.3-astra')
-    expect(reviewers([priorAttempt({ launchJson: baseLaunch(byAstra) })])[0]).toBe('codex/gpt-6.3-astra')
+    expect(reviewers([planned(byOpus), planned(byAstra)]).slice(0, 4)).toEqual([...astra, ...opus])
+    expect(reviewers([planned(byOpus, { status: 'failed' }), planned(byAstra)])[0]).toBe('claude/opus')
+    expect(reviewers([planned(byOpus, { deferredName: 'sync/base' })])[0]).toBe('claude/opus')
+    expect(reviewers([planned(byOpus, { runId: 'run-parent' })])[0]).toBe('claude/opus')
+    expect(reviewers([priorAttempt({ launchJson: baseLaunch(byOpus) })])[0]).toBe('claude/opus')
   })
 
   test('a plan-reviewer Step is no author, even with a write checkout', () => {
@@ -493,6 +492,23 @@ describe('reviewing a plan', () => {
     expect(
       detectAuthoringProvider([reviewed, planned({ harness: 'antigravity', model: 'gemini-4-neon' })], 'run-1')
     ).toBe('google')
+  })
+})
+
+test('a review Step fails naming Google when the policy leaves only its models', () => {
+  const none = resolveStepRouting({
+    policy: {
+      disabledHarnesses: ['claude', 'codex', 'pi', 'opencode'],
+      disabledModels: ['antigravity/claude-opus-5-5']
+    },
+    agent: { id: 'reviewer' },
+    runId: 'run-1',
+    priorAttempts: []
+  })
+
+  expect(Effect.runSync(Effect.flip(routedThatCanRun('reviewer', none, {})))).toMatchObject({
+    code: 'no_harness_for_step',
+    message: expect.stringContaining('runs on no Google model')
   })
 })
 
@@ -517,6 +533,7 @@ describe('a designer Step', () => {
         runner: { id: runner.id, capabilities: runner.capabilities, holds: held },
         onlineRunners: [runner],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work: { teamId: 'team-1', requestedByUserId: 'user-1', heldFor: null, heldIn: null },
         launch: baseLaunch({ role: 'designer', agentId: 'designer', choices }),
@@ -568,6 +585,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -580,6 +598,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: host.id, capabilities: host.capabilities, holds: [] },
         onlineRunners: [host, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -608,6 +627,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map([[host.id, [hold]]]),
         work,
         launch: backendLaunch,
@@ -621,6 +641,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [{ ...host, takesWork: false }, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -639,6 +660,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [hostOptedOut, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -652,6 +674,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
         onlineRunners: [host, docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: { ...backendLaunch, sandbox: 'docker' },
@@ -669,6 +692,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: current.id, capabilities: current.capabilities, holds: [] },
         onlineRunners: [older, current],
         repoBindingId,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -695,6 +719,7 @@ describe('best-available-in-fleet claiming', () => {
         },
         onlineRunners: [docker],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: backendLaunch,
@@ -722,6 +747,7 @@ describe('best-available-in-fleet claiming', () => {
         runner: { id: dockerEnabled.id, capabilities: dockerEnabled.capabilities, holds: [] },
         onlineRunners: [host, dockerEnabled],
         repoBindingId: null,
+        projectPlatform: null,
         holdsByRunner: new Map(),
         work,
         launch: passedOverLaunch,

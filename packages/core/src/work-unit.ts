@@ -8,10 +8,12 @@ import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { BlockedNetworkHost, NetworkHost } from './network-host'
+import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
+import { RunnerHostCause } from './runner-host-cause'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -185,6 +187,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
   blockedHosts: BlockedHosts,
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -337,12 +341,15 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
+/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
     Schema.isMaxLength(100)
-  )
+  ),
+  /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
+  platform: Schema.optionalKey(ProjectPlatform),
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -359,7 +366,11 @@ export const ResolvedChecks = Schema.Union([
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
-  Schema.Struct({ refused: Schema.String })
+  Schema.Struct({
+    refused: Schema.String,
+    /** The base branch declares no checks and the verification was given none, so its Step fails with this as its code. */
+    failureClass: Schema.optionalKey(Schema.Literal('NoChecks'))
+  })
 ])
 
 const MetricName = Schema.String.check(
@@ -715,6 +726,8 @@ export const VerificationWorkUnit = Schema.Struct({
   stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   lease: WorkUnitLease,
   repoBinding: WorkUnitRepoBinding,
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
@@ -803,9 +816,10 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a verify with
+ * nothing to run as the base branch declares no checks.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled', 'NoChecks'])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
@@ -816,7 +830,9 @@ export const ProgramCrash = Schema.Struct({
   /** `output` starts partway through what the program wrote. */
   outputCut: Schema.optionalKey(Schema.Boolean),
   /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type
@@ -1019,6 +1035,8 @@ export const WorkUnitOutcome = Schema.Struct({
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
+  /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
+  hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
   failureClass: Schema.optionalKey(WorkUnitFailureClass)
 })

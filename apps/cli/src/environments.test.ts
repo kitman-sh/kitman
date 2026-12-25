@@ -1,13 +1,13 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { expect, it } from '@effect/vitest'
+import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { Engine, GiB } from '@kitman/agent-runtime/environment/engine'
-import { engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
+import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
-import { requestEngine } from '@kitman/agent-runtime/environment/engine-request'
+import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import {
@@ -15,40 +15,47 @@ import {
   engineSuite,
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
-import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
+import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
+import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
+import * as Duration from 'effect/Duration'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
-import * as Schema from 'effect/Schema'
+import { createSocket } from 'node:dgram'
+import { deciderAnswer, egressDecider } from './egress-decider.test-support'
 import { CliError } from './errors'
+import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { engineUnit, freePort } from './runner-engine'
 
-/** A mirror of Docker Hub. Each start of a VM asks it for the image's digest, which Amazon's mirror soon answers with 429. */
-const registry = 'mirror.gcr.io/library'
+/** From a mirror of Docker Hub, which refuses many pulls. */
+const images = {
+  alpine: EnvironmentImage.make(
+    'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
+  ),
+  docker: EnvironmentImage.make(
+    'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  )
+}
 
 const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
-/** Why this machine cannot start VMs from the Engine's service, if it cannot. */
-const obstacle = await Effect.runPromise(
-  Effect.gen(function* () {
-    if (process.platform !== 'linux') return 'the Engine runs only on Linux'
+const obstacle = await Effect.runPromise(environmentObstacle().pipe(Effect.provide(BunServices.layer)))
 
-    if (!unixSocketsAllowed) return 'this process may not open a Unix socket'
-
-    const fs = yield* FileSystem.FileSystem
-    const kvm = yield* Effect.option(Effect.scoped(fs.open('/dev/kvm', { flag: 'r+' })))
-
-    if (Option.isNone(kvm)) return 'this user cannot open /dev/kvm'
-    const manager = yield* Effect.option(systemctl('show', '--property=Version'))
-
-    return Option.isNone(manager) ? 'there is no systemd user manager' : undefined
-  }).pipe(Effect.provide(BunServices.layer))
-)
+/** Why this machine cannot build Kitman's Environment image, if it cannot. */
+const buildObstacle =
+  obstacle ??
+  (await Effect.runPromise(
+    runCommand('docker', ['info']).pipe(
+      Effect.as(undefined),
+      Effect.orElseSucceed(() => 'no Docker answers to build the image with'),
+      Effect.provide(BunServices.layer)
+    )
+  ))
 
 /** The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. */
 const engineService = Effect.gen(function* () {
@@ -60,14 +67,21 @@ const engineService = Effect.gen(function* () {
 
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
-  // The download is kept between runs; its machines and images are not.
-  const files = { ...engineFilesIn(directory), versions: `${cache}/kitman-test-environments/versions` }
+
+  // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
+  const files = {
+    ...engineFilesIn(directory),
+    versions: `${cache}/kitman-test-environments/${pinnedEngine.archives[process.arch]?.sha256}`
+  }
+
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+
   const unit = `kitman-engine-${runnerId}.service`
   // Units here are gone after a reboot, should the tests be killed before they remove it.
   const units = `${runtime}/systemd/user`
 
   yield* installEngineVersion(files)
+  yield* fs.makeDirectory(files.images)
   yield* fs.makeDirectory(units, { recursive: true })
 
   yield* Effect.acquireRelease(
@@ -96,27 +110,28 @@ const engineService = Effect.gen(function* () {
   return { files, unit }
 })
 
-const Machine = Schema.fromJsonString(Schema.Struct({ pid: Schema.Int }))
+/** smolvm's own API on the Engine under test. */
+class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachines>>()('Machines') {}
 
-/** The process on this machine that is an Environment's VM. */
-const machineProcess = (socket: string, environment: string) =>
-  requestEngine(socket, { method: 'GET', path: `/api/v1/machines/${environment}` }).pipe(
-    Effect.flatMap(({ body }) => Schema.decodeEffect(Machine)(body.toString('utf8'))),
-    Effect.map(({ pid }) => pid)
-  )
+/** Where the Engine under test has its files, for what its own interface does not give. */
+class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineFiles>()('EngineFilesUnderTest') {}
 
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
     const { files, unit } = yield* engineService
+    const machines = mediatedMachines(files.socket)
 
-    return Layer.merge(
+    return Layer.mergeAll(
       engineLayer(files.socket),
+      Layer.succeed(Machines, machines),
+      Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
-        image: `${registry}/alpine:3.22`,
+        image: images.alpine,
         restart: Effect.asVoid(systemctl('restart', unit)).pipe(Effect.orDie, Effect.provide(services)),
         kill: environment =>
-          machineProcess(files.socket, environment).pipe(
+          machines.inspect(environment).pipe(
+            Effect.flatMap(({ pid }) => Effect.fromNullishOr(pid)),
             Effect.map(pid => void process.kill(pid, 'SIGKILL')),
             Effect.orDie
           )
@@ -138,13 +153,132 @@ const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_ENVIRON
   Option.contains('required')
 )
 
-it.runIf(required)('can start VMs on this machine', () => {
-  expect(obstacle).toBeUndefined()
+const noParent = '0'.repeat(32)
+
+/** Starts a process that outlives the command, and prints its number and which boot of the VM it runs in. */
+const detach = `sleep 600 </dev/null >/dev/null 2>&1 &
+echo $! >/dev/shm/detached
+echo kept >/root/kept
+cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
+
+/** Prints the same as `detach` while its process runs in the same boot, and fails once it does not. */
+const stillDetached = `kill -0 "$(cat /dev/shm/detached)" && grep -q kept /root/kept &&
+cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
+
+const connect = 'echo hello | nc -w 5 192.0.2.1 443'
+
+/** A decider, and a new binding to it for each token. */
+const egress = Effect.map(egressDecider, ({ address, flows }) => ({
+  flows,
+  binding: (digit: string): EgressBinding => ({ address, token: digit.repeat(64), mediated: true })
+}))
+
+/** A started machine whose connections a decider of its own decides on. */
+const startedMachine = Effect.gen(function* () {
+  const { image } = yield* EngineUnderTest
+  const machines = yield* Machines
+  const { binding, flows } = yield* egress
+  const machine = yield* machines.create(image)
+  const { pid, mediationMachineId } = yield* machines.start(machine, binding('a'))
+
+  return { machines, machine, pid, mediationMachineId, binding, flows }
 })
+
+/** A UDP port of this machine, and what arrives there. */
+const udpListener = Effect.gen(function* () {
+  const received: string[] = []
+  const socket = createSocket('udp4', message => received.push(message.toString('utf8')))
+
+  yield* Effect.acquireRelease(
+    Effect.callback<void>(resume => {
+      socket.bind(0, '127.0.0.1', () => resume(Effect.void))
+    }),
+    () => Effect.sync(() => socket.close())
+  )
+
+  return { port: socket.address().port, received }
+})
+
+/** Runs a container from files the Environment has, as it reaches no registry. */
+const containerRun = `tar -chC / $(ldd /bin/sh | grep -o '/[^ ]*') bin/sh 2>/dev/null | docker import - local >/dev/null
+docker run --rm local /bin/sh -c 'echo hello'`
+
+/** What mise finds a checkout to name, of tools it could not have fetched. */
+const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
+echo 26.15.1 >.nvmrc
+echo 3.14.11 >.python-version
+echo 1.5.0 >.bun-version
+printf '[tools]\\njq = "1.8.2"\\n' >mise.toml
+MISE_OFFLINE=1 mise ls --current --no-header | awk '{ print $1, $2 }'`
 
 engineSuite('the Engine as its service, with real VMs', realEngine, {
   skip: obstacle !== undefined,
   more: it => {
+    it.effect('passes the check of a machine for VMs', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const host = makeVmHost(yield* kvmDevice)
+
+        expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
+        expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(buildObstacle !== undefined, buildObstacle)
+
+          const engine = yield* Engine
+          const files = yield* EngineFilesUnderTest
+
+          yield* runCommand(
+            `${import.meta.dirname}/../../../scripts/platform-images.sh`,
+            ['archive', environmentImageArchive(files)],
+            { timeout: '10 minutes' }
+          )
+
+          const { id } = yield* Effect.acquireRelease(
+            engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'other' },
+              image: yield* defaultEnvironmentImage(files),
+              cpus: 2,
+              memory: GiB.make(2)
+            }),
+            environment => Effect.orDie(engine.remove(environment.id))
+          )
+
+          const shell = (script: string) =>
+            Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
+
+          const succeeds = { exit: { exitCode: 0 } }
+
+          yield* engine.start(id)
+
+          expect(yield* shell('docker info >/dev/null 2>&1 && id -un')).toMatchObject({
+            output: 'kitman\n',
+            ...succeeds
+          })
+          expect(yield* shell(containerRun)).toMatchObject({ output: 'hello\n', ...succeeds })
+          expect(yield* shell('git lfs version')).toMatchObject({
+            output: expect.stringMatching(/^git-lfs\/\d/u),
+            ...succeeds
+          })
+          expect(yield* shell('mise --version')).toMatchObject({
+            output: expect.stringMatching(/^\d+\.\d+\.\d+ linux-/u),
+            ...succeeds
+          })
+          expect(yield* shell('docker buildx version && docker compose version')).toMatchObject(succeeds)
+          expect(yield* shell(versionFiles)).toMatchObject({
+            output: 'bun 1.5.0\njq 1.8.2\nnode 26.15.1\npython 3.14.11\n',
+            ...succeeds
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     it.effect('measures the memory and processor time a program in an Environment uses', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -165,7 +299,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           engine.create({
             runnerId,
             work: { kind: 'program', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
-            image: `${registry}/alpine:3.22`,
+            image: images.alpine,
             cpus: 2,
             memory: GiB.make(2)
           }),
@@ -206,7 +340,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           engine.create({
             runnerId: 'runner-1',
             work: { kind: 'other' },
-            image: `${registry}/docker:28-dind`,
+            image: images.docker,
             cpus: 2,
             memory: GiB.make(2)
           }),
@@ -222,5 +356,141 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         })
       })
     )
+
+    it.effect('keeps its VMs and their detached commands through a restart of its server', () =>
+      Effect.gen(function* () {
+        const { restart } = yield* EngineUnderTest
+        const { machines, machine, pid } = yield* startedMachine
+        const detached = yield* machines.shell(machine, detach)
+        yield* restart
+
+        expect(yield* machines.shell(machine, stillDetached)).toBe(detached)
+        expect(yield* machines.inspect(machine)).toMatchObject({ state: 'running', pid })
+      })
+    )
+
+    it.effect(
+      'boots with each whole GiB of memory from 1 to 8',
+      () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine
+          const { image } = yield* EngineUnderTest
+
+          for (const gib of [1, 2, 3, 4, 5, 6, 7, 8]) {
+            const { id } = yield* engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'other' },
+              image,
+              cpus: 1,
+              memory: GiB.make(gib)
+            })
+
+            const booted = Effect.gen(function* () {
+              yield* engine.start(id)
+
+              const command = yield* engine.run(id, {
+                command: ['awk', '/^MemTotal:/ { print $2 / 1024 / 1024 }', '/proc/meminfo']
+              })
+
+              return Number((yield* readCommandOutput(command)).output)
+            })
+
+            const total = yield* Effect.ensuring(booted, Effect.orDie(engine.remove(id)))
+
+            // The kernel keeps some for itself.
+            expect(total).toBeGreaterThan(gib * 0.9)
+            expect(total).toBeLessThanOrEqual(gib)
+          }
+        }),
+      180_000
+    )
+
+    it.effect('resumes a paused VM with its egress binding, files and processes after a restart of its server', () =>
+      Effect.gen(function* () {
+        const { restart } = yield* EngineUnderTest
+        const { machines, machine, binding, flows } = yield* startedMachine
+        const detached = yield* machines.shell(machine, detach)
+        yield* machines.pause(machine)
+        yield* restart
+        const resumed = yield* machines.resume(machine, binding('b'))
+
+        expect(yield* machines.shell(machine, stillDetached)).toBe(detached)
+        expect(yield* machines.shell(machine, connect)).toBe(`${deciderAnswer}\n`)
+        expect(flows).toEqual([
+          {
+            protocol: 'SMOLMEG2',
+            token: 'b'.repeat(64),
+            machine: resumed.mediationMachineId,
+            parent: noParent,
+            destination: '192.0.2.1:443'
+          }
+        ])
+      })
+    )
+
+    it.effect('names the VM and its parent for each mediated connection', () =>
+      Effect.gen(function* () {
+        const { machines, machine: parent, mediationMachineId: parentId, flows } = yield* startedMachine
+        const child = yield* machines.branch(parent)
+        const childId = (yield* machines.inspect(child)).mediationMachineId
+
+        for (const machine of [parent, child, parent, child])
+          expect(yield* machines.shell(machine, connect)).toBe(`${deciderAnswer}\n`)
+
+        const seen = { protocol: 'SMOLMEG2', token: 'a'.repeat(64), destination: '192.0.2.1:443' }
+        const ofParent = { ...seen, machine: parentId, parent: noParent }
+        const ofChild = { ...seen, machine: childId, parent: parentId }
+
+        expect(childId).not.toBe(parentId)
+        expect(flows).toEqual([ofParent, ofChild, ofParent, ofChild])
+      })
+    )
+
+    it.effect('refuses UDP from a mediated VM', () =>
+      Effect.gen(function* () {
+        const { machines, machine, flows } = yield* startedMachine
+        const { port, received } = yield* udpListener
+
+        // The VM's gateway is this machine's loopback.
+        const gateway = (yield* machines.shell(machine, "ip route | awk '/^default/ { print $3 }'")).trim()
+        yield* machines.shell(
+          machine,
+          `for to in "192.0.2.1 123" "${gateway} ${port}"; do echo hello | nc -u -w 1 $to || :; done`
+        )
+
+        const refused = { transport: 'udp', action: 'deny' }
+
+        expect(yield* machines.decisions(machine)).toEqual([
+          { ...refused, destination: '192.0.2.1:123' },
+          { ...refused, destination: `${gateway}:${port}` }
+        ])
+        expect(received).toEqual([])
+        expect(flows).toEqual([])
+      })
+    )
+
+    // A machine busy with every other test can take longer, so only `test:environments` measures it.
+    if (required)
+      it.effect('answers from a VM started from saved state in under 5 s', () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { machines, machine: source, binding } = yield* startedMachine
+          const detached = yield* machines.shell(source, detach)
+          const saved = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-saved-' })}/state.checkpoint`
+          yield* fs.writeFile(saved, yield* machines.checkpoint(source))
+
+          const [took, answer] = yield* Effect.timed(
+            Effect.gen(function* () {
+              const machine = yield* machines.restore(saved)
+              yield* machines.start(machine, binding('b'))
+
+              return yield* machines.shell(machine, stillDetached)
+            })
+          )
+
+          expect(answer).toBe(detached)
+          expect(Duration.toMillis(took)).toBeLessThan(5000)
+        }).pipe(Effect.provide(BunServices.layer))
+      )
   }
 })
