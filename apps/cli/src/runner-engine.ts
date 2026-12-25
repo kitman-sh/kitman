@@ -5,13 +5,16 @@ import {
   engineProgram
 } from '@kitman/agent-runtime/environment/engine-files'
 import { askEngine, engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
+import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
-import { ensureRunnerDataDir, resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
+import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import { createServer } from 'node:net'
 import { CliError } from './errors'
@@ -124,6 +127,20 @@ const present = (engine: Engine) =>
 /** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
 export const engineInstalled = (runnerId: string) =>
   /^[\w-]+$/u.test(runnerId) ? Effect.flatMap(engineOf(runnerId), present) : Effect.succeed(false)
+
+/** Runner `runnerId`'s installed Engine, which measures its Environments while it is open; undefined without one. */
+export const openRunnerEngine = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { definition, dataDir, files } = yield* engineOf(runnerId)
+
+    if (definition === undefined) return undefined
+
+    return yield* Layer.build(
+      measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
+        Layer.provide(engineLayer(files.socket))
+      )
+    )
+  })
 
 const requireUserManager = systemctl('show', '--property=Version').pipe(
   Effect.mapError(

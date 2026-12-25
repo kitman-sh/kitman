@@ -241,6 +241,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { openRunnerEngine } from './runner-engine'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -3420,6 +3421,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const path = yield* Path.Path
     const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
+    yield* openRunnerEngine(input.runnerId)
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir

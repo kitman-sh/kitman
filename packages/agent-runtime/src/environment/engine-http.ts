@@ -82,8 +82,12 @@ const present = (labels: Readonly<Record<string, string | undefined>>) =>
     Object.entries(labels).flatMap(([key, value]) => (value === undefined ? [] : [[key, value] as const]))
   )
 
-const environmentState = (state: string): EnvironmentState =>
-  state === 'created' || state === 'running' || state === 'paused' ? state : 'stopped'
+const environmentState = (state: string): EnvironmentState => {
+  // smolvm takes a second or more to save an Environment's memory.
+  if (state === 'pausing') return 'paused'
+
+  return state === 'created' || state === 'running' || state === 'paused' ? state : 'stopped'
+}
 
 const isKind = Schema.is(EnvironmentKind)
 
