@@ -79,6 +79,7 @@ import type {
   RepoBindingProvider,
   NotificationKind,
   NotificationPayload,
+  PairingProgress,
   PairingTarget,
   Run,
   RunContext,
@@ -1518,6 +1519,7 @@ export const pairingCodes = pgTable(
     target: jsonb('target').$type<PairingTarget>(),
     expiresAt: timestamp('expires_at').notNull(),
     redeemedAt: timestamp('redeemed_at'),
+    progressJson: jsonb('progress_json').$type<PairingProgress>(),
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
