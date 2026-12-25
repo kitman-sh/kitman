@@ -332,8 +332,13 @@ describe('pm-mission', () => {
 
     expect(resumed.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
     expect(resumed.activities.filter(name => name.startsWith('next_events'))).toEqual([])
-    expect(resumed.activities.filter(name => name.startsWith('action/'))).toHaveLength(1)
-    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => entry.subject.id)).toEqual(['r-1', 'r-2'])
+    expect(resumed.activities.filter(name => name.startsWith('action/classified:'))).toHaveLength(1)
+    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
+      ['handed_on', 'r-1'],
+      ['asked', 'r-1'],
+      ['handed_on', 'r-2'],
+      ['asked', 'r-2']
+    ])
   })
 })
 
@@ -370,7 +375,16 @@ describe('pm-mission classifying a finished Release', () => {
       ['handed_on', 'r-1', 'ReleaseFailed: it published no tag'],
       ['handed_on', 'r-2', 'ReleaseFailed: it published no tag']
     ])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question',
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 
   it('checks a published Release with no Deploys, and one whose Deploys all succeeded', async () => {
@@ -406,7 +420,12 @@ describe('pm-mission classifying a finished Release', () => {
     )
 
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 
   it("waits on a pending Deploy's deploy.finished before it classifies", async () => {
@@ -428,10 +447,16 @@ describe('pm-mission classifying a finished Release', () => {
     const ran = await classify(pendingRelease, deployFinished)
 
     expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toEqual([
-      `classified:${deployFinished.sequence}`
+      `classified:${deployFinished.sequence}`,
+      `asked:${deployFinished.sequence}`
     ])
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.kind)).toEqual([
+      'failure_standing',
+      'run_result',
+      'agent_work',
+      'open_question'
+    ])
   })
 })
 

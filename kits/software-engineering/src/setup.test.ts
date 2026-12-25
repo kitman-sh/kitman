@@ -36,4 +36,11 @@ describe("the Kit's setup", () => {
       "skills({ name: 'onboard-repository' })"
     )
   })
+
+  it("has the onboard-repository skill name the checks it added in the Output's `checks` (KIT-1486)", async () => {
+    const skill = await Bun.file(new URL('../skills/onboard-repository/SKILL.md', import.meta.url)).text()
+    const report = skill.slice(skill.indexOf('## 5. Report'))
+
+    expect(report).toContain("in the Output's `checks`")
+  })
 })
