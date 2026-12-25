@@ -1,7 +1,15 @@
 import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { wallClockMillis } from '@kitman/core/time'
-import { PairingCode, PairingMint, PairingRedeem, PairingRedemption, PairingStatus } from '@kitman/core'
+import {
+  PairingCode,
+  PairingMint,
+  PairingProgress,
+  PairingRedeem,
+  PairingRedemption,
+  PairingReport,
+  PairingStatus
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
@@ -25,14 +33,17 @@ const parseMint = createAuthenticatedRouteContextParser<PairingRouteContext>()
 
 const parsePublic = createPublicRouteContextParser<{ readonly run: RunEffect<PairingService> }>()
 
-const RedeemAttemptsPerWindow = 10
+const CodeAttemptsPerWindow = 10
 
-const RedeemWindowMs = 60_000
+const CodeWindowMs = 60_000
 
 // ponytail: per API process and in memory; a shared store when the API runs as several replicas.
-const redeemAttempts = fixedWindowLimit(RedeemWindowMs)
+const redeemAttempts = fixedWindowLimit(CodeWindowMs)
 
-const allowRedeem = (client: string, now: number) => redeemAttempts(client, now, RedeemAttemptsPerWindow)
+// Counted apart, so a machine's reports never use up its redeem attempts.
+const reportAttempts = fixedWindowLimit(CodeWindowMs)
+
+const tooManyAttempts = () => new HttpError(429, 'rate_limited', 'Too many Pairing Code attempts; wait a minute')
 
 /** Prefer Cloudflare's edge header when present; otherwise use the last `X-Forwarded-For` hop added by our proxy. */
 export function clientOf(
@@ -77,16 +88,29 @@ export const PairingRoutes = new Elysia({ tags: ['Pairing'] })
     }
   )
 
-/** Redeeming is unauthenticated: the Pairing Code is the credential. */
-export const PairingPublicRoutes = new Elysia({ tags: ['Pairing'] }).post(
-  '/pairing-codes/redeem',
-  ({ body, request, server, ...context }) => {
-    const { run } = parsePublic(routeContextCandidates(context).run)
+/** These are unauthenticated: the Pairing Code is the credential. */
+export const PairingPublicRoutes = new Elysia({ tags: ['Pairing'] })
+  .post(
+    '/pairing-codes/redeem',
+    ({ body, request, server, ...context }) => {
+      const { run } = parsePublic(routeContextCandidates(context).run)
 
-    if (!allowRedeem(clientOf(request, server), wallClockMillis()))
-      return run(Effect.fail(new HttpError(429, 'rate_limited', 'Too many Pairing Code attempts; wait a minute')))
+      if (!redeemAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
+        return run(Effect.fail(tooManyAttempts()))
 
-    return run(Effect.flatMap(PairingService, service => service.redeem(body)))
-  },
-  { body: standard(PairingRedeem), response: { 200: standardResponse(PairingRedemption) } }
-)
+      return run(Effect.flatMap(PairingService, service => service.redeem(body)))
+    },
+    { body: standard(PairingRedeem), response: { 200: standardResponse(PairingRedemption) } }
+  )
+  .post(
+    '/pairing-codes/report',
+    ({ body, request, server, ...context }) => {
+      const { run } = parsePublic(routeContextCandidates(context).run)
+
+      if (!reportAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
+        return run(Effect.fail(tooManyAttempts()))
+
+      return run(Effect.flatMap(PairingService, service => service.report(body)))
+    },
+    { body: standard(PairingReport), response: { 200: standardResponse(PairingProgress) } }
+  )
