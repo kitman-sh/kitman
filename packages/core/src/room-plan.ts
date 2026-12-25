@@ -42,15 +42,21 @@ interface PlainWork<Kind = Exclude<(typeof SizedKinds)[number], 'agent' | 'setup
 
 type RoomWork = AgentWork | VerificationToSize | PlainWork
 
+/** Ties a Verification to the running agent Step that may wait for it: that of the same Run. */
+interface OfRun {
+  readonly runId: string
+}
+
 /** Work that waits to start. A Runner starts `after_merge` and `preparation` without a claim. */
 export type RoomQueued =
-  | (Sized<QueuedAgentWork | VerificationToSize | PlainWork<'program' | 'measure' | 'command'>> & ClaimOrdered)
+  | (Sized<QueuedAgentWork | (VerificationToSize & OfRun) | PlainWork<'program' | 'measure' | 'command'>> &
+      ClaimOrdered)
   | (Sized<PlainWork<'after_merge'>> & Omit<ClaimOrdered, 'rank'>)
   | (Sized<PlainWork<'preparation'>> & Pick<ClaimOrdered, 'createdAt'>)
 
 /** What is on the Runner: work, or an Environment that counts as none, as an unused spare or a paused one. */
 export type RoomOccupant =
-  | (Sized<RoomWork> & {
+  | (Sized<(AgentWork & OfRun) | VerificationToSize | PlainWork> & {
       readonly state: 'running'
       /** Without the time it was paused. */
       readonly runningForMillis: number
@@ -89,6 +95,8 @@ interface Taking extends RoomShare {
   readonly remainingMillis: number
   /** The `checkRoom` of an agent Step. */
   readonly keepsFree?: RoomShare
+  /** The Run of an agent Step that ran before this plan; one it starts cannot wait for a queued Verification yet. */
+  readonly awaitsChecksOf?: string
 }
 
 const nothing: RoomShare = { memoryMib: 0, cores: 0 }
@@ -186,60 +194,86 @@ interface Waiting {
   readonly taking: Taking
 }
 
-const isVerification = ({ entry }: Waiting) => entry.work.kind === 'verification'
-
-/** Whether a running agent Step may be waiting for `passing`. */
-const mayBeAwaited = (running: readonly Taking[], passing: Waiting) =>
-  isVerification(passing) &&
-  running.some(
-    ({ keepsFree = nothing }) =>
-      passing.taking.memoryMib <= keepsFree.memoryMib && passing.taking.cores <= keepsFree.cores
-  )
-
 /** What `first` would lack, when it has room at last, for `passing` to have started before it. */
 const lackAfterPassing = (
   mayUse: RoomPlanInput['mayUse'],
   running: readonly Taking[],
   first: Taking,
-  passing: Waiting
+  { entry: { work }, taking }: Waiting
 ) => {
+  const awaits = ({ awaitsChecksOf }: Taking) => work.kind === 'verification' && awaitsChecksOf === work.runId
   const lacksOnlyCheckRoom = shortage(mayUse, [...running, first]) === undefined
 
-  // The agent that waits for this check cannot be expected to end before it.
-  if (lacksOnlyCheckRoom && mayBeAwaited(running, passing)) return undefined
+  if (lacksOnlyCheckRoom && running.some(awaits)) return undefined
 
-  const { inMillis, left } = roomFor(mayUse, running, first)
+  // An agent that waits for this check cannot end before it.
+  const withoutPassing = running.map(other => (awaits(other) ? { ...other, remainingMillis: Infinity } : other))
+  const { inMillis, left } = roomFor(mayUse, withoutPassing, first)
 
-  return passing.taking.remainingMillis <= inMillis ? undefined : lack(mayUse, [...left, passing.taking], first)
+  return taking.remainingMillis <= inMillis ? undefined : lack(mayUse, [...left, taking], first)
+}
+
+/** Why `next` cannot start beside `running` now, behind `first`, the first work that lacks room. */
+const reasonToWait = (
+  mayUse: RoomPlanInput['mayUse'],
+  running: readonly Taking[],
+  first: Taking | undefined,
+  next: Waiting
+) =>
+  lack(mayUse, running, next.taking) ??
+  (first === undefined ? undefined : lackAfterPassing(mayUse, running, first, next))
+
+/** Whether all of `ahead` but its agent Steps still starts now, in its order, once `passing` has. */
+const passesOnlyAgents = (
+  mayUse: RoomPlanInput['mayUse'],
+  running: readonly Taking[],
+  firstLacking: Taking | undefined,
+  ahead: readonly Waiting[],
+  passing: Waiting
+) => {
+  const beside = [...running, passing.taking]
+  let first = firstLacking
+
+  for (const waiting of ahead) {
+    const { entry, taking } = waiting
+
+    if (reasonToWait(mayUse, beside, first, waiting) === undefined) beside.push(taking)
+    else if (entry.work.kind !== 'agent') return false
+    else if (lack(mayUse, beside, taking) !== undefined) first ??= taking
+  }
+
+  return true
 }
 
 /** What starts next beside `running`, or why each of `queue` waits. */
 const nextStart = (mayUse: RoomPlanInput['mayUse'], queue: readonly Waiting[], running: readonly Taking[]) => {
   const reasons = new Map<string, RoomReason>()
+  const fitsAlone = ({ taking }: Waiting) => shortage(mayUse, [taking]) === undefined
   let first: Taking | undefined
   let agent: Waiting | undefined
+  /** The agent Step and what could start behind it. */
+  const ahead: Waiting[] = []
 
   for (const waiting of queue) {
     const { entry, taking } = waiting
-    const lacking = lack(mayUse, running, taking)
-
-    const reason = lacking ?? (first === undefined ? undefined : lackAfterPassing(mayUse, running, first, waiting))
-
-    if (lacking !== undefined) first ??= taking
+    const reason = reasonToWait(mayUse, running, first, waiting)
 
     if (reason !== undefined) {
+      if (lack(mayUse, running, taking) !== undefined) first ??= taking
+
       reasons.set(entry.id, reason)
       continue
     }
 
-    if (entry.work.kind === 'agent') {
-      agent ??= waiting
-      continue
+    if (entry.work.kind === 'agent') agent ??= waiting
+    else if (agent === undefined) return { start: waiting, reasons }
+    else if (entry.work.kind === 'verification') {
+      const passes = [agent, waiting].every(fitsAlone) && passesOnlyAgents(mayUse, running, first, ahead, waiting)
+
+      return { start: passes ? waiting : agent, reasons }
     }
 
-    const passesAgent = isVerification(waiting) && shortage(mayUse, [taking]) === undefined
-
-    if (agent === undefined || passesAgent) return { start: waiting, reasons }
+    ahead.push(waiting)
   }
 
   return { start: agent, reasons }
@@ -266,9 +300,17 @@ export const roomPlan = ({ queue, occupants, mayUse, turn }: RoomPlanInput): Roo
   const sequence = roomSequence(queue, turn)
   const starts: RoomStart[] = []
 
-  const running = occupants.flatMap(occupant =>
-    occupant.state === 'running' ? [takingOf(occupant, occupant.runningForMillis)] : []
-  )
+  const running = occupants.flatMap((occupant): Taking[] => {
+    if (occupant.state !== 'running') return []
+    const { work, runningForMillis } = occupant
+
+    return [
+      {
+        ...takingOf(occupant, runningForMillis),
+        ...(work.kind === 'agent' ? { awaitsChecksOf: work.runId } : undefined)
+      }
+    ]
+  })
 
   let waiting: readonly Waiting[] = sequence.filter(hasUsageLeft).map(entry => ({ entry, taking: takingOf(entry) }))
 

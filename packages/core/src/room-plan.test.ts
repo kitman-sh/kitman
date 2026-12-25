@@ -41,8 +41,12 @@ const claimed = (
 const command = (id: string, queuedMinutesAgo: number, expected: Claimed['expected'], fields?: Fields) =>
   claimed(id, queuedMinutesAgo, { kind: 'command' }, expected, fields)
 
-const verification = (id: string, queuedMinutesAgo: number, expected: Claimed['expected'], fields?: Fields) =>
-  claimed(id, queuedMinutesAgo, { kind: 'verification' }, expected, fields)
+const verification = (
+  id: string,
+  queuedMinutesAgo: number,
+  expected: Claimed['expected'],
+  { runId = `run-of-${id}`, ...fields }: Fields & { runId?: string } = {}
+) => claimed(id, queuedMinutesAgo, { kind: 'verification', runId }, expected, fields)
 
 const checkOf = (gib: number, cores: number, backend: RoomBackend = 'vm') => ({
   backend,
@@ -87,6 +91,14 @@ const running = (
   runningForMillis: minutes * minute,
   ...fields
 })
+
+/** Its Run is the one of a `verification` with the id `check`, unless it is given another. */
+const runningAgent = (
+  id: string,
+  expected: Running['expected'],
+  largestVerification: ReturnType<typeof checkOf>,
+  { minutes = 0, runId = 'run-of-check' }: { minutes?: number; runId?: string } = {}
+) => running(id, expected, minutes, { work: { kind: 'agent', runId, largestVerification } })
 
 const plan = (
   queue: readonly RoomQueued[],
@@ -196,6 +208,44 @@ describe('the room plan', () => {
       expect(started(queue, [running('now', size(10, 1, 30))])).toEqual(['agent'])
     })
 
+    test('keeps the place of work between an agent Step and a check', () => {
+      const queue = [
+        agent('agent', 9, size(2, 1, 60)),
+        command('command', 8, size(10, 1, 60)),
+        verification('check', 7, size(8, 1, 600))
+      ]
+
+      for (const occupied of [[], [running('now', size(4, 1, 60))]]) {
+        expect(started(queue, occupied)).toEqual(['agent', 'command'])
+        expect(waiting(queue, occupied)).toEqual({ check: 'memory' })
+      }
+    })
+
+    test('starts a check before an agent Step only when the work between them still starts', () => {
+      const behindAgent = (minutes: number) => [
+        agent('agent', 9, size(9, 1, 60)),
+        command('command', 8, size(2, 1, minutes)),
+        verification('check', 7, size(5, 1, 600))
+      ]
+
+      const occupied = [running('now', size(4, 1, 60))]
+
+      // Past the check, the agent Step has room after 60 minutes, and a command that runs longer would delay it.
+      expect(started(behindAgent(60), occupied, { gib: 15 })).toEqual(['check', 'command'])
+      expect(started(behindAgent(61), occupied, { gib: 15 })).toEqual(['agent', 'command'])
+    })
+
+    test('takes no check past a check that keeps its place', () => {
+      const queue = [
+        agent('agent', 9, size(2, 1, 60)),
+        command('command', 8, size(10, 1, 60)),
+        verification('large', 7, size(8, 1, 60)),
+        verification('small', 6, size(4, 1, 60))
+      ]
+
+      expect(started(queue)).toEqual(['agent', 'command', 'small'])
+    })
+
     test('takes only a Verification ahead of an agent Step', () => {
       expect(started([agent('agent', 9, size(8, 1, 60)), command('command', 8, size(10, 1, 30))])).toEqual(['agent'])
     })
@@ -223,9 +273,7 @@ describe('the room plan', () => {
   })
 
   describe('keeps room for checks', () => {
-    const first = running('first', size(2, 1, 60), 0, {
-      work: { kind: 'agent', largestVerification: checkOf(10, 4) }
-    })
+    const first = runningAgent('first', size(2, 1, 60), checkOf(10, 4))
 
     const second = agent('second', 9, size(5, 1, 60), { largestVerification: checkOf(1, 1) })
 
@@ -255,14 +303,11 @@ describe('the room plan', () => {
       const coresCheck = size(1, 4, 30)
 
       const after = (minutes: number, check: Claimed['expected'], behind: typeof verification | typeof command) => {
-        const work = {
-          kind: 'agent' as const,
-          largestVerification: { backend: 'vm' as const, expected: check }
-        }
+        const largestVerification = { backend: 'vm' as const, expected: check }
 
         return waiting(
-          [agent('second', 9, size(5, 4, 60), work), behind('behind', 8, check)],
-          [running('first', size(2, 1, 60), minutes, { work })]
+          [agent('second', 9, size(5, 4, 60), { largestVerification }), behind('check', 8, check)],
+          [runningAgent('first', size(2, 1, 60), largestVerification, { minutes })]
         )
       }
 
@@ -271,8 +316,8 @@ describe('the room plan', () => {
         expect(after(minutes, coresCheck, verification)).toEqual({ second: 'processor' })
       }
 
-      expect(after(31, memoryCheck, command)).toEqual({ second: 'memory', behind: 'memory' })
-      expect(after(31, coresCheck, command)).toEqual({ second: 'processor', behind: 'processor' })
+      expect(after(31, memoryCheck, command)).toEqual({ second: 'memory', check: 'memory' })
+      expect(after(31, coresCheck, command)).toEqual({ second: 'processor', check: 'processor' })
     })
 
     test('gives that room to a check whose setup needs more than any check does', () => {
@@ -283,7 +328,7 @@ describe('the room plan', () => {
 
       const queue = [agent('step', 9, size(11, 1, 60), { largestVerification }), verification('check', 8, whole)]
 
-      const occupied = [running('first', size(2, 1, 60), 0, { work: { kind: 'agent', largestVerification } })]
+      const occupied = [runningAgent('first', size(2, 1, 60), largestVerification)]
 
       expect(started(queue, occupied)).toEqual(['check'])
       expect(waiting(queue, occupied)).toEqual({ step: 'memory' })
@@ -302,18 +347,49 @@ describe('the room plan', () => {
       expect(after(size(1, 4, 10), size(1, 4, 10))).toEqual({ step: 'processor' })
     })
 
-    test('holds a check back from that room when it is larger than the largest of each running agent', () => {
-      const occupied = [checkOf(8, 1), checkOf(1, 4)].map((largestVerification, index) =>
-        running(`agent-${index}`, size(1, 1, 60), 0, { work: { kind: 'agent', largestVerification } })
-      )
+    test('holds a check back from that room when each running agent is of another Run', () => {
+      const step = agent('step', 9, size(11, 1, 60), { largestVerification: checkOf(4, 1) })
+      const queue = [step, verification('check', 8, size(4, 1, 600))]
+      const occupied = (runId: string) => [runningAgent('first', size(2, 1, 60), checkOf(4, 1), { runId })]
 
-      const step = agent('step', 9, size(8, 1, 60), { largestVerification: checkOf(8, 1) })
-      const behind = (gib: number, cores: number) => [step, verification('check', 8, size(gib, cores, 600))]
+      expect(started(queue, occupied('run-of-check'))).toEqual(['check'])
+      expect(waiting(queue, occupied('another-run'))).toEqual({ step: 'memory', check: 'memory' })
+    })
 
-      expect(started(behind(8, 1), occupied)).toEqual(['check'])
-      expect(started(behind(1, 4), occupied)).toEqual(['check'])
-      expect(waiting(behind(14, 1), occupied)).toEqual({ step: 'memory', check: 'memory' })
-      expect(waiting(behind(8, 4), occupied)).toEqual({ step: 'memory', check: 'memory' })
+    test('gives a running agent its check though it needs more than the largest that was expected', () => {
+      const step = agent('step', 9, size(11, 1, 60), { largestVerification: checkOf(4, 1) })
+      const occupied = [runningAgent('first', size(2, 1, 60), checkOf(4, 1), { minutes: 55 })]
+
+      expect(started([step, verification('check', 8, size(6, 3, 30))], occupied)).toEqual(['check'])
+    })
+
+    test('does not take an agent Step it starts now to wait for a check that is already queued', () => {
+      const queue = [
+        agent('big', 9, size(9, 1, 60), { largestVerification: checkOf(8, 1) }),
+        agent('small', 8, size(1, 1, 5), { largestVerification: checkOf(2, 1) }),
+        verification('check', 7, size(2, 1, 600))
+      ]
+
+      expect(waiting(queue, [running('now', size(4, 1, 10))])).toEqual({ big: 'memory', check: 'memory' })
+    })
+
+    test('starts the check of a running agent past a big job that has no room until that agent ends', () => {
+      const occupied = (runId: string) => [runningAgent('first', size(2, 1, 60), checkOf(6, 1), { runId })]
+      const check = verification('check', 8, size(6, 1, 90))
+
+      for (const big of [agent('big', 9, size(15, 1, 60)), command('big', 9, size(15, 1, 60))]) {
+        expect(started([big, check], occupied('run-of-check'))).toEqual(['check'])
+        expect(started([big, check], occupied('another-run'))).toEqual([])
+      }
+    })
+
+    test('holds the check of a running agent behind a big job that has room before that agent ends', () => {
+      const occupied = [runningAgent('first', size(2, 1, 60), checkOf(4, 1)), running('now', size(10, 1, 30))]
+
+      const big = command('big', 9, size(12, 1, 60))
+
+      expect(started([big, verification('check', 8, size(4, 1, 30))], occupied)).toEqual(['check'])
+      expect(started([big, verification('check', 8, size(4, 1, 31))], occupied)).toEqual([])
     })
 
     test('holds a check back for an agent Step that lacks room of its own', () => {
@@ -388,6 +464,13 @@ describe('the room plan', () => {
       expect(waiting([step, verification('check', 8, size(1, 20, 60))])).toEqual({ check: 'processor' })
     })
 
+    test('starts an agent Step too big to run beside any other before a check behind it', () => {
+      const queue = [agent('huge', 9, size(20, 1, 60)), verification('check', 8, size(1, 1, 60))]
+
+      expect(started(queue)).toEqual(['huge'])
+      expect(waiting(queue)).toEqual({ check: 'memory' })
+    })
+
     test('counts neither an unused spare nor a paused Environment as running', () => {
       expect(
         started(queue, [
@@ -445,7 +528,7 @@ describe('the room plan', () => {
     })
 
     test('reserves what runs there at the default too, for the default time', () => {
-      const occupied = [running('srt', size(1, 0.1, 5), 10, { backend: 'srt', work: { kind: 'agent' } })]
+      const occupied = [running('srt', size(1, 0.1, 5), 10, { backend: 'srt', work: { kind: 'agent', runId: 'run' } })]
       const queue = [command('big', 9, size(9, 1, 60)), command('small', 8, size(8, 1, 50))]
 
       expect(started(queue, occupied)).toEqual(['small'])
@@ -469,7 +552,7 @@ describe('the room plan', () => {
       const big = command('big', 9, size(12, 1, 60))
 
       const inSrt = (checks: readonly string[]) =>
-        claimed('check', 8, { kind: 'verification', checks }, size(1, 1, 1), { backend: 'srt' })
+        claimed('check', 8, { kind: 'verification', runId: 'run', checks }, size(1, 1, 1), { backend: 'srt' })
 
       expect(started([big, inSrt(['test'])], occupied)).toEqual(['check'])
       expect(started([big, inSrt(['test', 'lint'])], occupied)).toEqual([])
