@@ -657,7 +657,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     expect(actions(ran.journal.activities).map(entry => entry.kind)).toEqual(['left_to_parent'])
   })
 
-  it('retries no Build it caught up on that failed on its Runner host, nor names a restricted one', async () => {
+  it('retries no Build it caught up on that failed on its Runner host, and records a restricted one unnamed', async () => {
     const failed = {
       runId: 'build-1',
       loop: 'build',
@@ -671,22 +671,31 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     const ran = await run({
       recordedEvents: [buildFailed(diskFull), completed()],
       hostSteps: {
-        catch_up: { failedRuns: [failed, { ...failed, runId: 'build-2', restricted: true }], openQuestions: [] }
+        catch_up: { failedRuns: [{ ...failed, runId: 'build-2', restricted: true }, failed], openQuestions: [] }
       }
     })
 
     expect(retries(ran)).toEqual([])
     expect(actions(ran.journal.activities).map(entry => [entry.kind, entry.subject.id])).toEqual([
+      ['not_retried', missionId],
       ['not_retried', 'build-1']
     ])
-    expect(JSON.stringify(ran.journal.activities)).not.toContain('caught_up:build-2')
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-2')
   })
 
-  it('neither retries nor names a Run some Workspace member may not read', async () => {
+  it('records, and does not retry, a Run some reader of its own may not read, and does not name it', async () => {
     const ran = await run({ recordedEvents: [buildFailed({ ...diskFull, restricted: true }), completed()] })
 
     expect(retries(ran)).toEqual([])
-    expect(actions(ran.journal.activities)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'mission', id: missionId },
+        reason:
+          'Not retried: a Run that not every reader here may open failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+      }
+    ])
+    expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('build-1')
   })
 })
 

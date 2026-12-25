@@ -196,15 +196,14 @@ export default defineLoop({
             Effect.catchTag('StepFailed', () => Effect.succeed([]))
           )
 
-          for (const { occurredAt, ...data } of failedRuns) {
-            const failure = hostFailureOf({ ...data, missionId: id }, 'failed')
+          for (const [index, { occurredAt, ...data }] of failedRuns.entries()) {
+            const failure = hostFailureOf({ ...data, missionId: id }, 'failed', `${name}:${index}`)
 
-            if (failure === undefined || failure.restricted) continue
+            if (failure === undefined) continue
 
-            const { runId, attempt } = failure
-            const key = `${runId}:${attempt}`
+            const { key, runId, attempt } = failure
 
-            const standing = yield* standingOf(`host_caught_up:${key}`, {
+            const standing = yield* standingOf(`host_caught_up:${name}:${key}`, {
               runId,
               attempt,
               failedAt: occurredAt,
@@ -230,6 +229,7 @@ export default defineLoop({
           yield* claimMissionPm(`claim:${name}`, id, child.runId)
           yield* journal(`child_started:${name}`, 'child_started', { type: 'mission', id }, reason, at)
           yield* catchUpOnHosts(name, id)
+          yield* outages.applyAnswers(at)
         })
 
       const stop = (id: string, reason: string, at?: string) =>
@@ -266,6 +266,7 @@ export default defineLoop({
           yield* resumeChild(`resume:${id}:${sequence}`, child.runId, reason)
           child.paused = false
           yield* journal(`child_resumed:${id}:${sequence}`, 'child_resumed', { type: 'mission', id }, reason, at)
+          yield* outages.applyAnswers(at)
         })
 
       const planning = new Map<string, Accepted>()
@@ -646,9 +647,10 @@ export default defineLoop({
             // Its Child Runs record each failed Run not retried; across the Missions it drives, the PM asks about them.
             case 'run.failed':
             case 'run.partial': {
-              const failure = hostFailureOf(data, event.type === 'run.failed' ? 'failed' : 'partial')
+              const source = String(event.sequence)
+              const failure = hostFailureOf(data, event.type === 'run.failed' ? 'failed' : 'partial', source)
 
-              if (failure !== undefined) yield* outages.failed(failure, String(event.sequence), event.occurredAt)
+              if (failure !== undefined) yield* outages.failed(failure, source, event.occurredAt)
 
               return
             }

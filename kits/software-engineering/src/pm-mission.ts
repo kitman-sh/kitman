@@ -877,27 +877,29 @@ const recoverIdle = (missionId: string, event: RecordedEvent) =>
 const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
 
 /** Follows a failed Run of the Mission; one its Runner's host failed is recorded, not retried. */
-const followFailure = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) => {
-  const hostFailure = hostFailureOf(data, 'failed')
+const followFailure = (missionId: string, data: RecordedEvent['data'], source: string, at: string, asked: Asked) => {
+  const hostFailure = hostFailureOf(data, 'failed', source)
 
-  return hostFailure === undefined ? followFailedRun(missionId, data, at, asked) : recordHostFailure(hostFailure, at)
+  return hostFailure === undefined
+    ? followFailedRun(missionId, data, at, asked)
+    : recordHostFailure(missionId, hostFailure, at)
 }
 
 /** A failed Run from before the Child Run started, followed as its `run.failed` would be. */
-const catchUpFailure = (missionId: string, failed: CaughtUpFailure, asked: Asked) =>
+const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: string, asked: Asked) =>
   Effect.gen(function* () {
     const { occurredAt, ...data } = failed
 
-    if (failed.restricted === true) return
+    if (failed.restricted !== true)
+      yield* action(`caught_up:${failed.runId}:${failed.attempt}`, {
+        v: 1,
+        at: occurredAt,
+        kind: 'run.failed',
+        subject: { type: 'run', id: failed.runId },
+        reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
+      })
 
-    yield* action(`caught_up:${failed.runId}:${failed.attempt}`, {
-      v: 1,
-      at: occurredAt,
-      kind: 'run.failed',
-      subject: { type: 'run', id: failed.runId },
-      reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
-    })
-    yield* followFailure(missionId, data, occurredAt, asked)
+    yield* followFailure(missionId, data, source, occurredAt, asked)
   })
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
@@ -1500,7 +1502,8 @@ export default defineLoop({
       const caughtUp = yield* missionCatchUp('catch_up', missionId)
       const followed = new Set(caughtUp.failedRuns.map(failureKey))
 
-      for (const failed of caughtUp.failedRuns) yield* catchUpFailure(missionId, failed, asked)
+      for (const [index, failed] of caughtUp.failedRuns.entries())
+        yield* catchUpFailure(missionId, failed, `catch_up:${index}`, asked)
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
 
@@ -1653,14 +1656,14 @@ export default defineLoop({
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
-            yield* followFailure(missionId, event.data, event.occurredAt, asked)
+            yield* followFailure(missionId, event.data, String(event.sequence), event.occurredAt, asked)
           }
 
           if (event.type === 'run.partial') {
-            const hostFailure = hostFailureOf(event.data, 'partial')
+            const hostFailure = hostFailureOf(event.data, 'partial', String(event.sequence))
 
             if (hostFailure === undefined) yield* followPartialRun(missionId, event, actedOnPartial, asked)
-            else yield* recordHostFailure(hostFailure, event.occurredAt)
+            else yield* recordHostFailure(missionId, hostFailure, event.occurredAt)
           }
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
