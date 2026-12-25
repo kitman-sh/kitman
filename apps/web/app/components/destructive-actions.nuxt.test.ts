@@ -10,13 +10,11 @@ import { h, ref } from 'vue'
 import { marketplaceAction } from '~/utils/marketplace'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { presetQuery } from '~/utils/task-query'
-import ApprovedVerifications from './settings/ApprovedVerifications.vue'
 import Claims from './settings/Claims.vue'
 import DeployBindings from './settings/DeployBindings.vue'
 import Kits from './settings/Kits.vue'
 import MarketplaceAction from './marketplace/Action.vue'
 import Secrets from './settings/Secrets.vue'
-import StandingConstraints from './settings/StandingConstraints.vue'
 import TaskTypes from './settings/TaskTypes.vue'
 import SavedViewDirectory from './tasks/SavedViewDirectory.vue'
 import TeamDirectory from './teams/TeamDirectory.vue'
@@ -89,15 +87,6 @@ const repoBinding: RepoBinding = {
   updatedAt: '2026-11-01T12:00:00.000Z'
 }
 
-const verification = {
-  id: 'check-1',
-  repoBindingId: 'binding-1',
-  name: 'test',
-  command: 'bun run test',
-  approvedByUserId: 'ada',
-  createdAt: '2026-11-01T12:00:00.000Z'
-}
-
 const secret = {
   name: 'GRAFANA_TOKEN',
   scope: 'workspace',
@@ -105,14 +94,6 @@ const secret = {
   setByActorType: 'human',
   setByActorId: 'ada',
   setAt: '2026-11-01T12:00:00.000Z'
-}
-
-const constraint = {
-  id: 'constraint-1',
-  repoBindingId: 'binding-1',
-  text: 'rule:protected_paths:db/migrations/**',
-  addedByUserId: 'ada',
-  createdAt: '2026-11-01T12:00:00.000Z'
 }
 
 const savedView = {
@@ -164,9 +145,7 @@ const fakeApi = (
     ['/marketplace', { items: [softwareEngineering] }],
     ['/kits', { items: [] }],
     ['/kit-installs/preview', softwareEngineeringPreview],
-    ['/verifications', { items: [verification] }],
     ['/secrets', { items: [secret] }],
-    ['/constraints', { items: [constraint] }],
     ['/saved-views', { items: [savedView] }],
     ['/deploy-bindings', { items: [deployBinding] }],
     ['/claims', { items: claims }],
@@ -425,19 +404,6 @@ describe('Destructive actions ask before they run', () => {
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/kit-installs/%40kitman-sh%2Fsoftware-engineering'])
   })
 
-  test('Remove on an approved verification sends only once confirmed', async () => {
-    const { writes, global } = fakeApi()
-
-    const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBinding },
-      global
-    })
-
-    await confirmThrough(wrapper, writes, '[aria-label="Remove test"]', 'Remove test, so no Runner runs it as evidence')
-
-    expect(writes).toHaveLength(1)
-  })
-
   test("Delete on a Secret says its value can't be recovered before it deletes it", async () => {
     const { writes, global } = fakeApi()
 
@@ -454,24 +420,6 @@ describe('Destructive actions ask before they run', () => {
     )
 
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/secrets/GRAFANA_TOKEN'])
-  })
-
-  test('Remove on a standing constraint sends only once confirmed', async () => {
-    const { writes, global } = fakeApi()
-
-    const wrapper = await mountSuspended(StandingConstraints, {
-      props: { workspaceId: 'ws-1', repoBinding },
-      global
-    })
-
-    await confirmThrough(
-      wrapper,
-      writes,
-      `[aria-label="Remove ${constraint.text}"]`,
-      'Remove it from the Intent of every new Run'
-    )
-
-    expect(writes).toHaveLength(1)
   })
 
   test("Delete on a Team's saved View names that it goes for everyone in the Team", async () => {

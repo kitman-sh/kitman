@@ -104,13 +104,6 @@ describe('SDK operation dispatcher', () => {
         '/v1/workspaces/w/saved-views/v/star',
         { starred: true }
       ],
-      [
-        'addStandingConstraint',
-        { workspaceId: 'w', repoBindingId: 'b', text: 'Keep it short' },
-        'POST',
-        '/v1/workspaces/w/repo-bindings/b/constraints',
-        { text: 'Keep it short' }
-      ],
       ['stopRun', { runId: 'r', idempotencyKey: 'k' }, 'POST', '/v1/runs/r/stop', { idempotencyKey: 'k' }],
       [
         'listForgeRepositories',

@@ -43,6 +43,7 @@ export const suites: readonly Suite[] = [
   { run: 'bun run test:token-report', reads: [] },
   { run: 'bun run test:test-affected', reads: [] },
   { run: 'bun run test:kitman-deploy', reads: ['.kitman/deploy'] },
+  { run: 'bun run test:repository-config-evaluator', reads: [] },
   { run: 'bun run test:benchmark-runner', reads: [] }
 ]
 

@@ -253,26 +253,15 @@ describe("seedIntent from its Loop's declaration", () => {
   })
 })
 
-describe('seedIntent from the repository and the plan', () => {
-  const standing = [{ id: 'sc-1', ...launched('rule:protected_paths:db/migrations/released/**') }]
-
-  it('holds the repository’s standing constraints and the plan’s out-of-scope items', () => {
+describe('seedIntent from the plan', () => {
+  it('holds the plan’s out-of-scope items', () => {
     expect(
       seedIntent({
         loop: 'build',
         launchConstraints: [launched('Keep the API')],
-        repositoryConstraints: standing,
         planOutOfScope: ['SAML', 'Self-service sign-up']
       }).constraints
     ).toEqual([
-      {
-        id: 'repository:sc-1',
-        text: 'Do not touch db/migrations/released/**',
-        kind: 'rule',
-        severity: 'block',
-        source: 'repository',
-        rule: { kind: 'protected_paths', globs: ['db/migrations/released/**'] }
-      },
       { id: 'plan:1', text: 'Out of scope: SAML', kind: 'semantic', severity: 'block', source: 'plan' },
       { id: 'plan:2', text: 'Out of scope: Self-service sign-up', kind: 'semantic', severity: 'block', source: 'plan' },
       { id: 'c1', text: 'Keep the API', kind: 'semantic', severity: 'block', source: 'launch' }
@@ -284,7 +273,6 @@ describe('seedIntent from the repository and the plan', () => {
       seedIntent({
         loop: 'build',
         launchConstraints: [],
-        repositoryConstraints: standing,
         planOutOfScope: ['SAML', 'SCIM']
       }),
       { kind: 'remove_constraint', id: 'plan:1' }
@@ -293,15 +281,11 @@ describe('seedIntent from the repository and the plan', () => {
     const child = seedIntent({
       loop: 'review',
       launchConstraints: [],
-      repositoryConstraints: standing,
       planOutOfScope: ['SAML', 'SCIM'],
       parent
     })
 
-    expect(child.constraints.map(constraint => `${constraint.id} ${constraint.source}`)).toEqual([
-      'repository:sc-1 parent',
-      'plan:2 parent'
-    ])
+    expect(child.constraints.map(constraint => `${constraint.id} ${constraint.source}`)).toEqual(['plan:2 parent'])
   })
 })
 
