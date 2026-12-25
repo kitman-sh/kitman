@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 
 import {
+  cgroupMemoryInUse,
   evaluateHostPressure,
   externalCpuShare,
   parseCgroupCpuUsage,
@@ -271,6 +272,15 @@ describe('host-pressure', () => {
     )
 
     expect(cleared.cpuSaturated).toBe(false)
+  })
+
+  it("reads a cgroup's memory without the cache the kernel can take back", () => {
+    const stat = 'anon 700\nfile 250\nactive_file 150\ninactive_file 100\nslab_reclaimable 50\nslab_unreclaimable 9\n'
+
+    expect(cgroupMemoryInUse('1000\n', stat)).toBe(700)
+    expect(cgroupMemoryInUse('200\n', stat)).toBe(0)
+    expect(cgroupMemoryInUse(undefined, stat)).toBeUndefined()
+    expect(cgroupMemoryInUse('1000\n', undefined)).toBeUndefined()
   })
 
   it('without the Runner slice it has no CPU gate, however busy the host and its CPU PSI', () => {
