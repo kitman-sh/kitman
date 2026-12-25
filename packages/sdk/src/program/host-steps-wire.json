@@ -3168,6 +3168,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "steer": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^(?![\\s\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\/\\/(?:[^\\s/?#]*@|[^\\s?#]*\\?)))[\\s\\S]*$"
           }
         },
         "required": ["loop", "input"],
@@ -3840,6 +3848,11 @@
           },
           "defaultRepository": {
             "type": "boolean"
+          },
+          "steer": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^(?![\\s\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\/\\/(?:[^\\s/?#]*@|[^\\s?#]*\\?)))[\\s\\S]*$"
           }
         },
         "required": ["loop", "input"],
@@ -4629,6 +4642,9 @@
           },
           "missionId": {
             "type": "string"
+          },
+          "note": {
+            "type": "string"
           }
         },
         "required": ["taskId", "missionId"],
@@ -4649,6 +4665,308 @@
           }
         },
         "required": ["taskId", "stateId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "diagnosisGrounds": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["taskId", "missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "promise": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "acceptanceCriteria": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "requestedByPerson": {
+                "type": "boolean"
+              },
+              "closed": {
+                "type": "boolean"
+              },
+              "parked": {
+                "type": "boolean"
+              },
+              "withheld": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["id", "key", "title", "acceptanceCriteria", "labels", "requestedByPerson", "closed", "parked"],
+            "additionalProperties": true
+          },
+          "mission": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "promise": {
+                "type": "string"
+              },
+              "outOfScope": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["id", "name", "outOfScope"],
+            "additionalProperties": true
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "loop": {
+                  "type": "string"
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+                },
+                "failure": {
+                  "type": "string"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "failure": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["name", "status"],
+                    "additionalProperties": true
+                  }
+                },
+                "withheld": {
+                  "type": "boolean",
+                  "enum": [true]
+                }
+              },
+              "required": ["id", "loop", "status", "steps"],
+              "additionalProperties": true
+            }
+          },
+          "narrowed": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+              },
+              "steer": {
+                "type": "string"
+              }
+            },
+            "required": ["runId", "status"],
+            "additionalProperties": true
+          },
+          "takeover": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+              },
+              "steer": {
+                "type": "string"
+              }
+            },
+            "required": ["runId", "status"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["task", "mission", "runs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "narrowTask": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "missionId": {
+            "type": "string"
+          },
+          "keep": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "splitOff": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "promise": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "criteria": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["title", "promise", "body", "criteria"],
+            "additionalProperties": true
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "approvedByQuestionId": {
+            "type": "string"
+          }
+        },
+        "required": ["taskId", "missionId", "keep"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "splitOff": {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "taskKey": {
+                "type": "string"
+              }
+            },
+            "required": ["taskId", "taskKey"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["taskId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "stopIdleRun": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["stopped", "settled", "moving"]
+          }
+        },
+        "required": ["outcome"],
         "additionalProperties": true
       },
       "definitions": {}
