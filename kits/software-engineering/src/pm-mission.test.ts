@@ -1677,17 +1677,19 @@ describe('pm-mission and a finished Mission on its own branch', () => {
       waitForBranch: true,
       releaseTrigger: 'manual'
     })
-    expect(missionLandInput(missionBranch, missionRepository, 'mission')).toEqual({
-      source: missionBranch,
-      repoBindingId: missionRepository,
-      waitForBranch: true
-    })
     expect(actions(ran.journal.activities)).toContainEqual({
       kind: 'land_started',
       subject: { type: 'mission', id: missionId },
       reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; it starts no Release, as the release trigger is manual`
     })
   })
+
+  it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
+    "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
+    releaseTrigger => {
+      expect(missionLandInput(missionBranch, missionRepository, releaseTrigger)).toMatchObject({ releaseTrigger })
+    }
+  )
 
   it('lands a Mission already finished when its PM starts, as after a restart', async () => {
     const after = taskDone('doo-12')

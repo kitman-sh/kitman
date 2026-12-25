@@ -114,6 +114,24 @@ describe('land', () => {
     expect(run.childLaunches).toEqual([{ step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9' } }])
   })
 
+  it.each(['mission', 'drain', 'manual'] as const)(
+    'passes its %s release trigger to Conductor, so the merge starts no Release of its own',
+    async releaseTrigger => {
+      const run = await Effect.runPromise(
+        testLoop(land, {
+          context,
+          input: { source: 'integration/drive-qa', releaseTrigger },
+          children: { conductor: conducted('merged', 'Merged at m1', 'm1') },
+          activities: forge(() => open).activities
+        })
+      )
+
+      expect(run.childLaunches).toEqual([
+        { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9', releaseTrigger } }
+      ])
+    }
+  )
+
   it('opens into the given target, else the branch the source delivers into, with a title of its own', async () => {
     const { asked, activities } = forge(() => open)
     const children = { conductor: conducted('merged', 'Merged at m2', 'm2') }

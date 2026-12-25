@@ -233,7 +233,7 @@ type BranchRepository = {
 }
 
 /**
- * The repositories the Mission's Tasks merged into `branch` in, each with the Land Run that will still merge it, if any.
+ * The repositories `reader` may see where the Mission's Tasks merged into `branch`, each with the Land Run that will still merge it, if any.
  * A held Land merges nothing, and one that already merged delivers no Task finished since.
  */
 const branchRepositoriesOf = (
@@ -257,7 +257,10 @@ const branchRepositoriesOf = (
         and(
           eq(changeRequests.workspaceId, workspaceId),
           eq(changeRequests.targetBranch, branch),
-          eq(changeRequests.status, 'merged')
+          eq(changeRequests.status, 'merged'),
+          readableTeam(tasks.teamId, reader),
+          readableTeam(changeRequests.teamId, reader),
+          readableTeam(repoBindings.teamId, reader)
         )
       )
       .orderBy(changeRequests.repoBindingId)
@@ -284,6 +287,8 @@ const branchRepositoriesOf = (
               .from(changeRequests)
               .where(
                 and(
+                  eq(changeRequests.workspaceId, workspaceId),
+                  readableTeam(changeRequests.teamId, reader),
                   eq(changeRequests.repoBindingId, runs.repoBindingId),
                   eq(changeRequests.sourceBranch, branch),
                   eq(changeRequests.status, 'merged'),

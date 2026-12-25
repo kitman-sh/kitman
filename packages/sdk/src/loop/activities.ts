@@ -1610,8 +1610,9 @@ export const MissionWithPermissions = Schema.Struct({
   /** When Release runs for its work, as the Mission's or else the Workspace's setting says. */
   releaseTrigger: Schema.optionalKey(ReleaseTrigger),
   /**
-   * Once every Task is done, the repositories its Tasks' work merged into its own branch in, each with when Release runs
-   * there, as its Team's setting adds, and what already delivers that branch there: a Land Run of it that has not settled.
+   * Once every Task is done, the repositories the Run's Delivery Owner may see where its Tasks' work merged into its own
+   * branch, each with when Release runs there, as its Team's setting adds, and what already delivers that branch there: a
+   * Land Run of it that has not settled.
    */
   branchRepositories: Schema.optionalKey(
     Schema.Array(

@@ -1032,7 +1032,10 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 const finished = (mission: MissionWithPermissions) =>
   mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
 
-/** Waits for the branch, which a held Land may work, as no Event tells the PM when that one ends. */
+/**
+ * Waits for the branch, which a held Land may work, as no Event tells the PM when that one ends. It names the release
+ * trigger, as the ChangeRequest that lands a Mission's branch delivers no Task whose Mission Conductor could read it from.
+ */
 export const missionLandInput = (
   source: string,
   repoBindingId: string,
@@ -1041,7 +1044,7 @@ export const missionLandInput = (
   source,
   repoBindingId,
   waitForBranch: true,
-  ...(releaseTrigger === 'manual' ? { releaseTrigger } : undefined)
+  ...(releaseTrigger === undefined ? undefined : { releaseTrigger })
 })
 
 type BranchRound =
@@ -1076,7 +1079,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
       yield* record(
         name,
         'land_not_started',
-        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository where their work merged into it`
+        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it`
       )
 
     for (const { repoBindingId, openDelivery, releaseTrigger = mission.releaseTrigger } of repositories) {
