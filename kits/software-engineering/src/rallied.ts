@@ -639,6 +639,7 @@ export const rallied = step('rallied', {
       let previous: readonly string[] | undefined
       let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
       const shown: ShownFailure[] = []
+      const withdrawn: MergedFinding[] = []
       let { reproducing, extra } = payload
 
       // A re-bound reproducing check runs on every head after, in place of the one it re-binds.
@@ -700,11 +701,14 @@ export const rallied = step('rallied', {
         outOfScope = found.outOfScopeFindings ?? []
         const checks = checkFindings(head)
 
+        const settledBefore = [...withdrawn]
+
         const settledWith = (checked: readonly MergedFinding[]) =>
           settleRound({
             findings: [...found.findings, ...(fixesOpen ? scopeFindings(found.scope) : []), ...checked],
             rebuttals,
-            verdicts: found.verdicts
+            verdicts: found.verdicts,
+            settledBefore
           })
 
         const settled = settledWith(checks)
@@ -741,6 +745,8 @@ export const rallied = step('rallied', {
           ...(found.criteria === undefined ? undefined : { criteria: found.criteria }),
           review: found.review
         }
+
+        withdrawn.push(...settled.withdrawn.map(entry => entry.finding))
 
         if (decision.stop && (!unseen || round >= maxRounds)) {
           const ended = {

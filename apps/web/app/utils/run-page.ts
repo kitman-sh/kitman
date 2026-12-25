@@ -22,7 +22,7 @@ import { failureWords } from '@kitman/core/run-failure-words'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { outlineStateWords, runOutlineNodeText, type OutlineState, type RunOutlineNode } from '@kitman/core/run-outline'
 import type { GraphLines } from './run-needs'
@@ -392,17 +392,27 @@ export const graphOffers = (run: Pick<Run, 'status'>, actions: readonly RunActio
 
 const severities = ['blocker', 'major', 'minor'] as const
 
+/** Where a finding is: its file and line, or its page on a Surface. */
+const whereOf = ({ file, line, subject }: JsonObject) => {
+  if (RuntimeType.isString(file)) return RuntimeType.isNumber(line) && line > 0 ? `${file}:${line}` : file
+
+  if (!RuntimeType.isJsonObject(subject) || !RuntimeType.isString(subject.surface)) return undefined
+
+  return [subject.surface, subject.target, subject.variant].filter(RuntimeType.isString).join(', ')
+}
+
 const findingOf = (value: JsonValue) => {
   if (!RuntimeType.isJsonObject(value)) return undefined
-  const { file, line, detail, seats } = value
+  const { detail, seats } = value
+  const where = whereOf(value)
   const severity = severities.find(level => level === value.severity)
 
-  if (severity === undefined || !RuntimeType.isString(file) || !RuntimeType.isString(detail)) return undefined
+  if (severity === undefined || where === undefined || !RuntimeType.isString(detail)) return undefined
 
   return {
     severity,
     detail,
-    where: RuntimeType.isNumber(line) && line > 0 ? `${file}:${line}` : file,
+    where,
     seats: Array.isArray(seats) ? seats.filter(RuntimeType.isString) : []
   }
 }

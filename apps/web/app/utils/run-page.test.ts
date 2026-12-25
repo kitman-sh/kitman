@@ -877,6 +877,32 @@ describe('runFindings', () => {
     ])
   })
 
+  test('lists a finding on a Surface by its place there, as it has no file', () => {
+    const page = { kind: 'surface', surface: 'web', target: 'settings', variant: 'phone-dark' }
+
+    const [missing, down] = runFindings([
+      artifact('a-1', 'review-findings', {
+        findings: [
+          {
+            severity: 'major',
+            subject: { ...page, check: 'not_found' },
+            detail: 'No page answered',
+            seats: ['look']
+          },
+          {
+            severity: 'blocker',
+            subject: { kind: 'surface', surface: 'web', check: 'not_up' },
+            detail: 'Down',
+            seats: []
+          }
+        ]
+      })
+    ])
+
+    expect(missing).toMatchObject({ severity: 'major', detail: 'No page answered', where: 'web, settings, phone-dark' })
+    expect(down).toMatchObject({ severity: 'blocker', where: 'web' })
+  })
+
   test('lists what reviews found in the Task’s out-of-scope cases last, told apart and once, as the latest review gave it', () => {
     const finding = { file: 'src/a.ts', line: 10, detail: 'Budget is lost on restart', seats: ['correctness'] }
 

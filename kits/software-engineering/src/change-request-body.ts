@@ -1,4 +1,5 @@
 import {
+  findingId,
   isBlocking,
   testsNotRunReasons,
   verify,
@@ -128,9 +129,12 @@ const rebuttedNote = (minor: Minor) =>
 /** A minor as "Left for later" lists it. */
 export const laterLine = (minor: Minor) => `${minor.finding.id}: ${minor.finding.detail}${rebuttedNote(minor)}`
 
-/** A minor as the follow-up Task's acceptance criterion: its file, line and detail. */
+/** Where a finding is: its file and line, or its place on a Surface; nothing for one of the whole change. */
+const placeOf = (finding: MergedFinding) => (finding.file === '' ? '' : `${findingId(finding)}: `)
+
+/** A minor as the follow-up Task's acceptance criterion: its place and detail. */
 export const minorCriterion = ({ finding, ...minor }: Minor) =>
-  `${finding.file === '' ? '' : `${finding.file}:${finding.line}: `}${finding.detail}${rebuttedNote({ finding, ...minor })}`
+  `${placeOf(finding)}${finding.detail}${rebuttedNote({ finding, ...minor })}`
 
 /** The findings that still block, open or disputed. */
 export const unsettledIds = (settled: SettledRound): readonly string[] =>

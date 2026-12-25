@@ -7,9 +7,12 @@ import {
   comment,
   defineLoop,
   type CalledLoop,
+  AgentFinding,
   Finding,
+  findingId,
   isBlocking,
-  type Basis,
+  isObserved,
+  Basis,
   LoopOutcome,
   MergedFinding,
   mergeFindings,
@@ -22,6 +25,7 @@ import {
   ReviewRoleOutput,
   ScopeJudgement,
   settleRound,
+  Severity,
   step
 } from '@kitman-sh/sdk/loop'
 import type * as Arr from 'effect/Array'
@@ -29,6 +33,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import * as Tuple from 'effect/Tuple'
 import build, { BuildInput, BuildOutput } from './build'
 import { isNothingToDo, type NothingToDo } from './build-schemas'
 import { verifyHead } from './change-request-body'
@@ -188,16 +193,14 @@ const FollowUp = Schema.Struct({ id: Schema.String, status: FollowUpStatus })
 const SeatFollowUp = Schema.Struct({
   ...FollowUp.fields,
   /** The problem's severity now, when it is not fixed and the fix changed it. */
-  severity: Schema.optional(Finding.fields.severity),
+  severity: Schema.optional(Severity),
   /** Why it still blocks, when it is not fixed and is a blocker or major. */
-  basis: Finding.fields.basis,
-  cites: Finding.fields.cites,
+  basis: Schema.optionalKey(Basis),
+  cites: Schema.optionalKey(Schema.String),
   ...outOfScopeCase
 })
 
-const SeatFinding = Schema.Struct({
-  ...Finding.fields,
-  detail: FindingDetail,
+const seatMarks = {
   /** In a review since an approved head: the problem is in code the change already had there. */
   approvedCode: Schema.optional(Schema.Boolean),
   /** The rule or check it breaks, worded alike for every finding that breaks it. */
@@ -207,7 +210,15 @@ const SeatFinding = Schema.Struct({
   /** In a review of a fix: the problem is outside the fix and the code it touches. */
   outsideFix: Schema.optional(Schema.Boolean),
   ...outOfScopeCase
-})
+}
+
+/** What an agent seat may give, which holds no `observed` basis. */
+const SeatFinding = AgentFinding.mapMembers(Tuple.map(Schema.fieldsAssign({ ...seatMarks, detail: FindingDetail })))
+
+/** What the panel merges: the seats' findings, and those the program gives itself. */
+const PanelFinding = Finding.mapMembers(Tuple.map(Schema.fieldsAssign(seatMarks)))
+
+type PanelFinding = typeof PanelFinding.Type
 
 const isText = Schema.is(Schema.String)
 
@@ -236,15 +247,20 @@ export const criteriaNamed = (text: string, criteria: readonly string[]): readon
 
 type Based = { readonly basis: Basis; readonly cites: string }
 
-/** A basis that counts, with a criterion cited in its own words; undefined when it gives none that counts. */
+/**
+ * A basis that counts, with a criterion cited in its own words; undefined when it gives none that counts. A defect
+ * judged on a Surface needs a rule, such as its guide's.
+ */
 const basedOn = (
-  entry: Pick<Finding, 'basis' | 'cites'>,
+  entry: Pick<AgentFinding, 'basis' | 'cites' | 'subject'>,
   criteria: readonly string[],
   moved: ReadonlySet<string> = new Set()
 ): Based | undefined => {
-  const { basis, cites } = entry
+  const { basis, cites, subject } = entry
 
   if (basis === undefined || cites === undefined || cites.trim() === '') return undefined
+
+  if (subject !== undefined && basis !== 'rule') return undefined
 
   if (basis !== 'criterion') return { basis, cites }
   // A criterion that moved to another Task is none of this change's.
@@ -253,11 +269,14 @@ const basedOn = (
   return named === undefined ? undefined : { basis, cites: named }
 }
 
-/** A seat's blocker or major without a basis that counts is a minor with its detail. */
-const groundedSeat = (finding: SeatFinding, criteria: readonly string[], moved: ReadonlySet<string>): SeatFinding => {
+/** A seat's blocker or major without a basis that counts is a minor with its detail; what the program observed counts. */
+export const groundedSeat = (
+  finding: PanelFinding,
+  criteria: readonly string[],
+  moved: ReadonlySet<string>
+): PanelFinding => {
+  if (!isBlocking(finding) || isObserved(finding)) return finding
   const { basis: _, cites: _cites, ...plain } = finding
-
-  if (!isBlocking(finding)) return finding
   const based = basedOn(finding, criteria, moved)
 
   return based === undefined ? { ...plain, severity: 'minor' } : { ...plain, ...based }
@@ -604,11 +623,14 @@ export const SeatOutput = Schema.Struct({
   followUps: Schema.optional(Schema.Array(SeatFollowUp))
 })
 
-const ApprovedFinding = Schema.Struct({
-  ...MergedFinding.fields,
-  item: Schema.optionalKey(Schema.String),
-  problem: OutOfScopeFinding.fields.problem
-})
+/** A seat's review as the panel merges it; the program's own findings may be `observed`. */
+const PanelOutput = Schema.Struct({ ...SeatOutput.fields, findings: Schema.Array(PanelFinding) })
+
+const ApprovedFinding = MergedFinding.mapMembers(
+  Tuple.map(
+    Schema.fieldsAssign({ item: Schema.optionalKey(Schema.String), problem: Schema.optionalKey(Schema.String) })
+  )
+)
 
 type ApprovedFinding = typeof ApprovedFinding.Type
 
@@ -1210,6 +1232,12 @@ const earlierPrompt = (earlier: readonly MergedFinding[], cases: readonly string
     ...earlier.map(finding => `- ${finding.id} (${finding.severity}): ${finding.detail}`)
   ].join('\n')
 
+const lookedPrompt = (looked: readonly MergedFinding[]) =>
+  [
+    'Kitman found these by looking at the running software. Only another look or an accepted rebuttal settles one, so give no `followUps` entry for one and do not report it again as a finding:',
+    ...looked.map(finding => `- ${finding.id} (${finding.severity}): ${finding.detail}`)
+  ].join('\n')
+
 const editedCriteriaPrompt =
   "A person edited the Task's acceptance criteria during the Run. Judge the change against them only as the Task in your brief has them now: a claim, a numbered criterion, an earlier unmet line or an earlier finding that rests only on a criterion the Task no longer has no longer counts. Give such an earlier finding as fixed, judge no such criterion, and report nothing that rests only on one."
 
@@ -1286,7 +1314,8 @@ const promptFor = (
     gateChangePrompt,
     ...(seat.name === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
     ...(input.criteriaEdited === true ? [editedCriteriaPrompt] : []),
-    ...(earlierOf(input).length === 0 ? [] : [earlierPrompt(earlierOf(input), casesOf(input))]),
+    ...(followedOf(input).length === 0 ? [] : [earlierPrompt(followedOf(input), casesOf(input))]),
+    ...(lookedOf(input).length === 0 ? [] : [lookedPrompt(lookedOf(input))]),
     ...(fixRound(input) ? [outsideFixPrompt(casesOf(input))] : []),
     ...(failing.length === 0
       ? []
@@ -1325,11 +1354,11 @@ const severityPrompt = [
 
 const rank = { still_there: 0, changed: 1, fixed: 2 } as const
 
-type SeatFinding = typeof SeatFinding.Type
-
 /** A review of a fix lands past a new problem outside it unless that problem is a blocker. */
-const outsideFixAsMinor = (finding: SeatFinding): SeatFinding =>
-  finding.outsideFix === true && finding.severity === 'major' ? { ...finding, severity: 'minor' } : finding
+const outsideFixAsMinor = (finding: PanelFinding): PanelFinding =>
+  finding.subject === undefined && finding.outsideFix === true && finding.severity === 'major'
+    ? { ...finding, severity: 'minor' }
+    : finding
 
 /**
  * The findings to follow up: the open ones, and those kept apart in a case the Task no longer lists. One of those on an
@@ -1351,6 +1380,10 @@ const earlierOf = (input: typeof Input.Type): readonly MergedFinding[] => {
 
   return [...followed.values()]
 }
+
+const followedOf = (input: typeof Input.Type) => earlierOf(input).filter(finding => finding.subject === undefined)
+
+const lookedOf = (input: typeof Input.Type) => earlierOf(input).filter(finding => finding.subject !== undefined)
 
 const keptApart = (
   finding: MergedFinding & { readonly problem?: string },
@@ -1388,8 +1421,7 @@ const distinctApart = (
   for (const finding of findings) {
     const index = kept.findIndex(
       known =>
-        known.file === finding.file &&
-        known.line === finding.line &&
+        findingId(known) === findingId(finding) &&
         known.item === finding.item &&
         wordingsOf(known).some(wording => wordingsOf(finding).includes(wording))
     )
@@ -1433,14 +1465,22 @@ const withEarlier = (worse: MergedFinding, earlier: MergedFinding): MergedFindin
   }
 }
 
-const idOf = (finding: SeatFinding) => `${finding.file}:${finding.line}`
+/** The finding alone, without what a seat says beside it. */
+const unmarked = ({
+  approvedCode: _approvedCode,
+  rule: _rule,
+  checked: _checked,
+  outsideFix: _outsideFix,
+  outOfScope: _outOfScope,
+  ...finding
+}: PanelFinding): Finding => finding
 
 /**
  * Merges the seats' findings with the rule and the cases checked for each in its detail, those of one rule together.
  * A line takes the first rule any seat gave it and every seat's checked cases, whichever seat's detail the merge keeps.
  */
 const groupedByRule = (
-  bySeat: { readonly [seat: string]: readonly SeatFinding[] },
+  bySeat: { readonly [seat: string]: readonly PanelFinding[] },
   cases: readonly string[],
   taken: Set<string>
 ) => {
@@ -1448,14 +1488,14 @@ const groupedByRule = (
   const checked = new Map<string, Set<string>>()
 
   for (const finding of Object.values(bySeat).flat()) {
-    const id = idOf(finding)
+    const id = findingId(finding)
 
     if (finding.rule !== undefined && !rules.has(id)) rules.set(id, finding.rule)
     checked.set(id, new Set([...(checked.get(id) ?? []), ...(finding.checked ?? [])]))
   }
 
-  const detailed = (finding: SeatFinding) =>
-    detailOf(finding.detail, rules.get(idOf(finding)), [...(checked.get(idOf(finding)) ?? [])])
+  const detailed = (finding: PanelFinding) =>
+    detailOf(finding.detail, rules.get(findingId(finding)), [...(checked.get(findingId(finding)) ?? [])])
 
   // Across seats a blocker merges by line unless marked with a case the line's first blocker lacks.
   const distinct: (MergedFinding & { readonly problem: string })[] = []
@@ -1464,15 +1504,15 @@ const groupedByRule = (
     seatFindings.flatMap(finding => (finding.severity === 'blocker' ? [{ seat, finding }] : []))
   )
 
-  const firstOn = new Map<string, SeatFinding>()
+  const firstOn = new Map<string, PanelFinding>()
 
-  for (const { finding } of blockers) if (!firstOn.has(idOf(finding))) firstOn.set(idOf(finding), finding)
+  for (const { finding } of blockers) if (!firstOn.has(findingId(finding))) firstOn.set(findingId(finding), finding)
 
   const merges = new Set(
     Object.keys(bySeat).flatMap(seat =>
       [...firstOn].flatMap(([id, first]) => {
         const own = blockers
-          .filter(entry => entry.seat === seat && idOf(entry.finding) === id)
+          .filter(entry => entry.seat === seat && findingId(entry.finding) === id)
           .map(entry => entry.finding)
 
         return own.find(finding => finding.detail === first.detail) ?? own[0] ?? []
@@ -1485,11 +1525,12 @@ const groupedByRule = (
       [
         seat,
         seatFindings.flatMap(finding => {
-          const id = idOf(finding)
+          const id = findingId(finding)
           const first = firstOn.get(id)
           const marked = caseOf(cases, finding)
 
           const another =
+            finding.subject === undefined &&
             finding.severity === 'blocker' &&
             cases.length > 0 &&
             finding.detail !== first?.detail &&
@@ -1501,7 +1542,13 @@ const groupedByRule = (
           const known = distinct[index]
 
           if (known === undefined)
-            distinct.push({ ...finding, id, detail: detailed(finding), seats: [seat], problem: finding.detail })
+            distinct.push({
+              ...unmarked(finding),
+              id,
+              detail: detailed(finding),
+              seats: [seat],
+              problem: finding.detail
+            })
           else distinct[index] = { ...known, seats: [...new Set([...known.seats, seat])] }
 
           return []
@@ -1513,39 +1560,23 @@ const groupedByRule = (
     Object.fromEntries(
       merging.map(([seat, seatFindings]) => [
         seat,
-        seatFindings.map(finding => ({
-          severity: finding.severity,
-          file: finding.file,
-          line: finding.line,
-          detail: detailed(finding),
-          ...(finding.basis === undefined ? undefined : { basis: finding.basis }),
-          ...(finding.cites === undefined ? undefined : { cites: finding.cites })
-        }))
+        seatFindings.map(finding => ({ ...unmarked(finding), detail: detailed(finding) }))
       ])
     )
   )
 
   for (const finding of findings) taken.add(finding.id)
 
-  const apart = distinct.map(({ file, line, severity, detail, seats, id, basis, cites }) => {
-    const own = ownId(id, taken)
+  const apart = distinct.map(({ problem: _problem, ...finding }) => {
+    const own = ownId(finding.id, taken)
 
     taken.add(own)
 
-    return {
-      id: own,
-      severity,
-      file,
-      line,
-      detail,
-      ...(basis === undefined ? undefined : { basis }),
-      ...(cites === undefined ? undefined : { cites }),
-      seats
-    }
+    return { ...finding, id: own }
   })
 
   // Groups keep the order of their worst finding, as mergeFindings sorts by severity.
-  const groupOf = (finding: MergedFinding) => rules.get(`${finding.file}:${finding.line}`) ?? finding.id
+  const groupOf = (finding: MergedFinding) => rules.get(findingId(finding)) ?? finding.id
   const all = [...findings, ...apart]
   const order = [...new Set(all.map(groupOf))]
 
@@ -1578,6 +1609,7 @@ const currentOf = (
   criteria: readonly string[],
   moved: ReadonlySet<string>
 ): MergedFinding => {
+  if (isObserved(finding)) return finding
   const unfixed = answers.filter(({ id, status }) => id === finding.id && status !== 'fixed')
   const { blockingSeats: _, basis: _basis, cites: _cites, ...plain } = finding
   const own = basedOn(finding, criteria, moved)
@@ -1657,7 +1689,11 @@ const gapFindings = (scope: ReviewedScope | undefined): readonly MergedFinding[]
 
 /** What a blocking finding breaks, as the review and the fix show it. */
 export const basisNote = (finding: MergedFinding) =>
-  !isBlocking(finding) || finding.basis === undefined ? '' : ` (breaks ${finding.basis}: ${finding.cites ?? ''})`
+  !isBlocking(finding) || finding.basis === undefined
+    ? ''
+    : isObserved(finding)
+      ? ` (Kitman observed: ${finding.basis.cause})`
+      : ` (breaks ${finding.basis}: ${finding.cites ?? ''})`
 
 /** Each finding as a line; `based` shows what a blocking one breaks, which a finding kept apart never is. */
 const findingLines = (findings: readonly MergedFinding[], based = false) =>
@@ -1800,8 +1836,8 @@ export const seated = step('seated', {
 export const judged = step('judged', {
   payload: {
     ...reviewing,
-    outputs: Schema.Array(Schema.Struct({ seat: Schema.String, output: SeatOutput })).annotate({
-      description: "Each seat's review, in the seats' order."
+    outputs: Schema.Array(Schema.Struct({ seat: Schema.String, output: PanelOutput })).annotate({
+      description: "Each seat's review, in the seats' order, and what the program found itself."
     })
   },
   success: Reviewed,
@@ -1814,7 +1850,9 @@ export const judged = step('judged', {
       const earlierById = new Map(earlier.map(finding => [finding.id, finding]))
 
       const answers = outputs.flatMap(({ seat, output }) =>
-        (output.followUps ?? []).map(answer => ({ ...answer, seat }))
+        (output.followUps ?? []).flatMap(answer =>
+          earlierById.get(answer.id)?.subject === undefined ? [{ ...answer, seat }] : []
+        )
       )
 
       const answered = followUpsOf(earlier, answers)
@@ -1844,11 +1882,11 @@ export const judged = step('judged', {
         for (const apart of keptApart(finding, item)) movedApart.set(id, apart)
       }
 
-      const followUps = answered.filter(entry => !withdrawn.has(entry.id))
+      const followUps = answered.filter(({ id }) => !withdrawn.has(id) && earlierById.get(id)?.subject === undefined)
 
       const sinceApproval = input.approved !== undefined && input.files === undefined
 
-      const groupOf = (finding: SeatFinding) => {
+      const groupOf = (finding: PanelFinding) => {
         const approved = sinceApproval && finding.approvedCode === true
 
         if (caseOf(cases, finding) !== undefined)
@@ -1861,7 +1899,7 @@ export const judged = step('judged', {
         return approved ? ('approvedCode' as const) : ('fresh' as const)
       }
 
-      const keepsSeverity = (finding: SeatFinding) => {
+      const keepsSeverity = (finding: PanelFinding) => {
         const group = groupOf(finding)
 
         return group === 'outOfScope' || group === 'approvedApart'
@@ -1872,32 +1910,33 @@ export const judged = step('judged', {
         ...movedApart.values()
       ]
 
-      const unfixedOn = (finding: SeatFinding) => {
-        const before = earlierById.get(idOf(finding))
+      const unfixedOn = (finding: PanelFinding) => {
+        const before = earlierById.get(findingId(finding))
 
         return before !== undefined && (standing.has(before.id) || withdrawn.has(before.id)) ? before : undefined
       }
 
-      const saysAgain = (before: MergedFinding, finding: SeatFinding) =>
+      const saysAgain = (before: MergedFinding, finding: PanelFinding) =>
         [finding.detail, detailOf(finding.detail, finding.rule, finding.checked ?? [])].some(text =>
           problemsOf(before.detail).includes(text.trim())
         )
 
-      const isNew = (finding: SeatFinding) => {
+      const isNew = (finding: PanelFinding) => {
         const before = unfixedOn(finding)
 
         return (
           before === undefined ||
           movedApart.has(before.id) ||
           severityRank[finding.severity] < severityRank[before.severity] ||
-          (finding.severity === 'blocker' &&
+          (finding.subject === undefined &&
+            finding.severity === 'blocker' &&
             (withdrawn.has(before.id) || caseOf(cases, finding) !== undefined) &&
             !saysAgain(before, finding))
         )
       }
 
       // Nothing out of scope blocks, so only an unfixed finding's own words, said no worse, are left out.
-      const isNewApart = (finding: SeatFinding) => {
+      const isNewApart = (finding: PanelFinding) => {
         const before = unfixedOn(finding)
 
         return (
@@ -1908,7 +1947,7 @@ export const judged = step('judged', {
         )
       }
 
-      const seatFindings = (holds: (finding: SeatFinding) => boolean) =>
+      const seatFindings = (holds: (finding: PanelFinding) => boolean) =>
         Object.fromEntries(
           outputs.map(({ seat, output }) => [
             seat,
@@ -1921,7 +1960,7 @@ export const judged = step('judged', {
 
       const takenIds = new Set(earlierById.keys())
 
-      const merged = (holds: (finding: SeatFinding) => boolean) =>
+      const merged = (holds: (finding: PanelFinding) => boolean) =>
         groupedByRule(
           seatFindings(finding => isNew(finding) && holds(finding)),
           cases,
@@ -1942,6 +1981,8 @@ export const judged = step('judged', {
         const rebutted = earlierById.get(finding.id)
         const worse = (than: MergedFinding) => severityRank[finding.severity] < severityRank[than.severity]
 
+        if (before !== undefined && before.subject !== undefined) return finding
+
         if (before !== undefined) return worse(before) ? withEarlier(finding, before) : ownFinding(finding)
 
         return rebutted !== undefined && withdrawn.has(rebutted.id) && !worse(rebutted) ? ownFinding(finding) : finding
@@ -1955,13 +1996,9 @@ export const judged = step('judged', {
             found.flatMap(finding =>
               keptApart(
                 {
-                  id: idOf(finding),
-                  severity: finding.severity,
-                  file: finding.file,
-                  line: finding.line,
+                  ...unmarked(finding),
+                  id: findingId(finding),
                   detail: detailOf(finding.detail, finding.rule, finding.checked ?? []),
-                  ...(finding.basis === undefined ? undefined : { basis: finding.basis }),
-                  ...(finding.cites === undefined ? undefined : { cites: finding.cites }),
                   seats: [seat],
                   problem: finding.detail
                 },
@@ -2139,7 +2176,7 @@ export const followedUp = step('followedUp', {
 
         // Earlier findings were anchored by the Run that found them; the summary carries them all.
         const anchors = findings.flatMap(finding =>
-          !reviewed.fresh.includes(finding.id) || finding.line < 1
+          !reviewed.fresh.includes(finding.id) || finding.subject !== undefined || finding.line < 1
             ? []
             : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
         )

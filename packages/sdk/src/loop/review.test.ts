@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { grounded, mergeFindings, rallyStop, settleRound, splitDisputed, type Finding } from './review'
+import * as Schema from 'effect/Schema'
+import {
+  AgentFinding,
+  Finding,
+  grounded,
+  mergeFindings,
+  MergedFinding,
+  rallyStop,
+  settleRound,
+  splitDisputed
+} from './review'
 
-const finding = (severity: Finding['severity'], file: string, line: number, detail = `${file} breaks`): Finding => ({
+const finding = (severity: Finding['severity'], file: string, line: number, detail = `${file} breaks`) => ({
   severity,
   file,
   line,
@@ -161,5 +171,157 @@ describe('mergeFindings with a basis', () => {
     })
 
     expect(merged).toMatchObject({ severity: 'major', detail: 'Leaks', basis: 'security', cites: 'Any user reads it' })
+  })
+})
+
+type Severity = Finding['severity']
+
+const observed = (
+  severity: Severity,
+  check: 'not_up' | 'tool_failed' | 'not_found',
+  place: { readonly target?: string; readonly variant?: string } = {}
+): Finding => ({
+  severity,
+  subject: { kind: 'surface', surface: 'web', ...place, check },
+  detail: `${check} was seen`,
+  basis: { kind: 'observed', surface: 'web', ...place, cause: check, runFiles: [] }
+})
+
+const judgedDefect = (severity: Severity, name: string, basis: 'rule' | 'regression' | 'none' = 'rule'): Finding => ({
+  severity,
+  subject: {
+    kind: 'surface',
+    surface: 'web',
+    target: 'settings',
+    variant: 'phone-dark',
+    check: 'judged',
+    defect: { kind: 'clipping', element: { role: 'button', name } }
+  },
+  detail: `${name} is clipped`,
+  ...(basis === 'none' ? undefined : { basis, cites: 'docs/ui.md: no clipped labels' })
+})
+
+describe('a finding on a Surface', () => {
+  it('is merged by its surface, target, variant and check, each at its own severity', () => {
+    const merged = mergeFindings({
+      look: [
+        observed('blocker', 'not_up'),
+        observed('minor', 'tool_failed', { target: 'settings', variant: 'phone-dark' }),
+        observed('major', 'not_found', { target: 'settings', variant: 'desktop' })
+      ]
+    })
+
+    expect(merged.map(({ id, severity }) => [id, severity])).toEqual([
+      ['surface:web/*/*/not_up', 'blocker'],
+      ['surface:web/settings/desktop/not_found', 'major'],
+      ['surface:web/settings/phone-dark/tool_failed', 'minor']
+    ])
+  })
+
+  it('stays apart from another defect on its page, and merges with the same one at the worst severity', () => {
+    const merged = mergeFindings({
+      look: [judgedDefect('minor', 'Save'), judgedDefect('major', 'Cancel')],
+      again: [judgedDefect('major', ' Save\n')]
+    })
+
+    expect(merged.map(({ id, severity, seats }) => [id, severity, seats])).toEqual([
+      ['surface:web/settings/phone-dark/judged/clipping/button/Save', 'major', ['look', 'again']],
+      ['surface:web/settings/phone-dark/judged/clipping/button/Cancel', 'major', ['look']]
+    ])
+  })
+
+  it('has a subject or a file and line, never both and never neither', () => {
+    const onSurface = judgedDefect('major', 'Save')
+    const onLine = finding('major', 'src/a.ts', 1)
+
+    for (const schema of [Finding, AgentFinding]) {
+      expect(Schema.is(schema)(onSurface)).toBe(true)
+      expect(Schema.is(schema)(onLine)).toBe(true)
+      expect(Schema.is(schema)({ ...onLine, ...onSurface })).toBe(false)
+      expect(Schema.is(schema)({ ...onSurface, line: 1 })).toBe(false)
+      expect(Schema.is(schema)({ severity: 'major', detail: 'Nowhere' })).toBe(false)
+    }
+
+    const merged = { id: 'a', seats: ['look'] }
+
+    expect(Schema.is(MergedFinding)({ ...onSurface, ...merged })).toBe(true)
+    expect(Schema.is(MergedFinding)({ ...onLine, ...onSurface, ...merged })).toBe(false)
+  })
+
+  it('has a defect when it is judged, and only then', () => {
+    const { subject, ...rest } = judgedDefect('minor', 'Save')
+    const { defect, ...page } = { defect: undefined, ...subject }
+
+    expect(Schema.is(Finding)({ ...rest, subject: page })).toBe(false)
+    expect(
+      Schema.is(Finding)({ ...observed('major', 'not_found'), subject: { ...page, check: 'not_found', defect } })
+    ).toBe(false)
+  })
+
+  it('takes an observed basis from the program alone, and never on a judged defect or a line', () => {
+    const seen = observed('major', 'tool_failed', { target: 'settings' })
+
+    expect(Schema.is(Finding)(seen)).toBe(true)
+    expect(Schema.is(AgentFinding)(seen)).toBe(false)
+
+    for (const forged of [judgedDefect('major', 'Save', 'none'), finding('major', 'src/a.ts', 1)])
+      for (const schema of [Finding, AgentFinding])
+        expect(Schema.is(schema)({ ...forged, basis: seen.basis })).toBe(false)
+  })
+
+  it('is grounded when the program observed it, and when judged only on a rule', () => {
+    const none = () => true
+    const seen = observed('major', 'not_found')
+
+    expect(grounded(seen, none)).toEqual(seen)
+    expect(grounded(judgedDefect('major', 'Save'), none).severity).toBe('major')
+    expect(grounded(judgedDefect('major', 'Save', 'regression'), none).severity).toBe('minor')
+    expect(grounded(judgedDefect('major', 'Save', 'none'), none).severity).toBe('minor')
+  })
+
+  describe('settling', () => {
+    const raised = mergeFindings({ look: [judgedDefect('major', 'Save'), judgedDefect('major', 'Cancel')] })
+    const [save, cancel] = raised.map(({ id }) => id)
+
+    const upheld = {
+      rebuttals: [{ findingId: save ?? '', reason: 'It scrolls' }],
+      verdicts: [{ findingId: save ?? '', accepted: true }]
+    }
+
+    const quiet = { rebuttals: [], verdicts: [] }
+    const standing = (settled: ReturnType<typeof settleRound>) => settled.open.map(({ id, severity }) => [id, severity])
+
+    it('withdraws only the one of two on a page whose rebuttal is upheld', () => {
+      const settled = settleRound({ findings: raised, ...upheld })
+
+      expect(settled.withdrawn.map(entry => entry.finding.id)).toEqual([save])
+      expect(standing(settled)).toEqual([[cancel, 'major']])
+    })
+
+    it('ends when a Look at its Surface no longer raises it, and at no other', () => {
+      const looked = (surfaces: readonly string[]) =>
+        settleRound({
+          findings: raised,
+          ...quiet,
+          looked: { surfaces, findings: mergeFindings({ look: [judgedDefect('minor', 'Cancel')] }) }
+        })
+
+      expect(standing(looked(['web']))).toEqual([[cancel, 'major']])
+      expect(
+        standing(settleRound({ findings: raised, ...quiet, looked: { surfaces: ['admin'], findings: [] } }))
+      ).toEqual([
+        [save, 'major'],
+        [cancel, 'major']
+      ])
+    })
+
+    it('stays settled in later rounds after its rebuttal is upheld, unless it is raised as worse', () => {
+      const { withdrawn } = settleRound({ findings: raised, ...upheld })
+      const settledBefore = withdrawn.map(entry => entry.finding)
+      const worse = mergeFindings({ look: [judgedDefect('blocker', 'Save')] })
+
+      expect(standing(settleRound({ findings: raised, ...quiet, settledBefore }))).toEqual([[cancel, 'major']])
+      expect(standing(settleRound({ findings: worse, ...quiet, settledBefore }))).toEqual([[save, 'blocker']])
+    })
   })
 })

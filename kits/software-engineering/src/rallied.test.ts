@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import {
   agent,
   defineLoop,
+  mergeFindings,
   testLoop,
   type Finding,
+  type MergedFinding,
   type Rebuttal,
   type RebuttalVerdict,
   scriptedFailure,
@@ -77,7 +79,7 @@ const merged = (severity: Finding['severity'], file: string, line: number) => ({
 })
 
 const reviewed = (
-  findings: readonly ReturnType<typeof merged>[] = [],
+  findings: readonly MergedFinding[] = [],
   verdicts: readonly RebuttalVerdict[] = [],
   scope: { readonly met: boolean; readonly unmet: readonly string[] } = { met: true, unmet: [] }
 ) => ({
@@ -571,6 +573,56 @@ describe('rallied', () => {
     )
 
     expect(ended(run.result)).toMatchObject({ _tag: 'Settled', settled: { withdrawn: [{ finding: blocker }] } })
+  })
+
+  it('settles only the rebutted one of two findings on a page, for the rounds after it too', async () => {
+    const clipped = (name: string): Finding => ({
+      severity: 'major',
+      subject: {
+        kind: 'surface',
+        surface: 'web',
+        target: 'settings',
+        variant: 'phone-dark',
+        check: 'judged',
+        defect: { kind: 'clipping', element: { role: 'button', name } }
+      },
+      detail: `${name} is clipped`,
+      basis: 'rule',
+      cites: 'docs/ui.md: no clipped labels'
+    })
+
+    const raised = mergeFindings({ look: [clipped('Save'), clipped('Cancel')] })
+    const [save, cancel] = raised
+
+    if (save === undefined || cancel === undefined) throw new Error('Two defects on one page merged into one')
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: {
+          ...synced,
+          'rallied/fixed/fix': fixed([{ findingId: save.id, reason: 'It scrolls' }]),
+          'rallied/fixed#2/fix': fixed()
+        },
+        verifications: {
+          'rallied/reviewed/verify': passing('r1'),
+          'rallied/reviewed#2/verify': failing('r2'),
+          'rallied/reviewed#3/verify': passing('r3')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed(raised),
+          'rallied/reviewed#2/review': reviewed(raised, [{ findingId: save.id, accepted: true }]),
+          'rallied/reviewed#3/review': reviewed(raised)
+        }
+      }
+    )
+
+    expect(run.childLaunches[2]?.input).toMatchObject({ earlier: [cancel] })
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'RoundCap',
+      round: 3,
+      settled: { open: [cancel], withdrawn: [], standing: [] }
+    })
   })
 
   it('gives FindingsReturned when a round repeats the last blockers', async () => {
