@@ -6,7 +6,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents } from '@kitman/db'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
@@ -33,7 +33,7 @@ const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
 const eventSequence = '20261208120000_event_sequence'
 
 /** The StepAttempt column the resume reads that a migration after the rename adds. */
-const captureStep = '20261224180303_capture_step'
+const captureStep = await Effect.runPromise(migrationNamed('capture_step'))
 
 const verifyRequest = '20261209164702_verify_request'
 

@@ -7165,6 +7165,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           harnesses: ['pi'],
           defaultHarness: 'pi',
           sandboxBackends: ['host'],
+          readsProfiles: true,
           bringsUpSurfaces
         })
 
