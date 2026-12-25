@@ -214,6 +214,8 @@ export * from './release-outcome'
 
 export * from './run-queue'
 
+export * from './room-plan'
+
 export * from './step-fallback'
 
 export * from './run-graph'

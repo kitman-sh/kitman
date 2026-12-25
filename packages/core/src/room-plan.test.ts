@@ -1,0 +1,389 @@
+import { describe, expect, test } from 'vitest'
+import { roomPlan, type RoomBackend, type RoomOccupant, type RoomPlanInput, type RoomQueued } from './room-plan'
+
+const now = Date.UTC(2026, 11, 25, 12)
+
+const minute = 60_000
+
+const minutesAgo = (minutes: number) => new Date(now - minutes * minute)
+
+const size = (gib: number, cores: number, minutes: number) => ({
+  memoryMib: gib * 1024,
+  cores,
+  durationMillis: minutes * minute
+})
+
+type Claimed = Extract<RoomQueued, { readonly rank: unknown }>
+
+type Fields = Partial<Omit<Claimed, 'id' | 'work' | 'expected'>>
+
+/** Places in the queue follow the order the work was queued in, given here in minutes ago. */
+const claimed = (
+  id: string,
+  queuedMinutesAgo: number,
+  work: Claimed['work'],
+  expected: Claimed['expected'],
+  fields: Fields = {}
+): Claimed => ({
+  id,
+  rank: 'new',
+  priority: 3,
+  urgency: 3,
+  rootRunCreatedAt: minutesAgo(queuedMinutesAgo),
+  createdAt: minutesAgo(queuedMinutesAgo),
+  backend: 'vm',
+  work,
+  expected,
+  ...fields
+})
+
+const command = (id: string, queuedMinutesAgo: number, expected: Claimed['expected'], fields?: Fields) =>
+  claimed(id, queuedMinutesAgo, { kind: 'command' }, expected, fields)
+
+const verification = (id: string, queuedMinutesAgo: number, expected: Claimed['expected'], fields?: Fields) =>
+  claimed(id, queuedMinutesAgo, { kind: 'verification' }, expected, fields)
+
+const checkOf = (gib: number, cores: number, backend: RoomBackend = 'vm') => ({
+  backend,
+  expected: { memoryMib: gib * 1024, cores }
+})
+
+const agent = (
+  id: string,
+  queuedMinutesAgo: number,
+  expected: Claimed['expected'],
+  {
+    largestCheck,
+    usageLeft = [true],
+    ...fields
+  }: Fields & { largestCheck?: ReturnType<typeof checkOf>; usageLeft?: readonly boolean[] } = {}
+) =>
+  claimed(
+    id,
+    queuedMinutesAgo,
+    {
+      kind: 'agent',
+      choices: usageLeft.map(left => ({ harness: 'claude', usageLeft: left })),
+      ...(largestCheck === undefined ? undefined : { largestCheck })
+    },
+    expected,
+    fields
+  )
+
+type Running = Extract<RoomOccupant, { readonly state: 'running' }>
+
+const running = (
+  id: string,
+  expected: Running['expected'],
+  minutes = 0,
+  fields: Partial<Omit<Running, 'id' | 'expected' | 'runningForMillis'>> = {}
+): Running => ({
+  id,
+  state: 'running',
+  backend: 'vm',
+  work: { kind: 'command' },
+  expected,
+  runningForMillis: minutes * minute,
+  ...fields
+})
+
+const plan = (
+  queue: readonly RoomQueued[],
+  occupants: readonly RoomOccupant[] = [],
+  {
+    gib = 16,
+    cores = 8,
+    processorFactor = 1,
+    turn
+  }: Partial<RoomPlanInput['mayUse']> & {
+    readonly gib?: number
+    readonly turn?: RoomPlanInput['turn']
+  } = {}
+) =>
+  roomPlan({
+    queue,
+    occupants,
+    mayUse: { memoryMib: gib * 1024, cores, processorFactor },
+    ...(turn === undefined ? undefined : { turn })
+  })
+
+const started = (...args: Parameters<typeof plan>) => plan(...args).starts.map(({ id }) => id)
+
+const waiting = (...args: Parameters<typeof plan>) =>
+  Object.fromEntries(plan(...args).waits.map(({ id, reason }) => [id, reason]))
+
+describe('the room plan', () => {
+  describe('lets small work pass a big job only when the big job starts no later', () => {
+    // 10 of 16 GiB run for 30 more minutes, so the big job's 12 GiB fit then, with 4 GiB beside them.
+    const occupied = [running('now', size(10, 1, 40), 10)]
+    const big = command('big', 9, size(12, 1, 60))
+
+    test('starts what is expected to end in time', () => {
+      const queue = [big, command('in-time', 8, size(6, 1, 30)), command('too-long', 7, size(6, 1, 31))]
+
+      expect(started(queue, occupied)).toEqual(['in-time'])
+      expect(waiting(queue, occupied)).toEqual({ big: 'memory', 'too-long': 'memory' })
+    })
+
+    test('starts long work that still fits beside the big job then', () => {
+      expect(started([big, command('beside', 8, size(4, 1, 600))], occupied)).toEqual(['beside'])
+      expect(started([big, command('beside', 8, size(4.1, 1, 600))], occupied)).toEqual([])
+    })
+
+    test('counts all it let pass before against the room beside the big job', () => {
+      const queue = [big, command('first', 8, size(3, 1, 600)), command('second', 7, size(3, 1, 600))]
+
+      expect(started(queue, occupied)).toEqual(['first'])
+      expect(waiting(queue, occupied)).toEqual({ big: 'memory', second: 'memory' })
+    })
+
+    test('says processor when that is what the big job would lack', () => {
+      const queue = [command('big', 9, size(1, 6, 60)), command('small', 8, size(1, 3, 60))]
+
+      expect(waiting(queue, [running('now', size(1, 4, 30))])).toEqual({ big: 'processor', small: 'processor' })
+    })
+
+    test('takes work that ran longer than expected to need as long again', () => {
+      const late = [running('late', size(10, 1, 40), 50)]
+
+      expect(started([big, command('small', 8, size(6, 1, 50))], late)).toEqual(['small'])
+      expect(started([big, command('small', 8, size(6, 1, 51))], late)).toEqual([])
+    })
+
+    test('waits for as many to end as the big job needs', () => {
+      const two = [running('short', size(4, 1, 10)), running('long', size(8, 1, 60))]
+
+      expect(started([big, command('small', 8, size(4, 1, 60))], two)).toEqual(['small'])
+      expect(started([big, command('small', 8, size(4, 1, 61))], two)).toEqual(['small'])
+      expect(started([command('all', 9, size(16, 1, 60)), command('small', 8, size(4, 1, 61))], two)).toEqual([])
+    })
+  })
+
+  describe('orders one queue', () => {
+    test('starts work in the claim order, on the turn it is given', () => {
+      const queue = [
+        command('in-progress', 5, size(1, 1, 10), { rank: 'in_progress' }),
+        command('overdue', 9, size(1, 1, 10), { overdueSince: minutesAgo(1) }),
+        command('shipping', 1, size(1, 1, 10), { rank: 'shipping' })
+      ]
+
+      expect(started(queue)).toEqual(['shipping', 'overdue', 'in-progress'])
+      expect(started(queue, [], { turn: 'in_progress' })).toEqual(['shipping', 'in-progress', 'overdue'])
+    })
+
+    test('starts a check before an agent Step ahead of it when both could start', () => {
+      const queue = [agent('agent', 9, size(8, 1, 60)), verification('check', 8, size(10, 1, 30))]
+
+      expect(started(queue)).toEqual(['check'])
+      expect(waiting(queue)).toEqual({ agent: 'memory' })
+      expect(started(queue, [], { gib: 18 })).toEqual(['check', 'agent'])
+    })
+
+    test('keeps the place of an agent Step that could not start from a check behind it', () => {
+      const queue = [agent('agent', 9, size(11, 1, 60)), verification('check', 8, size(6, 1, 31))]
+
+      expect(started(queue, [running('now', size(10, 1, 30))])).toEqual([])
+    })
+
+    test('keeps the place of a big job between an agent Step and a check', () => {
+      const queue = [
+        agent('agent', 9, size(2, 1, 20)),
+        command('big', 8, size(12, 1, 60)),
+        verification('check', 7, size(6, 1, 31))
+      ]
+
+      expect(started(queue, [running('now', size(10, 1, 30))])).toEqual(['agent'])
+    })
+
+    test('takes only a Verification ahead of an agent Step', () => {
+      expect(started([agent('agent', 9, size(8, 1, 60)), command('command', 8, size(10, 1, 30))])).toEqual(['agent'])
+    })
+
+    test('takes after-merge as work in progress and a preparation behind all else', () => {
+      const unclaimed = { backend: 'vm', expected: size(1, 1, 10) } as const
+
+      const queue: readonly RoomQueued[] = [
+        { ...unclaimed, id: 'second-preparation', createdAt: minutesAgo(98), work: { kind: 'preparation' } },
+        { ...unclaimed, id: 'preparation', createdAt: minutesAgo(99), work: { kind: 'preparation' } },
+        command('new', 9, size(1, 1, 10)),
+        {
+          ...unclaimed,
+          id: 'after-merge',
+          priority: 3,
+          urgency: 3,
+          rootRunCreatedAt: minutesAgo(1),
+          createdAt: minutesAgo(1),
+          work: { kind: 'after_merge' }
+        }
+      ]
+
+      expect(started(queue)).toEqual(['after-merge', 'new', 'preparation', 'second-preparation'])
+    })
+  })
+
+  describe('keeps room for checks', () => {
+    const first = running('first', size(2, 1, 60), 0, {
+      work: { kind: 'agent', largestCheck: checkOf(10, 4) }
+    })
+
+    const second = agent('second', 9, size(5, 1, 60), { largestCheck: checkOf(1, 1) })
+
+    test("holds a second agent Step while the largest check of a running agent's repository would not fit", () => {
+      expect(waiting([second], [first])).toEqual({ second: 'memory' })
+      expect(started([second], [first], { gib: 17 })).toEqual(['second'])
+      expect(waiting([second], [first], { gib: 17, cores: 5 })).toEqual({ second: 'processor' })
+      expect(started([second], [first], { gib: 17, cores: 6 })).toEqual(['second'])
+    })
+
+    test('keeps it for the check of the agent Step itself, and of one it starts beside it', () => {
+      const small = running('small', size(2, 1, 60))
+      const checked = agent('checked', 9, size(4, 1, 60), { largestCheck: checkOf(10, 1) })
+      const unchecked = agent('unchecked', 8, size(1, 1, 60))
+
+      expect(waiting([checked], [running('now', size(3, 1, 60))])).toEqual({ checked: 'memory' })
+      expect(started([checked, unchecked], [small])).toEqual(['checked'])
+      expect(started([checked, unchecked], [small], { gib: 17 })).toEqual(['checked', 'unchecked'])
+    })
+
+    test('gives that room to the check itself', () => {
+      expect(started([verification('check', 9, size(14, 4, 30))], [first])).toEqual(['check'])
+    })
+  })
+
+  describe('never promises more than the Runner may use', () => {
+    test('reserves memory up to it', () => {
+      const queue = [9, 8, 7].map(minutes => command(`${minutes}`, minutes, size(5, 1, 60)))
+
+      expect(started(queue, [], { gib: 15 })).toEqual(['9', '8', '7'])
+      expect(started(queue, [], { gib: 14.9 })).toEqual(['9', '8'])
+      expect(started(queue, [running('now', size(5, 1, 60))], { gib: 15 })).toEqual(['9', '8'])
+    })
+
+    test('promises cores up to the factor times it', () => {
+      const queue = [9, 8, 7, 6, 5].map(minutes => command(`${minutes}`, minutes, size(1, 4, 60)))
+
+      expect(started(queue, [], { processorFactor: 1 })).toEqual(['9', '8'])
+      expect(started(queue, [], { processorFactor: 2 })).toEqual(['9', '8', '7', '6'])
+      expect(waiting(queue, [], { processorFactor: 2 })).toEqual({ '5': 'processor' })
+    })
+  })
+
+  test('leaves an agent Step without usage left waiting for it, and holds nothing back behind it', () => {
+    const queue = [
+      agent('spent', 9, size(16, 1, 60), { usageLeft: [false, false], largestCheck: checkOf(16, 8) }),
+      agent('fallback', 8, size(4, 1, 60), { usageLeft: [false, true] }),
+      command('command', 7, size(12, 1, 60))
+    ]
+
+    expect(started(queue)).toEqual(['fallback', 'command'])
+    expect(waiting(queue)).toEqual({ spent: 'model_usage' })
+  })
+
+  describe('on an empty Runner', () => {
+    const queue = [
+      agent('spent', 10, size(1, 1, 60), { usageLeft: [false] }),
+      command('huge', 9, size(40, 1, 60)),
+      command('next', 8, size(1, 1, 1))
+    ]
+
+    test('starts the first work that may start, whatever its size', () => {
+      expect(plan(queue)).toEqual({
+        starts: [{ id: 'huge', memoryLimitMib: 16 * 1024 }],
+        waits: [
+          { id: 'spent', reason: 'model_usage' },
+          { id: 'next', reason: 'memory' }
+        ]
+      })
+      expect(waiting([command('wide', 9, size(1, 20, 60)), command('next', 8, size(1, 1, 1))])).toEqual({
+        next: 'processor'
+      })
+    })
+
+    test('counts neither an unused spare nor a paused Environment as running', () => {
+      expect(
+        started(queue, [
+          { id: 'spare', state: 'spare' },
+          { id: 'paused', state: 'paused' }
+        ])
+      ).toEqual(['huge'])
+    })
+
+    test('keeps the place of work too big to run beside any other until nothing runs', () => {
+      const small = (minutes: number) => [command('huge', 9, size(40, 1, 60)), command('small', 8, size(1, 1, minutes))]
+      const occupied = [running('now', size(1, 1, 30))]
+
+      expect(started(small(30), occupied)).toEqual(['small'])
+      expect(waiting(small(31), occupied)).toEqual({ huge: 'memory', small: 'memory' })
+    })
+  })
+
+  test('limits memory at twice the expected, in whole GiB, from 4 GiB to what the Runner may use', () => {
+    const limitGib = (gib: number, mayUse = 16) => {
+      const [start] = plan([command('one', 1, size(gib, 1, 10))], [], { gib: mayUse }).starts
+
+      return (start?.memoryLimitMib ?? 0) / 1024
+    }
+
+    expect(limitGib(1)).toBe(4)
+    expect(limitGib(3)).toBe(6)
+    expect(limitGib(3.1)).toBe(7)
+    expect(limitGib(9)).toBe(16)
+    // Not rounded down, which would put the limit under what is reserved.
+    expect(limitGib(3.4, 3.5)).toBe(3.5)
+    expect(plan([claimed('loop', 1, { kind: 'program' }, size(1, 0.25, 60))]).starts).toEqual([
+      { id: 'loop', memoryLimitMib: 1024 }
+    ])
+  })
+
+  describe('for work in another backend', () => {
+    test('reserves agent Steps in srt at the default of their kind, and holds the next once they fill the Runner', () => {
+      const learned = size(1, 0.1, 5)
+
+      const queue = [
+        agent('srt-1', 9, learned, { backend: 'srt' }),
+        agent('srt-2', 8, learned, { backend: 'srt' }),
+        agent('srt-3', 7, learned, { backend: 'srt' }),
+        command('vm', 6, size(1, 1, 5))
+      ]
+
+      expect(plan(queue)).toEqual({
+        starts: [{ id: 'srt-1' }, { id: 'srt-2' }],
+        waits: [
+          { id: 'srt-3', reason: 'memory' },
+          { id: 'vm', reason: 'memory' }
+        ]
+      })
+    })
+
+    test('reserves what runs there at the default too, for the default time', () => {
+      const occupied = [running('srt', size(1, 0.1, 5), 10, { backend: 'srt', work: { kind: 'agent' } })]
+      const queue = [command('big', 9, size(9, 1, 60)), command('small', 8, size(8, 1, 50))]
+
+      expect(started(queue, occupied)).toEqual(['small'])
+    })
+
+    test('keeps room for a check there at the default of a check', () => {
+      const inDocker = agent('agent', 9, size(1, 1, 60), {
+        backend: 'docker',
+        largestCheck: checkOf(1, 1, 'docker')
+      })
+
+      const occupied = [running('now', size(1, 1, 60))]
+
+      // 1 GiB runs, 8 are the Step's and 6 its check's.
+      expect(waiting([inDocker], occupied, { gib: 14.9 })).toEqual({ agent: 'memory' })
+      expect(started([inDocker], occupied, { gib: 15 })).toEqual(['agent'])
+    })
+
+    test('expects a Verification there to take the default time for its setup and each check', () => {
+      const occupied = [running('now', size(10, 1, 60))]
+      const big = command('big', 9, size(12, 1, 60))
+
+      const inSrt = (checks: readonly string[]) =>
+        claimed('check', 8, { kind: 'verification', checks }, size(1, 1, 1), { backend: 'srt' })
+
+      expect(started([big, inSrt(['test'])], occupied)).toEqual(['check'])
+      expect(started([big, inSrt(['test', 'lint'])], occupied)).toEqual([])
+    })
+  })
+})
