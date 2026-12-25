@@ -101,7 +101,7 @@ export const PolicyRoutes = new Elysia({ tags: ['Policies'] })
       response: { 200: standardResponse(PolicyBlockList) },
       detail: {
         description:
-          "Each level that blocks a policy for the Workspace, a Team or a Run: its own block and those above it, highest first. A policy no level blocks is allowed. A repository's block is in its kitman.config.ts and is not listed."
+          "Each level that blocks a policy for the Workspace, a Team or a Run: its own block and those above it, highest first. A block of a Team or Run hidden from who asks has only its policy and level. A policy no level blocks is allowed. A repository's block is in its kitman.config.ts and is not listed."
       }
     }
   )

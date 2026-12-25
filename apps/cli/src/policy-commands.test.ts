@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { PolicyBlockSummary } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
@@ -12,7 +13,7 @@ const policies = `${apiUrl}/v1/workspaces/workspace-1/policies`
 const block = (
   level: 'workspace' | 'team' | 'run',
   named: { readonly teamId?: string; readonly runId?: string } = {}
-) => ({
+): PolicyBlockSummary => ({
   policy: 'webSearch',
   level,
   ...named,
@@ -21,7 +22,7 @@ const block = (
   blockedAt: '2026-12-25T00:00:00.000Z'
 })
 
-const fakeApi = (blocked: readonly ReturnType<typeof block>[] = []) => {
+const fakeApi = (blocked: readonly PolicyBlockSummary[] = []) => {
   const requests: { readonly method: string; readonly url: string; readonly body?: unknown }[] = []
 
   const routes = new Map<string, () => Response>([
@@ -100,7 +101,7 @@ describe('kitman policy', () => {
           ['policy', 'show', '--run', 'run-1'],
           fakeApi([
             block('workspace'),
-            block('team'),
+            { policy: 'webSearch', level: 'team' },
             block('team', { teamId: 'team-1' }),
             block('run', { runId: 'run-0' }),
             block('run', { runId: 'run-1' })
@@ -109,8 +110,10 @@ describe('kitman policy', () => {
 
         const blocked = yield* logged
 
-        for (const level of ['the Workspace', 'the Team', 'the Team team-1', 'the Run run-0', 'the Run run-1'])
+        for (const level of ['the Workspace', 'the Team team-1', 'the Run run-0', 'the Run run-1'])
           expect(blocked).toContain(`webSearch  blocked by ${level}  set by user-1 at 2026-12-25T00:00:00.000Z`)
+
+        expect(blocked.split('\n')).toContain('webSearch  blocked by the Team')
 
         yield* kitman(['policy', 'show', '--workspace'], fakeApi().fetch)
 

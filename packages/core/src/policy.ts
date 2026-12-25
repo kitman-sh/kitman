@@ -69,15 +69,18 @@ export const PolicyScope = Schema.Union([
 
 export type PolicyScope = (typeof PolicyScope)['Type']
 
-/** A policy as the Workspace, the Team `teamId` or the Run `runId` blocks it. */
+/**
+ * A policy as the Workspace, the Team `teamId` or the Run `runId` blocks it. A block of a Team or Run hidden from the
+ * reader has only its policy and level.
+ */
 export const PolicyBlockSummary = Schema.Struct({
   policy: PolicyName,
   level: Schema.Literals(['workspace', 'team', 'run']),
   teamId: Schema.optionalKey(Id),
   runId: Schema.optionalKey(Id),
-  blockedByActorType: ActorType,
-  blockedByActorId: Schema.String,
-  blockedAt: Timestamp
+  blockedByActorType: Schema.optionalKey(ActorType),
+  blockedByActorId: Schema.optionalKey(Schema.String),
+  blockedAt: Schema.optionalKey(Timestamp)
 })
 
 export type PolicyBlockSummary = (typeof PolicyBlockSummary)['Type']

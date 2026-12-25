@@ -8,6 +8,7 @@ import {
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, policyBlocks, questions, runs, teams } from '@kitman/db'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -35,7 +36,7 @@ export interface PolicyStoreValue {
   readonly unblock: (input: PolicyChange) => Effect.Effect<void, Error>
   /**
    * Every block that holds at the scope, its own and those above it, highest first. A Run's include those of the Runs
-   * above it and their Teams; one of a hidden Team names only its level.
+   * above it and their Teams; one hidden from the reader names only its level.
    */
   readonly list: (input: {
     readonly workspaceId: string
@@ -52,9 +53,9 @@ type PolicyBlockRow = typeof policyBlocks.$inferSelect
 const levelOf = (row: Pick<PolicyBlockRow, 'teamId' | 'runId'>) =>
   row.runId !== null ? ('run' as const) : row.teamId !== null ? ('team' as const) : ('workspace' as const)
 
-const summary = (row: PolicyBlockRow, level = levelOf(row)): PolicyBlockSummary => ({
+const summary = (row: PolicyBlockRow): PolicyBlockSummary => ({
   policy: row.policy,
-  level,
+  level: levelOf(row),
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
   ...(row.runId === null ? undefined : { runId: row.runId }),
   blockedByActorType: row.blockedByActorType,
@@ -161,7 +162,10 @@ const blocksOfLineage = (db: Transaction, workspaceId: string, lineage: readonly
     runIds: lineage.map(run => run.id)
   })
 
-/** The blocks that hold for the Run; one of a hidden Team, or of its Run, does not say which. */
+/** A block of a scope the reader can't see: neither which one, nor who blocked it or when. */
+const hiddenSummary = (row: PolicyBlockRow): PolicyBlockSummary => ({ policy: row.policy, level: levelOf(row) })
+
+/** The blocks that hold for the Run, in full only for the Workspace and for the Runs the reader sees and their Teams. */
 const shownBlocksOfRun = (
   db: Transaction,
   run: LineageRun & { readonly workspaceId: string },
@@ -170,14 +174,29 @@ const shownBlocksOfRun = (
   Effect.gen(function* () {
     const lineage = yield* lineageOf(db, run)
     const blocks = yield* blocksOfLineage(db, run.workspaceId, lineage)
-    const teamOfRun = new Map(lineage.map(({ id, teamId }) => [id, teamId]))
+    const reader = yield* TeamReader
 
-    return blocks.map(block => {
-      const teamId = (block.runId === null ? block.teamId : teamOfRun.get(block.runId)) ?? null
-      const hidden = teamId !== null && hiddenTeamIds.has(teamId)
+    const readable = yield* db
+      .select({ id: runs.id, teamId: runs.teamId })
+      .from(runs)
+      .where(
+        and(
+          inArray(
+            runs.id,
+            lineage.map(({ id }) => id)
+          ),
+          readableRun(reader)
+        )
+      )
 
-      return summary(hidden ? { ...block, teamId: null, runId: null } : block, levelOf(block))
-    })
+    const seen = readable.filter(({ teamId }) => teamId === null || !hiddenTeamIds.has(teamId))
+    const seenRunIds = new Set(seen.map(({ id }) => id))
+    const seenTeamIds = new Set(seen.map(({ teamId }) => teamId))
+
+    const isSeen = ({ runId, teamId }: PolicyBlockRow) =>
+      runId !== null ? seenRunIds.has(runId) : teamId === null || seenTeamIds.has(teamId)
+
+    return blocks.map(block => (isSeen(block) ? summary(block) : hiddenSummary(block)))
   })
 
 /** What the Run, a Run above it, a Team of either or the Workspace blocks, each with the highest level that does. */

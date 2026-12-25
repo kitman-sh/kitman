@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type PolicyLevel, type PolicyScope } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, questions, runs, teamMembers, teams, users } from '@kitman/db'
+import { auditEvents, missions, organizations, questions, runs, teamMembers, teams, users, visions } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { and, asc, eq, inArray, like } from 'drizzle-orm'
+import { and, asc, eq, inArray, like, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -36,6 +37,18 @@ const otherTeamRunId = `${id}-other-team-run`
 const startedRunId = `${id}-started-run`
 
 const startedChildRunId = `${id}-started-child-run`
+
+/** With no Task, for a private Mission or Vision no one is a member of, each with a Run it started. */
+const privateScopes = [
+  { field: 'mission', table: missions },
+  { field: 'vision', table: visions }
+].map(({ field, table }) => ({
+  field,
+  table,
+  scopeId: `${id}-private-${field}`,
+  runId: `${id}-private-${field}-run`,
+  startedId: `${id}-private-${field}-started-run`
+}))
 
 const person = (name: string, workspaceRole: string) => {
   const userId = `${id}-${name}`
@@ -85,7 +98,11 @@ const seed = Effect.gen(function* () {
     { id: siblingRunId, teamId },
     { id: otherTeamRunId, teamId: otherTeamId },
     { id: startedRunId, teamId: otherTeamId, startedByRunId: childRunId },
-    { id: startedChildRunId, teamId: otherTeamId, parentRunId: startedRunId }
+    { id: startedChildRunId, teamId: otherTeamId, parentRunId: startedRunId },
+    ...privateScopes.flatMap(({ runId, startedId }) => [
+      { id: runId, teamId },
+      { id: startedId, teamId: otherTeamId, startedByRunId: runId }
+    ])
   ])
     yield* db.insert(runs).values({
       ...run,
@@ -105,6 +122,14 @@ const seed = Effect.gen(function* () {
       createdAt: now,
       updatedAt: now
     })
+
+  for (const { field, table, scopeId, runId } of privateScopes) {
+    yield* db.insert(table).values({ id: scopeId, workspaceId, name: scopeId, status: 'active', visibility: 'private' })
+    yield* db
+      .update(runs)
+      .set({ contextJson: sql`jsonb_build_object(${field}::text, jsonb_build_object('id', ${scopeId}::text))` })
+      .where(eq(runs.id, runId))
+  }
 
   yield* db.insert(questions).values({
     id: `${id}-question`,
@@ -298,7 +323,7 @@ contract('Policies against Postgres', () => {
     )
   )
 
-  it.live('shows that a Team hidden from who asks blocks a Run it started, without naming the Team or its Run', () =>
+  it.live('shows that a Team hidden from who asks blocks a Run it started, and nothing more', () =>
     whileBlocked(
       ofRun,
       whileBlocked(
@@ -310,13 +335,45 @@ contract('Policies against Postgres', () => {
             )
           )
 
-          expect(shown.map(({ level, teamId: team, runId }) => ({ level, team, runId }))).toEqual([
-            { level: 'team', team: undefined, runId: undefined },
-            { level: 'run', team: undefined, runId: undefined }
+          expect(shown).toEqual([
+            { policy: 'webSearch', level: 'team' },
+            { policy: 'webSearch', level: 'run' }
           ])
         })
       )
     )
+  )
+
+  it.live('shows that a Run of a private Mission or Vision blocks a Run it started, and nothing more', () =>
+    Effect.gen(function* () {
+      for (const { runId, startedId } of privateScopes) {
+        const shownTo = (reader: { readonly userId: string }) =>
+          run(
+            PolicyStore.use(store => store.list({ workspaceId, scope: { runId: startedId } })).pipe(
+              Effect.provideService(TeamReader, { person: reader.userId })
+            )
+          )
+
+        const scopes: readonly PolicyScope[] = [ofTeam, { runId }, { runId: startedId }]
+
+        const [toOutsider, toStarter] = yield* scopes.reduceRight(
+          (during, scope) => whileBlocked(scope, during),
+          Effect.all([shownTo(outsider), shownTo(starter)])
+        )
+
+        const blocker = {
+          policy: 'webSearch',
+          blockedByActorType: 'human',
+          blockedByActorId: admin.userId,
+          blockedAt: expect.any(String)
+        }
+
+        const own = { ...blocker, level: 'run', runId: startedId }
+
+        expect(toOutsider).toEqual([{ policy: 'webSearch', level: 'team' }, { policy: 'webSearch', level: 'run' }, own])
+        expect(toStarter).toEqual([{ ...blocker, level: 'team', teamId }, { ...blocker, level: 'run', runId }, own])
+      }
+    })
   )
 
   it.live("finds no call a Team or a Run can make that lifts its Workspace's block", () =>

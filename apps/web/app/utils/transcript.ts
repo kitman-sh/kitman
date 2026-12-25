@@ -1,6 +1,5 @@
 import type { AgentEvent, TranscriptEntry } from '@kitman/core'
-import { LiveEventTypes } from '@kitman/core/browser'
-import { noWebSearchLine } from '@kitman/core/policy'
+import { LiveEventTypes, noWebSearchLine } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { BrowserRequestError } from './browser-request'

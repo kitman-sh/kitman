@@ -6986,6 +6986,13 @@ function networkHostCommand(args: readonly string[]): CliEffect {
 const blockingLevel = ({ level, teamId, runId }: PolicyBlockSummary) =>
   [policyLevelNames[level], runId ?? teamId].filter(part => part !== undefined).join(' ')
 
+const policyBlockLine = (block: PolicyBlockSummary) => {
+  const { policy, blockedByActorId, blockedAt } = block
+  const setBy = blockedByActorId === undefined ? '' : `  set by ${blockedByActorId} at ${blockedAt}`
+
+  return `${policy}  blocked by ${blockingLevel(block)}${setBy}`
+}
+
 const policyActions: ReadonlySet<string> = new Set(['show', 'block', 'unblock'])
 
 function policyCommand(args: readonly string[]): CliEffect {
@@ -7042,10 +7049,7 @@ function policyCommand(args: readonly string[]): CliEffect {
 
           return blocks.length === 0
             ? [`${name}  allowed for ${where}; a repository may block it in its kitman.config.ts`]
-            : blocks.map(
-                item =>
-                  `${name}  blocked by ${blockingLevel(item)}  set by ${item.blockedByActorId} at ${item.blockedAt}`
-              )
+            : blocks.map(policyBlockLine)
         })
       )
 
