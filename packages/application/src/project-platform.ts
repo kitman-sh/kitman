@@ -1,0 +1,65 @@
+import type { ProjectPlatform } from '@kitman/core/project-platform'
+import { repoBindings, runs, runVerifications, stepAttempts } from '@kitman/db'
+import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from './db'
+
+/**
+ * Keeps the platform a Runner read in the Repository Profile at the head of the Run's base branch: for the Run when it
+ * works in that repository, and for the repository when that is its default target branch.
+ */
+export const recordProjectPlatform = (
+  db: KitmanDbValue,
+  read: {
+    readonly runId: string
+    readonly repoBindingId: string
+    readonly platform?: ProjectPlatform | undefined
+    readonly branch?: string | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    const { platform, branch } = read
+
+    if (platform === undefined || branch === undefined) return
+
+    yield* db
+      .update(runs)
+      .set({ projectPlatform: platform })
+      .where(
+        and(
+          eq(runs.id, read.runId),
+          eq(runs.repoBindingId, read.repoBindingId),
+          sql`${runs.projectPlatform} IS DISTINCT FROM ${platform}`
+        )
+      )
+
+    yield* db
+      .update(repoBindings)
+      .set({ projectPlatform: platform })
+      .where(
+        and(
+          eq(repoBindings.id, read.repoBindingId),
+          eq(repoBindings.defaultTargetBranch, branch),
+          sql`${repoBindings.projectPlatform} IS DISTINCT FROM ${platform}`
+        )
+      )
+  })
+
+const storedPlatform = (repoBindingId: AnyColumn) =>
+  sql`(SELECT project.project_platform FROM ${repoBindings} AS project WHERE project.id = ${repoBindingId})`
+
+/** The platform a Run goes by: its own, or its repository's while it has none. Reads `runs`. */
+export const runPlatform = sql<ProjectPlatform | null>`coalesce(${runs.projectPlatform}, ${storedPlatform(runs.repoBindingId)})`
+
+/** The platform an agent Step's project needs; none for a Step in no repository. Reads `step_attempts` and `runs`. */
+export const stepPlatform = sql<ProjectPlatform | null>`CASE WHEN ${stepAttempts.repoBindingId} IS NOT NULL THEN ${runPlatform} END`
+
+/** The platform of the project a verification works on, which may be another than its Run's. Reads `run_verifications` and `runs`. */
+export const verificationPlatform = sql<ProjectPlatform | null>`CASE
+  WHEN ${runVerifications.repoBindingId} = ${runs.repoBindingId} THEN ${runPlatform}
+  ELSE ${storedPlatform(runVerifications.repoBindingId)}
+END`
+
+/** Whether `platform` is one of `platforms`, or not known yet. */
+export const platformAmong = (platform: SQL, platforms: readonly ProjectPlatform[]) =>
+  or(isNull(platform), platforms.length === 0 ? undefined : inArray(platform, [...platforms]))

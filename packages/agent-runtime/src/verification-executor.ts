@@ -32,6 +32,7 @@ import {
   type HeldConstraints,
   type ProfileChecks,
   type ProfileConstraints,
+  type ProjectPlatform,
   type RepositoryCheck,
   wholeCheck,
   type ResolvedChecks,
@@ -57,6 +58,7 @@ import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
 import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as HttpClient from 'effect/http/HttpClient'
@@ -136,10 +138,9 @@ import {
   configProfile,
   isConventions,
   postgresChecks,
-  profileAtBase,
+  profileAtHead,
   profileAtBaseWhere,
   profileChecks,
-  profileConstraints,
   profileNetwork,
   readRepositoryProfile,
   repositoryCommand,
@@ -2553,16 +2554,17 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
     const { read, at } = yield* profileAtBaseWhere(work, checkouts)
     const setup = yield* setupCommand(read)
 
+    const constraints = profileAtHead(read, at.branch)
     const none: ProfileChecks = { checks: [], ...at }
 
-    if (Option.isNone(read)) return { setup, profile: none }
+    if (Option.isNone(read)) return { setup, profile: none, constraints }
 
     const checks = yield* profileChecks(read.value)
 
     if (isConventions(read.value)) {
       const conventional: ProfileChecks = { file: checksSource(read.value), checks, conventional: true, ...at }
 
-      return { setup, profile: checks.length === 0 ? none : conventional }
+      return { setup, profile: checks.length === 0 ? none : conventional, constraints }
     }
 
     return {
@@ -2570,21 +2572,20 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
       profile: { file: checksSource(read.value), checks, ...at } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
       network: profileNetwork(read.value.profile),
-      constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+      constraints
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */
 const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
-    const config = configProfile(yield* profileAtBase(work, checkouts))
+    const { read, at } = yield* profileAtBaseWhere(work, checkouts)
+    const config = configProfile(read)
 
-    return config === undefined
-      ? { network: [] }
-      : {
-          network: profileNetwork(config.profile),
-          constraints: { file: config.file, constraints: profileConstraints(config.profile) }
-        }
+    return {
+      network: config === undefined ? [] : profileNetwork(config.profile),
+      constraints: profileAtHead(read, at.branch)
+    }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /**
@@ -2594,14 +2595,13 @@ const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckout
  */
 const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
-    const read = yield* profileAtBase(work, checkouts)
+    const { read, at } = yield* profileAtBaseWhere(work, checkouts)
 
     const line = yield* repositoryCommand(read, command.run)
 
     const config = configProfile(read)
 
-    const constraints =
-      config === undefined ? undefined : { file: config.file, constraints: profileConstraints(config.profile) }
+    const constraints = profileAtHead(read, at.branch)
 
     return line === undefined
       ? { missing: true as const, constraints }
@@ -2654,7 +2654,12 @@ export const verificationExecutor =
       trees: readonly string[],
       at: EvidenceAt
     ) => Effect.Effect<readonly KnownEvidence[], Error>
-    readonly sandbox?: VerificationSandbox
+    /** Where commands, measures and checks run; given the project's platform as its base branch states it. */
+    readonly sandbox?:
+      | VerificationSandbox
+      | ((projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | undefined)
+    /** The platforms whose projects the Runner runs; it fails the work of any other. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
     readonly gitCredentials?: GitCredentials
     /** Starts the Postgres a repository's checks may declare they need. */
@@ -2688,7 +2693,12 @@ export const verificationExecutor =
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
-      if (input.sandbox !== undefined && input.sandbox.backend === undefined)
+      const sandboxFor = (projectPlatform: ProjectPlatform | undefined) =>
+        Predicate.isFunction(input.sandbox) ? input.sandbox(projectPlatform) : input.sandbox
+
+      const claimedIn = sandboxFor(work.projectPlatform)
+
+      if (claimedIn !== undefined && claimedIn.backend === undefined)
         return {
           status: 'failed',
           failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
@@ -2706,10 +2716,10 @@ export const verificationExecutor =
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
-      const hostedRunner = (network: readonly string[]) =>
+      const hostedRunner = (network: readonly string[], sandbox: VerificationSandbox | undefined) =>
         checkRunner(
           withHosts(work, network),
-          input.sandbox,
+          sandbox,
           cache,
           inherited,
           threadBudget,
@@ -2773,7 +2783,7 @@ export const verificationExecutor =
               if ('failed' in atBase)
                 return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-              const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+              const holding = yield* holdProfileConstraints(input, work, atBase.constraints)
 
               if ('failed' in holding)
                 return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
@@ -2812,7 +2822,8 @@ export const verificationExecutor =
                     : { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
-              const sandboxed = input.sandbox?.backend !== undefined
+              const sandbox = sandboxFor(atBase.constraints.platform)
+              const sandboxed = sandbox?.backend !== undefined
 
               const revocations =
                 input.revokedSecrets === undefined
@@ -2821,7 +2832,7 @@ export const verificationExecutor =
 
               // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
-              const run = hostedRunner(atBase.network)(head)
+              const run = hostedRunner(atBase.network, sandbox)(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
@@ -2880,12 +2891,17 @@ export const verificationExecutor =
               if ('failed' in atBase)
                 return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-              const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+              const holding = yield* holdProfileConstraints(input, work, atBase.constraints)
 
               if ('failed' in holding)
                 return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-              const measured = yield* measureRevisions(work, work.measure, checkouts, hostedRunner(atBase.network))
+              const measured = yield* measureRevisions(
+                work,
+                work.measure,
+                checkouts,
+                hostedRunner(atBase.network, sandboxFor(atBase.constraints.platform))
+              )
 
               const outcome: WorkUnitOutcome =
                 'failed' in measured
@@ -2899,7 +2915,7 @@ export const verificationExecutor =
 
             if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-            const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+            const holding = yield* holdProfileConstraints(input, work, atBase.constraints)
 
             if ('failed' in holding)
               return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
@@ -2911,12 +2927,13 @@ export const verificationExecutor =
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
-            const runChecksIn = hostedRunner(atBase.network ?? [])
+            const sandbox = sandboxFor(atBase.constraints.platform)
+            const runChecksIn = hostedRunner(atBase.network ?? [], sandbox)
 
             const checkSecrets: CheckSecrets = {
               values: resolved.secretValues ?? {},
               destinations: resolved.secretDestinations ?? {},
-              sandboxed: input.sandbox?.backend !== undefined
+              sandboxed: sandbox?.backend !== undefined
             }
 
             const keep =
@@ -2981,8 +2998,6 @@ export const verificationExecutor =
               ...(sameTree.length === 0 ? undefined : { sameTree })
             })).filter(entry => entry.setup === undefined || entry.setup === setup)
 
-            const sandbox = input.sandbox
-
             const checkNetwork =
               sandbox === undefined || sandbox.backend === undefined
                 ? 'open'
@@ -2992,8 +3007,8 @@ export const verificationExecutor =
 
             const services = (id: string): CheckServices => ({
               id,
-              backend: input.sandbox?.backend,
-              platform: (input.sandbox?.backend === 'srt' ? input.sandbox.platform : undefined) ?? process.platform,
+              backend: sandbox?.backend,
+              platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
               postgres: input.postgres,
               docker: input.docker,
               network: daemonNetwork,

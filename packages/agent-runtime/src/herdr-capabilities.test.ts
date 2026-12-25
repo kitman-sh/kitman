@@ -40,6 +40,13 @@ describe('herdr Runner capabilities', () => {
     ).toEqual([])
   })
 
+  test('report the platforms whose projects the Runner runs', () => {
+    expect(herdrRunnerCapabilities({ harnesses: pi, projectPlatforms: ['macos', 'linux'] }).projectPlatforms).toEqual([
+      'macos',
+      'linux'
+    ])
+  })
+
   test('take no agent Steps with no Harness, and still start', () => {
     const capabilities = herdrRunnerCapabilities({
       harnesses: { harnesses: [], unavailable: [{ harness: 'pi', missing: ['`pi` is not installed'] }] }

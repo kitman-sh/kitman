@@ -8,6 +8,7 @@ import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { NetworkHost } from './network-host'
+import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
@@ -176,6 +177,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -324,12 +327,15 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
+/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
     Schema.isMaxLength(100)
-  )
+  ),
+  /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
+  platform: Schema.optionalKey(ProjectPlatform),
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -702,6 +708,8 @@ export const VerificationWorkUnit = Schema.Struct({
   stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   lease: WorkUnitLease,
   repoBinding: WorkUnitRepoBinding,
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),

@@ -1,8 +1,16 @@
-import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
+import {
+  AfterMergeCommand,
+  CheckName,
+  ProfileChecks,
+  RepositoryCheck,
+  type AgentStepWorkUnit,
+  type ProfileConstraints
+} from '@kitman/core'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
+  repositoryConfigFile,
   RepositoryConfigInvalid,
   resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
@@ -155,7 +163,7 @@ type ProfileSource = {
 /** Where a Repository Profile was read: the head of `branch`, at `revision` when git could name it. */
 export type ReadAt = { readonly branch: string; readonly revision?: string }
 
-const remoteBranch = (revision: string) =>
+export const remoteBranch = (revision: string) =>
   revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
 
 /**
@@ -262,7 +270,8 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
         })),
         setup: yield* profileCommand(read, 'setup'),
         network: [],
-        postgresChecks: undefined
+        postgresChecks: undefined,
+        platform: 'linux' as const
       }
     }
 
@@ -284,7 +293,8 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
       })),
       setup: yield* profileCommand(read, 'setup'),
       network: profileNetwork(read.profile),
-      postgresChecks: postgresChecks(read.profile)
+      postgresChecks: postgresChecks(read.profile),
+      platform: profilePlatform(read.profile)
     }
   })
 
@@ -307,6 +317,21 @@ export const withHosts = <W extends { readonly hosts?: readonly string[] | undef
 export const profileConstraints = (profile: RepositoryProfile) => [
   ...new Set((profile.constraints ?? []).map(constraint => constraint.trim()).filter(constraint => constraint !== ''))
 ]
+
+/** What the Run takes of what was read at its base branch head; without a `kitman.config.ts` it is a Linux project. */
+export const profileAtHead = (read: Option.Option<ReadRepository>, branch: string): ProfileConstraints => {
+  const config = configProfile(read)
+
+  return {
+    file: config?.file ?? repositoryConfigFile,
+    constraints: config === undefined ? [] : profileConstraints(config.profile),
+    platform: config === undefined ? 'linux' : profilePlatform(config.profile),
+    branch
+  }
+}
+
+/** The platform a Profile's project needs. */
+const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
 
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [

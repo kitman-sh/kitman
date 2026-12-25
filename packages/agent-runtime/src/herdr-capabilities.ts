@@ -1,7 +1,7 @@
-import { runnerDefaultHarness, type RepoBinding, type RunnerCapabilities } from '@kitman/core'
+import { runnerDefaultHarness, type ProjectPlatform, type RepoBinding, type RunnerCapabilities } from '@kitman/core'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
-import type { SandboxHost } from './sandbox-host'
+import { hostProjectPlatforms, type SandboxHost } from './sandbox-host'
 import { harnessesUnsupportedInDocker, harnessesUnsupportedInSrt } from './srt-sandbox'
 
 /** A RepoBinding this Runner probed, and whether it reached the repository the way its clone would. */
@@ -20,6 +20,8 @@ type HerdrRunnerProfile = {
   /** A shared Runner takes agent Steps only where it can sandbox them. */
   readonly shared?: boolean
   readonly agentSandbox?: 'host' | 'srt' | 'docker'
+  /** The platforms whose projects it runs; what its host runs by default. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
 }
 
 const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
@@ -125,6 +127,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     executionBackends: ['host'],
     sandboxBackends,
     ...(unavailable.length === 0 ? undefined : { sandboxUnavailable: [...unavailable] }),
+    projectPlatforms: input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends),
     nativeExtensions: herdrNativeExtensionIds,
     deliveryTools: [],
     bun: { available: bunVersion !== undefined, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },

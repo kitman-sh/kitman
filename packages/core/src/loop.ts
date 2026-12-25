@@ -1802,7 +1802,9 @@ export const RunHeader = Schema.Struct({
   /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
   integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
-  inputSources: Schema.optionalKey(Schema.Array(InputSource))
+  inputSources: Schema.optionalKey(Schema.Array(InputSource)),
+  /** What to know of how its work is isolated, as when a macOS project's runs in `srt` rather than a VM. */
+  isolationNotice: Schema.optionalKey(Schema.String)
 })
 
 export type RunHeader = (typeof RunHeader)['Type']

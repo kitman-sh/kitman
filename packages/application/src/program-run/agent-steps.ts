@@ -9,7 +9,9 @@ import {
   offeredChoice,
   reportedModelName,
   safeFailureSummary,
+  projectPlatformsOf,
   type AgentChoice,
+  type ProjectPlatform,
   type RunnerAppliedChange,
   type BoundaryChange,
   type CatchUp,
@@ -57,7 +59,8 @@ import {
   ne,
   notExists,
   or,
-  sql
+  sql,
+  type SQL
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -77,6 +80,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
+import { platformAmong, runPlatform, stepPlatform } from '../project-platform'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
@@ -142,7 +146,17 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly runBaseRevision?: string
   /** The branch whose head holds the Repository Profile the Step reads; the default branch when null. */
   readonly baselineBranch?: string | null
+  /** The platform its repository's project needs, once known. */
+  readonly projectPlatform?: ProjectPlatform
 }
+
+const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' | 'repoBindingId'>) =>
+  attempt.repoBindingId === null
+    ? Effect.succeed(null)
+    : Effect.map(
+        tx.select({ platform: runPlatform }).from(runs).where(eq(runs.id, attempt.runId)).limit(1),
+        ([run]) => run?.platform ?? null
+      )
 
 export interface AgentStepsStore {
   /** Launches a program's agent Step as a StepAttempt; a replay gets back the one it already launched. */
@@ -200,6 +214,8 @@ export interface AgentStepsStore {
     readonly appliesChanges?: boolean
     /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
     readonly readsProfiles?: boolean
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly personalOwnerUserId?: string
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
@@ -309,6 +325,8 @@ type StepClaimant = TeamReach & {
   readonly appliesChanges?: boolean | undefined
   /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
   readonly readsProfiles?: boolean | undefined
+  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+  readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
 }
 
 /**
@@ -410,6 +428,18 @@ const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
   const toollessRunner = harnessesThatCanRun(input, JudgementNeeds)
+  const srtRunner = harnessesThatCanRun(input, { srt: true })
+  const platforms = projectPlatformsOf(input)
+
+  const inProject = (where: SQL | undefined) =>
+    exists(
+      q
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.id, workUnits.runId), where))
+    )
+
+  const forcedIntoSrt = platforms.includes('macos') ? inProject(sql`${stepPlatform} = 'macos'`) : sql`false`
 
   return and(
     sql`${workUnits.kind} = 'agent_step'`,
@@ -441,12 +471,18 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
             refused.value->>'harness',
             CASE WHEN ${toolless}
               THEN ${toollessRunner.defaultHarness ?? null}::text
+              WHEN ${forcedIntoSrt}
+              THEN ${srtRunner.defaultHarness ?? null}::text
               ELSE ${input.defaultHarness ?? null}::text
             END
           ) AS harness,
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
-      WHERE CASE WHEN ${toolless} THEN ${launchableOn(toollessRunner)} ELSE ${launchableOn(input)} END
+      WHERE CASE
+        WHEN ${toolless} THEN ${launchableOn(toollessRunner)}
+        WHEN ${forcedIntoSrt} THEN ${launchableOn(srtRunner)}
+        ELSE ${launchableOn(input)}
+      END
       ${
         input.disabledModels === undefined || input.disabledModels.length === 0
           ? sql``
@@ -483,7 +519,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
     // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
-    input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId)
+    input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId),
+    inProject(platformAmong(stepPlatform, platforms))
   )
 }
 
@@ -740,7 +777,10 @@ export const agentStepsStore = ({
           const choosing = launchJson !== null && candidate.attempt.startedAt === null
 
           const placed = choosing ? placedStepChoices(launchJson) : []
-          const runnable = launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson))
+          const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
+
+          const runnable =
+            launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson, projectPlatform))
 
           const offer = choosing
             ? offeredChoice(
@@ -845,6 +885,8 @@ export const agentStepsStore = ({
               ? undefined
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
+          const claimedPlatform = yield* projectPlatformOf(tx, attempt)
+
           return {
             attempt,
             unit,
@@ -868,7 +910,8 @@ export const agentStepsStore = ({
             ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
-            ...(baselineBranch === undefined ? undefined : { baselineBranch })
+            ...(baselineBranch === undefined ? undefined : { baselineBranch }),
+            ...(claimedPlatform === null ? undefined : { projectPlatform: claimedPlatform })
           }
         })
       )

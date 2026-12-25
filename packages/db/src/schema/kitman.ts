@@ -60,6 +60,7 @@ import type {
   ExternalEffectOutcome,
   ExternalEffectProviderTargetIdentity,
   LoopStepOutput,
+  ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
   ProposalCheckKind,
@@ -261,6 +262,8 @@ export const repoBindings = pgTable(
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
   },
   table => [
@@ -2278,6 +2281,8 @@ export const runs = pgTable(
     baseBranch: text('base_branch'),
     /** Which layer `baseBranch` came from; null for a Run admitted before Kitman recorded it. */
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
+    /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */

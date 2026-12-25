@@ -485,8 +485,9 @@ export const RepoBindingServiceLive = Layer.effect(
             input.pathPrefix === undefined ? undefined : normalizeRepoBindingPathPrefix(input.pathPrefix)
 
           const now = yield* currentDate
+          const readable = readableTeam(repoBindings.teamId, yield* TeamReader)
 
-          const [inserted] = yield* db
+          const [bound] = yield* db
             .insert(repoBindings)
             .values({
               id: createId(),
@@ -506,11 +507,35 @@ export const RepoBindingServiceLive = Layer.effect(
               createdAt: now,
               updatedAt: now
             })
+            // Adding a repository again binds a removed one afresh, and makes Kitman forget the platform it read.
+            .onConflictDoUpdate({
+              target: [
+                repoBindings.workspaceId,
+                repoBindings.provider,
+                repoBindings.host,
+                repoBindings.owner,
+                repoBindings.name
+              ],
+              set: {
+                teamId: sql`CASE WHEN ${repoBindings.status} = 'active' THEN ${repoBindings.teamId} ELSE excluded.team_id END`,
+                ...(input.repositoryUrl === undefined ? undefined : { repositoryUrl: input.repositoryUrl }),
+                ...(pathPrefix === undefined ? undefined : { pathPrefix }),
+                defaultTargetBranch: input.defaultTargetBranch,
+                ...(input.expectedBranch === undefined ? undefined : { expectedBranch: input.expectedBranch }),
+                ...(input.expectedCommitSha === undefined ? undefined : { expectedCommitSha: input.expectedCommitSha }),
+                ...(input.credentialRefs === undefined ? undefined : { credentialRefsJson: credentialRefs(input) }),
+                status: 'active',
+                projectPlatform: null,
+                updatedAt: now
+              },
+              ...(readable === undefined ? undefined : { setWhere: readable })
+            })
             .returning()
 
-          if (!inserted) return yield* Effect.die(new Error('RepoBinding insert did not return a row'))
+          if (bound === undefined)
+            return yield* new ConflictError('The repository is already connected to a Team you cannot read')
 
-          return toRepoBinding(yield* createWebhook(inserted))
+          return toRepoBinding(bound.webhookJson === null ? yield* createWebhook(bound) : bound)
         }),
       getTeamSettings: (workspaceId, teamId) =>
         db.transaction(tx => ensureSettings(tx, workspaceId, teamId).pipe(Effect.map(settingsValue))),

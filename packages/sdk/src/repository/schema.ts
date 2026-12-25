@@ -1,5 +1,6 @@
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
 import { PinnedImage } from '@kitman/core/pinned-image'
+import { ProjectPlatform } from '@kitman/core/project-platform'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -107,9 +108,7 @@ export const RepositoryService = Schema.Struct({
   checks: Schema.Array(NonEmptyString)
 })
 
-const RepositoryPlatform = Schema.Literals(['linux', 'macos', 'windows'])
-
-export type RepositoryPlatform = typeof RepositoryPlatform.Type
+export type RepositoryPlatform = ProjectPlatform
 
 export const RepositorySandbox = Schema.Struct({
   /** The OCI image the repository runs in, pinned by digest. */
@@ -121,7 +120,7 @@ export const RepositorySandbox = Schema.Struct({
     )
   ),
   /** The system the project needs; `linux` when left out. */
-  platform: Schema.optionalKey(RepositoryPlatform),
+  platform: Schema.optionalKey(ProjectPlatform),
   services: Schema.optionalKey(Schema.Array(RepositoryService))
 }).check(
   Schema.makeFilter(

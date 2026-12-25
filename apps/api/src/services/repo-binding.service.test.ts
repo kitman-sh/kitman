@@ -34,6 +34,7 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   webhookJson: null,
   encryptedWebhookSecretJson: null,
   deployTargetsJson: [],
+  projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
@@ -90,8 +91,8 @@ function gitlabDb() {
   return {
     bindings,
     insert: () => ({
-      values: (values: typeof repoBindings.$inferInsert) => ({
-        returning: () =>
+      values: (values: typeof repoBindings.$inferInsert) => {
+        const returning = () =>
           Effect.sync(() => {
             const { id, workspaceId, teamId, provider, host, owner, name } = values
             const inserted = row({ id, workspaceId, teamId: teamId ?? null, provider, host, owner, name })
@@ -99,7 +100,9 @@ function gitlabDb() {
 
             return [inserted]
           })
-      })
+
+        return { onConflictDoUpdate: () => ({ returning }) }
+      }
     }),
     select: () => ({ from: (table: Table) => ({ where: () => listed(rows(table)) }) }),
     update: () => ({
@@ -184,32 +187,32 @@ describe('RepoBindingServiceLive', () => {
             values: (values: RepoBindingInsertValues) => {
               insertedValues = values
 
-              return {
-                returning: () =>
-                  Effect.succeed([
-                    row({
-                      id: values.id,
-                      workspaceId: values.workspaceId,
-                      teamId: values.teamId ?? null,
-                      provider: values.provider,
-                      host: values.host,
-                      owner: values.owner,
-                      name: values.name,
+              const returning = () =>
+                Effect.succeed([
+                  row({
+                    id: values.id,
+                    workspaceId: values.workspaceId,
+                    teamId: values.teamId ?? null,
+                    provider: values.provider,
+                    host: values.host,
+                    owner: values.owner,
+                    name: values.name,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    repositoryUrl: values.repositoryUrl as string,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    pathPrefix: values.pathPrefix as string,
+                    defaultTargetBranch: values.defaultTargetBranch,
+                    credentialRefsJson:
                       // SAFETY: test double; only the members this test exercises are provided.
-                      repositoryUrl: values.repositoryUrl as string,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      pathPrefix: values.pathPrefix as string,
-                      defaultTargetBranch: values.defaultTargetBranch,
-                      credentialRefsJson:
-                        // SAFETY: test double; only the members this test exercises are provided.
-                        values.credentialRefsJson as typeof repoBindings.$inferSelect.credentialRefsJson,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      createdAt: values.createdAt as Date,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      updatedAt: values.updatedAt as Date
-                    })
-                  ])
-              }
+                      values.credentialRefsJson as typeof repoBindings.$inferSelect.credentialRefsJson,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    createdAt: values.createdAt as Date,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    updatedAt: values.updatedAt as Date
+                  })
+                ])
+
+              return { onConflictDoUpdate: () => ({ returning }) }
             }
           }
         }
@@ -437,8 +440,8 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
 
       const db = {
         insert: (table: Table) => ({
-          values: (values: typeof repoBindings.$inferInsert) => ({
-            returning: () =>
+          values: (values: typeof repoBindings.$inferInsert) => {
+            const returning = () =>
               Effect.sync(() => {
                 inserted.push(table)
                 const { id, workspaceId, teamId, provider, host, owner, name } = values
@@ -447,7 +450,9 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
 
                 return [created]
               })
-          })
+
+            return { onConflictDoUpdate: () => ({ returning }) }
+          }
         }),
         select: () => ({
           from: (table: Table) => ({

@@ -1,4 +1,4 @@
-import type { RunnerExecutionBackend, RunnerSandboxUnavailable } from '@kitman/core'
+import type { ProjectPlatform, RunnerExecutionBackend, RunnerSandboxUnavailable } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
@@ -78,6 +78,25 @@ export const probeSandboxHost = (
       ]
     } satisfies SandboxHost
   })
+
+/** The platforms whose projects a Runner on this host runs: a macOS project needs a Mac that has `srt`. */
+export const hostProjectPlatforms = (
+  backends: readonly RunnerExecutionBackend[],
+  platform: NodeJS.Platform = process.platform
+): readonly ProjectPlatform[] => (platform === 'darwin' && backends.includes('srt') ? ['macos', 'linux'] : ['linux'])
+
+/** Whether a project's work runs in `srt` on this host whatever its settings say, as a macOS project's does on a Mac. */
+export const alwaysInSrt = (
+  projectPlatform: ProjectPlatform | undefined,
+  platform: NodeJS.Platform = process.platform
+) => platform === 'darwin' && projectPlatform === 'macos'
+
+/** Where an agent Step runs: as its project needs, else as its Agent requires, else as the Runner is set. */
+export const stepSandbox = (
+  work: { readonly projectPlatform?: ProjectPlatform; readonly sandbox?: 'docker' },
+  setting: RunnerExecutionBackend,
+  platform?: NodeJS.Platform
+): RunnerExecutionBackend => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
 
 /** Probes by running the command on this host. */
 export const commandHostProbe = Effect.map(

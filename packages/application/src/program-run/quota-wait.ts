@@ -8,6 +8,8 @@ import {
   type AgentChoice,
   type RunnerHarnessHold,
   type SkippedChoice,
+  projectNeeds,
+  type ProjectPlatform,
   type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
@@ -15,6 +17,7 @@ import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@
 import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
+import { runPlatform } from '../project-platform'
 import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
 import { runRequester } from './shared'
 
@@ -57,8 +60,13 @@ export const placedStepChoices = (
 }
 
 /** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
-export const stepNeeds = (launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>): StepNeeds =>
-  launch.untrustedEvidence === undefined ? {} : JudgementNeeds
+export const stepNeeds = (
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>,
+  projectPlatform: ProjectPlatform | null
+): StepNeeds => ({
+  ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
+  ...projectNeeds(projectPlatform)
+})
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
   placedStepChoices(launch).map(({ choice }) => choice)
@@ -162,13 +170,9 @@ export const launchableAt = (
   now: Date
 ) =>
   Effect.gen(function* () {
-    const needs = stepNeeds(step.launch)
-    const choices = choicesThatCanRun(openChoices(step.launch), needs)
-
-    if (choices.length === 0) return undefined
-
     const [run] = yield* tx
       .select({
+        projectPlatform: runPlatform,
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         requestedByUserId: runRequester,
@@ -181,6 +185,12 @@ export const launchableAt = (
       .limit(1)
 
     if (run === undefined) return undefined
+
+    const projectPlatform = step.repoBindingId === null ? null : run.projectPlatform
+    const needs = stepNeeds(step.launch, projectPlatform)
+    const choices = choicesThatCanRun(openChoices(step.launch), needs)
+
+    if (choices.length === 0) return undefined
 
     const online = yield* onlineRunnersOf(tx, {
       workspaceId: run.workspaceId,
@@ -202,6 +212,7 @@ export const launchableAt = (
         kind: 'agent_step',
         harnesses: [choice.harness ?? null],
         sandbox: step.launch.sandbox ?? null,
+        projectPlatform,
         capabilities: agentStepCapabilities({
           appliesChange: step.launch.applyChange !== undefined,
           inRepository: step.repoBindingId !== null

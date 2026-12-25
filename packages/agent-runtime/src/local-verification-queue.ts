@@ -1,3 +1,4 @@
+import type { ProjectPlatform } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -435,7 +436,8 @@ export const defaultLocalVerificationExecutor =
     ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
     /** Starts the checks' Postgres, in the Runner's slice where it has one: `hostDocker` does not place it. */
     readonly postgres: StartCheckPostgres
-    readonly sandbox?: () => VerificationSandbox | undefined
+    /** Where a sandboxed agent's checks run, by the platform its checkout's project needs. */
+    readonly sandbox?: (projectPlatform: ProjectPlatform) => VerificationSandbox | undefined
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
@@ -470,7 +472,7 @@ export const defaultLocalVerificationExecutor =
           Effect.orElseSucceed(() => '')
         )
 
-        const activeSandbox = input.sandbox === true ? options.sandbox?.() : undefined
+        const activeSandbox = input.sandbox === true ? options.sandbox?.(resolved.platform) : undefined
         const activeBudget = options.budget?.()
 
         const ran = yield* runLocalChecks({

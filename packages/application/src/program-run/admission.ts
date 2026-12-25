@@ -14,7 +14,8 @@ import {
   type RunResourceRef,
   ReleaseTriggerProjectValue,
   releasesOn,
-  safeFailureSummary
+  safeFailureSummary,
+  windowsRunRefusal
 } from '@kitman/core'
 import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -977,6 +978,9 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const repoBinding = yield* repoBindingFor(tx, input)
 
+    if (repoBinding?.projectPlatform === 'windows')
+      return yield* new ApplicationError('project_platform_unsupported', windowsRunRefusal)
+
     const named = namedChangeRequest(input.input)
 
     const revertedTarget =
@@ -1199,7 +1203,9 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
         ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),
-        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer }),
+        ...(repoBinding === undefined
+          ? undefined
+          : { baseBranchLayer: base.layer, projectPlatform: repoBinding.projectPlatform }),
         ...(workBranch === undefined ? undefined : { headRevision: `origin/${workBranch.branch}` }),
         ...startRevisionOf(input.input),
         // A Run landing an epic works on the epic branch as it is on the forge, and never force-pushes it.

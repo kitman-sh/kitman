@@ -11,6 +11,7 @@ import {
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
+import { ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
@@ -416,6 +417,8 @@ export const RunnerCapabilities = Schema.Struct({
   sandboxBackends: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   sandboxCapabilities: Schema.optionalKey(Schema.Array(RunnerSandboxCapability).check(Schema.isMaxLength(20))),
   sandboxUnavailable: Schema.optionalKey(Schema.Array(RunnerSandboxUnavailable).check(Schema.isMaxLength(10))),
+  /** The platforms whose projects it runs; one that reports none runs Linux projects. */
+  projectPlatforms: Schema.optionalKey(Schema.Array(ProjectPlatform).check(Schema.isMaxLength(10))),
   /** Namespaced native extension identities (id@version) the runner supports. */
   nativeExtensions: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(128))).check(Schema.isMaxLength(50))

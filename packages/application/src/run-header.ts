@@ -1,5 +1,6 @@
 import {
   EpicDelivery,
+  macosIsolationNotice,
   ReleaseScope,
   ResolvedDeliveryTarget,
   ResolvedReleaseTrigger,
@@ -140,10 +141,14 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
           ? db.select({ name: users.name }).from(users).where(eq(users.id, requestedBy)).limit(1)
           : Effect.succeed([]),
         repository:
-          repoBindingId === null || run.baseBranchLayer === null || run.baseBranch !== null
+          repoBindingId === null ||
+          (run.projectPlatform !== null && (run.baseBranchLayer === null || run.baseBranch !== null))
             ? Effect.succeed([])
             : db
-                .select({ defaultBranch: repoBindings.defaultTargetBranch })
+                .select({
+                  defaultBranch: repoBindings.defaultTargetBranch,
+                  projectPlatform: repoBindings.projectPlatform
+                })
                 .from(repoBindings)
                 .where(eq(repoBindings.id, repoBindingId))
                 .limit(1),
@@ -168,6 +173,7 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const [changeRequest] = changeRequested
     const [requester] = requested
     const baseBranch = run.baseBranch ?? repository[0]?.defaultBranch
+    const projectPlatform = run.projectPlatform ?? repository[0]?.projectPlatform
 
     return {
       loopTitle:
@@ -185,6 +191,7 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
               ...(baseRevision === null ? undefined : { baseRevision })
             }))
           }),
+      ...(projectPlatform === 'macos' ? { isolationNotice: macosIsolationNotice } : undefined),
       ...(changeRequest === undefined ? undefined : { changeRequest }),
       ...(run.inputSourcesJson === null || run.inputSourcesJson.length === 0
         ? undefined

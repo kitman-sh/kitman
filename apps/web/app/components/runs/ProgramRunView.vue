@@ -814,6 +814,7 @@ const statusColor = (status: string) => {
               <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
               <li v-for="integration in facts.integrationBranches" :key="integration.name"><UIcon name="i-lucide-git-branch-plus" /><span :title="integration.name">{{ integration.label }}</span></li>
               <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
+              <li v-if="facts.isolationNotice" data-isolation-notice><UIcon name="i-lucide-shield-alert" /><span>{{ facts.isolationNotice }}</span></li>
               <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
               <li v-if="run.parentRunId">
                 <UIcon name="i-lucide-corner-left-up" />

@@ -121,6 +121,8 @@ export * from './network-host.store'
 
 export * from './repository-profile-checks'
 
+export { recordProjectPlatform } from './project-platform'
+
 export * from './owner'
 
 export * from './kit.store'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { probeSandboxHost, type HostProbe } from './sandbox-host'
+import { hostProjectPlatforms, probeSandboxHost, stepSandbox, type HostProbe } from './sandbox-host'
 
 /** A host with these commands, where bwrap may create a user namespace only when `namespaces`. */
 const host =
@@ -69,4 +69,25 @@ describe('probeSandboxHost', () => {
       expect((yield* probeSandboxHost(host(['sandbox-exec', 'rg']), 'darwin')).backends).toEqual(['host', 'srt'])
     })
   )
+})
+
+describe('the platform a project needs', () => {
+  it('is Linux on Linux, and also macOS on a Mac that has srt', () => {
+    expect(hostProjectPlatforms(['host', 'srt', 'docker'], 'linux')).toEqual(['linux'])
+    expect(hostProjectPlatforms(['host', 'srt'], 'darwin')).toEqual(['macos', 'linux'])
+    expect(hostProjectPlatforms(['host', 'docker'], 'darwin')).toEqual(['linux'])
+  })
+
+  it('runs a macOS project on a Mac in srt, whatever the Runner is set to and its Agent requires', () => {
+    for (const setting of ['host', 'docker', 'srt'] as const) {
+      expect(stepSandbox({ projectPlatform: 'macos' }, setting, 'darwin')).toBe('srt')
+      expect(stepSandbox({ projectPlatform: 'macos', sandbox: 'docker' }, setting, 'darwin')).toBe('srt')
+    }
+  })
+
+  it('leaves a Linux project where its Agent requires, else where the Runner is set', () => {
+    expect(stepSandbox({ projectPlatform: 'linux' }, 'host', 'darwin')).toBe('host')
+    expect(stepSandbox({ projectPlatform: 'linux', sandbox: 'docker' }, 'srt', 'darwin')).toBe('docker')
+    expect(stepSandbox({}, 'docker', 'linux')).toBe('docker')
+  })
 })

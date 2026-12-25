@@ -121,6 +121,8 @@ const verifyRequestMigration = '20261209164702_verify_request'
 
 const resourceClassesMigration = '20261224093630_resource_classes'
 
+const projectPlatformMigration = '20261225023915_project_platform'
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -241,7 +243,13 @@ contract('the Mission rename migration', () => {
       yield* run(
         Effect.flatMap(Migrations, migrations =>
           Effect.forEach(
-            [runPurposeMigration, idleReportedMigration, runStartedByMigration, runRetriesMigration],
+            [
+              runPurposeMigration,
+              idleReportedMigration,
+              runStartedByMigration,
+              runRetriesMigration,
+              projectPlatformMigration
+            ],
             name => migrations.apply(name)
           )
         )
@@ -314,7 +322,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns and resource classes. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes and project platforms. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -325,7 +333,8 @@ contract('the Mission rename runbook', () => {
     workUnitsOverdueSinceMigration,
     runnerReplicaClaimTurnMigration,
     verifyRequestMigration,
-    resourceClassesMigration
+    resourceClassesMigration,
+    projectPlatformMigration
   ]
 
   const check = run(missionCutoverCheck([]))

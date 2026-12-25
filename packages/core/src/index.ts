@@ -232,6 +232,8 @@ export * from './network-host'
 
 export * from './pinned-image'
 
+export * from './project-platform'
+
 export * from './kit'
 
 export * from './kit-install'
