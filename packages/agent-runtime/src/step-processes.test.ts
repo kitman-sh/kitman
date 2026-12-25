@@ -17,12 +17,14 @@ import { processAlive, startDetachedGrandchild, stopProcess } from './detached-p
 import {
   makeStepProcesses,
   psProcessTable,
+  scanProcMarked,
   stepProcessEnvironment,
   stepProcessesUncontained,
   systemdScopes,
   systemProcessTable,
   workUnitProcessEnvironment,
   type ProcessTable,
+  type ProcFiles,
   type StepProcess
 } from './step-processes'
 import { runLocalChecks } from './verification-executor'
@@ -90,6 +92,71 @@ const herdrCoreRuns =
       Effect.provide(BunServices.layer)
     )
   ))
+
+/** A `/proc` whose files of a process are those of its last look, one look at its environment after the other. */
+const fakeProc = (
+  processes: Readonly<Record<string, readonly { readonly environ: string; readonly cmdline: string }[]>>,
+  stat = 'S 1 1 1 0 -1 4194304'
+) => {
+  const looks = new Map<string, number>()
+
+  const files: ProcFiles = {
+    entries: () => ['self', ...Object.keys(processes)],
+    read: path => {
+      const [pid = '', file] = path.split('/').slice(2)
+      const shown = processes[pid] ?? []
+
+      if (file === 'stat') return new TextEncoder().encode(`${pid} (a (name) of its own) ${stat}`)
+
+      if (file === 'environ') looks.set(pid, (looks.get(pid) ?? 0) + 1)
+      const look = shown[Math.min(looks.get(pid) ?? 1, shown.length) - 1]
+
+      return new TextEncoder().encode(file === 'environ' ? look?.environ : look?.cmdline)
+    }
+  }
+
+  return { files, looks }
+}
+
+describe('Looking for processes in /proc', () => {
+  const marker = { name: 'KITMAN_WORK_UNIT', value: 'check-1' }
+  const starting = { environ: '', cmdline: '' }
+  const started = { environ: 'HOME=/\0KITMAN_WORK_UNIT=work-1:check-1\0', cmdline: 'sleep\x00300\0' }
+
+  it.live('finds a process that was still starting at the first look', () =>
+    Effect.gen(function* () {
+      const { files } = fakeProc({ 7: [starting, starting, started], 8: [started] })
+      const found = yield* scanProcMarked(files, [marker])
+
+      expect(found.toSorted((one, other) => one.pid - other.pid)).toEqual([
+        { pid: 7, command: 'sleep 300' },
+        { pid: 8, command: 'sleep 300' }
+      ])
+    })
+  )
+
+  it.live('stops looking at one that never finishes starting', () =>
+    Effect.gen(function* () {
+      const { files, looks } = fakeProc({ 7: [starting] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([])
+      expect(looks.get('7')).toBe(11)
+    })
+  )
+
+  it.live('looks once at a process started with no environment, a zombie and a kernel thread', () =>
+    Effect.gen(function* () {
+      const bare = fakeProc({ 7: [{ environ: '', cmdline: 'sleep\x00300\0' }] })
+      const zombie = fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304')
+      const kernelThread = fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984')
+
+      for (const { files, looks } of [bare, zombie, kernelThread]) {
+        expect(yield* scanProcMarked(files, [marker])).toEqual([])
+        expect(looks.get('7')).toBe(1)
+      }
+    })
+  )
+})
 
 describe('Step processes', () => {
   it.live('stops scanning immediately on round 0 when no matching processes are found', () =>
