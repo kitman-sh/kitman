@@ -12,6 +12,7 @@ import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
+import { RunnerHostCause } from './runner-host-cause'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -821,7 +822,9 @@ export const ProgramCrash = Schema.Struct({
   /** `output` starts partway through what the program wrote. */
   outputCut: Schema.optionalKey(Schema.Boolean),
   /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type
@@ -1024,6 +1027,8 @@ export const WorkUnitOutcome = Schema.Struct({
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
+  /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
+  hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
   failureClass: Schema.optionalKey(WorkUnitFailureClass)
 })

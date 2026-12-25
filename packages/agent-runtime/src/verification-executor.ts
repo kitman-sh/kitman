@@ -45,6 +45,8 @@ import {
   type WorkUnitOutcome,
   missingDirectoryOutput
 } from '@kitman/core'
+import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
+import type { DiskSpace } from './step-containers'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -761,7 +763,11 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
   }).pipe(Effect.orElseSucceed(() => ({ tests: checkTests([], printed), statuses: testOutcomes([]) })))
 
 /** Fails the verification: the checks cannot run as the repository declares them. */
-class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{ readonly reason: string }> {
+class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{
+  readonly reason: string
+  /** The Runner's own Docker could not start what the checks need. */
+  readonly hostCause?: 'docker'
+}> {
   override get message() {
     return this.reason
   }
@@ -782,7 +788,7 @@ const checkoutPostgres = (services: CheckServices) =>
 
     return yield* services
       .postgres(services.id)
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
   })
 
 type CheckServices = {
@@ -828,7 +834,7 @@ export const pipelineDaemon = (services: CheckServices, check: string) =>
     const fs = yield* FileSystem.FileSystem
 
     const started = yield* preparing(services.docker({ id: services.id, network: services.network })).pipe(
-      Effect.mapError(error => new ServicesUnavailable({ reason: error.message }))
+      Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' }))
     )
 
     const clientDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-docker-' })
@@ -2716,13 +2722,16 @@ export const verificationExecutor =
     readonly reapProcesses?: ReapProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
+    /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
+    readonly disks?: Effect.Effect<readonly DiskSpace[]>
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
       if (input.sandbox !== undefined && input.sandbox.backend === undefined)
         return {
           status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.'
+          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
         } satisfies WorkUnitOutcome
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
@@ -3266,18 +3275,26 @@ export const verificationExecutor =
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>
-          Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message })
+          Effect.succeed<WorkUnitOutcome>({
+            status: 'failed',
+            failureSummary: error.message,
+            ...(error.hostCause === undefined ? undefined : { hostCause: error.hostCause })
+          })
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
-      Effect.catch(error =>
-        work.command === undefined
-          ? Effect.fail(error)
-          : Effect.succeed<WorkUnitOutcome>({
-              status: 'failed',
-              failureSummary: redactCommandError(work.command, error.message)
-            })
+      Effect.catch(error => {
+        if (work.command === undefined) return Effect.fail(error)
+        const hostCause = hostCauseOfError(error)
+
+        return Effect.succeed<WorkUnitOutcome>({
+          status: 'failed',
+          failureSummary: redactCommandError(work.command, error.message),
+          ...(hostCause === undefined ? undefined : { hostCause })
+        })
+      }),
+      Effect.flatMap((outcome: WorkUnitOutcome) =>
+        Effect.map(input.disks ?? Effect.succeed([]), disks => verifiedOnHost(outcome, disks))
       ),
-      Effect.map((outcome): WorkUnitOutcome => outcome),
       Effect.scoped
     )
 
