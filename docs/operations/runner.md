@@ -8,6 +8,8 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
+
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or
 refused credential is replaced: `kitman pair` provisions a new key pair with the
@@ -84,6 +86,8 @@ data directory, which only the Runner's user can open:
 - `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
   path to 107 bytes, so install refuses a data directory that is too deep.
 - `state`: its machines, images and database, apart from any smolvm you run.
+- `images`: the only directory whose image archives it boots. A released Runner
+  leaves it empty.
 
 It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
@@ -114,10 +118,33 @@ service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
+A project that names no image gets Kitman's own: Debian stable with Docker Engine,
+buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
+tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
+`kitman` release pins that image by digest, and a Runner refuses one named without
+a digest. `kitman runner engine status` shows the image. A `kitman` run from a
+checkout pins none: it boots `images/environment.tar`, which
+`scripts/platform-images.sh archive <path of that file>` builds.
+
 `kitman runner engine remove` stops it, ends any Environment it left running,
 and deletes its unit, socket, state and every version. `kitman runner remove`
 leaves the Engine and prints this command, which still works once the Runner is
 gone.
+
+#### Access to KVM
+
+The Engine needs `/dev/kvm`. Linux sends a change event for it at every VM start
+and stop, and udev then sets its owner and mode again, so access given with
+`chmod` or `chown` works for the first VM and is then lost. `no_kvm` says which
+of these it is: the device is missing, this user may not open it (with the owner,
+group and mode found), access was lost after a VM, which needs a udev rule, or the
+Engine could not start the VM. Kitman never changes the machine's udev rules.
+
+A Runner makes the same check when it starts, and each heartbeat opens the device
+again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
+Runner whose work uses VMs, which no setting turns on yet.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
