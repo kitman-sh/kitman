@@ -9,6 +9,7 @@ import {
   CommandEvent,
   type CommandExit,
   Engine,
+  type EnvironmentImage,
   type EnvironmentLabels,
   EnvironmentFileMissing,
   EnvironmentLost,
@@ -21,7 +22,7 @@ import {
 export class EngineUnderTest extends Context.Service<
   EngineUnderTest,
   {
-    readonly image: string
+    readonly image: EnvironmentImage
     /** Restarts the Engine's service, returning once it is asked to, whether or not it answers yet. */
     readonly restart: Effect.Effect<void>
     /** Ends an Environment's VM without the Engine being asked to. */
@@ -99,13 +100,13 @@ const started = Effect.gen(function* () {
 })
 
 /** Holds an implementation of `Engine` to what callers rely on. */
-export const engineSuite = <E>(
+export const engineSuite = <E, More = never>(
   name: string,
-  underTest: Layer.Layer<Engine | EngineUnderTest, E>,
+  underTest: Layer.Layer<Engine | EngineUnderTest | More, E>,
   options: {
     readonly skip?: boolean
-    /** Tests of one implementation alone, on the same Engine. */
-    readonly more?: (it: Vitest.MethodsNonLive<Engine | EngineUnderTest>) => void
+    /** Tests of one implementation alone, on the same Engine, with the services `More` its layer adds. */
+    readonly more?: (it: Vitest.MethodsNonLive<Engine | EngineUnderTest | More>) => void
   } = {}
 ) =>
   describe.skipIf(options.skip === true)(`${name}`, () => {

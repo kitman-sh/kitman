@@ -64,7 +64,9 @@ export const engineUnit = (spec: {
       '--listen',
       `unix://${spec.files.socket}`,
       '--guest-rollout-port',
-      String(spec.port)
+      String(spec.port),
+      '--local-image-dir',
+      spec.files.images
     ]
       .map(commandWord)
       .join(' ')}`,
@@ -215,6 +217,8 @@ const install = (engine: Engine) =>
       if (!(yield* fs.exists(files.directory))) yield* ensureRunnerDataDir(engine.dataDir)
       yield* installEngineVersion(files)
       yield* fs.chmod(files.directory, 0o700)
+      // smolvm does not start without it.
+      yield* fs.makeDirectory(files.images, { recursive: true })
 
       if (!written) yield* writeUnit(engine, definition)
       yield* systemctl('daemon-reload')

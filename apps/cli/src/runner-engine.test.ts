@@ -152,6 +152,8 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           expect(unit).toContain(
             `ExecStart=${engineDirectory(home)}/versions/1.45.0/smolvm serve --state-dir ${engineDirectory(home)}/state start --listen unix://${socketPath(home)} `
           )
+          expect(unit).toContain(` --local-image-dir ${engineDirectory(home)}/images\n`)
+          expect(yield* exists(`${engineDirectory(home)}/images`)).toBe(true)
           expect(unit).toContain('Restart=on-failure\n')
           expect(unit).toContain('LimitNOFILE=524288\n')
           // Environments outlive a restart of the Engine.
@@ -277,7 +279,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
 
         yield* kitman(['runner', 'engine', 'install'])
 
-        expect(yield* readText(unitPath(home, engineUnit))).not.toContain(`--guest-rollout-port ${port}\n`)
+        expect(yield* readText(unitPath(home, engineUnit))).not.toContain(`--guest-rollout-port ${port} `)
         expect(yield* health(socketPath(home))).toEqual({ version: '1.45.0' })
       })
     )
