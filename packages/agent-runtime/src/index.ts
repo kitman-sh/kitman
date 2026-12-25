@@ -52,6 +52,8 @@ export * from './agent-backend'
 
 export * from './sandbox-host'
 
+export * from './kvm-host'
+
 export * from './srt-sandbox'
 
 export * from './srt-harness-probe'

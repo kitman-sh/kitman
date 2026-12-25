@@ -16,6 +16,7 @@ import {
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
+import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
@@ -213,6 +214,16 @@ MISE_OFFLINE=1 mise ls --current --no-header | awk '{ print $1, $2 }'`
 engineSuite('the Engine as its service, with real VMs', realEngine, {
   skip: obstacle !== undefined,
   more: it => {
+    it.effect('passes the check of a machine for VMs', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const host = makeVmHost(yield* kvmDevice)
+
+        expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
+        expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
     it.effect(
       "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
       ({ skip }) =>
