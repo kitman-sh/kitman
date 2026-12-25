@@ -95,7 +95,9 @@ const herdrCoreRuns =
 
 /** A `/proc` whose files of a process are those of its last look, one look at its environment after the other. */
 const fakeProc = (
-  processes: Readonly<Record<string, readonly { readonly environ: string; readonly cmdline: string }[]>>,
+  processes: Readonly<
+    Record<string, readonly { readonly environ: string; readonly cmdline: string; readonly startCode: number }[]>
+  >,
   stat = 'S 1 1 1 0 -1 4194304'
 ) => {
   const looks = new Map<string, number>()
@@ -106,10 +108,14 @@ const fakeProc = (
       const [pid = '', file] = path.split('/').slice(2)
       const shown = processes[pid] ?? []
 
-      if (file === 'stat') return new TextEncoder().encode(`${pid} (a (name) of its own) ${stat}`)
-
       if (file === 'environ') looks.set(pid, (looks.get(pid) ?? 0) + 1)
       const look = shown[Math.min(looks.get(pid) ?? 1, shown.length) - 1]
+
+      if (file === 'stat') {
+        const fieldsBetween = '0 '.repeat(16)
+
+        return new TextEncoder().encode(`${pid} (a (name) of its own) ${stat} ${fieldsBetween}${look?.startCode} 0`)
+      }
 
       return new TextEncoder().encode(file === 'environ' ? look?.environ : look?.cmdline)
     }
@@ -120,8 +126,15 @@ const fakeProc = (
 
 describe('Looking for processes in /proc', () => {
   const marker = { name: 'KITMAN_WORK_UNIT', value: 'check-1' }
-  const starting = { environ: '', cmdline: '' }
-  const started = { environ: 'HOME=/\0KITMAN_WORK_UNIT=work-1:check-1\0', cmdline: 'sleep\x00300\0' }
+  const starting = { environ: '', cmdline: '', startCode: 0 }
+
+  const started = {
+    environ: 'HOME=/\0KITMAN_WORK_UNIT=work-1:check-1\0',
+    cmdline: 'sleep\x00300\0',
+    startCode: 94897072840704
+  }
+
+  const bareProcess = { ...started, environ: '' }
 
   it.effect('finds a process that was still starting at the first look', () =>
     Effect.gen(function* () {
@@ -135,9 +148,18 @@ describe('Looking for processes in /proc', () => {
     })
   )
 
+  it.live('finds a process that shows its command line before its environment while starting', () =>
+    Effect.gen(function* () {
+      const commandShown = { ...starting, cmdline: started.cmdline }
+      const { files } = fakeProc({ 7: [commandShown, commandShown, commandShown, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
+    })
+  )
+
   it.live('finds a process that finished starting between two reads', () =>
     Effect.gen(function* () {
-      const { files } = fakeProc({ 7: [{ environ: '', cmdline: started.cmdline }, started] })
+      const { files } = fakeProc({ 7: [bareProcess, started] })
 
       expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
     })
@@ -154,13 +176,13 @@ describe('Looking for processes in /proc', () => {
 
   it.live('does not wait for a process with no environment, a zombie or a kernel thread', () =>
     Effect.gen(function* () {
-      const bare = { ...fakeProc({ 7: [{ environ: '', cmdline: started.cmdline }] }), expected: 2 }
-      const zombie = { ...fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304'), expected: 1 }
-      const kernelThread = { ...fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984'), expected: 1 }
+      const bare = fakeProc({ 7: [bareProcess] })
+      const zombie = fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304')
+      const kernelThread = fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984')
 
-      for (const { files, looks, expected } of [bare, zombie, kernelThread]) {
+      for (const { files, looks } of [bare, zombie, kernelThread]) {
         expect(yield* scanProcMarked(files, [marker])).toEqual([])
-        expect(looks.get('7')).toBe(expected)
+        expect(looks.get('7')).toBe(2)
       }
     })
   )

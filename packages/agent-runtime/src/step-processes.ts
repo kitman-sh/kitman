@@ -126,7 +126,6 @@ const startingLooks = 10
 
 const startingWaitMs = 10
 
-/** Waits in real time, as the process does not start any sooner on a test's clock. */
 const startingWait = Effect.callback<void>(resume => {
   // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- the process starts in real time, whatever clock the Effect runs on
   const timer = setTimeout(() => resume(Effect.void), startingWaitMs)
@@ -162,20 +161,22 @@ export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Ef
 
     const ended = (stat: readonly string[] | undefined) => stat !== undefined && /^[ZX]/.test(stat[0] ?? '')
 
-    /** Whether its `exec` is under way; a kernel thread, which never has an environment either, runs none. */
+    /**
+     * Whether its `exec` is under way: Linux sets `start_code` only after the environment, and the command line before it.
+     * Zombies and kernel threads show none either.
+     */
     const isStarting = (pid: string) => {
       const stat = statOf(pid)
 
-      return stat !== undefined && !ended(stat) && (Number(stat[6]) & kernelThreadFlag) === 0
+      return stat !== undefined && stat[23] === '0' && !ended(stat) && (Number(stat[6]) & kernelThreadFlag) === 0
     }
 
     /** Adds the process if a marker matches; whether it is still starting, so its environment cannot be read yet. */
     const inspect = (pid: string) => {
       let environ = files.read(`/proc/${pid}/environ`)
 
-      // Linux shows a process whose `exec` is under way with neither an environment nor a command line.
       if (environ?.length === 0) {
-        if (files.read(`/proc/${pid}/cmdline`)?.length === 0) return isStarting(pid)
+        if (isStarting(pid)) return true
 
         // It started with no environment, or finished starting between the two reads.
         environ = files.read(`/proc/${pid}/environ`)
