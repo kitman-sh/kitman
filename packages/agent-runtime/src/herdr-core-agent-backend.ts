@@ -752,6 +752,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (request.signal?.aborted === true) return canceled
 
+    if (request.sandbox.backend === 'vm')
+      return failed('sandbox_unavailable', 'This version of kitman cannot run agents in VMs yet.')
+
     const { attempt } = request.attempt
     const workspace = request.workspace.path
     const secrets = request.launch.secrets ?? {}

@@ -10,7 +10,7 @@ export const Usage = [
   "  kitman pair <runner pairing code> --credential-file <path>   (writes a shared Runner's credential for a container or its replicas to mount)",
   '  kitman runner start --credential-file <path>   (or KITMAN_RUNNER_CREDENTIAL_FILE; starts the Runner the file holds)',
   '  kitman runner settings <runner> [--io-concurrency auto|<n>] [--compute-concurrency auto|<n>] [--priority normal|background]',
-  '    [--sandbox srt|docker|host] [--docker-image <image@sha256:…>|none]',
+  '    [--sandbox srt|docker|vm|host] [--check-sandbox srt|docker|vm|host|none] [--docker-image <image@sha256:…>|none]',
   '    [--check-hosts <host,…>|none] [--check-docker-image <image@sha256:…>|none] [--check-registry-image <image@sha256:…>|none]',
   '    [--failed-workspace-retention-hours <hours>|none]',
   '  kitman runner settings history <runner>   (each change: who, when, old and new value)',

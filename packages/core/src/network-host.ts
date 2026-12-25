@@ -27,14 +27,24 @@ const splitPort = (entry: string) => {
   return { name: match?.[1] ?? lowered, port: match?.[2] }
 }
 
+const coversName = (one: string, other: string) => (one.startsWith('*.') ? other.endsWith(one.slice(1)) : other === one)
+
 /** Whether `block` covers all `entry` names: `*.domain` every name under it, and one without a port every port. */
 const covers = (block: string, entry: string) => {
   const blocked = splitPort(block)
   const { name, port } = splitPort(entry)
 
+  return (blocked.port === undefined || blocked.port === port) && coversName(blocked.name, name)
+}
+
+/** Whether some address is in both: neither need cover the whole of the other. */
+export const networkHostsOverlap = (one: string, other: string) => {
+  const a = splitPort(one)
+  const b = splitPort(other)
+
   return (
-    (blocked.port === undefined || blocked.port === port) &&
-    (blocked.name.startsWith('*.') ? name.endsWith(blocked.name.slice(1)) : name === blocked.name)
+    (a.port === undefined || b.port === undefined || a.port === b.port) &&
+    (coversName(a.name, b.name) || coversName(b.name, a.name))
   )
 }
 

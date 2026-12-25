@@ -1,5 +1,5 @@
 import type { KitmanFetch } from '@kitman-sh/sdk/effect'
-import type { Runner, RunnerCredentialProvisionInput } from '@kitman/core'
+import { RunnerExecutionBackendKinds, type Runner, type RunnerCredentialProvisionInput } from '@kitman/core'
 import { decodeJsonString, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
@@ -141,6 +141,7 @@ export function createHerdrRunnerClient(input: {
     const runnerFetch: KitmanFetch = (requestInput, init) => {
       const request = new Request(requestInput, init)
       request.headers.set(RunnerHeaders.runnerId, input.runnerId)
+      request.headers.set(RunnerHeaders.sandboxes, RunnerExecutionBackendKinds.join(','))
 
       return signedFetch(request)
     }

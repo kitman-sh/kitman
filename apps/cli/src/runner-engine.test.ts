@@ -101,14 +101,15 @@ const setup = (home: string, options: { readonly runnerIds?: readonly string[]; 
 
     const release: EngineReleaseValue = { version: pinnedEngine.version, archives: { x64: pinned, arm64: pinned } }
 
-    yield* writeText(`${home}/runner`, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 })
+    yield* makeDir(`${home}/bin`, { recursive: true })
+    yield* writeText(`${home}/bin/kitman`, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 })
     yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
 
     for (const runnerId of options.runnerIds ?? ['runner-1']) {
       const unit = `kitman-runner-${runnerId}.service`
       yield* writeText(
         unitPath(home, unit),
-        `[Unit]\nDescription=Kitman Runner\n\n[Service]\nExecStart=${home}/runner start --runner ${runnerId}\n`
+        `[Unit]\nDescription=Kitman Runner\n\n[Service]\nExecStart=${home}/bin/kitman runner start --runner ${runnerId}\n`
       )
       yield* services.manager.run('systemctl', ['--user', 'restart', unit])
     }
@@ -432,7 +433,10 @@ describe('kitman runner engine, refused', () => {
       Effect.gen(function* () {
         const { services, kitman } = yield* setup(home)
         yield* makeDir(`${home}/Library/LaunchAgents`, { recursive: true })
-        yield* writeText(`${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`, '')
+        yield* writeText(
+          `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`,
+          '<key>ProgramArguments</key><array><string>kitman</string><string>runner</string><string>start</string><string>runner-1</string></array>'
+        )
 
         expect(
           yield* failureMessage(kitman(['runner', 'engine', 'install'], { ...services.manager, platform: 'darwin' }))

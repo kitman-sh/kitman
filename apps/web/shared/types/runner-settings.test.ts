@@ -10,6 +10,7 @@ import {
   runnerSettingsNotApplied,
   runnerSettingsSavedStatus,
   runnerSettingsUpdate,
+  sameAsAgents,
   shownConcurrency
 } from './runner-settings'
 
@@ -18,6 +19,7 @@ const settings = {
   computeConcurrency: 2,
   priority: 'normal',
   sandbox: 'srt',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: ['registry.npmjs.org'],
   checkDockerImage: null,
@@ -173,6 +175,78 @@ describe('Runner settings form', () => {
     expect(runnerSettingsNotApplied(docker, inSrt, personal)).toEqual([
       'Sandbox: srt now, because it applies this at its next heartbeat.'
     ])
+  })
+
+  test('says what runs the checks while the vm their setting gives is missing', () => {
+    const inVm = { ...settings, checkSandbox: 'vm' as const }
+    const inSrt = { ...settings, checkSandbox: 'srt' as const, fullAccessAllowed: false }
+
+    for (const shared of [false, true])
+      expect(runnerSettingsNotApplied(inVm, inSrt, { shared, problems: [{ code: 'sandbox_missing' }] })).toEqual([
+        "Checks run in: srt now, because its machine cannot run vm; see the Runner's Problems."
+      ])
+  })
+
+  test("says a Runner without vm's Problem is yet to apply it, or needs an update to", () => {
+    expect(
+      runnerSettingsNotApplied({ ...settings, sandbox: 'vm' }, { ...settings, fullAccessAllowed: false }, personal)
+    ).toEqual([
+      'Sandbox: srt now, because it applies this at its next heartbeat, once its kitman is new enough to know vm.'
+    ])
+  })
+
+  test('says where checks run until the Runner reports a choice for them, and nothing where that is the choice', () => {
+    const { checkSandbox: _, ...unreported } = { ...settings, fullAccessAllowed: false }
+
+    expect(runnerSettingsNotApplied({ ...settings, checkSandbox: 'docker' }, unreported, personal)).toEqual([
+      'Checks run in: srt now, because it applies this at its next heartbeat, once its kitman is new enough to know it.'
+    ])
+    expect(runnerSettingsNotApplied({ ...settings, checkSandbox: 'srt' }, unreported, personal)).toEqual([])
+    expect(runnerSettingsNotApplied(settings, unreported, personal)).toEqual([])
+  })
+
+  test('says checks are yet to follow the agents again, whatever Problem their last sandbox left', () => {
+    expect(
+      runnerSettingsNotApplied(
+        settings,
+        { ...settings, checkSandbox: 'docker', fullAccessAllowed: false },
+        { shared: false, problems: [{ code: 'sandbox_missing' }] }
+      )
+    ).toEqual(['Checks run in: Docker now, because it applies this at its next heartbeat.'])
+  })
+
+  test('sends null for checks that go back to the same sandbox as agents', () => {
+    const inVm = { ...settings, checkSandbox: 'vm' as const }
+
+    expect(runnerSettingsUpdate(inVm, { ...runnerSettingsForm(inVm), checkSandbox: sameAsAgents })).toEqual({
+      checkSandbox: null
+    })
+  })
+
+  test('tells a change of where checks run in the history by the names of its choices', () => {
+    expect(
+      runnerSettingChangeSentence(
+        {
+          id: 'change-4',
+          setting: 'checkSandbox',
+          from: null,
+          to: 'vm',
+          actorType: 'human',
+          actorId: 'user-1',
+          source: 'person',
+          changedAt: '2026-12-25T10:00:00.000Z'
+        },
+        'user-1'
+      )
+    ).toBe('You set where checks run from same as agents to Virtual machine.')
+  })
+
+  test('keeps a sandbox for checks alone while another setting changes', () => {
+    const inVm = { ...settings, sandbox: 'vm' as const, checkSandbox: 'vm' as const }
+
+    expect(runnerSettingsUpdate(inVm, { ...runnerSettingsForm(inVm), ioConcurrency: '3' })).toEqual({
+      ioConcurrency: 3
+    })
   })
 
   test('sets Priority to normal or background', () => {
