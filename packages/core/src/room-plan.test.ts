@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { roomPlan, type RoomBackend, type RoomOccupant, type RoomPlanInput, type RoomQueued } from './room-plan'
+import { sizeInTurn } from './runner-size'
 
 const now = Date.UTC(2026, 11, 25, 12)
 
@@ -53,10 +54,10 @@ const agent = (
   queuedMinutesAgo: number,
   expected: Claimed['expected'],
   {
-    largestCheck,
+    largestVerification,
     usageLeft = [true],
     ...fields
-  }: Fields & { largestCheck?: ReturnType<typeof checkOf>; usageLeft?: readonly boolean[] } = {}
+  }: Fields & { largestVerification?: ReturnType<typeof checkOf>; usageLeft?: readonly boolean[] } = {}
 ) =>
   claimed(
     id,
@@ -64,7 +65,7 @@ const agent = (
     {
       kind: 'agent',
       choices: usageLeft.map(left => ({ harness: 'claude', usageLeft: left })),
-      ...(largestCheck === undefined ? undefined : { largestCheck })
+      ...(largestVerification === undefined ? undefined : { largestVerification })
     },
     expected,
     fields
@@ -223,10 +224,10 @@ describe('the room plan', () => {
 
   describe('keeps room for checks', () => {
     const first = running('first', size(2, 1, 60), 0, {
-      work: { kind: 'agent', largestCheck: checkOf(10, 4) }
+      work: { kind: 'agent', largestVerification: checkOf(10, 4) }
     })
 
-    const second = agent('second', 9, size(5, 1, 60), { largestCheck: checkOf(1, 1) })
+    const second = agent('second', 9, size(5, 1, 60), { largestVerification: checkOf(1, 1) })
 
     test("holds a second agent Step while the largest check of a running agent's repository would not fit", () => {
       expect(waiting([second], [first])).toEqual({ second: 'memory' })
@@ -237,7 +238,7 @@ describe('the room plan', () => {
 
     test('keeps it for the check of the agent Step itself, and of one it starts beside it', () => {
       const small = running('small', size(2, 1, 60))
-      const checked = agent('checked', 9, size(4, 1, 60), { largestCheck: checkOf(10, 1) })
+      const checked = agent('checked', 9, size(4, 1, 60), { largestVerification: checkOf(10, 1) })
       const unchecked = agent('unchecked', 8, size(1, 1, 60))
 
       expect(waiting([checked], [running('now', size(3, 1, 60))])).toEqual({ checked: 'memory' })
@@ -256,7 +257,7 @@ describe('the room plan', () => {
       const after = (minutes: number, check: Claimed['expected'], behind: typeof verification | typeof command) => {
         const work = {
           kind: 'agent' as const,
-          largestCheck: { backend: 'vm' as const, expected: check }
+          largestVerification: { backend: 'vm' as const, expected: check }
         }
 
         return waiting(
@@ -274,9 +275,23 @@ describe('the room plan', () => {
       expect(after(31, coresCheck, command)).toEqual({ second: 'processor', behind: 'processor' })
     })
 
+    test('gives that room to a check whose setup needs more than any check does', () => {
+      const setup = size(8, 3, 60)
+      const largestCheck = size(4, 1, 30)
+      const whole = sizeInTurn([setup, largestCheck])
+      const largestVerification = { backend: 'vm' as const, expected: whole }
+
+      const queue = [agent('step', 9, size(11, 1, 60), { largestVerification }), verification('check', 8, whole)]
+
+      const occupied = [running('first', size(2, 1, 60), 0, { work: { kind: 'agent', largestVerification } })]
+
+      expect(started(queue, occupied)).toEqual(['check'])
+      expect(waiting(queue, occupied)).toEqual({ step: 'memory' })
+    })
+
     test('holds a check back from that room when no agent runs that may wait for it', () => {
       const after = (check: Claimed['expected'], occupied: Claimed['expected']) => {
-        const step = agent('step', 9, size(4, 2, 60), { largestCheck: { backend: 'vm', expected: check } })
+        const step = agent('step', 9, size(4, 2, 60), { largestVerification: { backend: 'vm', expected: check } })
 
         return waiting([step, verification('check', 8, check)], [running('now', occupied)])
       }
@@ -288,11 +303,11 @@ describe('the room plan', () => {
     })
 
     test('holds a check back from that room when it is larger than the largest of each running agent', () => {
-      const occupied = [checkOf(8, 1), checkOf(1, 4)].map((largestCheck, index) =>
-        running(`agent-${index}`, size(1, 1, 60), 0, { work: { kind: 'agent', largestCheck } })
+      const occupied = [checkOf(8, 1), checkOf(1, 4)].map((largestVerification, index) =>
+        running(`agent-${index}`, size(1, 1, 60), 0, { work: { kind: 'agent', largestVerification } })
       )
 
-      const step = agent('step', 9, size(8, 1, 60), { largestCheck: checkOf(8, 1) })
+      const step = agent('step', 9, size(8, 1, 60), { largestVerification: checkOf(8, 1) })
       const behind = (gib: number, cores: number) => [step, verification('check', 8, size(gib, cores, 600))]
 
       expect(started(behind(8, 1), occupied)).toEqual(['check'])
@@ -333,7 +348,7 @@ describe('the room plan', () => {
 
   test('leaves an agent Step without usage left waiting for it, and holds nothing back behind it', () => {
     const queue = [
-      agent('spent', 9, size(16, 1, 60), { usageLeft: [false, false], largestCheck: checkOf(16, 8) }),
+      agent('spent', 9, size(16, 1, 60), { usageLeft: [false, false], largestVerification: checkOf(16, 8) }),
       agent('fallback', 8, size(4, 1, 60), { usageLeft: [false, true] }),
       command('command', 7, size(12, 1, 60))
     ]
@@ -439,7 +454,7 @@ describe('the room plan', () => {
     test('keeps room for a check there at the default of a check', () => {
       const inDocker = agent('agent', 9, size(1, 1, 60), {
         backend: 'docker',
-        largestCheck: checkOf(1, 1, 'docker')
+        largestVerification: checkOf(1, 1, 'docker')
       })
 
       const occupied = [running('now', size(1, 1, 60))]

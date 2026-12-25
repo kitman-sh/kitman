@@ -1,6 +1,6 @@
 import type { AgentChoice } from './loop-layers'
 import { claimSequence, type ClaimOrdered, type ClaimTurn } from './run-queue'
-import { defaultSizeOf, defaultSizes, type SizedKinds, type VerificationToSize, type WorkSize } from './runner-size'
+import { defaultSizeOf, type SizedKinds, type VerificationToSize, type WorkSize } from './runner-size'
 
 /** Why work waits for a Runner that starts work by its size. */
 export type RoomReason = 'memory' | 'processor' | 'model_usage'
@@ -20,8 +20,11 @@ interface Sized<Work> {
 
 interface AgentWork {
   readonly kind: 'agent'
-  /** The largest memory and cores expected of any check of its repository; absent where it can wait for none. */
-  readonly largestCheck?: { readonly backend: RoomBackend; readonly expected: RoomShare }
+  /**
+   * The `expectedSize` of a Verification of its repository that names no checks, so with its setup and the largest of
+   * them; absent where it can wait for none.
+   */
+  readonly largestVerification?: { readonly backend: RoomBackend; readonly expected: RoomShare }
 }
 
 /** One of an agent Step's choices, by the way in the Step would use it. */
@@ -104,11 +107,11 @@ const total = (shares: readonly RoomShare[]): RoomShare => ({
 const remainingAfter = (runningFor: number, expected: number) =>
   runningFor < expected ? expected - runningFor : runningFor
 
-/** What an agent Step keeps free for the check it may wait for. */
-const checkRoom = ({ largestCheck }: AgentWork): RoomShare => {
-  if (largestCheck === undefined) return nothing
+/** What an agent Step keeps free for the Verification it may wait for. */
+const checkRoom = ({ largestVerification }: AgentWork): RoomShare => {
+  if (largestVerification === undefined) return nothing
 
-  return largestCheck.backend === 'vm' ? largestCheck.expected : defaultSizes.check
+  return largestVerification.backend === 'vm' ? largestVerification.expected : defaultSizeOf({ kind: 'verification' })
 }
 
 const takingOf = ({ backend, work, expected }: Sized<RoomWork>, runningForMillis = 0): Taking => {
