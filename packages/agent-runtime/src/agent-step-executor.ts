@@ -2,6 +2,7 @@ import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
   redactCredentials,
+  withPolicyBlock,
   afterMergeCommandName,
   type AfterMergeCommand,
   type AgentEvent,
@@ -53,7 +54,7 @@ import { runCommand } from './command'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
-import { harnessAdapter } from './harness-adapters'
+import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
@@ -88,7 +89,8 @@ import {
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
-  withHosts
+  withHosts,
+  withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
@@ -1517,9 +1519,20 @@ const afterMergeAtTarget = (
     )
   )
 
+/** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
+type StepProfile =
+  | {
+      readonly work: AgentStepWorkUnit
+      readonly constraints?: ProfileConstraints
+      readonly signOff?: boolean
+    }
+  | { readonly failed: string }
+  | { readonly unreachable: ForgeUnreachable }
+
 /**
  * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
- * Kitman gave it, the standing constraints it is held to and whether Kitman signs off its commits. A file that does not evaluate fails the Step.
+ * Kitman gave it, what the repository blocks for its agents, the standing constraints it is held to and whether Kitman
+ * signs off its commits. A file that does not evaluate fails the Step.
  */
 const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBinding: RepoBinding, worktree: string) =>
   Effect.gen(function* () {
@@ -1542,7 +1555,7 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     if (config === undefined) return { work }
 
     return {
-      work: withHosts(work, profileNetwork(config.profile)),
+      work: withProfilePolicies(withHosts(work, profileNetwork(config.profile)), config.profile),
       constraints: { file: config.file, constraints: profileConstraints(config.profile) },
       signOff: profileSignsOff(config.profile)
     }
@@ -1556,6 +1569,37 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
         failed: redactCredentials(
           `The ${repositoryConfigFile} of the Run's base branch could not be read: ${error.message}`
         )
+      })
+    )
+  )
+
+const hasNoWebSearch = (adapter: HarnessAdapter | undefined): adapter is HarnessAdapter =>
+  adapter !== undefined && adapter.webSearchOff === undefined
+
+/**
+ * What the Run's repository blocks for a Step with no checkout of it, from the same Profile, read with the Runner's own
+ * access. The Step needs nothing else of the repository, so one that cannot be read withholds what it could block
+ * rather than fail the Step. A Step already blocked above the repository, or with no tools, has nothing to learn from it.
+ */
+const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
+  Effect.gen(function* () {
+    const { repoBinding } = work
+    const level = work.policies?.webSearch?.level
+
+    if (repoBinding === undefined || work.brief.toolless === true || level === 'workspace' || level === 'team')
+      return { work }
+
+    const config = configProfile(
+      yield* profileAtBase({ runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }, checkouts)
+    )
+
+    return { work: config === undefined ? work : withProfilePolicies(work, config.profile) }
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(Effect.logWarning('runner_repository_policy_unread', redactCredentials(error.message)), {
+        work: hasNoWebSearch(harnessAdapter(work.brief.harness))
+          ? work
+          : { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
       })
     )
   )
@@ -2061,6 +2105,8 @@ type AgentStepExecutorInput = {
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
   readonly forgeAccess?: ForgeAccess
+  /** The Runner's own access to the repositories it serves, which no Work Unit's checkout limits. */
+  readonly repositoryAccess?: GitCredentials
   /** Holds what outlasts an attempt, and ends it with the Runner. */
   readonly runnerScope?: Scope.Scope
   /** Where each attempt leaves what its Harness spent as its agent stops, for a Runner that cut it off to report. */
@@ -2142,7 +2188,10 @@ const stepAttempt =
       const worktree = checkedOut
 
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
-      const hosted = repoBinding === undefined ? { work } : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+      const hosted: StepProfile =
+        repoBinding === undefined
+          ? yield* policiesOfStep(runCheckouts(input.rootDir, input.repositoryAccess, { home }), work)
+          : yield* profileOfStep(checkouts, work, repoBinding, worktree)
 
       if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
 
@@ -2532,8 +2581,15 @@ const stepAttempt =
               yield* source === undefined ? relay.flush : relay.read(source)
             })
 
+      const webSearchBlock = hosted.work.policies?.webSearch
+
       if (relay !== undefined)
-        yield* relay.record([{ kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' }])
+        yield* relay.record([
+          { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
+          ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
+            ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : [])
+        ])
 
       const relaying =
         relay === undefined

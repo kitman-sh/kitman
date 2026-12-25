@@ -35,6 +35,8 @@ export type AgentConfig = {
   readonly network?: { readonly hosts: readonly string[] } | 'open'
   /** Runs its Steps only on Runners that run agents in docker, for services or a team image. */
   readonly sandbox?: 'docker'
+  /** Switches web search off for its Steps; an Agent that extends this one cannot switch it on again. */
+  readonly webSearch?: 'blocked'
 }
 
 /**

@@ -138,7 +138,8 @@ import {
   type LiveEventPayload,
   runnerTakesAgentSteps,
   deployCommandName,
-  type RunnerUpdateDrain
+  type RunnerUpdateDrain,
+  withPolicyBlock
 } from '@kitman/core'
 import {
   auditEvents,
@@ -159,7 +160,8 @@ import {
   teams,
   runs as runRecords,
   runVerifications,
-  tasks
+  tasks,
+  type ProgramStepLaunch
 } from '@kitman/db'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
@@ -207,6 +209,7 @@ import {
   SecretStore,
   NetworkHostStore,
   type NetworkHostStoreValue,
+  PolicyStore,
   TranscriptStore,
   type SecretStoreValue,
   type HostEffect,
@@ -1425,6 +1428,16 @@ export const RunnerServiceLive = Layer.effect(
     const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
+    const policyStore = Option.getOrUndefined(yield* Effect.serviceOption(PolicyStore))
+
+    /** What the Workspace, the Team, the Run or the Step's own Agent blocks for it. */
+    const policiesOf = (runId: string, launch: Pick<ProgramStepLaunch, 'webSearch'>) =>
+      (policyStore === undefined ? Effect.succeed({}) : policyStore.blockedForRun(runId)).pipe(
+        Effect.map(blocked =>
+          launch.webSearch === undefined ? blocked : withPolicyBlock(blocked, 'webSearch', 'agent')
+        ),
+        Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
+      )
 
     /** What a Work Unit's Workspace and Team allow and block, as its `hosts` and `blockedHosts`. */
     const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
@@ -2415,6 +2428,7 @@ export const RunnerServiceLive = Layer.effect(
         const resumeNotes = stepResumeNotes(claimed)
 
         const hosts = yield* networkHostsOf({ workspaceId: claimed.run.workspaceId, teamId: attempt.teamId })
+        const policies = yield* policiesOf(attempt.runId, claimed.launch)
 
         return {
           kind: 'agent_step',
@@ -2457,6 +2471,7 @@ export const RunnerServiceLive = Layer.effect(
             : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
+          ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),

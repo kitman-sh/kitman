@@ -230,6 +230,8 @@ export * from './secret'
 
 export * from './network-host'
 
+export * from './policy'
+
 export * from './pinned-image'
 
 export * from './registry-connection'

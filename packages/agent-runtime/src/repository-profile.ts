@@ -1,4 +1,12 @@
-import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
+import {
+  AfterMergeCommand,
+  CheckName,
+  ProfileChecks,
+  RepositoryCheck,
+  withPolicyBlock,
+  type AgentStepWorkUnit,
+  type BlockedPolicies
+} from '@kitman/core'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
@@ -302,6 +310,15 @@ export const withHosts = <W extends { readonly hosts?: readonly string[] | undef
   work: W,
   network: readonly string[]
 ): W => (network.length === 0 ? work : { ...work, hosts: [...new Set([...(work.hosts ?? []), ...network])] })
+
+/** The work with what the Profile's repository blocks added to what Kitman blocked for it. */
+export const withProfilePolicies = <W extends { readonly policies?: BlockedPolicies | undefined }>(
+  work: W,
+  profile: RepositoryProfile
+): W =>
+  profile.sandbox?.webSearch === 'blocked'
+    ? { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
+    : work
 
 /** A Profile's standing constraints as Kitman holds a Run to them: trimmed, each once. */
 export const profileConstraints = (profile: RepositoryProfile) => [

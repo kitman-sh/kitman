@@ -23,6 +23,7 @@ import {
   SecretKeyringLive,
   SecretStoreLive,
   NetworkHostStoreLive,
+  PolicyStoreLive,
   RegistryConnectionStoreLive,
   OwnersLive,
   KitStoreLive,
@@ -314,6 +315,8 @@ const SecretStoreAppLive = SecretStoreLive.pipe(Layer.provide(Layer.merge(Applic
 
 const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
+const PolicyStoreAppLive = PolicyStoreLive.pipe(Layer.provide(ApplicationDbLive))
+
 /** Registries are hosts a person names, so calls to them get the forge client's guard against non-public addresses. */
 const RegistryConnectionStoreAppLive = RegistryConnectionStoreLive.pipe(
   Layer.provide(
@@ -415,6 +418,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
       ProgramRunStoreAppLive,
       SecretStoreAppLive,
       NetworkHostStoreAppLive,
+      PolicyStoreAppLive,
       TranscriptStoreAppLive,
       HostEffectsAppLive,
       ForgeContentAccessAppLive,
@@ -511,6 +515,7 @@ const AppServices = Layer.mergeAll(
   RunOperationsAppLive,
   SecretStoreAppLive,
   NetworkHostStoreAppLive,
+  PolicyStoreAppLive,
   RegistryConnectionStoreAppLive,
   OwnersAppLive,
   KitStoreAppLive,

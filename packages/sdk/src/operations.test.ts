@@ -243,6 +243,8 @@ describe('public SDK operation descriptors', () => {
       deleteSecret: 'destructive',
       addNetworkHost: 'authority',
       removeNetworkHost: 'authority',
+      blockPolicy: 'authority',
+      unblockPolicy: 'authority',
       addRegistryConnection: 'authority',
       removeRegistryConnection: 'authority',
       deleteDeployBinding: 'destructive',

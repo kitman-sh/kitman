@@ -107,6 +107,10 @@ import {
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  noWebSearchLine,
+  policyLevelNames,
+  PolicyName,
+  type PolicyScope,
   whenClauseName,
   runFileRefusalWords
 } from '@kitman/core'
@@ -382,7 +386,7 @@ type CommandFlags = {
   expectedCommitSha?: string
   credentialRefs?: RepoBindingCredentialRef[]
   fromCurrentRepo?: boolean
-  /** `--workspace` without a value, as `network-host` takes it: the Workspace's own level. */
+  /** `--workspace` without a value, as `network-host` and `policy` take it: the Workspace's own level. */
   workspaceLevel?: boolean
   /** `registry add`: the user name the credential logs in with. */
   username?: string
@@ -557,6 +561,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'network-host') return yield* networkHostCommand(args)
 
+    if (command === 'policy') return yield* policyCommand(args)
+
     if (command === 'claim') return yield* claimCommand(args)
 
     if (command === 'cr') return yield* changeRequestCommand(args)
@@ -632,7 +638,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
     else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
-    else if (arg === '--workspace' && group === 'network-host') flags.workspaceLevel = true
+    else if (arg === '--workspace' && (group === 'network-host' || group === 'policy')) flags.workspaceLevel = true
     else if (arg === '--apply') flags.apply = true
     else if (arg === '--await') flags.awaitResult = true
     else if (arg === '--detach') flags.detach = true
@@ -4080,6 +4086,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             harnessStarted: work =>
               Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             forgeAccess: rpcForgeAccess(rpc),
+            repositoryAccess: repoBinding => rpc.gitCredential(repoBinding.id),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
@@ -4125,7 +4132,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
                         ...(work.secretDestinations === undefined
                           ? undefined
-                          : { secretDestinations: work.secretDestinations })
+                          : { secretDestinations: work.secretDestinations }),
+                        ...(work.policies === undefined ? undefined : { policies: work.policies })
                       },
                       recordRefusal: refused,
                       launched,
@@ -5406,7 +5414,8 @@ function agentCommand(args: readonly string[]): CliEffect {
         resolvedField(agent, 'effort'),
         fallbacksField(agent),
         listField(agent, 'tools'),
-        listField(agent, 'skills')
+        listField(agent, 'skills'),
+        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`
       ]
         .filter(field => field !== '')
         .join('  ')
@@ -6031,6 +6040,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'no_web_search':
+      return noWebSearchLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -6927,6 +6938,80 @@ function networkHostCommand(args: readonly string[]): CliEffect {
       default:
         return yield* new CliError({ message: `Unknown network-host command: ${command.action}` })
     }
+  })
+}
+
+const policyActions: ReadonlySet<string> = new Set(['show', 'block', 'unblock'])
+
+function policyCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { team: teamFlag, workspaceLevel, runId } = command.flags
+    const [given] = command.args
+
+    if (!policyActions.has(command.action))
+      return yield* new CliError({ message: `Unknown policy command: ${command.action}` })
+
+    if (command.args.length > (command.action === 'show' ? 0 : 1))
+      return yield* new CliError({
+        message: `policy ${command.action} does not take ${command.args.at(-1)}; --workspace takes no value`
+      })
+
+    if ([teamFlag, runId, workspaceLevel].filter(level => level !== undefined).length !== 1)
+      return yield* new CliError({
+        message:
+          'Name one of --workspace, --team <team> or --run <run>; a repository blocks its own in its kitman.config.ts'
+      })
+
+    const named = PolicyName.literals.join(', ')
+    const policy = PolicyName.literals.find(name => name === given)
+
+    if (command.action !== 'show' && policy === undefined)
+      return yield* new CliError({
+        message:
+          given === undefined
+            ? `policy ${command.action} needs a policy: ${named}`
+            : `Unknown policy ${given}; Kitman has ${named}`
+      })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const { scope, where }: { readonly scope: PolicyScope; readonly where: string } =
+      runId !== undefined
+        ? { scope: { runId }, where: `Run ${runId}` }
+        : teamFlag !== undefined
+          ? {
+              scope: { teamId: (yield* teamNamed(client, workspaceId, teamFlag)).id },
+              where: `Team ${teamFlag}`
+            }
+          : { scope: { level: 'workspace' }, where: 'the Workspace' }
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    if (policy === undefined)
+      return yield* print(yield* client.listPolicies(workspaceId, scope), ({ items }) =>
+        PolicyName.literals.flatMap(name => {
+          const blocks = items.filter(item => item.policy === name)
+
+          return blocks.length === 0
+            ? [`${name}  allowed for ${where}; a repository may block it in its kitman.config.ts`]
+            : blocks.map(
+                item =>
+                  `${name}  blocked by ${policyLevelNames[item.level]}  set by ${item.blockedByActorId} at ${item.blockedAt}`
+              )
+        })
+      )
+
+    if (command.action === 'block')
+      return yield* print(yield* client.blockPolicy(workspaceId, policy, scope), () => [
+        `Blocked ${policy} for ${where}, from each Run's next Step on`
+      ])
+
+    return yield* print(yield* client.unblockPolicy(workspaceId, policy, scope), () => [
+      `Lifted ${where}'s own block of ${policy}; another level may still block it`
+    ])
   })
 }
 

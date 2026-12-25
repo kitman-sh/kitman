@@ -620,6 +620,7 @@ export const agentStepsStore = ({
             ...recoveryState(earlier?.launchJson ?? null),
             ...(agent?.network === undefined ? undefined : { network: agent.network }),
             ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
+            ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
             ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
             ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
             ...(launch.secrets === undefined || launch.secrets.length === 0

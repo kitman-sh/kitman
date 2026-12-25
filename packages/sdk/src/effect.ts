@@ -258,6 +258,10 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
   RegistryConnectionAdd,
   RegistryConnectionList,
   RegistryConnectionSummary,
@@ -2592,6 +2596,36 @@ export class KitmanEffectClient {
     return this.request(
       'removeNetworkHost',
       `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}${networkHostQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listPolicies(workspaceId: string, scope: PolicyScope): Effect.Effect<PolicyBlockList, KitmanClientError> {
+    return this.request('listPolicies', `/workspaces/${segment(workspaceId)}/policies${policyQuery(scope)}`, {
+      headers: this.headers()
+    })
+  }
+
+  blockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<PolicyBlockSummary, KitmanClientError> {
+    return this.request('blockPolicy', `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(scope)
+    })
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<{ readonly unblocked: PolicyName }, KitmanClientError> {
+    return this.request(
+      'unblockPolicy',
+      `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}${policyQuery(scope)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -5246,6 +5280,10 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   if (options.mode !== undefined) search.set('mode', options.mode)
 
   return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function policyQuery(scope: PolicyScope): string {
+  return `?${new URLSearchParams({ ...scope }).toString()}`
 }
 
 function networkHostQuery(options: NetworkHostListOptions): string {

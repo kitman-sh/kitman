@@ -1146,6 +1146,22 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
+    Effect.gen(function* () {
+      const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>
+        Effect.gen(function* () {
+          const core = fakeCore()
+          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'codex' }, ...launch }))
+
+          return argvOf(core)
+        })
+
+      expect(yield* argvWith({ policies: { webSearch: { level: 'team' } } })).toContain('web_search="disabled"')
+      expect(yield* argvWith({ policies: {} })).not.toContain('web_search="disabled"')
+      expect(yield* argvWith({})).not.toContain('web_search="disabled"')
+    })
+  )
+
   it.live(
     "launches the harness row's permissions, model, effort and Kitman MCP, and resumes a restored claude session",
     () =>
