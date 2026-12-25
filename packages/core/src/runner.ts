@@ -332,7 +332,7 @@ const RunnerLoopProviderActionsCapability = Schema.Struct({
   release: Schema.optionalKey(RunnerLoopProviderActionPosture)
 })
 
-const RunnerExecutionBackendKinds = ['host', 'srt', 'docker'] as const
+export const RunnerExecutionBackendKinds = ['host', 'srt', 'docker', 'vm'] as const
 
 export const RunnerExecutionBackend = Schema.Literals(RunnerExecutionBackendKinds)
 
@@ -514,6 +514,8 @@ export const RunnerSettings = Schema.Struct({
   priority: RunnerPriority,
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
+  /** Where its checks run instead; null follows `sandbox`. */
+  checkSandbox: Schema.NullOr(RunnerExecutionBackend).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   /** The image `docker` runs agents in. */
   dockerImage: Schema.NullOr(PinnedImage),
   /** Hosts a sandboxed check may also reach. */
@@ -554,6 +556,7 @@ export const RunnerSettingNames = [
   'computeConcurrency',
   'priority',
   'sandbox',
+  'checkSandbox',
   'dockerImage',
   'checkHosts',
   'checkDockerImage',
@@ -561,12 +564,13 @@ export const RunnerSettingNames = [
   'failedWorkspaceRetentionHours'
 ] as const satisfies readonly RunnerSettingName[]
 
-/** Changes some of a Runner's settings; null clears an image. */
+/** Changes some of a Runner's settings; null clears an image, or `checkSandbox`. */
 export const RunnerSettingsUpdate = Schema.Struct({
   ioConcurrency: Schema.optionalKey(RunnerSettings.fields.ioConcurrency),
   computeConcurrency: Schema.optionalKey(RunnerSettings.fields.computeConcurrency),
   priority: Schema.optionalKey(RunnerSettings.fields.priority),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
+  checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
@@ -639,6 +643,8 @@ export const RunnerAppliedSettings = Schema.Struct({
   ioConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The number of `compute` Work Units it runs at once; a Runner from before resource classes reports none. */
   computeConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** Where its checks run, reported while `checkSandbox` is set; otherwise they follow its `sandbox`. */
+  checkSandbox: Schema.optionalKey(Schema.NullOr(RunnerExecutionBackend)),
   /** The Priority in effect; a Runner from before Priority reports none. */
   priority: Schema.optionalKey(RunnerPriority),
   /** Hours to keep a failed Run's workspace; a Runner from before this setting reports none. */
@@ -669,12 +675,22 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   computeConcurrency: 'auto',
   priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0
 })
+
+/** The kinds of work a Runner can run in VMs. */
+export type RunnerVmWork = 'agents' | 'checks'
+
+/** The work a Runner's settings run in VMs. */
+export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
+  ...(settings.sandbox === 'vm' ? ['agents' as const] : []),
+  ...((settings.checkSandbox ?? settings.sandbox) === 'vm' ? ['checks' as const] : [])
+]
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
 
@@ -762,6 +778,63 @@ export const Runner = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
+
+const withoutVm = <Backend extends string>(backends: readonly Backend[]) => backends.filter(backend => backend !== 'vm')
+
+/** `runner` as a Runner from before `vm` reads it: the default sandbox instead of `vm`, and no `checkSandbox`. */
+export const runnerBeforeVm = (runner: Runner): Runner => {
+  const { settings, explicitSettings, appliedSettings, ...rest } = runner
+  const { executionBackends, sandboxUnavailable, runs } = runner.capabilities
+  const fallback = defaultRunnerSettings(runner.ownership.kind === 'personal').sandbox
+
+  const readable = <Settings extends Pick<RunnerSettings, 'sandbox'>>(kept: Settings) => ({
+    ...kept,
+    sandbox: kept.sandbox === 'vm' ? fallback : kept.sandbox
+  })
+
+  const settingsBefore = () => {
+    if (settings === undefined) return undefined
+    const { checkSandbox: _, ...kept } = settings
+
+    // SAFETY: only a Runner from before `checkSandbox` reads this, and it knows no such setting to miss.
+    return { settings: readable(kept) as RunnerSettings }
+  }
+
+  const appliedBefore = () => {
+    if (appliedSettings === undefined) return undefined
+    const { checkSandbox: _, ...kept } = appliedSettings
+
+    return { appliedSettings: readable(kept) }
+  }
+
+  return {
+    ...rest,
+    capabilities: {
+      ...runner.capabilities,
+      sandboxBackends: withoutVm(runner.capabilities.sandboxBackends),
+      ...(executionBackends === undefined ? undefined : { executionBackends: withoutVm(executionBackends) }),
+      ...(sandboxUnavailable === undefined
+        ? undefined
+        : { sandboxUnavailable: sandboxUnavailable.filter(({ backend }) => backend !== 'vm') }),
+      ...(runs === undefined
+        ? undefined
+        : {
+            runs: {
+              ...runs,
+              sandboxBackends: withoutVm(runs.sandboxBackends),
+              ...(runs.executionBackends === undefined
+                ? undefined
+                : { executionBackends: withoutVm(runs.executionBackends) })
+            }
+          })
+    },
+    ...settingsBefore(),
+    ...(explicitSettings === undefined
+      ? undefined
+      : { explicitSettings: explicitSettings.filter(setting => setting !== 'checkSandbox') }),
+    ...appliedBefore()
+  }
+}
 
 export const RunnerTeamGrant = Schema.Struct({
   id: Id,

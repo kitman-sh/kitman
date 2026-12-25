@@ -1,7 +1,14 @@
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
-import { KitmanAgentCapabilityNames, feedbackPayloadText, type RepoBinding } from '@kitman/core'
+import {
+  defaultRunnerSettings,
+  KitmanAgentCapabilityNames,
+  feedbackPayloadText,
+  type RepoBinding,
+  runnerSettingChanges,
+  RunnerSettingsUpdate
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
@@ -32,6 +39,7 @@ import { McpServerStarter } from './mcp'
 import { generateAgentKeyPair } from './mcp-auth'
 import { Git } from './repo-binding-setup'
 import type { LoadedMcpConfig } from '@kitman/mcp'
+import * as Schema from 'effect/Schema'
 import * as Stdio from 'effect/Stdio'
 import * as Terminal from 'effect/Terminal'
 import {
@@ -48,6 +56,7 @@ import {
   unconnectable,
   readText,
   withFetch,
+  makeDir,
   writeText
 } from './test-support'
 
@@ -2608,33 +2617,45 @@ describe('CLI commands', () => {
       )
   )
 
-  it.live('runner doctor on macOS reports the launchd agent of each Runner on this machine', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        const services = fakeServiceManager('darwin')
+  it.live(
+    'runner doctor on macOS reports the launchd agent of each Runner on this machine, not one only named like it',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const services = fakeServiceManager('darwin')
 
-        const fetch = fakeFetch(input =>
-          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
-            ? Response.json({ items: [runner(), runner({ id: 'runner-2' })] })
-            : new Response(null, { status: 404 })
-        )
+          const fetch = fakeFetch(input =>
+            new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+              ? Response.json({ items: [runner(), runner({ id: 'runner-2' }), runner({ id: 'runner-3' })] })
+              : new Response(null, { status: 404 })
+          )
 
-        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
-        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
-        yield* services.manager.run('launchctl', ['bootstrap', 'gui/501', '/x/dev.kitman.kitman-runner-runner-1.plist'])
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+          yield* makeDir(`${home}/Library/LaunchAgents`, { recursive: true })
+          yield* writeText(
+            `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-3.plist`,
+            '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+          )
+          yield* services.manager.run('launchctl', [
+            'bootstrap',
+            'gui/501',
+            '/x/dev.kitman.kitman-runner-runner-1.plist'
+          ])
 
-        yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch).pipe(
-          Effect.provideService(ServiceManager, services.manager)
-        )
+          yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch).pipe(
+            Effect.provideService(ServiceManager, services.manager)
+          )
 
-        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
-          items: [
-            { id: 'runner-1', service: 'launchd: running' },
-            { id: 'runner-2', service: 'launchd: not installed' }
-          ]
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              { id: 'runner-1', service: 'launchd: running' },
+              { id: 'runner-2', service: 'launchd: not installed' },
+              { id: 'runner-3', service: 'not a Kitman Runner service' }
+            ]
+          })
         })
-      })
-    )
+      )
   )
 
   describe('runner doctor on a Linux machine that runs runner-1', () => {
@@ -2899,6 +2920,77 @@ describe('CLI commands', () => {
 
         expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
           items: [{ id: 'runner-1', state: 'needs_attention', hostThrottle: message }]
+        })
+      })
+    )
+  )
+
+  it.live('runner settings sets the checks alone to vm, and reads it back with its change', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let settings = { ...defaultRunnerSettings(true) }
+        const changes: object[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/settings' && init?.method === 'PATCH') {
+            const update = jsonBody(init)
+
+            if (!Schema.is(RunnerSettingsUpdate)(update)) return new Response(null, { status: 400 })
+            const after = { ...settings, ...update }
+
+            for (const change of runnerSettingChanges(settings, after))
+              changes.unshift({
+                id: `change-${changes.length}`,
+                ...change,
+                actorType: 'human',
+                actorId: 'user-1',
+                source: 'person',
+                changedAt: '2026-12-25T10:00:00.000Z'
+              })
+            settings = after
+
+            return Response.json({ ...runner(), settings })
+          }
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json({ ...runner(), settings })
+
+          if (pathname === '/v1/runners/runner-1/settings/history') return Response.json({ items: changes })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--json', '--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'settings', 'runner-1', '--check-sandbox', 'vm', ...api], fetch)
+        yield* run(['runner', 'settings', 'runner-1', ...api], fetch)
+        yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
+
+        const [changed, shown, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        for (const printed of [changed, shown])
+          expect(printed).toMatchObject({
+            items: expect.arrayContaining([
+              { setting: 'sandbox', value: 'srt' },
+              { setting: 'checkSandbox', value: 'vm' }
+            ])
+          })
+        expect(history).toEqual({
+          items: [
+            {
+              changedAt: '2026-12-25T10:00:00.000Z',
+              setting: 'checkSandbox',
+              from: 'none',
+              to: 'vm',
+              by: 'human:user-1'
+            }
+          ]
         })
       })
     )

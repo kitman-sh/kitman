@@ -45,10 +45,31 @@ that serves no Runner binaries (a dev API) gets no service.
 
 `kitman pair` and `kitman runner status` also adopt this user's older Runner
 services. A service that runs anything but the managed `kitman` is rewritten to
-it and restarted, if this machine holds its Runner's credential. A service whose
-Runner is in none of its owner's Workspaces is stopped and removed with its
-stored credential. Nothing is removed unless every Workspace's Runners could be
-listed.
+it and restarted, if this machine holds its Runner's credential and no drop-in of
+its unit sets `ExecStart=`. A service whose Runner is in none of its owner's
+Workspaces is stopped and removed with its stored credential. Nothing is removed
+unless every Workspace's Runners could be listed.
+
+A unit or plist only named like a Runner's service is not one: unless its command
+is `kitman runner start` with the id in its name, Kitman never stops, changes or
+deletes it, and `kitman runner status` does not show it. The same holds for one that
+systemd or launchd loaded under that name from another directory, and for one whose
+file or drop-in Kitman cannot read. Kitman also recognises
+that command in a shell, such as `bash -lc '… kitman runner start <id>'`, and
+behind `env`, `exec`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`,
+`systemd-inhibit`, `systemd-cat`, `caffeinate`, `command`, `timeout`, `taskset`,
+`chrt`, `dbus-run-session`, `sudo` and `mise exec … --`. It reads a unit's own
+drop-ins (`<unit>.d/*.conf`) with it. It does not look inside a script file, and
+leaves a service with a credential file alone. `kitman pair` and
+`kitman runner remove` say when they leave such a file as it is, and
+`kitman runner doctor` shows it as `not a Kitman Runner service`. One exception:
+a Runner that systemd runs from such a unit restarts it to update itself.
+
+`kitman pair` and `kitman runner status` also leave a service as it is when it
+sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
+control plane that names, so cannot tell whether its Runner still exists. So too
+when a drop-in from outside `<unit>.d` sets `EnvironmentFile=` and the command
+gives no `--api-url`.
 
 On a machine:
 
@@ -144,7 +165,8 @@ Engine could not start the VM. Kitman never changes the machine's udev rules.
 
 A Runner makes the same check when it starts, and each heartbeat opens the device
 again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
-Runner whose work uses VMs, which no setting turns on yet.
+Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
+starts its test VM when it next restarts.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -202,7 +224,7 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
@@ -211,11 +233,20 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `ioConcurrency`           | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                       | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `computeConcurrency`      | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                                            | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `sandbox`                 | Where agents and checks run: `srt`, `docker`, `vm` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one); see [VMs](#vms-for-agents-and-checks) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it | For the checks it starts after the next heartbeat |
 | `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
 | `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
 | `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
 | `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+
+### VMs for agents and checks
+
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs neither in a VM yet, so a
+Runner set to `vm` works in `srt` or `docker` instead, as one whose sandbox is missing does, and reports
+`sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm), an [Engine](#the-engine), or a
+kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+`appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
 ### Resource classes
 

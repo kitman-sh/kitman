@@ -18,6 +18,7 @@ const settings = {
   computeConcurrency: 2,
   priority: 'normal',
   sandbox: 'srt',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: ['registry.npmjs.org'],
   checkDockerImage: null,
@@ -173,6 +174,32 @@ describe('Runner settings form', () => {
     expect(runnerSettingsNotApplied(docker, inSrt, personal)).toEqual([
       'Sandbox: srt now, because it applies this at its next heartbeat.'
     ])
+  })
+
+  test('says what runs the checks while the vm their setting gives is missing', () => {
+    const inVm = { ...settings, checkSandbox: 'vm' as const }
+    const inSrt = { ...settings, checkSandbox: 'srt' as const, fullAccessAllowed: false }
+
+    for (const shared of [false, true])
+      expect(runnerSettingsNotApplied(inVm, inSrt, { shared, problems: [{ code: 'sandbox_missing' }] })).toEqual([
+        "Checks' sandbox: srt now, because its machine cannot run vm; see the Runner's Problems."
+      ])
+  })
+
+  test("says a Runner without vm's Problem is yet to apply it, or needs an update to", () => {
+    expect(
+      runnerSettingsNotApplied({ ...settings, sandbox: 'vm' }, { ...settings, fullAccessAllowed: false }, personal)
+    ).toEqual([
+      'Sandbox: srt now, because it applies this at its next heartbeat, once its kitman is new enough to know vm.'
+    ])
+  })
+
+  test('keeps a sandbox for checks alone, which the form does not show', () => {
+    const inVm = { ...settings, sandbox: 'vm' as const, checkSandbox: 'vm' as const }
+
+    expect(runnerSettingsUpdate(inVm, { ...runnerSettingsForm(inVm), ioConcurrency: '3' })).toEqual({
+      ioConcurrency: 3
+    })
   })
 
   test('sets Priority to normal or background', () => {

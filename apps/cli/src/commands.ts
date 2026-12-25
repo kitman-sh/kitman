@@ -83,6 +83,7 @@ import type {
   RunnerSettings,
   RunnerSettingsUpdate,
   RunnerUpdateDrainReport,
+  RunnerVmWork,
   ResourceClaimList,
   SentFeedback
 } from '@kitman/core'
@@ -93,6 +94,7 @@ import {
   ReleaseChannels,
   poolConcurrency,
   defaultRunnerSettings,
+  vmWorkOf,
   resourcePool,
   type ResourcePool,
   changeRequestReference,
@@ -192,11 +194,13 @@ import {
 } from './runner-startup'
 import {
   AllowFullAccessVariable,
+  appliedCheckSandbox,
   appliedSandbox,
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
   isRunnerSettingFlag,
+  sandboxProblems,
   settingChangeRows,
   settingFromFlag,
   settingRows,
@@ -233,9 +237,10 @@ import {
   valueLines
 } from './question-prompt'
 import {
+  foreignRunnerServiceFile,
   initCommand,
   pairCommand,
-  restartRunnerService,
+  restartOwnRunnerService,
   runnerServiceFile,
   runnerServiceIntoSlice,
   runnerServiceStopTimeout,
@@ -2869,11 +2874,6 @@ export const RunnerKvmDevice = Context.Reference<
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.kvmDevice)
 })
 
-/** Whether a running Runner's work uses VMs, read again at each heartbeat. No setting turns that on yet. */
-export const RunnerUsesVm = Context.Reference<() => boolean>('kitman/cli/RunnerUsesVm', {
-  defaultValue: () => () => false
-})
-
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
 export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
@@ -3016,7 +3016,7 @@ const moveRunnerServiceIntoSlice = (runnerId: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return runnerServiceOutsideSlice(runnerId)
 
-    return yield* runnerServiceIntoSlice(runnerServiceName(runnerId), runnerSliceName(runnerId), {
+    return yield* runnerServiceIntoSlice(runnerId, runnerSliceName(runnerId), {
       enable: false,
       managedOnly: true
     }).pipe(
@@ -3046,7 +3046,7 @@ const giveRunnerServiceStopTimeout = (runnerId: string, ownPid: number | undefin
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return
 
-    yield* runnerServiceStopTimeout(runnerServiceName(runnerId), ownPid === undefined ? {} : { ownPid }).pipe(
+    yield* runnerServiceStopTimeout(runnerId, ownPid === undefined ? {} : { ownPid }).pipe(
       Effect.timeout('1 minute'),
       Effect.flatMap(outcome => Effect.logInfo('runner_service_stop_timeout', { outcome })),
       Effect.catch(error => Effect.logWarning('runner_service_stop_timeout_failed', { error: String(error) }))
@@ -3095,8 +3095,8 @@ const restartOntoUpdate = (runnerId: string) =>
   Effect.gen(function* () {
     const invocation = yield* Config.option(Config.String('INVOCATION_ID'))
 
-    if (process.platform === 'linux' && Option.isSome(invocation))
-      yield* Effect.ignore(restartRunnerService(runnerServiceName(runnerId)))
+    if ((yield* ServiceManager).platform === 'linux' && Option.isSome(invocation))
+      yield* Effect.ignore(restartOwnRunnerService(runnerId))
   })
 
 /** The channel the Runner's Workspace followed at its last heartbeat: one refused as it starts gets none of its own. */
@@ -3151,11 +3151,13 @@ const updateRefusedRunner = (input: {
 const updateDrainReport = (updateDrain: RunnerUpdateDrainReport | undefined) =>
   updateDrain === undefined ? undefined : { updateDrain }
 
-/** What changes while a Runner runs: its settings, the sandbox they give, and the Harnesses it started in srt. */
+/** What changes while a Runner runs: its settings, the sandbox they give, its VMs, and the Harnesses it started in srt. */
 type LiveRunnerSettings<InSrt> = {
   settings: RunnerSettings
   sandbox: RunnerExecutionBackend
   sandboxProblem: RunnerProblemReport | undefined
+  /** Why this machine starts no VMs, as the start or the last heartbeat found; none while no work uses them. */
+  vmProblem: RunnerProblemReport | undefined
   inSrt: InSrt
 }
 
@@ -3208,6 +3210,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerSlicePlacement,
       makeRunnerContainers,
       makeVmHost,
+      vmSupport,
+      withVm,
       probeDocker,
       kitmanBundles,
       kitmanMcpPreflight,
@@ -3346,12 +3350,51 @@ function startCanonicalHerdrRunnerCommand(input: {
       )
     )
 
-    // A shared Runner never runs agents on `host`; without docker or srt it advertises no agent Steps.
+    // It measures from here on; what it finished waits for the connection to Kitman.
+    const sizeReports = yield* Deferred.make<RunnerRpcClient>()
+
+    const runnerEngine = yield* openMeasuredEngine(input.runnerId, size =>
+      Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
+    )
+
+    const usesVm = (configured: RunnerSettings) => vmWorkOf(configured).length > 0
+    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
+
+    const vmProblemAtStart = yield* vmHost.check({
+      usesVm: usesVm(settings),
+      runnerId: input.runnerId,
+      engine: runnerEngine,
+      engineFix: runnerEngineFix(input.runnerId)
+    })
+
+    const vmTested = usesVm(settings) && runnerEngine !== undefined && vmProblemAtStart === undefined
+
+    /** What this host runs `work` in, with `vm` as `configured` uses it. */
+    const hostFor = (work: RunnerVmWork, configured: RunnerSettings, vmProblem: RunnerProblemReport | undefined) =>
+      withVm(
+        host,
+        vmSupport({
+          work: vmWorkOf(configured),
+          kvm:
+            vmProblem !== undefined
+              ? 'broken'
+              : runnerEngine === undefined
+                ? 'no_engine'
+                : vmTested
+                  ? 'ready'
+                  : 'untested'
+        }),
+        work
+      )
+
+    const agentHost = hostFor('agents', settings, vmProblemAtStart)
+
+    // A shared Runner never runs agents on `host`; without a sandbox it can run it advertises no agent Steps.
     const chosen = appliedSandbox({
       wanted: settings.sandbox,
       personal,
-      available: host.backends,
-      unavailable: host.unavailable,
+      available: agentHost.backends,
+      unavailable: agentHost.unavailable,
       fullAccessAllowed: hostSettings.fullAccessAllowed
     })
 
@@ -3364,13 +3407,17 @@ function startCanonicalHerdrRunnerCommand(input: {
         stopOnRefusal(
           controlPlane.client.heartbeatRunner(input.runnerId, {
             ...reported,
-            problems: [problem, ...(outsideSlice === undefined ? [] : [outsideSlice])]
+            problems: [
+              problem,
+              ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart]),
+              ...(outsideSlice === undefined ? [] : [outsideSlice])
+            ]
           })
         )
       ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
-    if (personal && chosen.problem !== undefined && sandbox !== 'host' && !host.backends.includes(sandbox))
+    if (personal && chosen.problem !== undefined && sandbox !== 'host' && !agentHost.backends.includes(sandbox))
       return yield* stopOn(chosen.problem)
 
     const session = herdrCoreSession(input.runnerId, personal)
@@ -3482,13 +3529,6 @@ function startCanonicalHerdrRunnerCommand(input: {
     const path = yield* Path.Path
     const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
-    // It measures from here on; what it finished waits for the connection to Kitman.
-    const sizeReports = yield* Deferred.make<RunnerRpcClient>()
-
-    const runnerEngine = yield* openMeasuredEngine(input.runnerId, size =>
-      Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
-    )
-
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
@@ -3530,7 +3570,29 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           : undefined
 
-    const live: LiveRunnerSettings<typeof inSrt> = { settings, sandbox, sandboxProblem: chosen.problem, inSrt }
+    const live: LiveRunnerSettings<typeof inSrt> = {
+      settings,
+      sandbox,
+      sandboxProblem: chosen.problem,
+      vmProblem: vmProblemAtStart,
+      inSrt
+    }
+
+    const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
+
+    /** Where the checks it starts now run. */
+    const checksNow = () => {
+      const { backends, unavailable } = hostNow('checks')
+
+      return appliedCheckSandbox({
+        settings: live.settings,
+        agents: live.sandbox,
+        personal,
+        available: backends,
+        unavailable,
+        fullAccessAllowed: hostSettings.fullAccessAllowed
+      })
+    }
 
     // The agent backend reads each Harness's srt binary as a Step starts, so a later switch to srt fills this in.
     const srtBinaries = { ...inSrt?.binaries }
@@ -3554,7 +3616,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         harnesses,
         reached,
         fullAccess,
-        sandbox: host,
+        sandbox: hostNow('agents'),
         shared: !personal,
         agentSandbox: live.sandbox,
         projectPlatforms: projectPlatformsNow(),
@@ -3581,16 +3643,6 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* checkOwnerLogin
 
-    const usesVm = yield* RunnerUsesVm
-    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
-
-    const vmProblemAtStart = yield* vmHost.check({
-      usesVm: usesVm(),
-      runnerId: input.runnerId,
-      engine: runnerEngine,
-      engineFix: runnerEngineFix(input.runnerId)
-    })
-
     const problemsNow = (): readonly RunnerProblemReport[] => {
       const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
 
@@ -3598,7 +3650,8 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
         ...(outsideSlice === undefined ? [] : [outsideSlice]),
-        ...(live.sandboxProblem === undefined ? [] : [live.sandboxProblem]),
+        ...sandboxProblems(live.sandboxProblem, checksNow().problem),
+        ...(live.vmProblem === undefined ? [] : [live.vmProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
       ]
     }
@@ -3685,6 +3738,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         { replicaId: replica.id, replicaName: replica.name, outside: [...containers.outsideSlice()] }
       ],
       sandbox: live.sandbox,
+      ...(live.settings.checkSandbox === null ? undefined : { checkSandbox: checksNow().sandbox }),
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
       checkDockerImage: settings.checkDockerImage,
@@ -3756,7 +3810,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           Effect.flatMap(initialDiskProblems, disk =>
             controlPlane.client.heartbeatRunner(input.runnerId, {
               ...reported,
-              problems: [...problemsNow(), ...disk, ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart])],
+              problems: [...problemsNow(), ...disk],
               capabilities: capabilitiesNow(),
               labels: runner.labels,
               ...appliedSettingsReport()
@@ -4040,12 +4094,17 @@ function startCanonicalHerdrRunnerCommand(input: {
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
             if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
 
+            const { sandbox: checks } = checksNow()
+
+            // With no backend a check is refused, rather than run where its settings do not say.
+            if (checks === 'vm') return { runner: runnerState, backend: undefined }
+
             if (!personal)
-              return live.sandbox === 'srt' && host.backends.includes('srt')
+              return checks === 'srt' && host.backends.includes('srt')
                 ? { runner: runnerState, backend: 'srt' as const }
                 : sharedSandbox
 
-            const personalChecks = personalCheckBackend(live.sandbox, docker !== undefined)
+            const personalChecks = personalCheckBackend(checks, docker !== undefined)
 
             if (personalChecks === 'docker' && docker !== undefined)
               return { runner: runnerState, backend: 'docker' as const, docker, runnerId: input.runnerId }
@@ -4062,14 +4121,17 @@ function startCanonicalHerdrRunnerCommand(input: {
           const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (next === undefined) return
-              live.settings = next
+              // An older control plane leaves out the settings it does not keep.
+              live.settings = { ...defaultRunnerSettings(personal), ...next }
               yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+              const { backends, unavailable } = hostNow('agents')
 
               const wanted = appliedSandbox({
                 wanted: next.sandbox,
                 personal,
-                available: host.backends,
-                unavailable: host.unavailable,
+                available: backends,
+                unavailable,
                 fullAccessAllowed: hostSettings.fullAccessAllowed,
                 current: live.sandbox
               })
@@ -4080,7 +4142,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 return
               }
 
-              if (wanted.sandbox !== 'host' && !host.backends.includes(wanted.sandbox)) {
+              if (wanted.sandbox !== 'host' && !backends.includes(wanted.sandbox)) {
                 live.sandboxProblem = wanted.problem
 
                 return
@@ -4110,6 +4172,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               live.sandboxProblem = wanted.problem
               yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
             })
+
+          /** Looks at KVM again, and at where work runs when what it finds changed. */
+          const refreshVmProblem = Effect.gen(function* () {
+            const found = yield* vmHost.heartbeat(usesVm(live.settings))
+            const changed = found?.message !== live.vmProblem?.message
+            live.vmProblem = found
+
+            if (changed) yield* applySettings(live.settings)
+          })
 
           // A Step keeps the sandbox it started in.
           const stepSandboxes = new Map<string, RunnerExecutionBackend>()
@@ -4372,13 +4443,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([
-                    stepProcesses.problems,
-                    diskProblems,
-                    claims.problems,
-                    Effect.suspend(() => vmHost.heartbeat(usesVm()))
-                  ]),
-                  ([unreaped, disk, stalled, vmProblem]) =>
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem]),
+                  ([unreaped, disk, stalled]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
                       runnerReplicaId: replica.id,
@@ -4387,7 +4453,6 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...updater.problems(),
                         ...unreaped,
                         ...disk,
-                        ...(vmProblem === undefined ? [] : [vmProblem]),
                         ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
                         ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
                       ],
@@ -8331,10 +8396,14 @@ const runnerDelivery = (client: KitmanEffectClient, runner: Runner, askedTeamId:
 
 /** A doctor row with the state of the Runner's user service on this machine, where it has a service manager. */
 const runnerDoctorRowOnThisMachine = (runner: Runner) =>
-  Effect.map(runnerServiceState(runnerServiceName(runner.id)), service => ({
-    ...runnerDoctorRow(runner),
-    ...(service === undefined ? undefined : { service })
-  }))
+  Effect.gen(function* () {
+    const service =
+      (yield* foreignRunnerServiceFile(runner.id).pipe(Effect.orElseSucceed(() => undefined))) === undefined
+        ? yield* runnerServiceState(runnerServiceName(runner.id))
+        : 'not a Kitman Runner service'
+
+    return { ...runnerDoctorRow(runner), ...(service === undefined ? undefined : { service }) }
+  })
 
 type RunnerVms = { readonly status: string; readonly problem?: RunnerProblemReport }
 
