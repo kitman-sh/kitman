@@ -1,0 +1,635 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "46d4af6b-a813-4c0c-bca4-3743b846dd0f",
+  "prevIds": [
+    "3da50c28-b9c4-4123-a57b-8d54d8a81817"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_tokens"
+      ],
+      "writes": [
+        "s|tbl|public.repo_tokens",
+        "n|tbl|public.repo_tokens",
+        "e|tbl|public.repo_tokens",
+        "n|rel|public.repo_tokens",
+        "n|type|public.repo_tokens",
+        "n|rel|public.repo_tokens_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "integrations",
+        "makes_runner_tokens"
+      ],
+      "writes": [
+        "s|col|public.integrations.makes_runner_tokens",
+        "n|col|public.integrations.makes_runner_tokens",
+        "e|col|public.integrations.makes_runner_tokens"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "integrations",
+        "runner_token_notice_due"
+      ],
+      "writes": [
+        "s|col|public.integrations.runner_token_notice_due",
+        "n|col|public.integrations.runner_token_notice_due",
+        "e|col|public.integrations.runner_token_notice_due"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "integrations",
+        "runner_token_grace_ends_at"
+      ],
+      "writes": [
+        "s|col|public.integrations.runner_token_grace_ends_at",
+        "n|col|public.integrations.runner_token_grace_ends_at",
+        "e|col|public.integrations.runner_token_grace_ends_at"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "runner_token_refused_at"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.runner_token_refused_at",
+        "n|col|public.repo_bindings.runner_token_refused_at",
+        "e|col|public.repo_bindings.runner_token_refused_at"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_tokens",
+        "repo_tokens_repository_purpose_uidx"
+      ],
+      "writes": [
+        "s|idx|public.repo_tokens_repository_purpose_uidx",
+        "n|idx|public.repo_tokens_repository_purpose_uidx",
+        "e|idx|public.repo_tokens_repository_purpose_uidx",
+        "n|rel|public.repo_tokens_repository_purpose_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|col|public.repo_tokens.repo_binding_id",
+        "n|col|public.repo_tokens.purpose"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_tokens",
+        "repo_tokens_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.repo_tokens_workspace_idx",
+        "n|idx|public.repo_tokens_workspace_idx",
+        "e|idx|public.repo_tokens_workspace_idx",
+        "n|rel|public.repo_tokens_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|col|public.repo_tokens.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_tokens",
+        "repo_tokens_connection_idx"
+      ],
+      "writes": [
+        "s|idx|public.repo_tokens_connection_idx",
+        "n|idx|public.repo_tokens_connection_idx",
+        "e|idx|public.repo_tokens_connection_idx",
+        "n|rel|public.repo_tokens_connection_idx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|col|public.repo_tokens.connection_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_tokens"
+      ],
+      "writes": [
+        "s|fk|public.repo_tokens.repo_tokens_workspace_id_organizations_id_fkey",
+        "n|fk|public.repo_tokens.repo_tokens_workspace_id_organizations_id_fkey",
+        "e|fk|public.repo_tokens.repo_tokens_workspace_id_organizations_id_fkey",
+        "n|con|public.repo_tokens.repo_tokens_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.repo_tokens.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_tokens"
+      ],
+      "writes": [
+        "s|fk|public.repo_tokens.repo_tokens_connection_id_integrations_id_fkey",
+        "n|fk|public.repo_tokens.repo_tokens_connection_id_integrations_id_fkey",
+        "e|fk|public.repo_tokens.repo_tokens_connection_id_integrations_id_fkey",
+        "n|con|public.repo_tokens.repo_tokens_connection_id_integrations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|tbl|public.integrations",
+        "n|sch|public",
+        "n|col|public.repo_tokens.connection_id",
+        "n|col|public.integrations.id",
+        "e|uniqueness|public.integrations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_tokens"
+      ],
+      "writes": [
+        "s|fk|public.repo_tokens.repo_tokens_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.repo_tokens.repo_tokens_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.repo_tokens.repo_tokens_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.repo_tokens.repo_tokens_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repo_tokens",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.repo_tokens.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "repo_tokens",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "integrations",
+        "name": "makes_runner_tokens",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "integrations",
+        "name": "runner_token_notice_due",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "integrations",
+        "name": "runner_token_grace_ends_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "runner_token_refused_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "connection_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "purpose",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "ciphertext",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "wrapped_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "entered_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "entered_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "ends_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_repository_purpose_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "purpose",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_connection_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "connection_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_connection_id_integrations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "connection_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "integrations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_tokens",
+        "name": "repo_tokens_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

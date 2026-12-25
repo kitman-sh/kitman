@@ -68,6 +68,7 @@ import { RepositoryReadinessServiceLive } from './services/repository-readiness.
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { ForgeTokensLive } from './services/forge-tokens.service'
+import { RepoTokensLive } from './services/repo-tokens.service'
 import { DataLifecycleServiceLive } from './services/data-lifecycle.service'
 import { forgeHttpClient } from './services/forge-http'
 import { FollowingServiceLive } from './services/following.service'
@@ -219,8 +220,20 @@ const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, AppConfigLive))
 )
 
+const RepoTokensAppLive = RepoTokensLive.pipe(
+  Layer.provide(Layer.mergeAll(InfraLive, SecretKeyringLive, ForgeConnectionServiceAppLive))
+)
+
 const ForgeTokensAppLive = ForgeTokensLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, ForgeConnectionServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      TasksAppLive,
+      CredentialEncryptionServiceAppLive,
+      ForgeConnectionServiceAppLive,
+      RepoTokensAppLive
+    )
+  )
 )
 
 const ChangeRequestServiceAppLive = ChangeRequestServiceLive.pipe(
@@ -487,6 +500,7 @@ const AppServices = Layer.mergeAll(
   RepoBindingServiceAppLive,
   ForgeConnectionServiceAppLive,
   ForgeTokensAppLive,
+  RepoTokensAppLive,
   GithubAppServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(ForgeConnectionServiceAppLive, ChangeRequestProviderServiceAppLive, WorkspaceAccessAppLive)

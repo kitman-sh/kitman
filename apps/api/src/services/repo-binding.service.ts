@@ -15,11 +15,19 @@ import {
   type RepoBinding,
   type RepoBindingCreate,
   type RepoBindingCredentialRef,
+  type RunnerAccess,
   ForgeLabels
 } from '@kitman/core'
 import { randomBase64Url } from '@kitman/core/crypto'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
-import { integrations, teamDeliverySettings, repoBindings, teams, type RepoBindingWebhook } from '@kitman/db'
+import {
+  integrations,
+  teamDeliverySettings,
+  repoBindings,
+  repoTokens,
+  teams,
+  type RepoBindingWebhook
+} from '@kitman/db'
 import { and, asc, eq, ne, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -30,9 +38,10 @@ import { AppConfig } from '../infra/config'
 import { Db, type DbValue } from '../infra/db'
 import { ForgeClient } from '../forge-gateway/client'
 import { forgeProvider } from '../forge-gateway/provider'
-import { ForgeConnectionService, forgeConnectionSettings, forgeKind } from './forge-connection.service'
+import { ForgeConnectionService, forgeConnectionSettings, forgeKind, reachesHost } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { CredentialEncryptionService } from './credential-encryption.service'
+import { runnerAccessOf } from './runner-access'
 
 interface RepoBindingListValue {
   readonly items: RepoBinding[]
@@ -81,7 +90,7 @@ type SettingsDatabase = Pick<DbValue, 'insert' | 'select'>
 
 type ResolutionDatabase = Pick<DbValue, 'select'>
 
-function toRepoBinding(row: typeof repoBindings.$inferSelect): RepoBinding {
+function toRepoBinding(row: typeof repoBindings.$inferSelect, runnerAccess?: RunnerAccess): RepoBinding {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -105,6 +114,7 @@ function toRepoBinding(row: typeof repoBindings.$inferSelect): RepoBinding {
             ...(row.webhookJson.message === undefined ? undefined : { message: row.webhookJson.message })
           }
         }),
+    ...(runnerAccess === undefined ? undefined : { runnerAccess }),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   }
@@ -210,8 +220,9 @@ export const bindingForgeConnection = (db: DbValue, binding: typeof repoBindings
           eq(integrations.provider, binding.provider),
           eq(integrations.status, 'connected')
         )
-      ),
-    candidates => candidates.find(row => forgeConnectionSettings(row).host.toLowerCase() === binding.host.toLowerCase())
+      )
+      .orderBy(asc(integrations.createdAt), asc(integrations.id)),
+    candidates => candidates.find(row => reachesHost(row, binding.host))
   )
 
 /** GitLab's own events Kitman's project hook sends. */
@@ -431,6 +442,14 @@ export const RepoBindingServiceLive = Layer.effect(
         return settings
       })
 
+    const withRunnerAccess = (workspaceId: string, rows: readonly (typeof repoBindings.$inferSelect)[]) =>
+      Effect.map(runnerAccessOf(db, workspaceId, rows), access =>
+        rows.map(row => toRepoBinding(row, access.get(row.id)))
+      )
+
+    const oneWithRunnerAccess = (row: typeof repoBindings.$inferSelect) =>
+      Effect.map(runnerAccessOf(db, row.workspaceId, [row]), access => toRepoBinding(row, access.get(row.id)))
+
     return RepoBindingService.of({
       subscribeWebhooks,
       list: (workspaceId, teamId) =>
@@ -449,7 +468,7 @@ export const RepoBindingServiceLive = Layer.effect(
             )
             .orderBy(asc(repoBindings.owner), asc(repoBindings.name), asc(repoBindings.id))
 
-          return { items: rows.map(toRepoBinding) }
+          return { items: yield* withRunnerAccess(workspaceId, rows) }
         }),
       listActive: workspaceId =>
         Effect.map(
@@ -465,7 +484,7 @@ export const RepoBindingServiceLive = Layer.effect(
                 )
               )
           ),
-          rows => rows.map(toRepoBinding)
+          rows => rows.map(row => toRepoBinding(row))
         ),
       create: (workspaceId, input) =>
         Effect.gen(function* () {
@@ -510,7 +529,7 @@ export const RepoBindingServiceLive = Layer.effect(
 
           if (!inserted) return yield* Effect.die(new Error('RepoBinding insert did not return a row'))
 
-          return toRepoBinding(yield* createWebhook(inserted))
+          return yield* oneWithRunnerAccess(yield* createWebhook(inserted))
         }),
       getTeamSettings: (workspaceId, teamId) =>
         db.transaction(tx => ensureSettings(tx, workspaceId, teamId).pipe(Effect.map(settingsValue))),
@@ -611,23 +630,30 @@ export const RepoBindingServiceLive = Layer.effect(
           )
         }),
       resolve: (scope, overrideRepoBindingId) =>
-        resolveRepoBindingRow(db, scope, overrideRepoBindingId).pipe(Effect.map(toRepoBinding)),
+        resolveRepoBindingRow(db, scope, overrideRepoBindingId).pipe(Effect.flatMap(oneWithRunnerAccess)),
       remove: (workspaceId, repoBindingId) =>
         Effect.gen(function* () {
           const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId)
           // ponytail: a webhook the forge will not delete is left behind; its Events then find no binding.
           yield* Effect.ignore(deleteWebhook(binding))
 
-          const [removed] = yield* db
-            .update(repoBindings)
-            .set({
-              status: 'disabled',
-              webhookJson: null,
-              encryptedWebhookSecretJson: null,
-              updatedAt: yield* currentDate
-            })
-            .where(eq(repoBindings.id, binding.id))
-            .returning()
+          const now = yield* currentDate
+
+          const [removed] = yield* db.transaction(tx =>
+            Effect.andThen(
+              tx.delete(repoTokens).where(eq(repoTokens.repoBindingId, binding.id)),
+              tx
+                .update(repoBindings)
+                .set({
+                  status: 'disabled',
+                  webhookJson: null,
+                  encryptedWebhookSecretJson: null,
+                  updatedAt: now
+                })
+                .where(eq(repoBindings.id, binding.id))
+                .returning()
+            )
+          )
 
           if (!removed) return yield* Effect.die(new Error('RepoBinding removal did not return a row'))
 

@@ -40,6 +40,15 @@ The request names the project and the permissions, and the answer to it is the o
 - `push_code` does not include reading. A Step that fetches and pushes needs both tokens, or one with both
   permissions.
 
+## What a token says of itself
+
+By GitLab's documentation and source, not tried here:
+
+- `GET /personal_access_tokens/self` answers a fine-grained token only when it holds the user permission Personal Access
+  Token: Read, and otherwise 403. Kitman asks for that permission on each token a person enters, so it can check it.
+- The answer names the token's projects and permissions from 19.5. From 19.2, only `GET /personal_access_tokens/:id`
+  does, and only to the token's own user or an administrator.
+
 ## Not tested
 
 - Kitman's own OAuth application. The login was the GitLab CLI's application, which also had `openid`, `profile`,

@@ -418,6 +418,28 @@ describe('KitmanClient', () => {
           body: { team: null }
         },
         {
+          name: 'listRepoTokens',
+          call: client => client.listRepoTokens('ws_1', 'repo-1'),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens',
+          method: 'GET'
+        },
+        {
+          name: 'setRepoToken',
+          call: client => client.setRepoToken('ws_1', 'repo-1', 'push', { token: 'glpat-entered' }),
+          response: { purpose: 'push', enteredByUserId: 'user-1', enteredAt: '2026-12-25T00:00:00.000Z' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/push',
+          method: 'PUT',
+          body: { token: 'glpat-entered' }
+        },
+        {
+          name: 'removeRepoToken',
+          call: client => client.removeRepoToken('ws_1', 'repo-1', 'fetch'),
+          response: { removed: 'fetch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/fetch',
+          method: 'DELETE'
+        },
+        {
           name: 'moveRepoBinding',
           call: client => client.moveRepoBinding('ws_1', 'repo-1', { team: 'team-1' }),
           response: { kind: 'repository', id: 'repo-1', team: 'team-1' },

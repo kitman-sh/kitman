@@ -13,7 +13,7 @@ import {
   type ForgeTokenConnect
 } from '@kitman/core'
 import { isString, type JsonObject, type StructuredValue, toJsonObject } from '@kitman/core/runtime-type'
-import { integrations, repoBindings, type RepoBindingWebhook } from '@kitman/db'
+import { integrations, repoBindings, type RepoBindingWebhook, repoTokens } from '@kitman/db'
 import { rsaSha256Signature } from '@kitman/core/crypto'
 import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm'
 import * as Option from 'effect/Option'
@@ -114,6 +114,10 @@ export function forgeConnectionSettings(row: ConnectionRow): ConnectionSettings 
   // SAFETY: this jsonb column is only written from a validated value of this shape.
   return row.settingsJson as ConnectionSettings
 }
+
+/** Whether the connection is to the forge at `host`. */
+export const reachesHost = (row: ConnectionRow, host: string) =>
+  forgeConnectionSettings(row).host.toLowerCase() === host.toLowerCase()
 
 /** The forge a connection row reaches. */
 export function forgeKind(row: ConnectionRow): ForgeKind {
@@ -725,6 +729,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
                 settingsJson: connectionSettings(input),
                 connectedAt: now,
                 disconnectedAt: null,
+                makesRunnerTokens: null,
                 updatedAt: now
               }
             })
@@ -798,6 +803,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
                 settingsJson: settings,
                 connectedAt: now,
                 disconnectedAt: null,
+                makesRunnerTokens: null,
                 updatedAt: now
               }
             })
@@ -901,16 +907,21 @@ export const ForgeConnectionServiceLive = Layer.effect(
           const current = yield* find(workspaceId, connectionId)
           const now = yield* currentDate
 
-          const [row] = yield* db
-            .update(integrations)
-            .set({
-              status: 'disconnected',
-              encryptedCredentialsJson: null,
-              disconnectedAt: now,
-              updatedAt: now
-            })
-            .where(eq(integrations.id, current.id))
-            .returning()
+          const [row] = yield* db.transaction(tx =>
+            Effect.andThen(
+              tx.delete(repoTokens).where(eq(repoTokens.connectionId, current.id)),
+              tx
+                .update(integrations)
+                .set({
+                  status: 'disconnected',
+                  encryptedCredentialsJson: null,
+                  disconnectedAt: now,
+                  updatedAt: now
+                })
+                .where(eq(integrations.id, current.id))
+                .returning()
+            )
+          )
 
           if (!row) return yield* Effect.die(new Error('Forge connection disconnect did not return a row'))
 

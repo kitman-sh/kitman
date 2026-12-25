@@ -17,7 +17,7 @@ import {
   users
 } from '@kitman/db'
 import { admissionsCommand } from '@kitman/db/admissions'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { missionCutoverCheck } from '@kitman/db/mission-cutover'
 import {
   preCutoverWorkspace,
@@ -120,6 +120,9 @@ const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_tur
 const verifyRequestMigration = '20261209164702_verify_request'
 
 const resourceClassesMigration = '20261224093630_resource_classes'
+
+/** Adds the repository columns an admission reads. */
+const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -314,7 +317,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns and resource classes. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes and repository tokens. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -325,7 +328,8 @@ contract('the Mission rename runbook', () => {
     workUnitsOverdueSinceMigration,
     runnerReplicaClaimTurnMigration,
     verifyRequestMigration,
-    resourceClassesMigration
+    resourceClassesMigration,
+    repoTokensMigration
   ]
 
   const check = run(missionCutoverCheck([]))

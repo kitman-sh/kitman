@@ -10,7 +10,7 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, registryConnections, teams, runSecretDeliveries, runs, secrets } from '@kitman/db'
+import { auditEvents, registryConnections, repoTokens, teams, runSecretDeliveries, runs, secrets } from '@kitman/db'
 import { and, asc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -406,7 +406,7 @@ export const SecretStoreLive = Layer.effect(
         let rewrapped = 0
         const wrapping = yield* keyring.wrappingKeyId
 
-        for (const table of [secrets, runSecretDeliveries, registryConnections]) {
+        for (const table of [secrets, runSecretDeliveries, registryConnections, repoTokens]) {
           // A data key already under the first key needs nothing, so a release with no rotation reads no row.
           for (const row of yield* db.select().from(table).where(ne(table.keyId, wrapping))) {
             const next = yield* keyring.rewrap(row)

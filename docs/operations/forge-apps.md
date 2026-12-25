@@ -86,9 +86,44 @@ through **Connect GitLab** stores its tokens encrypted and refreshes them
 before they expire. If a refresh fails, the connection is degraded and the
 web offers **Reconnect GitLab**.
 
-On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Kitman
-makes it a fine-grained personal access token for the one repository, named
+On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Unless a
+person [entered one](#where-kitman-cannot-make-a-token), Kitman makes it a
+fine-grained personal access token for the one repository, named
 `kitman-…`, that may only download or only push code, and revokes it when the
 work ends. This needs the connection's token to have the `api` scope and GitLab
 to let its user make personal access tokens; otherwise the transfer fails with
-GitLab's status.
+GitLab's status and names the command that enters a token instead.
+
+### Where Kitman cannot make a token
+
+A GitLab older than 19.2, or one that refuses to make a token, needs one entered for each repository and purpose:
+
+```sh
+printf %s "$TOKEN" | kitman repo token set <owner/name> --purpose fetch
+printf %s "$TOKEN" | kitman repo token set <owner/name> --purpose push
+kitman repo token list <owner/name>
+kitman repo token remove <owner/name> --purpose push
+```
+
+| GitLab | Token | Fetch | Push |
+| --- | --- | --- | --- |
+| Older than 19.2 | A project access token of that project | `read_repository` | `write_repository` |
+| 19.2 or newer | A fine-grained personal access token for that project | Code: Download | Code: Push |
+
+On 19.2 or newer, `--purpose agent` takes a fine-grained token with Project: Read, Code: Download, Merge Request: Read
+and Work Item: Create. Kitman keeps it, and nothing uses it yet.
+
+Give every fine-grained token the user permission **Personal Access Token: Read** too: GitLab lets a token without it
+say nothing of itself. From 19.2 until 19.5 GitLab tells only a token's own user what it may do, so make the token as
+the user Kitman's connection belongs to.
+
+Before keeping a token, Kitman asks GitLab what it may do. It refuses one that has ended, reaches another project, or
+lacks the purpose's permission. Whoever may bind the repository may enter, list and remove tokens; an agent may not.
+Nobody can read a token back. An entered token is used before one Kitman would make. Kitman does not renew it: once it
+has ended and Kitman cannot make one, transfers fail and name the command to run.
+
+A connection that was in use before this rule still gives an older GitLab's Runners its own token for 30 days. Kitman
+tells the Workspace's owners and admins once, in their Inbox, which repositories need tokens and by which day. A new
+connection has no such days. The API's repository answer says in `runnerAccess` what a repository's Runners get:
+`made`, `entered`, `missing`, or `connection` with the day it ends. It is absent until Kitman has read the GitLab's
+version, a few minutes after connecting it at most when it answers.

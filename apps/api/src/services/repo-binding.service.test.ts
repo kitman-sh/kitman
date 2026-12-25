@@ -33,6 +33,7 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   status: 'active',
   webhookJson: null,
   encryptedWebhookSecretJson: null,
+  runnerTokenRefusedAt: null,
   deployTargetsJson: [],
   createdAt: toDate(0),
   updatedAt: toDate(0),
@@ -74,7 +75,8 @@ const gitlabConnection = {
   workspaceId: 'ws_1',
   provider: 'gitlab',
   status: 'connected',
-  settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' }
+  settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' },
+  makesRunnerTokens: null
 }
 
 type Table = typeof repoBindings | typeof integrations
@@ -85,10 +87,14 @@ function gitlabDb() {
   const rows = (table: Table): readonly unknown[] => (table === repoBindings ? bindings : [gitlabConnection])
 
   const listed = <A>(items: readonly A[]) =>
-    Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
+    Object.assign(Effect.succeed(items), {
+      limit: () => Effect.succeed(items),
+      orderBy: () => Effect.succeed(items)
+    })
 
-  return {
+  const tables = {
     bindings,
+    delete: () => ({ where: () => Effect.void }),
     insert: () => ({
       values: (values: typeof repoBindings.$inferInsert) => ({
         returning: () =>
@@ -115,6 +121,11 @@ function gitlabDb() {
         }
       })
     })
+  }
+
+  return {
+    ...tables,
+    transaction: <A, E>(body: (tx: typeof tables) => Effect.Effect<A, E>) => body(tables)
   }
 }
 
@@ -433,7 +444,10 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
       const inserted: Table[] = []
 
       const listed = <A>(items: readonly A[]) =>
-        Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
+        Object.assign(Effect.succeed(items), {
+          limit: () => Effect.succeed(items),
+          orderBy: () => Effect.succeed(items)
+        })
 
       const db = {
         insert: (table: Table) => ({

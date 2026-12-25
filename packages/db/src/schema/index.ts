@@ -31,3 +31,5 @@ export * from './storage'
 export * from './network-host'
 
 export * from './registry-connection'
+
+export * from './repo-token'

@@ -260,6 +260,8 @@ export const repoBindings = pgTable(
     status: text('status').default('active').notNull(),
     webhookJson: jsonb('webhook_json').$type<RepoBindingWebhook>(),
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
+    /** When its GitLab last refused to make a Runner's token for it; null once it made one. */
+    runnerTokenRefusedAt: timestamp('runner_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
     ...timestamps
@@ -1237,6 +1239,12 @@ export const integrations = pgTable(
     settingsJson: jsonb('settings_json').$type<PersistedJsonObject>().default({}).notNull(),
     connectedAt: timestamp('connected_at'),
     disconnectedAt: timestamp('disconnected_at'),
+    /** Whether Kitman makes a GitLab connection's Runners their tokens, by the version last read; null until then. */
+    makesRunnerTokens: boolean('makes_runner_tokens'),
+    /** The people are still to be told that its Runners stop getting the connection's own token. */
+    runnerTokenNoticeDue: boolean('runner_token_notice_due').default(false).notNull(),
+    /** Until when Runners may still get the connection's own token; null when they never may. */
+    runnerTokenGraceEndsAt: timestamp('runner_token_grace_ends_at'),
     ...timestamps
   },
   table => [
@@ -1306,7 +1314,17 @@ export const notifications = pgTable(
     workspaceId: text('workspace_id').notNull(),
     kind: text('kind').$type<NotificationKind>().notNull(),
     subjectKind: text('subject_kind')
-      .$type<'task' | 'run' | 'proposal' | 'memory' | 'mcp_approval' | 'mission_update' | 'runner' | 'mission'>()
+      .$type<
+        | 'task'
+        | 'run'
+        | 'proposal'
+        | 'memory'
+        | 'mcp_approval'
+        | 'mission_update'
+        | 'runner'
+        | 'mission'
+        | 'forge_connection'
+      >()
       .notNull(),
     subjectId: text('subject_id').notNull(),
     actorId: text('actor_id'),

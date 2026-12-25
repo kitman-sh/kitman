@@ -47,6 +47,7 @@ import type {
   ProposalTargetType,
   RepoBindingCreate,
   RepoBindingCredentialRef,
+  RepoTokenPurpose,
   RepoBindingProvider,
   Task,
   TaskAssetCreate,
@@ -97,6 +98,8 @@ import {
   changeRequestReference,
   releaseDeployState,
   releaseTasks,
+  RepoTokenPurposes,
+  repoTokenSetCommand,
   servesRepository
 } from '@kitman/core'
 import {
@@ -312,6 +315,8 @@ type CommandFlags = {
   milestone?: string
   /** `project release --repository`: the one repository to release, as owner/name. */
   repository?: string
+  /** `repo token --purpose`: what the token is for. */
+  purpose?: RepoTokenPurpose
   /** `project update --planned-version`: the version its Releases cut, or `none`. */
   plannedVersion?: string
   /** `mission update --promise`: what it promises, or `none`. */
@@ -711,6 +716,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--username') flags.username = value
       else if (arg === '--path-prefix') flags.pathPrefix = value
       else flags.repository = value
+    } else if (group === 'repo' && action === 'token' && arg === '--purpose') {
+      const value = args[++index]
+      const purpose = RepoTokenPurposes.find(known => known === value)
+
+      if (purpose === undefined) throw new Error('--purpose is fetch, push or agent')
+
+      flags.purpose = purpose
     } else if (group === missionNoun.command && action === 'update' && arg === '--planned-version') {
       const value = args[++index]
 
@@ -2397,9 +2409,74 @@ const ownerTo = (client: KitmanEffectClient, workspaceId: string, command: Parse
 const printMoved = (command: ParsedCommand, moved: OwnerMoved, label: string) =>
   command.flags.json ? printJson(moved) : Console.log(`Moved ${moved.id} to ${label}`)
 
+/** `repo token set|list|remove <repository>`: the tokens people enter where Kitman cannot make a GitLab token. */
+const repoTokenCommand = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const [action, named, ...extra] = command.args
+    const { purpose, json } = command.flags
+
+    if (action !== 'set' && action !== 'list' && action !== 'remove')
+      return yield* new CliError({ message: 'repo token takes set, list or remove' })
+
+    if (named === undefined) return yield* new CliError({ message: `repo token ${action} needs a repository` })
+
+    if (extra.length > 0)
+      return yield* new CliError({
+        message:
+          action === 'set'
+            ? `repo token set reads the token from stdin, never from an argument: ${repoTokenSetCommand('<repository>', '<purpose>')}`
+            : `repo token ${action} takes one repository`
+      })
+
+    if (action === 'list') {
+      const binding = yield* repositoryNamed(client, workspaceId, named)
+
+      const items = (yield* client.listRepoTokens(workspaceId, binding.id)).items.filter(
+        token => purpose === undefined || token.purpose === purpose
+      )
+
+      if (json) return yield* printJson({ items })
+
+      return yield* Effect.forEach(
+        items.length === 0
+          ? [`No tokens for ${binding.owner}/${binding.name}`]
+          : items.map(
+              token =>
+                `${token.purpose}  entered by ${token.enteredByUserId} at ${token.enteredAt}  ${token.endsAt === undefined ? 'no end' : `ends ${token.endsAt}`}`
+            ),
+        line => Console.log(line),
+        { discard: true }
+      )
+    }
+
+    if (purpose === undefined)
+      return yield* new CliError({ message: `repo token ${action} needs --purpose fetch, push or agent` })
+
+    if (action === 'remove') {
+      const binding = yield* repositoryNamed(client, workspaceId, named)
+      const removed = yield* client.removeRepoToken(workspaceId, binding.id, purpose)
+
+      return yield* json
+        ? printJson(removed)
+        : Console.log(`Removed the ${removed.removed} token of ${binding.owner}/${binding.name}`)
+    }
+
+    const token = yield* secretValueFromStdin
+
+    if (token === '') return yield* new CliError({ message: 'repo token set read no token from stdin' })
+    const binding = yield* repositoryNamed(client, workspaceId, named)
+    const entered = yield* client.setRepoToken(workspaceId, binding.id, purpose, { token })
+
+    return yield* json
+      ? printJson(entered)
+      : Console.log(
+          `Entered the ${entered.purpose} token of ${binding.owner}/${binding.name}${entered.endsAt === undefined ? '' : `; it ends ${entered.endsAt}`}`
+        )
+  })
+
 /**
  * `repo list` shows the Workspace's repositories and who owns each; `repo add` binds one, to `--team` if given; `repo
- * move` gives one to `--to`.
+ * move` gives one to `--to`; `repo token` keeps a GitLab repository's entered tokens.
  */
 function repoCommand(args: readonly string[]) {
   return Effect.gen(function* () {
@@ -2407,6 +2484,9 @@ function repoCommand(args: readonly string[]) {
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'token') return yield* repoTokenCommand(client, workspaceId, command)
+
     const teams = (yield* client.listTeams(workspaceId)).items
     const ownerOf = (teamId: string | undefined) => teams.find(team => team.id === teamId)?.key ?? 'Workspace'
 
@@ -5953,7 +6033,16 @@ const inboxItemLine = (item: InboxItem) => {
   ].join(' ')
 }
 
-const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'mission_update', 'runner', 'mission'] as const
+const inboxSubjectKinds = [
+  'task',
+  'run',
+  'proposal',
+  'memory',
+  'mission_update',
+  'runner',
+  'mission',
+  'forge_connection'
+] as const
 
 const inboxSubjectOf = (ref: string) => {
   const separator = ref.indexOf(':')

@@ -218,6 +218,7 @@ const authorityResources = new Set([
   'Secret',
   'NetworkHost',
   'RegistryConnection',
+  'RepoToken',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -1865,6 +1866,29 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'remove'],
     tags: ['repo-bindings'],
     summary: 'Unbind a repository from the Workspace, deleting the webhook Kitman made for it.'
+  },
+  {
+    name: 'listRepoTokens',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'tokens', 'list'],
+    tags: ['repo-bindings'],
+    summary:
+      "The tokens entered for a GitLab repository's Runners where Kitman cannot make them: each one's purpose, who entered it, when, and when it ends. Tokens are never returned. Only a person may, never an agent."
+  },
+  {
+    name: 'setRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose', 'input'],
+    namespacePath: ['repoBindings', 'tokens', 'set'],
+    tags: ['repo-bindings'],
+    summary:
+      "Enters a GitLab repository's token (input.token) for one purpose, fetch, push or agent, or replaces it, once GitLab says that it has not ended, reaches that project only and holds what the purpose needs. Only a person may, never an agent. Audited without the token."
+  },
+  {
+    name: 'removeRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose'],
+    namespacePath: ['repoBindings', 'tokens', 'remove'],
+    tags: ['repo-bindings'],
+    summary: "Forgets a GitLab repository's token for one purpose. Only a person may, never an agent. Audited."
   },
   {
     name: 'moveRepoBinding',

@@ -7,9 +7,16 @@ import {
   RepoBinding,
   RepoBindingCreate,
   RepoBindingList,
-  RepositoryReadiness
+  RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  repoTokenPurposeRefused,
+  RepoTokenSet,
+  repoTokenSetRefused,
+  RepoTokenSummary
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
+import * as Redacted from 'effect/Redacted'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
@@ -17,6 +24,7 @@ import type { RunEffect } from '../plugins/effect'
 import { TeamService } from '../services/team-context.service'
 import { RepoBindingService } from '../services/repo-binding.service'
 import { RepositoryReadinessService } from '../services/repository-readiness.service'
+import { RepoTokens } from '../services/repo-tokens.service'
 import {
   requireTeamContentAccessForActor,
   WorkspaceAccessService,
@@ -26,7 +34,9 @@ import {
 
 type RepoBindingRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<RepoBindingService | TeamService | WorkspaceAccessService | RepositoryReadinessService>
+  readonly run: RunEffect<
+    RepoBindingService | RepoTokens | TeamService | WorkspaceAccessService | RepositoryReadinessService
+  >
 }
 
 const parseRepoBindingRouteContext = createAuthenticatedRouteContextParser<RepoBindingRouteContext>()
@@ -34,6 +44,13 @@ const parseRepoBindingRouteContext = createAuthenticatedRouteContextParser<RepoB
 const workspaceParams = Schema.Struct({ workspaceId: Schema.String })
 
 const repoBindingParams = Schema.Struct({ workspaceId: Schema.String, repoBindingId: Schema.String })
+
+const repoTokenParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, repoBindingId: Schema.String, purpose: RepoTokenPurpose }),
+  { refused: repoTokenPurposeRefused }
+)
+
+const tokenRule = 'Whoever may bind the repository may, but never an agent.'
 
 export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
   .get(
@@ -176,4 +193,72 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
       )
     },
     { params: standard(repoBindingParams), response: { 200: standardResponse(RepositoryReadiness) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/tokens',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+
+          return yield* (yield* RepoTokens).list({ actor, ...params })
+        })
+      )
+    },
+    {
+      params: standard(repoBindingParams),
+      response: { 200: standardResponse(RepoTokenList) },
+      detail: {
+        description: `The tokens entered for a GitLab repository: each one's purpose, who entered it, when, and when it ends; never the token. ${tokenRule}`
+      }
+    }
+  )
+  .put(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/tokens/:purpose',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+
+          return yield* (yield* RepoTokens).set({ actor, ...params, token: Redacted.make(body.token) })
+        })
+      )
+    },
+    {
+      params: repoTokenParams,
+      body: standard(RepoTokenSet, { refused: repoTokenSetRefused }),
+      response: { 200: standardResponse(RepoTokenSummary) },
+      detail: {
+        description: `Enters a GitLab repository's token for one purpose, or replaces it. Kitman asks GitLab what the token may do, and refuses one that has ended, reaches another project, or lacks a permission the purpose needs. ${tokenRule} Audited without the token.`
+      }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/tokens/:purpose',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          yield* (yield* RepoTokens).remove({ actor, ...params })
+
+          return { removed: params.purpose }
+        })
+      )
+    },
+    {
+      params: repoTokenParams,
+      response: { 200: standardResponse(Schema.Struct({ removed: RepoTokenPurpose })) },
+      detail: {
+        description: `Forgets a GitLab repository's token for one purpose; GitLab keeps it until it ends or is revoked there. ${tokenRule} Audited.`
+      }
+    }
   )

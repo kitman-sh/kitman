@@ -266,6 +266,8 @@ A distinct installation or grant connecting exactly one Workspace to one forge i
 
 Connecting is one click for GitHub.com and GitLab.com: installing Kitman's GitHub App, or authorizing Kitman's GitLab OAuth application, which Kitman refreshes. Self-managed GitLab and GitHub Enterprise Server use an access token or an administrator-owned GitHub App, and every other forge connects with an access token. Kitman creates and maintains the webhooks a connection needs; nobody configures them by hand ([ADR-0066](docs/adr/0066-connect-code-hosts-in-one-click.md)).
 
+A Runner's transfers of a GitLab repository use a token for that project and purpose, never the connection's own: one a person entered, else one Kitman makes where GitLab allows it. Without either the transfer fails and names the command that enters one. A connection that was in use before this keeps serving an older GitLab's Runners its own token for 30 days, after its Workspace's owners and admins are told once which repositories need tokens. An entered token is sealed as a Secret is and never read back.
+
 Kitman calls a forge only at public addresses, unless the operator allows a self-managed host on a private network by name ([ADR-0070](docs/adr/0070-call-only-public-addresses-for-hosts-a-workspace-names.md)).
 
 Kitman is authoritative for Tasks, Runs and their evidence, and forges for code delivery. Kitman never copies a Task into a forge issue.
