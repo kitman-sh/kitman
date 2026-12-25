@@ -1,6 +1,6 @@
 import { ReleaseScopeProjectIdKey, ReleaseScopeProjectKind } from '@kitman/core'
 import { releases, runs } from '@kitman/db'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
@@ -21,14 +21,39 @@ export const releaseScopeKey = sql<string>`case when ${cutsMissionVersion} then 
 /** The Release Run whose published tag a Release Run continues, null for one that cuts its own. */
 export const continuedRunId = sql<string | null>`${runs.inputJson} -> 'continues' ->> 'runId'`
 
+/** The repositories a Release Set Run releases, each with its scope and branch, in no order; null when it names none. */
+export const releaseSetKey = sql<
+  string | null
+>`(select jsonb_agg(distinct jsonb_build_array(listed -> 'repoBindingId', listed -> 'releaseScope' -> ${sql.raw(`'${ReleaseScopeProjectIdKey}'`)}, listed -> 'releaseScope' -> 'milestoneId', listed -> 'branch'))::text from jsonb_array_elements(case when jsonb_typeof(${runs.inputJson} -> 'repositories') = 'array' then ${runs.inputJson} -> 'repositories' else '[]'::jsonb end) as listed)`
+
+type Publication = {
+  /** It published, but `readable` does not hold for that Release. */
+  readonly hidden: boolean
+  readonly published?: {
+    readonly runId: string
+    readonly tag: string
+    readonly revision?: string
+    readonly previousTag?: string
+    readonly url?: string
+  }
+}
+
 type ReleasingRun = {
   readonly id: string
   readonly repoBindingId: string | null
   readonly continuedRunId: string | null
 }
 
-/** Finds what each of the Runs, else the Release it continued, published in the Run's own repository. */
-export const publicationsOf = (db: Transaction, workspaceId: string, of: readonly ReleasingRun[]) =>
+/**
+ * Finds what each of the Runs, else the Release it continued, published in the Run's own repository. A Release
+ * `readable` does not hold for is `hidden`, so a caller never takes its Run for one that published nothing.
+ */
+export const publicationsOf = (
+  db: Transaction,
+  workspaceId: string,
+  of: readonly ReleasingRun[],
+  readable: SQL | undefined
+) =>
   Effect.gen(function* () {
     const publishers = [
       ...new Set(of.flatMap(run => [run.id, ...(run.continuedRunId === null ? [] : [run.continuedRunId])]))
@@ -44,13 +69,14 @@ export const publicationsOf = (db: Transaction, workspaceId: string, of: readonl
               tag: releases.tag,
               revision: releases.revision,
               previousTag: releases.previousTag,
-              url: releases.url
+              url: releases.url,
+              readable: sql<boolean>`${readable ?? sql`true`}`
             })
             .from(releases)
             .where(and(eq(releases.workspaceId, workspaceId), inArray(releases.runId, publishers)))
             .orderBy(desc(releases.publishedAt), desc(releases.id))
 
-    return (run: ReleasingRun) => {
+    return (run: ReleasingRun): Publication => {
       const publishedBy = (runId: string | null) =>
         runId === null
           ? undefined
@@ -58,14 +84,19 @@ export const publicationsOf = (db: Transaction, workspaceId: string, of: readonl
 
       const release = publishedBy(run.id) ?? publishedBy(run.continuedRunId)
 
-      if (release === undefined || release.runId === null) return undefined
+      if (release === undefined || release.runId === null) return { hidden: false }
+
+      if (!release.readable) return { hidden: true }
 
       return {
-        runId: release.runId,
-        tag: release.tag,
-        ...(release.revision === null ? undefined : { revision: release.revision }),
-        ...(release.previousTag === null ? undefined : { previousTag: release.previousTag }),
-        ...(release.url === null ? undefined : { url: release.url })
+        hidden: false,
+        published: {
+          runId: release.runId,
+          tag: release.tag,
+          ...(release.revision === null ? undefined : { revision: release.revision }),
+          ...(release.previousTag === null ? undefined : { previousTag: release.previousTag }),
+          ...(release.url === null ? undefined : { url: release.url })
+        }
       }
     }
   })

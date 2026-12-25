@@ -13,6 +13,7 @@ export const StartRunRequest = Schema.Struct({
   purpose: Schema.optionalKey(Schema.String),
   idempotencyKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
   taskId: Schema.optionalKey(Schema.String),
+  teamId: Schema.optionalKey(Schema.String),
   missionId: Schema.optionalKey(Schema.String),
   visionId: Schema.optionalKey(Schema.String)
 })
@@ -42,12 +43,16 @@ export const RunResult = Schema.Struct({
   status: Schema.Literals(RunStatuses),
   parentRunId: Schema.optionalKey(Schema.String),
   startedByRunId: Schema.optionalKey(Schema.String),
+  taskId: Schema.optionalKey(Schema.String),
+  teamId: Schema.optionalKey(Schema.String),
   /** The Input it was started with. */
   input: Schema.optionalKey(Schema.Json),
   /** The repository it works in, also when its Input names none. */
   repoBindingId: Schema.optionalKey(Schema.String),
   /** For a Release Run, however it ended. */
   published: Schema.optionalKey(PublishedByRun),
+  /** It published, in a Team the Delivery Owner may not see. */
+  publishedHidden: Schema.optionalKey(Schema.Literal(true)),
   output: ChildSettled.fields.output,
   outputTooLarge: ChildSettled.fields.outputTooLarge,
   failure: ChildSettled.fields.failure
@@ -143,6 +148,8 @@ export type StartRunOptions = {
   readonly idempotencyKey?: string
   /** The Task the Run is for. */
   readonly taskId?: string
+  /** The Team a Run with no Task is in, whose privacy it takes, as when it takes on another Run's work; this Run's when left out. */
+  readonly teamId?: string
   /** The Mission or Vision a Run with no Task works for. */
   readonly scope?: { readonly missionId: string } | { readonly visionId: string }
 }
@@ -187,6 +194,7 @@ export function startRun<In, Out>(
       ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
       ...(options?.idempotencyKey === undefined ? undefined : { idempotencyKey: options.idempotencyKey }),
       ...(options?.taskId === undefined ? undefined : { taskId: options.taskId }),
+      ...(options?.teamId === undefined ? undefined : { teamId: options.teamId }),
       ...options?.scope
     })
   })

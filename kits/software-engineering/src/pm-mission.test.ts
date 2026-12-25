@@ -2107,6 +2107,20 @@ describe('pm-mission and a failed Release', () => {
     ])
   })
 
+  it.each([
+    ['Retry the Release', releaseFailed],
+    ['Deploy 1.2.3 again', deployFailed]
+  ])('keeps the Release in its own Team and Task on "%s"', async (answer, failure) => {
+    const ofTeam = await failing(failure(), answer, { ...failedRun, teamId: 'team-private' })
+
+    expect(ofTeam.started).toEqual([expect.objectContaining({ teamId: 'team-private', missionId })])
+
+    const ofTask = await failing(failure(), answer, { ...failedRun, teamId: 'team-private', taskId: 'task-1' })
+
+    expect(ofTask.started).toEqual([expect.objectContaining({ teamId: 'team-private', taskId: 'task-1' })])
+    expect(ofTask.started[0]).not.toHaveProperty('missionId')
+  })
+
   it('starts one Release Run continuing the published tag on "Deploy <tag> again"', async () => {
     const { ran, key, started } = await failing(deployFailed(), 'Deploy 1.2.3 again')
 

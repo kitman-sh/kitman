@@ -98,6 +98,10 @@ describe('retryPlanOf', () => {
     })
   })
 
+  it('retries nothing when the Run published in a Team the PM may not see, rather than cut again', () => {
+    expect(retryPlanOf(releaseFailed, result({ input: {}, publishedHidden: true }))._tag).toBe('None')
+  })
+
   it('starts a Release Set again only when it tagged nothing', () => {
     const input = { repositories: [{ repoBindingId: 'repo-1' }, { repoBindingId: 'repo-2' }] }
     const set = (fields: Partial<RunResult>) => result({ loop: 'release-set', input, ...fields })

@@ -3766,6 +3766,9 @@
           "taskId": {
             "type": "string"
           },
+          "teamId": {
+            "type": "string"
+          },
           "missionId": {
             "type": "string"
           },
@@ -3836,6 +3839,12 @@
           "startedByRunId": {
             "type": "string"
           },
+          "taskId": {
+            "type": "string"
+          },
+          "teamId": {
+            "type": "string"
+          },
           "input": {},
           "repoBindingId": {
             "type": "string"
@@ -3861,6 +3870,10 @@
             },
             "required": ["runId", "tag"],
             "additionalProperties": true
+          },
+          "publishedHidden": {
+            "type": "boolean",
+            "enum": [true]
           },
           "output": {},
           "outputTooLarge": {
