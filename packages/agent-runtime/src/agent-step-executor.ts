@@ -191,6 +191,12 @@ export const workUnitCredentials = (
   work: Parameters<ForgeAccess>[0]
 ): GitCredentials | undefined => (access === undefined ? undefined : (_repoBinding, purpose) => access(work, purpose))
 
+/** The credentials of the transfers that belong to no Work Unit; these push only to delete settled Runs' checkpoint refs. */
+export const rpcRunnerCredentials =
+  (rpc: Pick<RunnerRpcClient, 'repositoryFetchAccess' | 'checkpointCleanupAccess'>): GitCredentials =>
+  ({ id }, purpose) =>
+    purpose === 'push' ? rpc.checkpointCleanupAccess(id) : rpc.repositoryFetchAccess(id)
+
 /** Kitman refused the transfer itself, so the Runner's own git auth must not carry it out either. */
 export class ForgeAccessRefused extends Data.TaggedError('ForgeAccessRefused')<{
   readonly code: string | undefined

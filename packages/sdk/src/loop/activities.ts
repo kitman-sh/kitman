@@ -1945,8 +1945,9 @@ export const MissionCatchUpStep = defineStep({
 
 export const FailureStandingRequest = Schema.Struct({
   runId: Schema.String,
-  attempt: Schema.Int,
-  /** When that attempt failed, as its `run.failed` says. */
+  /** Left out for a Release, whose `release.finished` names none. */
+  attempt: Schema.optionalKey(Schema.Int),
+  /** When that attempt failed, as its `run.failed` or `release.finished` says. */
   failedAt: Schema.String,
   missionId: Schema.String,
   /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */

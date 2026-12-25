@@ -25,7 +25,7 @@ import conductor from './conductor'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
-import { standingOf } from './pm-stalled-work'
+import { standingOf } from './pm-standing'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),

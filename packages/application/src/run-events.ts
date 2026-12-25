@@ -586,13 +586,14 @@ export type QuestionSettlement =
   | { readonly status: 'canceled' }
 
 /**
- * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission it drives
- * when that Run is a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
+ * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission a PM's
+ * Question names, or else the one its Run drives as that Mission's pm-mission Child Run, so the reads that wake a PM
+ * for its Mission's Events see it.
  */
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly at: Date },
+  question: { readonly id: string; readonly name: string; readonly at: Date; readonly missionId: string | null },
   settlement: QuestionSettlement
 ) =>
   Effect.gen(function* () {
@@ -604,11 +605,14 @@ export const questionSettledIn = (
       data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
     })
 
-    const [driven] = yield* tx
-      .select({ missionId: missions.id })
-      .from(missions)
-      .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
-      .limit(1)
+    const [driven] =
+      question.missionId === null
+        ? yield* tx
+            .select({ missionId: missions.id })
+            .from(missions)
+            .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
+            .limit(1)
+        : [{ missionId: question.missionId }]
 
     yield* intakeIn(
       tx,

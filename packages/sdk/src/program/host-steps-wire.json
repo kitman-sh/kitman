@@ -3766,6 +3766,9 @@
           "taskId": {
             "type": "string"
           },
+          "teamId": {
+            "type": "string"
+          },
           "missionId": {
             "type": "string"
           },
@@ -3835,6 +3838,42 @@
           },
           "startedByRunId": {
             "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "input": {},
+          "repoBindingId": {
+            "type": "string"
+          },
+          "published": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "previousTag": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": ["runId", "tag"],
+            "additionalProperties": true
+          },
+          "publishedHidden": {
+            "type": "boolean",
+            "enum": [true]
           },
           "output": {},
           "outputTooLarge": {
@@ -5630,7 +5669,7 @@
             "type": "string"
           }
         },
-        "required": ["runId", "attempt", "failedAt", "missionId"],
+        "required": ["runId", "failedAt", "missionId"],
         "additionalProperties": true
       },
       "definitions": {}

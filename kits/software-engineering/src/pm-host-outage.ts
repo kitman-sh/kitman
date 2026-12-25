@@ -4,7 +4,8 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pmAnswerOf, pmAsk } from './pm-ask'
-import { conductorLoop, pmConductorPurpose, settledWords, standingOf } from './pm-stalled-work'
+import { conductorLoop, pmConductorPurpose } from './pm-stalled-work'
+import { settledWords, standingOf } from './pm-standing'
 
 /** What each host cause a Runner reports is, as a person reads it after "its". */
 const causes: ReadonlyMap<string, string> = new Map([

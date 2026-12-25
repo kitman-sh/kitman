@@ -29,6 +29,16 @@ export const EnvironmentKind = Schema.Literals([
 
 export type EnvironmentKind = typeof EnvironmentKind.Type
 
+/**
+ * What an Environment boots: an image in a registry named by its digest, never by a tag alone, or the absolute path of a
+ * `docker save` archive in the Engine's `images` directory.
+ */
+export const EnvironmentImage = Schema.String.check(
+  Schema.isPattern(/^(?:[^\s@/][^\s@]*@sha256:[a-f0-9]{64}|\/.+\.tar)$/u)
+).pipe(Schema.brand('EnvironmentImage'))
+
+export type EnvironmentImage = typeof EnvironmentImage.Type
+
 /** The Work Unit an Environment serves, and what for. */
 export type EnvironmentWork =
   | {
@@ -49,8 +59,8 @@ export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
   readonly work: EnvironmentWork
-  /** An image in a registry; its own entrypoint runs when the Environment starts. */
-  readonly image: string
+  /** Its own entrypoint runs when the Environment starts. */
+  readonly image: EnvironmentImage
   readonly cpus: number
   readonly memory: GiB
 }
@@ -161,6 +171,7 @@ export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
 export type EngineValue = {
   /** Makes an Environment that has yet to start. It reaches no network. */
   readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
+  /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
   readonly pause: (environment: string) => Effect.Effect<void, EngineError>
