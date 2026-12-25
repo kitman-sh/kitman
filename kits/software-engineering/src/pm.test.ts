@@ -708,6 +708,65 @@ describe('pm planning an accepted Mission', () => {
     ])
   })
 
+  it("asks the lead, and goes on driving its other Missions, when it cannot read a Mission's accepted Proposal", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        missions: { missions: [plannedFromProposal(), mission('m-2', 'active', { visionId })], cursor: 0 },
+        'proposal:m-1#1': scriptedFailure('Proposal p-1 not found', 'not_found'),
+        ...endingAt(1)
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toEqual([])
+    expect(startedSteps(ran)).toEqual(['mission:m-2'])
+    expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
+    expect(ran.openedQuestions.map(question => question.request.prompt)).toEqual([
+      expect.stringContaining('Kitman could not read its accepted Proposal (not_found)')
+    ])
+  })
+
+  it('asks the lead when the Plan Run it follows can no longer be read once it settles', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('running'),
+        'plan_result:plan-run-1': scriptedFailure('Run plan-run-1 not found', 'not_found'),
+        'gone:plan-run-1': read('m-1'),
+        ...endingAt(2)
+      },
+      recordedEvents: [
+        event('run.settled', { runId: 'plan-run-1', startedByRunId: 'earlier-pm', loop: 'plan', status: 'completed' })
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(activations(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  it('journals that it asked nobody, and goes on, when Kitman refuses its Question about a failed Plan', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('failed'),
+        ...withGate('plan-run-1'),
+        'plan_again:m-1:plan-run-1': scriptedFailure('Nobody can be asked', 'question_refused'),
+        ...endingAt(1)
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(asks(ran)).toEqual([])
+    expect(actionKinds(ran.journal.activities)).toEqual(expect.arrayContaining(['plan_failed m-1', 'not_asked m-1']))
+  })
+
   it('starts one more Plan Run with a new key when the lead answers Plan again, and activates the Mission once it filed', async () => {
     const retryRunId = 'test-started/plan/key:plan%3Am-1%3Atest-question%2Fplan_again%3Am-1%231'
 

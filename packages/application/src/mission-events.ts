@@ -304,7 +304,7 @@ export const lockMissionCompletionIn = (tx: Transaction, workspaceId: string) =>
 /**
  * Sets a planned Mission with a gate Task active in the caller's transaction for `person`, under the lock every change
  * that can complete a Mission takes, recording its `mission.status_changed` and settling it at once, as a Mission
- * entering active is. The write holds only while `person` is in the Workspace and may see the Mission and its Vision.
+ * entering active is. Unless `person` is in the Workspace and may see the Mission and its Vision, it is NotVisible.
  */
 export const activatePlannedMissionIn = (
   tx: Transaction,
@@ -320,8 +320,21 @@ export const activatePlannedMissionIn = (
         const [mission] = yield* tx
           .select({ status: missions.status, revision: missions.revision, gateTaskId: missions.gateTaskId })
           .from(missions)
-          .where(and(eq(missions.workspaceId, workspaceId), eq(missions.id, missionId)))
-          .for('update')
+          .where(
+            and(
+              eq(missions.workspaceId, workspaceId),
+              eq(missions.id, missionId),
+              exists(
+                tx
+                  .select({ userId: members.userId })
+                  .from(members)
+                  .where(and(eq(members.organizationId, workspaceId), eq(members.userId, person ?? '')))
+              ),
+              readableMission(missions.id, { person }),
+              or(isNull(missions.visionId), readableVision(missions.visionId, { person }))
+            )
+          )
+          .for('no key update')
           .pipe(Effect.orDie)
 
         if (mission === undefined) return { _tag: 'NotVisible' as const }
@@ -335,27 +348,11 @@ export const activatePlannedMissionIn = (
         const revision = mission.revision + 1
         const at = DateTime.toDate(yield* DateTime.now)
 
-        const activated = yield* tx
+        yield* tx
           .update(missions)
           .set({ status: 'active', revision, updatedAt: at })
-          .where(
-            and(
-              eq(missions.id, missionId),
-              eq(missions.status, 'planned'),
-              exists(
-                tx
-                  .select({ userId: members.userId })
-                  .from(members)
-                  .where(and(eq(members.organizationId, workspaceId), eq(members.userId, person ?? '')))
-              ),
-              readableMission(missions.id, { person }),
-              or(isNull(missions.visionId), readableVision(missions.visionId, { person }))
-            )
-          )
-          .returning({ id: missions.id })
+          .where(eq(missions.id, missionId))
           .pipe(Effect.orDie)
-
-        if (activated.length === 0) return { _tag: 'NotVisible' as const }
 
         yield* recorderOn(tx, notifications).statusChanged({
           workspaceId,

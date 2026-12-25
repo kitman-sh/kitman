@@ -49,7 +49,8 @@ export type RunResult = {
 export interface StartedRunsStore {
   /**
    * Starts a top-level Run with the lease's Run's Delivery Owner, recording that Run as its starter; a start that
-   * repeats the same Step, or the Delivery Owner's `idempotencyKey`, returns the Run it already started.
+   * repeats the same Step, or the Delivery Owner's `idempotencyKey`, returns the Run it already started. A Delivery
+   * Owner no longer in the Workspace, or who may no longer read that Run, is refused with not_found.
    */
   readonly startRun: (lease: ProgramLease, request: StartRunRequest) => Effect.Effect<StartedRun, Error>
   /** A Run the lease's Run's Delivery Owner may read, with its Output or failure once it settled. */
@@ -105,7 +106,7 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
     }
   })
 
-/** Refuses a Team the Delivery Owner cannot see, or one with no active default repository. */
+/** Refuses a Team the Delivery Owner cannot see, or one with no active default repository they can. */
 const requireTeamWithDefault = (tx: Transaction, workspaceId: string, person: string, teamId: string) =>
   Effect.gen(function* () {
     const [team] = yield* tx
@@ -117,7 +118,8 @@ const requireTeamWithDefault = (tx: Transaction, workspaceId: string, person: st
         and(
           eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId),
           eq(repoBindings.workspaceId, workspaceId),
-          eq(repoBindings.status, 'active')
+          eq(repoBindings.status, 'active'),
+          readableTeam(repoBindings.teamId, { person })
         )
       )
       .where(and(eq(teams.id, teamId), eq(teams.organizationId, workspaceId), readableTeam(teams.id, { person })))
@@ -140,6 +142,9 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           const caller = yield* requireGranted(tx, lease, 'call')
           const owner = yield* ownerOf(caller)
 
+          if (!(yield* readerOf(tx, caller)).member)
+            return yield* new ApplicationNotFoundError("The Run's Delivery Owner is no longer in the Workspace")
+
           const startKey =
             request.idempotencyKey === undefined
               ? `run:${caller.id}:${request.step}`
@@ -151,12 +156,15 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           )
 
           const [started] = yield* tx
-            .select()
+            .select({ run: runs, readable: sql<boolean>`${readableRun({ person: owner })}` })
             .from(runs)
             .where(and(eq(runs.workspaceId, caller.workspaceId), eq(runs.startKey, startKey)))
             .limit(1)
 
-          if (started !== undefined) return startedRunOf(started)
+          if (started !== undefined)
+            return started.readable
+              ? startedRunOf(started.run)
+              : yield* new ApplicationNotFoundError('The Run already started is not found')
 
           const taskId =
             request.taskId === undefined
