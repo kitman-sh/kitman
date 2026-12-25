@@ -23,7 +23,9 @@ const settings: Settings = {
   checkHosts: [],
   checkDockerImage: null,
   checkRegistryImage: null,
-  failedWorkspaceRetentionHours: 0
+  failedWorkspaceRetentionHours: 0,
+  memoryGib: 'auto',
+  cpuCores: 'auto'
 }
 
 // SAFETY: a partial Runner fixture; the settings panel reads only these fields.
@@ -133,6 +135,8 @@ describe('Runner settings form', () => {
           ...settings,
           ioConcurrency: 3,
           computeConcurrency: 1,
+          memoryGib: 8,
+          cpuCores: 4,
           fullAccessAllowed: false,
           priority: 'normal',
           priorityNotApplied: reason

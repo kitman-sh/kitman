@@ -1,4 +1,4 @@
-import { homedir, hostname, tmpdir } from 'node:os'
+import { cpus, homedir, hostname, tmpdir, totalmem } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { Compression } from '@kitman/core/compression'
 import { waitingOnWords } from '@kitman/core/waiting-on'
@@ -142,8 +142,10 @@ import type {
   HostPressureSample,
   HostProbe,
   KitmanMcpLaunch,
+  OthersUse,
   RepositoryReached,
   RunnerContainers,
+  RunnerMachineSize,
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
@@ -196,10 +198,13 @@ import {
   AllowFullAccessVariable,
   appliedCheckSandbox,
   appliedSandbox,
+  changesRoom,
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
   isRunnerSettingFlag,
+  roomRow,
+  roomStartsNothing,
   sandboxProblems,
   settingChangeRows,
   settingFromFlag,
@@ -2572,7 +2577,12 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
-      return yield* printRows([runnerRow(yield* client.getRunner(runner.id))], command.flags.json)
+      const shown = yield* client.getRunner(runner.id)
+      const room = roomRow(shown.appliedSettings)
+
+      yield* printRows([{ ...runnerRow(shown), ...room }], command.flags.json)
+
+      return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
 
     if (command.action === 'settings') {
@@ -2597,7 +2607,9 @@ function runnerCommand(args: readonly string[]) {
       if (changed.settings === undefined)
         return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
 
-      return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+      yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+
+      return yield* changesRoom(command.flags.runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
     }
 
     if (command.action === 'sizes') {
@@ -3003,6 +3015,14 @@ export const RunnerHostPressureReader = Context.Reference<((runnerId: string) =>
   }
 )
 
+/** Reads the size of the Runner's machine and what it is let have of it; tests substitute a machine of known size. */
+export const RunnerMachineSizeReader = Context.Reference<(() => RunnerMachineSize) | undefined>(
+  'kitman/cli/RunnerMachineSizeReader',
+  {
+    defaultValue: () => undefined
+  }
+)
+
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
   defaultValue: () => '/proc/self/cgroup'
@@ -3201,7 +3221,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       hostPressureProblems,
       hostThrottle,
       makeHostPressureMonitor,
+      makeOthersMeter,
       readHostPressureSample,
+      runnerRoom,
       throttleEased,
       stepContainerBudget,
       cpuShares,
@@ -3311,7 +3333,21 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
-    const hostResources = () => ({ cores: effectiveCores(), totalMemoryBytes: effectiveMemoryBytes() })
+
+    const machineSize =
+      (yield* RunnerMachineSizeReader) ??
+      ((): RunnerMachineSize => ({
+        cores: effectiveCores(),
+        memoryBytes: effectiveMemoryBytes(),
+        machineCores: cpus().length,
+        machineMemoryBytes: totalmem()
+      }))
+
+    const hostResources = () => {
+      const { cores, memoryBytes } = machineSize()
+
+      return { cores, totalMemoryBytes: memoryBytes }
+    }
 
     // A control plane that keeps no settings leaves them to the environment.
     const settings: RunnerSettings = {
@@ -3689,6 +3725,17 @@ function startCanonicalHerdrRunnerCommand(input: {
       readSample: () => readPressure(input.runnerId)
     })
 
+    const othersMeter = yield* makeOthersMeter({
+      readSample: () => readPressure(input.runnerId),
+      machineCores: () => machineSize().machineCores
+    })
+
+    let othersUse: OthersUse = { memoryBytes: undefined, cores: undefined }
+    const measureOthers = Effect.map(othersMeter.measure, measured => void (othersUse = measured))
+    // A control plane from before these settings refuses a heartbeat that reports them.
+    const keepsRoom = (heartbeat: Runner) => heartbeat.settings !== undefined && 'memoryGib' in heartbeat.settings
+    let reportsRoom = keepsRoom(runner)
+
     const uid = process.getuid?.()
     const gid = process.getgid?.()
 
@@ -3727,6 +3774,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       ...capacityOf(currentPools()),
+      ...(reportsRoom ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
       ...(priority === undefined
         ? undefined
         : {
@@ -3807,14 +3855,16 @@ function startCanonicalHerdrRunnerCommand(input: {
         'heartbeat',
         '30 seconds',
         stopOnRefusal(
-          Effect.flatMap(initialDiskProblems, disk =>
-            controlPlane.client.heartbeatRunner(input.runnerId, {
-              ...reported,
-              problems: [...problemsNow(), ...disk],
-              capabilities: capabilitiesNow(),
-              labels: runner.labels,
-              ...appliedSettingsReport()
-            })
+          Effect.flatMap(
+            Effect.tap(initialDiskProblems, () => measureOthers),
+            disk =>
+              controlPlane.client.heartbeatRunner(input.runnerId, {
+                ...reported,
+                problems: [...problemsNow(), ...disk],
+                capabilities: capabilitiesNow(),
+                labels: runner.labels,
+                ...appliedSettingsReport()
+              })
           ).pipe(
             Effect.tap(followUpdateSettings),
             Effect.andThen(
@@ -4443,7 +4493,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem]),
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem, measureOthers]),
                   ([unreaped, disk, stalled]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
@@ -4464,6 +4514,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ).pipe(
                   Effect.tap(followUpdateSettings),
                   Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
+                  Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                   Effect.flatMap(() => {
                     const capacity = poolsOf(live.settings)
