@@ -24,7 +24,9 @@ const settings = {
   checkHosts: ['registry.npmjs.org'],
   checkDockerImage: null,
   checkRegistryImage: null,
-  failedWorkspaceRetentionHours: 0
+  failedWorkspaceRetentionHours: 0,
+  memoryGib: 8,
+  cpuCores: 4
 } satisfies RunnerSettings
 
 const personal = { shared: false, problems: [] }
@@ -247,6 +249,35 @@ describe('Runner settings form', () => {
     expect(runnerSettingsUpdate(inVm, { ...runnerSettingsForm(inVm), ioConcurrency: '3' })).toEqual({
       ioConcurrency: 3
     })
+  })
+
+  test('keeps the memory and processor it does not show, and says nothing of what the Runner may use now', () => {
+    const auto = { ...settings, memoryGib: 'auto' as const, cpuCores: 'auto' as const }
+
+    expect(runnerSettingsUpdate(auto, { ...runnerSettingsForm(auto), ioConcurrency: '3' })).toEqual({
+      ioConcurrency: 3
+    })
+    expect(
+      runnerSettingsNotApplied(auto, { ...settings, memoryGib: 17.5, cpuCores: 6, fullAccessAllowed: false }, personal)
+    ).toEqual([])
+  })
+
+  test('tells a change of memory in the history', () => {
+    expect(
+      runnerSettingChangeSentence(
+        {
+          id: 'change-4',
+          setting: 'memoryGib',
+          from: 'auto',
+          to: 24,
+          actorType: 'human',
+          actorId: 'user-1',
+          source: 'person',
+          changedAt: '2026-12-25T10:00:00.000Z'
+        },
+        'user-1'
+      )
+    ).toBe('You set memory in GiB from auto to 24.')
   })
 
   test('sets Priority to normal or background', () => {

@@ -218,7 +218,9 @@ const settingFlags = {
   '--check-hosts': 'checkHosts',
   '--check-docker-image': 'checkDockerImage',
   '--check-registry-image': 'checkRegistryImage',
-  '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours'
+  '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours',
+  '--memory': 'memoryGib',
+  '--cpu': 'cpuCores'
 } as const satisfies Record<string, RunnerSettingName>
 
 export const isRunnerSettingFlag = (flag: string): flag is keyof typeof settingFlags => flag in settingFlags
@@ -227,6 +229,8 @@ const isSettingsUpdate = Schema.is(RunnerSettingsUpdate)
 
 /** Checked as text, since Number rounds a long fraction to a whole number. */
 const wholeNumber = (text: string) => (/^\d+$/u.test(text.trim()) ? Number(text.trim()) : Number.NaN)
+
+const decimalNumber = (text: string) => (/^\d+(?:\.\d+)?$/u.test(text.trim()) ? Number(text.trim()) : Number.NaN)
 
 /** The setting a `kitman runner settings` flag changes; `none` clears an image, the check hosts or the checks' sandbox. */
 export const settingFromFlag = (flag: keyof typeof settingFlags, value: string): RunnerSettingsUpdate => {
@@ -238,22 +242,26 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
       ? value.trim() === 'auto'
         ? 'auto'
         : wholeNumber(value)
-      : setting === 'failedWorkspaceRetentionHours'
-        ? cleared
-          ? 0
-          : wholeNumber(value)
-        : setting === 'checkHosts'
+      : setting === 'memoryGib' || setting === 'cpuCores'
+        ? value.trim() === 'auto'
+          ? 'auto'
+          : decimalNumber(value)
+        : setting === 'failedWorkspaceRetentionHours'
           ? cleared
-            ? []
-            : value
-                .split(',')
-                .map(host => host.trim())
-                .filter(host => host !== '')
-          : setting === 'sandbox' || setting === 'priority'
-            ? value.trim()
-            : cleared
-              ? null
-              : value.trim()
+            ? 0
+            : wholeNumber(value)
+          : setting === 'checkHosts'
+            ? cleared
+              ? []
+              : value
+                  .split(',')
+                  .map(host => host.trim())
+                  .filter(host => host !== '')
+            : setting === 'sandbox' || setting === 'priority'
+              ? value.trim()
+              : cleared
+                ? null
+                : value.trim()
 
   const update = { [setting]: parsed }
 
@@ -274,6 +282,8 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none',
   failedWorkspaceRetentionHours:
     '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none',
+  memoryGib: '--memory takes auto or a number of GiB from 1 up',
+  cpuCores: '--cpu takes auto or a number of cores from 1 up',
   disabledHarnesses: 'disabledHarnesses takes harness identifiers',
   disabledModels: 'disabledModels takes model identifiers'
 }
@@ -297,6 +307,24 @@ export const settingRows = (settings: RunnerSettings, applied: RunnerAppliedSett
 
     return { setting, value, applied: inEffect, ...(why === undefined ? undefined : { why }) }
   })
+
+/** Said wherever a person sets a Runner's memory or processor, or reads what it may use. */
+export const roomStartsNothing =
+  'Memory and processor change nothing about what this Runner starts yet: its io and compute concurrency still decide that.'
+
+export const changesRoom = (update: RunnerSettingsUpdate | undefined) =>
+  update?.memoryGib !== undefined || update?.cpuCores !== undefined
+
+/** What a Runner may use of its machine now, and what others use; none before it reports them. */
+export const roomRow = (applied: RunnerAppliedSettings | undefined) =>
+  applied?.memoryGib === undefined && applied?.cpuCores === undefined
+    ? undefined
+    : {
+        mayUseMemoryGib: applied.memoryGib ?? 'unknown',
+        mayUseCpuCores: applied.cpuCores ?? 'unknown',
+        othersUseMemoryGib: applied.othersUse?.memoryGib ?? 'unknown',
+        othersUseCpuCores: applied.othersUse?.cpuCores ?? 'unknown'
+      }
 
 /** One row per change, newest first. */
 export const settingChangeRows = (history: RunnerSettingsHistory) =>

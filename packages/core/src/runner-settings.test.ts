@@ -76,6 +76,25 @@ describe('Runner settings', () => {
     expect(valid({ checkHosts: ['*'] })).toBe(false)
   })
 
+  it('take memory and processor on auto, their default, or a number from 1 up, whole or not', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+
+    expect(defaultRunnerSettings(true)).toMatchObject({ memoryGib: 'auto', cpuCores: 'auto' })
+
+    for (const setting of ['memoryGib', 'cpuCores']) {
+      for (const taken of ['auto', 1, 2.5, 4096]) expect(valid({ [setting]: taken })).toBe(true)
+
+      for (const refused of [0, 0.5, -1, Number.POSITIVE_INFINITY, 'many', null])
+        expect(valid({ [setting]: refused })).toBe(false)
+    }
+  })
+
+  it('read memory and processor as auto from a control plane that keeps neither', () => {
+    const { memoryGib: _memory, cpuCores: _cores, ...before } = defaultRunnerSettings(true)
+
+    expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+  })
+
   it('take Priority normal or background only', () => {
     const valid = Schema.is(RunnerSettingsUpdate)
 
