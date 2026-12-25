@@ -616,12 +616,26 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(access(runner.actor, runner.runnerId, request))
       }),
-    GitCredential: ({ repoBindingId, purpose }, { client }) =>
+    RepositoryFetchAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.repositoryFetchAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
+      }),
+    CheckpointCleanupAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.checkpointCleanupAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
+      }),
+    GitCredential: ({ repoBindingId }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
         const credential = yield* required(runners.gitCredential)
 
-        return yield* call(credential(runner.actor, runner.runnerId, repoBindingId, purpose))
+        return yield* call(credential(runner.actor, runner.runnerId, repoBindingId))
       }),
     Bundle: ({ digest }, { client }) =>
       Effect.gen(function* () {

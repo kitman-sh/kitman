@@ -230,7 +230,7 @@ export const ForgeTokensLive = Layer.effect(
 
           const { token } = yield* connections.access(
             connection,
-            request.workUnit === undefined
+            request.purpose === undefined
               ? undefined
               : { owner: binding.owner, name: binding.name, contents: request.purpose === 'push' ? 'write' : 'read' }
           )
