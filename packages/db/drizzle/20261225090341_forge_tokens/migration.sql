@@ -12,8 +12,7 @@ CREATE TABLE "forge_tokens" (
 	"expires_at" timestamp NOT NULL,
 	"revoke_tried_at" timestamp,
 	"created_at" timestamp NOT NULL
-);
---> statement-breakpoint
+);--> statement-breakpoint
 CREATE INDEX "forge_tokens_work_unit_idx" ON "forge_tokens" ("work_unit_id");--> statement-breakpoint
 CREATE INDEX "forge_tokens_runner_idx" ON "forge_tokens" ("runner_id","repo_binding_id");--> statement-breakpoint
 ALTER TABLE "forge_tokens" ADD CONSTRAINT "forge_tokens_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint

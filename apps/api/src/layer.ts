@@ -1,5 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
 import * as Layer from 'effect/Layer'
 import {
   CitedProposalAccessLive,
@@ -21,6 +23,7 @@ import {
   SecretKeyringLive,
   SecretStoreLive,
   NetworkHostStoreLive,
+  RegistryConnectionStoreLive,
   OwnersLive,
   KitStoreLive,
   DeployBindingStoreLive,
@@ -66,6 +69,7 @@ import { CredentialEncryptionServiceLive } from './services/credential-encryptio
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { ForgeTokensLive } from './services/forge-tokens.service'
 import { DataLifecycleServiceLive } from './services/data-lifecycle.service'
+import { forgeHttpClient } from './services/forge-http'
 import { FollowingServiceLive } from './services/following.service'
 import { DecisionServiceLive } from './services/decision.service'
 import { TeamServiceLive } from './services/team-context.service'
@@ -315,6 +319,17 @@ const SecretStoreAppLive = SecretStoreLive.pipe(Layer.provide(Layer.merge(Applic
 
 const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
+/** Registries are hosts a person names, so calls to them get the forge client's guard against non-public addresses. */
+const RegistryConnectionStoreAppLive = RegistryConnectionStoreLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ApplicationDbLive,
+      SecretKeyringLive,
+      Layer.effect(HttpClient.HttpClient, forgeHttpClient(undefined).pipe(Effect.orDie))
+    )
+  )
+)
+
 const OwnersAppLive = OwnersLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretKeyringLive)))
 
 const TranscriptStoreAppLive = TranscriptStoreLive.pipe(
@@ -502,6 +517,7 @@ const AppServices = Layer.mergeAll(
   RunOperationsAppLive,
   SecretStoreAppLive,
   NetworkHostStoreAppLive,
+  RegistryConnectionStoreAppLive,
   OwnersAppLive,
   KitStoreAppLive,
   DeployBindingStoreAppLive,

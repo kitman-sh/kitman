@@ -156,6 +156,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           expect(unit).toContain('LimitNOFILE=524288\n')
           // Environments outlive a restart of the Engine.
           expect(unit).toContain('KillMode=process\n')
+          expect(unit).toContain('Delegate=yes\n')
           expect(unit).not.toContain('kitman-runner-')
           expect(services.enabled.has(engineUnit)).toBe(true)
           expect(services.pid(engineUnit)).toBeDefined()

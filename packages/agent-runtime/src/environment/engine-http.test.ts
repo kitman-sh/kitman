@@ -1,0 +1,415 @@
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Layer from 'effect/Layer'
+import * as Schema from 'effect/Schema'
+import * as TestClock from 'effect/testing/TestClock'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
+import { spawnSync } from 'node:child_process'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the stub serves from outside any Effect
+import { mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own on a Unix socket
+import { createServer, type Server } from 'node:http'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
+import { dirname } from 'node:path'
+import { temporaryDirectories } from '../temporary-directory.test-support'
+import { unixSocketsAllowed } from '../unix-sockets.test-support'
+import { Engine, EngineRefused, type EnvironmentSpec, GiB } from './engine'
+import { engineLayer } from './engine-http'
+import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
+
+const temporaryDirectory = temporaryDirectories()
+
+type Machine = {
+  readonly name: string
+  readonly image: string
+  labels: Record<string, string>
+  state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
+  /** Grows at every reading, and starts anew at every boot and resume, as smolvm's does. */
+  cpuMillis: number
+  readonly directory: string
+  readonly sessions: Set<number>
+}
+
+const missingImage = 'registry.test/missing'
+
+type Received = { readonly method: string; readonly path: string; readonly body: string }
+
+/**
+ * Stands in for smolvm 1.45.0 on `socket`, with the answers recorded from it. Each machine's `/var/tmp` is a directory
+ * of its own on this host, where its commands really run.
+ */
+const stubEngine = (directory: string) => {
+  const machines = new Map<string, Machine>()
+  const received: Received[] = []
+  const socket = `${directory}/engine.sock`
+  let server: Server | undefined
+  let cutOff: ((request: Received) => boolean) | undefined
+
+  const inMachine = (machine: Machine, text: string) => text.replaceAll('/var/tmp', () => machine.directory)
+
+  const end = (machine: Machine) => {
+    for (const session of machine.sessions)
+      try {
+        process.kill(-session, 'SIGKILL')
+      } catch {}
+
+    machine.sessions.clear()
+  }
+
+  const exec = (machine: Machine, given: { command: string[]; env: Record<string, string> }) => {
+    const [program = '', ...args] = given.command.map(word => inMachine(machine, word))
+
+    const { status, stdout, stderr } = spawnSync(program, args, {
+      env: { ...process.env, ...given.env },
+      maxBuffer: 4 * 1024 * 1024
+    })
+
+    for (const name of new Bun.Glob('*/id').scanSync({ cwd: machine.directory }))
+      machine.sessions.add(Number.parseInt(readFileSync(`${machine.directory}/${name}`, 'utf8'), 10))
+
+    return {
+      status: 200,
+      json: { exitCode: status ?? 137, stderr: stderr.toString(), stdoutB64: stdout.toString('base64') }
+    }
+  }
+
+  const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
+
+  const shown = ({ name, labels, state }: Machine) => ({ status: 200, json: { name, labels, state } })
+
+  const answer = (
+    { method, path }: Received,
+    body: Buffer
+  ): { status: number; json: object } | { status: number; bytes: Buffer } => {
+    const [, name = '', action = ''] = /^\/api\/v1\/machines\/([^/?]+)\/?([^?]*)/u.exec(path) ?? []
+    const json = () => JSON.parse(body.toString())
+
+    if (path === '/api/v1/machines') {
+      if (method === 'GET')
+        return { status: 200, json: { machines: [...machines.values()].map(each => shown(each).json) } }
+
+      const given = json()
+
+      if (machines.has(given.name)) return failure(409, 'CONFLICT', `machine '${given.name}' already exists`)
+
+      const own = `${directory}/${given.name}`
+      mkdirSync(own)
+
+      const made: Machine = {
+        name: given.name,
+        image: given.image,
+        labels: given.labels,
+        state: 'created',
+        cpuMillis: 0,
+        directory: own,
+        sessions: new Set()
+      }
+
+      machines.set(made.name, made)
+
+      return shown(made)
+    }
+
+    const machine = machines.get(name)
+
+    if (machine === undefined) return failure(404, 'NOT_FOUND', `machine '${name}' not found`)
+
+    if (action === '' && method === 'DELETE') {
+      end(machine)
+      machines.delete(name)
+
+      return { status: 200, json: { deleted: name } }
+    }
+
+    if (action === '') return shown(machine)
+
+    if (action === 'labels') {
+      for (const [key, value] of Object.entries<string | null>(json().labels))
+        if (value === null) delete machine.labels[key]
+        else machine.labels[key] = value
+
+      return shown(machine)
+    }
+
+    if (action === 'metrics') {
+      const running = machine.state === 'running'
+      machine.cpuMillis += 5
+
+      return {
+        status: 200,
+        json: {
+          state: machine.state,
+          cpuMillis: running ? machine.cpuMillis : null,
+          memoryMb: running ? 64 : null
+        }
+      }
+    }
+
+    if (action === 'start') {
+      if (machine.image === missingImage) return failure(404, 'NOT_FOUND', 'image not found in the registry')
+
+      if (machine.state !== 'running') machine.cpuMillis = 0
+      machine.state = 'running'
+
+      return shown(machine)
+    }
+
+    if (action === 'resume') {
+      if (machine.state === 'running') return shown(machine)
+
+      if (machine.state !== 'paused')
+        return failure(409, 'CONFLICT', 'machine is not paused; use start for a fresh boot')
+      machine.state = 'running'
+      machine.cpuMillis = 0
+
+      return shown(machine)
+    }
+
+    if (action === 'pause' && machine.state === 'paused') return shown(machine)
+
+    if (machine.state !== 'running') return failure(409, 'CONFLICT', 'machine is not running and autoStart is false')
+
+    if (action === 'pause') {
+      machine.state = 'paused'
+
+      return shown(machine)
+    }
+
+    if (action === 'exec') return exec(machine, json())
+
+    const file = inMachine(machine, `/${decodeURIComponent(action.replace(/^files\//u, ''))}`)
+
+    if (method === 'PUT') {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, body)
+
+      return { status: 200, json: { path: file, size: body.length } }
+    }
+
+    try {
+      return statSync(file).isDirectory()
+        ? { status: 200, json: { entries: [] } }
+        : { status: 200, bytes: readFileSync(file) }
+    } catch {
+      return failure(404, 'NOT_FOUND', `failed to read ${file}`)
+    }
+  }
+
+  const start = () => {
+    server = createServer((request, response) => {
+      const chunks: Buffer[] = []
+
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        const body = Buffer.concat(chunks)
+        const own: Received = { method: request.method ?? '', path: request.url ?? '', body: body.toString() }
+        received.push(own)
+        const given = answer(own, body)
+
+        if (cutOff?.(own) === true) {
+          cutOff = undefined
+          request.socket.destroy()
+
+          return
+        }
+
+        response.statusCode = given.status
+        response.setHeader('content-type', 'bytes' in given ? 'application/octet-stream' : 'application/json')
+        response.end('bytes' in given ? given.bytes : JSON.stringify(given.json))
+      })
+    })
+
+    server.listen(socket)
+  }
+
+  const stop = () => {
+    server?.closeAllConnections()
+    server?.close()
+    server = undefined
+  }
+
+  return {
+    directory,
+    socket,
+    received,
+    start,
+    stop,
+    /** Answers the next request that matches by closing its connection, once it is done. */
+    cutOffAfter: (matches: (request: Received) => boolean) => (cutOff = matches),
+    /** Puts a machine where smolvm leaves it while it saves its memory. */
+    beginPause: (name: string) => {
+      const machine = machines.get(name)
+
+      if (machine !== undefined) machine.state = 'pausing'
+    },
+    kill: (name: string) => {
+      const machine = machines.get(name)
+
+      if (machine === undefined) return
+      end(machine)
+      machine.state = 'stopped'
+    }
+  }
+}
+
+const servedStub = (prefix: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const stub = stubEngine(temporaryDirectory(prefix))
+      stub.start()
+
+      return stub
+    }),
+    stub => Effect.sync(stub.stop)
+  )
+
+const spec: EnvironmentSpec = {
+  runnerId: 'runner-1',
+  work: { kind: 'agent', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'binding-1' },
+  image: 'registry.test/image',
+  cpus: 2,
+  memory: GiB.make(3)
+}
+
+engineSuite(
+  'the Engine over its socket',
+  Layer.unwrap(
+    Effect.map(servedStub('keng-'), stub =>
+      Layer.merge(
+        engineLayer(stub.socket),
+        Layer.succeed(EngineUnderTest, {
+          image: 'image',
+          kill: environment => Effect.sync(() => stub.kill(environment)),
+          restart: Effect.gen(function* () {
+            stub.stop()
+            yield* Effect.forkDetach(Effect.delay(Effect.sync(stub.start), '700 millis'))
+          })
+        })
+      )
+    )
+  ),
+  // The wrapper the commands run in reads Linux's /proc.
+  { skip: !unixSocketsAllowed || process.platform !== 'linux' }
+)
+
+describe('the Engine over its socket', () => {
+  it.effect('fails with EngineUnavailable once the socket has been gone for 60 seconds', () =>
+    Effect.gen(function* () {
+      const engine = yield* Engine
+      const failing = yield* Effect.forkChild(Effect.flip(engine.list({})))
+
+      // Each try is a real connection, so time only moves on once the last has had time to fail.
+      for (let second = 0; second < 59; second += 1) {
+        yield* TestClock.withLive(Effect.sleep('5 millis'))
+        yield* TestClock.adjust('1 second')
+      }
+
+      yield* TestClock.withLive(Effect.sleep('50 millis'))
+      expect(failing.pollUnsafe()).toBeUndefined()
+
+      // The try that finds the time used up is the first after it.
+      yield* TestClock.adjust('2 seconds')
+      expect((yield* Fiber.join(failing))._tag).toBe('EngineUnavailable')
+    }).pipe(Effect.provide(engineLayer(`${temporaryDirectory('keng-')}/engine.sock`)))
+  )
+})
+
+// The wrapper that commands run in reads Linux's /proc.
+describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine over its socket', () => {
+  it.live(
+    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, and no network it may reach',
+    () =>
+      Effect.gen(function* () {
+        const stub = yield* servedStub('keng-')
+        const created = Schema.decodeEffect(Schema.fromJsonString(Schema.Json))
+        yield* Effect.flatMap(Engine, engine => engine.create(spec)).pipe(Effect.provide(engineLayer(stub.socket)))
+
+        expect(yield* created(stub.received[0]?.body ?? '')).toMatchObject({
+          image: 'registry.test/image',
+          cpus: 2,
+          memoryMb: 3072,
+          networkBackend: 'virtio-net',
+          allowedCidrs: [],
+          diskVolumes: ['/var/lib/docker']
+        })
+      })
+  )
+
+  it.live('makes one Environment, and starts a command once, when an answer is lost', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      stub.cutOffAfter(({ method }) => method === 'POST')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        expect(yield* engine.list({})).toHaveLength(1)
+
+        stub.cutOffAfter(({ path }) => path.endsWith('/exec'))
+        yield* engine.run(id, { command: ['sh', '-c', 'echo ran >> /var/tmp/ran'] })
+        yield* Effect.sleep('300 millis')
+
+        expect(new TextDecoder().decode(yield* engine.readFile(id, '/var/tmp/ran'))).toBe('ran\n')
+        expect(stub.received.filter(({ path }) => path.endsWith('/exec')).length).toBeGreaterThan(1)
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+
+  it.live('gives an Environment that is being paused as paused, not as gone', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        stub.beginPause(id)
+
+        expect(yield* engine.list({})).toMatchObject([{ id, state: 'paused' }])
+        expect(yield* engine.sample(id)).toMatchObject({ memoryMib: 0 })
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+
+  it.live('says why an image could not start, and not that the Environment is gone', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, image: missingImage })
+
+        expect(yield* Effect.flip(engine.start(id))).toEqual(
+          new EngineRefused({ operation: 'start an Environment', reason: 'image not found in the registry' })
+        )
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+
+  it.live('ends a command whose files a crash of the VM took part of, instead of waiting for the rest', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        const command = yield* engine.run(id, { command: ['sh', '-c', 'echo whole'] })
+        expect(yield* readCommandOutput(command)).toMatchObject({ output: 'whole\n', exit: { exitCode: 0 } })
+
+        const files = `${stub.directory}/${id}/kitman-${command.id}`
+        truncateSync(`${files}/output`, 2)
+        expect(yield* readCommandOutput(command)).toMatchObject({ output: 'wh', exit: { exitCode: 0 } })
+
+        truncateSync(`${files}/exit`, 0)
+        truncateSync(`${files}/id`, 0)
+        expect(yield* readCommandOutput(command)).toMatchObject({ output: 'wh', exit: { signal: 'SIGKILL' } })
+
+        rmSync(files, { recursive: true })
+        expect(yield* readCommandOutput(command)).toMatchObject({ output: '', exit: { signal: 'SIGKILL' } })
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
+  )
+})

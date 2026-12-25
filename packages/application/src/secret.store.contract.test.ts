@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, teams, secrets } from '@kitman/db'
+import { auditEvents, organizations, registryConnections, teams, secrets } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq } from 'drizzle-orm'
@@ -12,6 +12,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
+import { registryConnectionContext } from './registry-connection.store'
 import { SecretKeyring, secretKeyringFrom } from './secret-keyring'
 import { newTestKey, oldTestKey } from './secret-keyring.fixture'
 import { secretContext, SecretStore, SecretStoreLive } from './secret.store'
@@ -95,7 +96,14 @@ contract('Secrets against Postgres', () => {
   // The keys are this run's own, so nothing else can open or re-wrap these rows.
   afterAll(() =>
     runtime
-      .runPromise(KitmanDb.use(db => db.delete(secrets).where(eq(secrets.workspaceId, workspaceId))))
+      .runPromise(
+        KitmanDb.use(db =>
+          Effect.andThen(
+            db.delete(secrets).where(eq(secrets.workspaceId, workspaceId)),
+            db.delete(registryConnections).where(eq(registryConnections.workspaceId, workspaceId))
+          )
+        )
+      )
       .then(() => runtime.dispose())
   )
 
@@ -217,6 +225,56 @@ contract('Secrets against Postgres', () => {
         expect(yield* Effect.promise(() => rotated.runPromise(SecretStore.use(store => store.rewrapAll)))).toBe(0)
 
         expect(yield* opened(onlyNew, row)).toBe(value)
+      } finally {
+        yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
+      }
+    })
+  )
+
+  it.live("re-wraps a Registry Connection's data key with the Secrets'", () =>
+    Effect.gen(function* () {
+      const connection = { workspaceId, teamId, name: 'images', host: 'registry.example.com' }
+
+      yield* run(
+        Effect.gen(function* () {
+          const ring = yield* SecretKeyring
+          const db = yield* KitmanDb
+
+          yield* db.insert(registryConnections).values({
+            ...connection,
+            ...(yield* ring.seal(Redacted.make(value), registryConnectionContext(connection))),
+            id: `${id}-registry`,
+            username: 'deployer',
+            setByActorType: member.actorType,
+            setByActorId: member.actorId,
+            setAt: toDate(wallClockMillis())
+          })
+        })
+      )
+
+      const rotated = runtimeWith(`${newKey},${oldKey}`)
+      const onlyNew = runtimeWith(newKey)
+
+      try {
+        yield* Effect.promise(() => rotated.runPromise(SecretStore.use(store => store.rewrapAll)))
+
+        const reopened = yield* Effect.promise(() =>
+          onlyNew.runPromise(
+            Effect.gen(function* () {
+              const ring = yield* SecretKeyring
+              const db = yield* KitmanDb
+
+              const [row] = yield* db
+                .select()
+                .from(registryConnections)
+                .where(eq(registryConnections.id, `${id}-registry`))
+
+              return row === undefined ? undefined : yield* ring.open(row, registryConnectionContext(row))
+            }).pipe(Effect.map(credential => credential && Redacted.value(credential)))
+          )
+        )
+
+        expect(reopened).toBe(value)
       } finally {
         yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
       }
