@@ -116,7 +116,7 @@ const shipped = () => (shippedIndex ??= indexSections(docsIndex))
 
 /**
  * Ranks the docs sections for `query` by BM25, title words counting thrice, favouring sections that match every word,
- * the SDK export a query word names and the section it is the title of.
+ * the SDK export a query word names and the section it is the title of, plural or not.
  */
 export function searchDocs(input: { readonly query: string; readonly limit?: number | undefined }): DocsSearchResult {
   const index = shipped()
@@ -139,7 +139,8 @@ export function searchDocs(input: { readonly query: string; readonly limit?: num
       score += (idf * frequency * 2.2) / (frequency + 1.2 * (0.25 + (0.75 * length) / index.averageLength))
     }
 
-    const asked = named.has(exportName(section).toLowerCase()) || section.title.toLowerCase() === whole
+    const asked =
+      named.has(exportName(section).toLowerCase()) || terms(section.title).join(' ') === terms(whole).join(' ')
     const weight = asked ? ExactNameWeight : 1
 
     return matched === 0 ? [] : [{ section, score: score * weight * (matched / queryTerms.length) }]
