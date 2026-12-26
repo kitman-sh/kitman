@@ -48,6 +48,19 @@ button {
   cursor: pointer;
 }
 
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+/* Code is read letter by letter: `>=` and `--` must not join up. */
+code,
+kbd,
+pre {
+  font-variant-ligatures: none !important;
+}
+
 a {
   color: var(--moss);
   text-underline-offset: 4px;

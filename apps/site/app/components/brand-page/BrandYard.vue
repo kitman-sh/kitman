@@ -228,4 +228,11 @@ input::-moz-range-thumb {
   border-radius: 50%;
   background: var(--ball);
 }
+
+/* The headline takes the width, so the sun and moon cross below it. */
+@media (max-width: 760px) {
+  .scene {
+    top: 160px;
+  }
+}
 </style>

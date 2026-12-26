@@ -94,49 +94,49 @@ export const docsIndex: readonly DocSection[] = [
     "text": "## Starting a Run by hand\n\n**Start run** on a Task starts its Type's default Loop without moving it. See [Starting Runs from a Task](/docs/task-composition#starting-runs-from-a-task)."
   },
   {
-    "title": "Inbox",
+    "title": "Inbox guide",
     "path": "inbox",
     "level": 1,
     "link": "https://kitman.sh/docs/inbox",
     "text": "What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.\n\nKitman opens on your Inbox: the work that needs you, and news about the work you care about. Each item is one Task, Run or Proposal, with every Notification about it, newest first, and what is new since you last looked.\n\nThe list shows one row per Task: a Task's own news and its Runs collapse into it, headed by the Task's key and title once, with what happened last and how many Notifications it holds. Its icon and colour say how the work stands: succeeded, failed, canceled, needs you, or news that asks nothing. A row that asks for an action leads with it and reads **Needs you**."
   },
   {
-    "title": "Inbox › What arrives",
+    "title": "Inbox guide › What arrives",
     "path": "inbox#what-arrives",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#what-arrives",
     "text": "## What arrives\n\nYou hear when:\n\n- a Question waits on your answer, as a Run's Delivery Owner or the assignee of its Task;\n- a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;\n- a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Conductor that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;\n- a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));\n- a Question a [PM](/docs/missions-and-views) asked you or handed on to you is answered: its item asks **Was this yours to decide?**, and stays, so you can change your rating, until you mark it done;\n- a Proposal waits on your decision;\n- a Task is assigned to you, or someone mentions you;\n- a Task you subscribe to gets a comment, changes state, has Run progress, or its ChangeRequest changes.\n\nYou subscribe to a Task by being its assignee or creator, commenting on it, being mentioned in it, or following it. Nobody is told about their own action.\n\nItems that ask for an action (answer, review, retry, decide, start) clear themselves once the action is taken anywhere: in the Inbox, on the Task page, in the CLI or through an agent."
   },
   {
-    "title": "Inbox › Acting in place",
+    "title": "Inbox guide › Acting in place",
     "path": "inbox#acting-in-place",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#acting-in-place",
     "text": "## Acting in place\n\nOpen an item to act on it without leaving the Inbox: answer the Question, decide the Proposal, retry the Run or start another Loop, open the ChangeRequest, triage the Task, change its state, assignee or priority, or reply.\n\nMark items read or unread, done, or snooze them until later today, tomorrow, next week or a date and time you pick; on a row that collapses several, each acts on all of them, and opening the row shows every Notification and action it holds. Hover or focus a row's button to see what it does and its key. A new Notification brings a done item back. Unsubscribe from a Task to stop hearing about it.\n\nFrom the keyboard: **J** and **K** move between items, **Enter** opens one and **Esc** closes it, **E** marks it done, **U** read or unread, **H** snoozes, and **Z** undoes the last done or snooze. With a Task open, **C** replies, **S**, **P** and **A** change its state, priority and assignee, and **R** starts a Run. **?** lists them all with the control that does the same.\n\nNew items arrive live, and the navigation shows how many are unread."
   },
   {
-    "title": "Inbox › Review queue",
+    "title": "Inbox guide › Review queue",
     "path": "inbox#review-queue",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#review-queue",
     "text": "## Review queue\n\nThe **Review queue** lists everything waiting on you, oldest first, on one page: your Teams' open ChangeRequests that wait on a person's review, plans to review, the open Run Questions you may answer, and, for Workspace owners and admins, proposed Memory. Each item shows its Task, its Run, how long it has waited and who asked: the Run's Loop and the person who started it, or whoever opened the ChangeRequest or proposed the Memory.\n\nFrom the keyboard: **J** and **K** move between items, **A** approves, **R** requests changes, **O** opens the item on its own page and **S** skips it to the end of the queue for now. On a narrow screen, **Enter** opens the item in place of the queue and **Esc** goes back to it. What approve and request changes do depends on the item:\n\n| Item          | **A**                                               | **R**                                        |\n| ------------- | --------------------------------------------------- | -------------------------------------------- |\n| ChangeRequest | Approve its head                                    | Request changes, in your words               |\n| Plan          | Approve the plan, or take the recommended next step | Answer in your own words, or refine the plan |\n| Question      | Take the recommended answer                         | Answer in your own words                     |\n| Memory        | Accept it                                           | Reject it                                    |\n\nAn item leaves the queue as soon as it is resolved, here or anywhere else: on the forge, on the Run page, in the CLI or by its Run taking a default. A ChangeRequest leaves once it closes or merges, or once a person approves or requests changes on the head under review; it comes back when a new head is pushed. A review on GitHub or GitLab counts once the forge's webhook reports it, and only a person's: not a bot's, not the account Kitman reviews as, and not approval rules that pass with no approver."
   },
   {
-    "title": "Inbox › Commenting on a diff",
+    "title": "Inbox guide › Commenting on a diff",
     "path": "inbox#commenting-on-a-diff",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#commenting-on-a-diff",
     "text": "## Commenting on a diff\n\nWherever Kitman shows a ChangeRequest's diff, select one or more lines to comment on them. The comment box names the file, the side (old or new), the lines and the head commit you read. Each comment waits in your pending review, in this browser, until you submit the review:\n\n- **Comment** records the comments on the ChangeRequest.\n- **Request changes** records the review as changes requested and sends every comment, with its file, lines and head commit, as one note to the Run working on the ChangeRequest. An agent writing that branch reads it at once in its live Session; otherwise the next Step that writes the branch reads it, in that Run or a Run it called on the branch, such as Conductor. Review and Release Steps never get it. When no Run is working on it, the Loop that wrote it starts a new Run on that ChangeRequest's branch from your review, which reads the note first. Kitman shows whether the note is queued, delivered or not delivered, and why; **Send again** sends a note that reached no agent to where the work is now.\n- **Approve** approves the head you read, with your comments.\n\nEach comment then shows where it stands: **Sent** once the agent got the note, **Addressed in** the commit the agent's Run pushed after reading it once that commit changed the comment's lines, or **Resolved** once a person resolves it. A comment is marked **Outdated** when a later head changed its lines or dropped them from the diff; a comment on a file the diff no longer shows is listed under the diff, with its status. Your pending review is kept for you alone: another person signed in to the same browser does not see it."
   },
   {
-    "title": "Inbox › My Teams",
+    "title": "Inbox guide › My Teams",
     "path": "inbox#my-teams",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#my-teams",
     "text": "## My Teams\n\n**My Teams** shows what is happening across your Teams, by Task, in four groups: **Needs you**, **Waiting on you**, **Working** and **Finished**. It is a tab of the Inbox. Use it to help where work is stuck. A Task with an open ChangeRequest never drops out of it: once nothing else places it, such as a Run that is working or a recent Closure, it is in **Waiting on you**, even when no Run of it is in view."
   },
   {
-    "title": "Inbox › In a terminal",
+    "title": "Inbox guide › In a terminal",
     "path": "inbox#in-a-terminal",
     "level": 2,
     "link": "https://kitman.sh/docs/inbox#in-a-terminal",
@@ -196,7 +196,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "index#every-detail",
     "level": 2,
     "link": "https://kitman.sh/docs#every-detail",
-    "text": "## Every detail\n\n- [Tasks Guide](/docs/task-composition): Teams, keys, Workflow States, Task Types, Labels, relations, sub-tasks, moving Tasks and starting Runs.\n- [Scope a Task](/docs/scope-tasks): How to scope a Task, so an agent can build it in one session and a review of it ends.\n- [Handing Work to Agents](/docs/handing-work-to-agents): Ready for agents, each Task Type's default Loop, the Research Loop and what to do with a Start item in the Inbox.\n- [Triage](/docs/triage): How work reaches a Team's Triage, the actions on it, triage duty and Triage Rules.\n- [Inbox](/docs/inbox): What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.\n- [Missions and Saved Views](/docs/missions-and-views): Plan cross-Team work in Missions with Milestones, and save the ways you look at Tasks.\n- [Release Flows](/docs/release-flows): Common release flows built from Kitman's pieces, as settings and as Kit code, and how to compose your own.\n- [Loop Operations Guide](/docs/loop-operations): Agent guide for Loop catalog, Run inspection, and forking a Loop.\n- [Kits Guide](/docs/kits): Deploying, installing, publishing and syncing Kits.\n- [Runner Operations Guide](/docs/runner-operations): Operator guide for runner setup, health, leases, capabilities, and recovery."
+    "text": "## Every detail\n\n- [Tasks Guide](/docs/task-composition): Teams, keys, Workflow States, Task Types, Labels, relations, sub-tasks, moving Tasks and starting Runs.\n- [Scope a Task](/docs/scope-tasks): How to scope a Task, so an agent can build it in one session and a review of it ends.\n- [Handing Work to Agents](/docs/handing-work-to-agents): Ready for agents, each Task Type's default Loop, the Research Loop and what to do with a Start item in the Inbox.\n- [Triage](/docs/triage): How work reaches a Team's Triage, the actions on it, triage duty and Triage Rules.\n- [Inbox guide](/docs/inbox): What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.\n- [Missions and Saved Views](/docs/missions-and-views): Plan cross-Team work in Missions with Milestones, and save the ways you look at Tasks.\n- [Release Flows](/docs/release-flows): Common release flows built from Kitman's pieces, as settings and as Kit code, and how to compose your own.\n- [Loop Operations Guide](/docs/loop-operations): Agent guide for Loop catalog, Run inspection, and forking a Loop.\n- [Kits Guide](/docs/kits): Deploying, installing, publishing and syncing Kits.\n- [Runner Operations Guide](/docs/runner-operations): Operator guide for runner setup, health, leases, capabilities, and recovery."
   },
   {
     "title": "Kits Guide",
