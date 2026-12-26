@@ -41,7 +41,12 @@ import { TaskLinkService } from './task-link.service'
 import { TaskParticipationService } from './task-participation.service'
 import { TaskService } from './task.service'
 import { TaskThreadService } from './task-thread.service'
-import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
+import {
+  canManageWorkspace,
+  requireTeamContentAccessForActor,
+  WorkspaceAccessService,
+  teamContent
+} from './workspace-access.service'
 import { WorkspaceService } from './workspace.service'
 import { KitmanFeedbackService } from './kitman-feedback.service'
 
@@ -862,7 +867,9 @@ export const AgentToolServiceLive = Layer.effect(
           ...(input.credentialRefs === undefined ? undefined : { credentialRefs: input.credentialRefs })
         }
 
-        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput)
+        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput, {
+          changeSettings: canManageWorkspace(yield* workspaceAccess.requireWorkspaceMember(actor, owner.workspaceId))
+        })
 
         return { repoBinding }
       })

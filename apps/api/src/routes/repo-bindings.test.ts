@@ -84,6 +84,7 @@ describe('RepoBinding routes', () => {
         readonly actor?: ActorContext
         readonly workspaceId: string
         readonly input?: unknown
+        readonly may?: unknown
       }> = []
 
       const context = Context.empty().pipe(
@@ -97,9 +98,9 @@ describe('RepoBinding routes', () => {
 
                 return { items: [binding] }
               }),
-            create: (workspaceId, input) =>
+            create: (workspaceId, input, may) =>
               Effect.sync(() => {
-                calls.push({ method: 'create', workspaceId, input })
+                calls.push({ method: 'create', workspaceId, input, may })
 
                 return { ...binding, workspaceId, ...input }
               }),
@@ -170,11 +171,17 @@ describe('RepoBinding routes', () => {
       expect(calls.map(call => call.method)).toEqual([
         'requireWorkspaceMember',
         'list',
+        // The Workspace's member, who reads the Team it is for.
+        'requireWorkspaceMember',
         'requireWorkspaceMember',
         'create'
       ])
       expect(calls[0]).toMatchObject({ workspaceId: 'ws_1', actor: { actorType: 'human', userId: 'user_1' } })
-      expect(calls[3]).toMatchObject({ workspaceId: 'ws_1', input: { teamId: 'team-1', name: 'acme' } })
+      expect(calls[4]).toMatchObject({
+        workspaceId: 'ws_1',
+        input: { teamId: 'team-1', name: 'acme' },
+        may: { changeSettings: false }
+      })
     })
   )
 

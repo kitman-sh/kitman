@@ -118,7 +118,7 @@ contract('Team delivery on real PostgreSQL', () => {
   )
 
   it.live(
-    'forgets the platform of a repository added again, binds a removed one afresh, and moves no other Team’s',
+    'forgets the platform of a repository added again, changes its settings only for who may, binds a removed one afresh, and moves no other Team’s',
     () =>
       Effect.promise(() =>
         runtime.runPromise(
@@ -147,10 +147,25 @@ contract('Team delivery on real PostgreSQL', () => {
               rows => rows.map(row => row.projectPlatform)
             )
 
-            const bound = yield* service.create(space, { ...repository, teamId: owning, pathPrefix: 'app' })
+            const admin = { changeSettings: true }
+            const member = { changeSettings: false }
+            const elsewhere = { ...repository, teamId: other, defaultTargetBranch: 'develop' }
+            const bound = yield* service.create(space, { ...repository, teamId: owning, pathPrefix: 'app' }, member)
+
+            expect(
+              yield* service.create(
+                space,
+                { ...elsewhere, credentialRefs: [{ kind: 'local_env', envName: 'THEIRS' }] },
+                member
+              )
+            ).toEqual({
+              ...bound,
+              updatedAt: expect.any(String)
+            })
+
             yield* db.update(repoBindings).set({ projectPlatform: 'windows' }).where(eq(repoBindings.id, bound.id))
 
-            const again = yield* service.create(space, { ...repository, teamId: other, defaultTargetBranch: 'develop' })
+            const again = yield* service.create(space, elsewhere, admin)
 
             expect(again).toMatchObject({
               id: bound.id,
@@ -162,7 +177,7 @@ contract('Team delivery on real PostgreSQL', () => {
 
             yield* service.remove(space, bound.id)
 
-            expect(yield* service.create(space, { ...repository, teamId: other })).toMatchObject({
+            expect(yield* service.create(space, { ...repository, teamId: other }, member)).toMatchObject({
               id: bound.id,
               teamId: other,
               status: 'active'
@@ -171,7 +186,9 @@ contract('Team delivery on real PostgreSQL', () => {
             yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, other))
 
             const hidden = yield* Effect.flip(
-              service.create(space, repository).pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
+              service
+                .create(space, repository, admin)
+                .pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
             )
 
             expect(hidden).toMatchObject({ status: 403, message: 'You cannot add this repository' })
@@ -179,7 +196,7 @@ contract('Team delivery on real PostgreSQL', () => {
             yield* service.remove(space, bound.id)
 
             const rebound = yield* service
-              .create(space, repository)
+              .create(space, repository, member)
               .pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
 
             // The private Team keeps its removed binding, and the history that hangs on it.
@@ -189,7 +206,7 @@ contract('Team delivery on real PostgreSQL', () => {
             expect(yield* db.select().from(repoBindings).where(eq(repoBindings.id, bound.id))).toMatchObject([
               { teamId: other, status: 'disabled' }
             ])
-            expect((yield* service.create(space, { ...repository, teamId: other })).id).toBe(rebound.id)
+            expect((yield* service.create(space, { ...repository, teamId: other }, admin)).id).toBe(rebound.id)
           })
         )
       )

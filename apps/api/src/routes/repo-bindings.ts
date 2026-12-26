@@ -139,9 +139,19 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
 
       return run(
         Effect.gen(function* () {
-          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          const access = yield* WorkspaceAccessService
+          const member = yield* access.requireWorkspaceMember(actor, params.workspaceId)
 
-          return yield* (yield* RepoBindingService).create(params.workspaceId, body)
+          if (body.teamId !== undefined)
+            yield* requireTeamContentAccessForActor(
+              access,
+              actor,
+              teamContent(yield* (yield* TeamService).get(body.teamId, params.workspaceId))
+            )
+
+          return yield* (yield* RepoBindingService).create(params.workspaceId, body, {
+            changeSettings: canManageWorkspace(member)
+          })
         })
       )
     },

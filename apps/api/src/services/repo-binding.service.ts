@@ -46,7 +46,12 @@ interface RepoBindingServiceValue {
   readonly list: (workspaceId: string, teamId?: string) => Effect.Effect<RepoBindingListValue, Error>
   /** Every active binding in the Workspace, whatever its Team. */
   readonly listActive: (workspaceId: string) => Effect.Effect<RepoBinding[], Error>
-  readonly create: (workspaceId: string, input: RepoBindingCreate) => Effect.Effect<RepoBinding, Error>
+  /** Adds a repository. One that is there already keeps its settings, unless `may` lets the caller change them. */
+  readonly create: (
+    workspaceId: string,
+    input: RepoBindingCreate,
+    may: { readonly changeSettings: boolean }
+  ) => Effect.Effect<RepoBinding, Error>
   readonly getTeamSettings: (workspaceId: string, teamId: string) => Effect.Effect<TeamDeliverySettings, Error>
   /** `actor` is audited, in the same transaction, when it changes how the Team delivers. */
   readonly updateTeamSettings: (
@@ -480,7 +485,7 @@ export const RepoBindingServiceLive = Layer.effect(
           ),
           rows => rows.map(row => toRepoBinding(row))
         ),
-      create: (workspaceId, input) =>
+      create: (workspaceId, input, may) =>
         Effect.gen(function* () {
           assertSafeRepoBinding(input)
 
@@ -520,6 +525,15 @@ export const RepoBindingServiceLive = Layer.effect(
             status: 'active',
             projectPlatform: null,
             updatedAt: now
+          }
+
+          const changes = {
+            ...(input.repositoryUrl === undefined ? undefined : { repositoryUrl: input.repositoryUrl }),
+            ...(pathPrefix === undefined ? undefined : { pathPrefix }),
+            defaultTargetBranch: input.defaultTargetBranch,
+            ...(input.expectedBranch === undefined ? undefined : { expectedBranch: input.expectedBranch }),
+            ...(input.expectedCommitSha === undefined ? undefined : { expectedCommitSha: input.expectedCommitSha }),
+            ...(input.credentialRefs === undefined ? undefined : { credentialRefsJson: credentialRefs(input) })
           }
 
           // A removed binding holds its Team's history, so only a person who may read it binds it again.
@@ -573,16 +587,7 @@ export const RepoBindingServiceLive = Layer.effect(
                     ],
                     targetWhere: sql`${repoBindings.status} = 'active'`,
                     set: {
-                      ...(input.repositoryUrl === undefined ? undefined : { repositoryUrl: input.repositoryUrl }),
-                      ...(pathPrefix === undefined ? undefined : { pathPrefix }),
-                      defaultTargetBranch: input.defaultTargetBranch,
-                      ...(input.expectedBranch === undefined ? undefined : { expectedBranch: input.expectedBranch }),
-                      ...(input.expectedCommitSha === undefined
-                        ? undefined
-                        : { expectedCommitSha: input.expectedCommitSha }),
-                      ...(input.credentialRefs === undefined
-                        ? undefined
-                        : { credentialRefsJson: credentialRefs(input) }),
+                      ...(may.changeSettings ? changes : undefined),
                       projectPlatform: null,
                       updatedAt: now
                     },
