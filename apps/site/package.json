@@ -1,0 +1,29 @@
+{
+  "name": "@kitman/site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev --port 3020",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare",
+    "test": "vitest run",
+    "typecheck": "nuxt prepare && bun ../../scripts/with-threads.ts bun check --no-script --runExternalCode -b tsconfig.typecheck.json",
+    "lint:templates": "vize lint -c vize-lint.config.ts -q 'app/**/*.vue'"
+  },
+  "dependencies": {
+    "@comark/vue": "^0.8.1",
+    "@kitman/mcp": "workspace:*",
+    "@nuxt/fonts": "^0.14.0",
+    "comark": "^0.8.1",
+    "nuxt": "^4.6.4",
+    "shiki": "^4.6.0",
+    "vue": "^3.5.45",
+    "vue-router": "^5.4.0"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "typescript": "^6.0.3",
+    "vize": "0.935.0"
+  }
+}
