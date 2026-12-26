@@ -1,10 +1,13 @@
 import {
-  AcceptedDeploy,
+  type AcceptedDeploy,
   acceptedDeployMax,
   AcceptedDeploys,
+  acceptedDeployText,
+  deployTargetVariable,
+  deployVariableMax,
+  DeployVariableName,
   isSameDeploy,
-  namedRepository,
-  repositoryOnForgeText
+  namedRepository
 } from '@kitman/core/accepted-deploy'
 import { DeployTargetName } from '@kitman/core/deploy'
 import { reachedRootDockerSocket } from '@kitman/agent-runtime/runner-slice'
@@ -23,8 +26,14 @@ const AcceptedDeploysFile = Schema.Struct({ version: Schema.Literal(1), deploys:
 
 const isTargetName: (name: string) => boolean = Schema.is(DeployTargetName)
 
-/** What a person names on this machine as `<repository> <target>`. */
-export const namedDeploy = (repository: string | undefined, target: string | undefined) =>
+const isVariableName: (name: string) => boolean = Schema.is(DeployVariableName)
+
+/** What a person names on this machine as `<repository> <target>`, with the variables of each `--allow`. */
+export const namedDeploy = (
+  repository: string | undefined,
+  target: string | undefined,
+  allowed: readonly string[] = []
+) =>
   Effect.gen(function* () {
     if (repository === undefined || target === undefined || repository.startsWith('-') || target.startsWith('-'))
       return yield* new CliError({
@@ -43,10 +52,20 @@ export const namedDeploy = (repository: string | undefined, target: string | und
         message: `${target} is no Deploy Target name; one is like production or eu/staging`
       })
 
-    return AcceptedDeploy.make({ ...named, target })
-  })
+    const variables = [...new Set(allowed.flatMap(names => names.split(',')).map(name => name.trim()))]
 
-const deployText = (deploy: AcceptedDeploy) => `${repositoryOnForgeText(deploy)} to ${deploy.target}`
+    if (variables.includes(deployTargetVariable))
+      return yield* new CliError({ message: `${deployTargetVariable} is accepted without --allow` })
+
+    const invalid = variables.find(name => !isVariableName(name))
+
+    if (invalid !== undefined)
+      return yield* new CliError({
+        message: `--allow takes exact variable names, as in NPM_TOKEN,REGION, not '${invalid}'`
+      })
+
+    return { ...named, target, ...(variables.length === 0 ? undefined : { variables }) } satisfies AcceptedDeploy
+  })
 
 const changeableByOthers = (info: FileSystem.File.Info) => {
   const user = process.getuid?.()
@@ -77,12 +96,26 @@ export const acceptedDeploys = Effect.gen(function* () {
 const writeAcceptedDeploys = (deploys: readonly AcceptedDeploy[]) =>
   Effect.flatMap(acceptedDeploysPath, file => writePrivateJsonFile(file, { version: 1, deploys }))
 
-/** Records that this machine accepts `deploy`; false when it already did. */
+/** Records that this machine accepts `deploy`, adding its variables to those accepted before; what it accepts then. */
 export const acceptDeploy = (deploy: AcceptedDeploy) =>
   Effect.gen(function* () {
     const accepted = yield* acceptedDeploys
 
-    if (accepted.some(other => isSameDeploy(other, deploy))) return false
+    const before = accepted.find(other => isSameDeploy(other, deploy))
+    const variables = [...new Set([...(before?.variables ?? []), ...(deploy.variables ?? [])])]
+
+    if (variables.length > deployVariableMax)
+      return yield* new CliError({
+        message: `A deploy may set at most ${deployVariableMax} variables; revoke it and accept it with fewer`
+      })
+
+    if (before !== undefined) {
+      if (variables.length === (before.variables ?? []).length) return { added: false, deploy: before }
+      const widened = { ...before, variables }
+      yield* writeAcceptedDeploys(accepted.map(other => (other === before ? widened : other)))
+
+      return { added: true, deploy: widened }
+    }
 
     if (accepted.length >= acceptedDeployMax)
       return yield* new CliError({
@@ -91,13 +124,19 @@ export const acceptDeploy = (deploy: AcceptedDeploy) =>
 
     yield* writeAcceptedDeploys([...accepted, deploy])
 
-    return true
+    return { added: true, deploy }
   })
 
 /** `kitman runner deploys accept|list|revoke`: what this machine accepts, without asking Kitman. */
-export const runnerDeploysCommand = (args: readonly string[], json: boolean) =>
+export const runnerDeploysCommand = (
+  args: readonly string[],
+  { json, allowed }: { readonly json: boolean; readonly allowed: readonly string[] }
+) =>
   Effect.gen(function* () {
     const [action, repository, target, ...extra] = args
+
+    if (allowed.length > 0 && action !== 'accept')
+      return yield* new CliError({ message: '--allow goes with runner deploys accept' })
 
     if (action === 'list' && repository === undefined) {
       const accepted = yield* acceptedDeploys
@@ -105,32 +144,34 @@ export const runnerDeploysCommand = (args: readonly string[], json: boolean) =>
       if (json) return yield* printJson({ items: accepted })
 
       return yield* Console.log(
-        accepted.length === 0 ? 'This machine accepts no deploys' : accepted.map(deployText).join('\n')
+        accepted.length === 0 ? 'This machine accepts no deploys' : accepted.map(acceptedDeployText).join('\n')
       )
     }
 
     if ((action !== 'accept' && action !== 'revoke') || extra.length > 0)
       return yield* new CliError({
-        message: 'runner deploys takes accept <repository> <target>, revoke <repository> <target> or list'
+        message:
+          'runner deploys takes accept <repository> <target> [--allow <name>,<name>], revoke <repository> <target> or list'
       })
 
-    const deploy = yield* namedDeploy(repository, target)
+    const deploy = yield* namedDeploy(repository, target, allowed)
 
-    if (action === 'accept')
+    if (action === 'accept') {
+      const now = yield* acceptDeploy(deploy)
+
       return yield* Console.log(
-        (yield* acceptDeploy(deploy))
-          ? `This machine now accepts deploys of ${deployText(deploy)}`
-          : `This machine already accepts deploys of ${deployText(deploy)}`
+        `This machine ${now.added ? 'now' : 'already'} accepts deploys of ${acceptedDeployText(now.deploy)}`
       )
+    }
 
     const accepted = yield* acceptedDeploys
     const kept = accepted.filter(other => !isSameDeploy(other, deploy))
 
     if (kept.length === accepted.length)
-      return yield* new CliError({ message: `This machine does not accept deploys of ${deployText(deploy)}` })
+      return yield* new CliError({ message: `This machine does not accept deploys of ${acceptedDeployText(deploy)}` })
 
     yield* writeAcceptedDeploys(kept)
-    yield* Console.log(`This machine no longer accepts deploys of ${deployText(deploy)}`)
+    yield* Console.log(`This machine no longer accepts deploys of ${acceptedDeployText(deploy)}`)
   })
 
 /** Keeps Runner `runnerId` to deploys on this machine from now on, though Kitman may later say it has no role. */

@@ -5,7 +5,7 @@ import type {
   RunnerCredentialProvisionInput,
   RunnerRole
 } from '@kitman/core'
-import { repositoryOnForgeText } from '@kitman/core/accepted-deploy'
+import { acceptedDeployText } from '@kitman/core/accepted-deploy'
 import { onboardingTask } from '@kitman/core/repository-onboarding'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
@@ -216,7 +216,8 @@ export function initCommand(args: readonly string[]) {
 /**
  * `kitman pair [<code>] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
  * stored session, keeps its Runner running and syncs its Harnesses. A code minted for a Runner pairs that Runner alone.
- * With `--deploy <repository> <target>` that Runner has the role deploy, and this machine accepts that deploy.
+ * With `--deploy <repository> <target> [--allow <name>,<name>]` that Runner has the role deploy, and this machine accepts
+ * that deploy, setting those variables.
  */
 export function pairCommand(args: readonly string[]) {
   return Effect.gen(function* () {
@@ -230,7 +231,7 @@ export function pairCommand(args: readonly string[]) {
       if (credentialFile !== undefined)
         return yield* new CliError({
           message:
-            '--deploy records what this machine accepts, and --credential-file starts the Runner elsewhere; run kitman runner deploys accept <repository> <target> where it runs'
+            '--deploy records what this machine accepts, and --credential-file starts the Runner elsewhere; run kitman runner deploys accept <repository> <target> [--allow <name>,<name>] where it runs'
         })
 
       // A file this cannot add to fails here, before the code is spent.
@@ -302,12 +303,11 @@ const joinForDeploys = (
   Effect.gen(function* () {
     yield* keepToDeploys(runnerId)
 
-    if (deploy !== undefined)
-      yield* step(
-        'Deploys',
-        (yield* acceptDeploy(deploy)) ? 'set_up' : 'already',
-        `accepts ${repositoryOnForgeText(deploy)} to ${deploy.target}`
-      )
+    if (deploy !== undefined) {
+      const now = yield* acceptDeploy(deploy)
+
+      yield* step('Deploys', now.added ? 'set_up' : 'already', `accepts ${acceptedDeployText(now.deploy)}`)
+    }
 
     const warning = yield* dockerRootWarning
 
@@ -343,17 +343,21 @@ const pairAsOwner = (
     yield* step('Harness', 'set_up', `${synced.join(', ')} synced`)
   })
 
-/** What `--deploy <repository> <target>` names, and the other arguments. */
+/** What `--deploy <repository> <target> [--allow <name>,<name>]` names, and the other arguments. */
 const deployOfFlag = (args: readonly string[]) =>
   Effect.gen(function* () {
     const at = args.indexOf('--deploy')
 
     if (at === -1) return { deploy: undefined, rest: args }
 
-    return {
-      deploy: yield* namedDeploy(args[at + 1], args[at + 2]),
-      rest: [...args.slice(0, at), ...args.slice(at + 3)]
-    }
+    const others = [...args.slice(0, at), ...args.slice(at + 3)]
+
+    if (others.at(-1) === '--allow') return yield* new CliError({ message: '--allow requires variable names' })
+
+    const allowed = others.filter((_, index) => others[index - 1] === '--allow')
+    const rest = others.filter((arg, index) => arg !== '--allow' && others[index - 1] !== '--allow')
+
+    return { deploy: yield* namedDeploy(args[at + 1], args[at + 2], allowed), rest }
   })
 
 const credentialFileFlag = (args: readonly string[]) => {

@@ -770,6 +770,31 @@ describe('kitman pair --deploy', () => {
     )
   )
 
+  it.live('accepts the variables --allow names with the deploy', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { kitman } = setup(['kp_one'])
+          const allow = ['--allow', 'NPM_TOKEN,REGION']
+
+          yield* kitman([
+            'pair',
+            'kp_one',
+            '--deploy',
+            'github.com/acme/app',
+            'production',
+            ...allow,
+            '--api-url',
+            apiUrl
+          ]).pipe(noDocker)
+
+          expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN', 'REGION'] }])
+          expect(yield* logged).toContain('accepts github.com/acme/app to production with NPM_TOKEN, REGION')
+        }),
+      env
+    )
+  )
+
   it.live('registers a personal Runner with the role deploy beside the one that runs agents', () =>
     cliTest(
       () =>

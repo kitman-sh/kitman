@@ -5,16 +5,38 @@ const hostName = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/u
 
 const repositoryPath = /^(?!\.\.?(?:\/|$))[\w.~+-]+(?:\/(?!\.\.?(?:\/|$))[\w.~+-]+)+$/u
 
+/** A forge or model provider token, or a JWT: what a Runner reports of its machine must hold none. */
+const providerToken =
+  /(?:^|[^A-Za-z0-9])(?:sk-(?:ant-|proj-|or-v[0-9]|[A-Za-z0-9]{20})|gh[opsur]_[A-Za-z0-9]{16}|github_pat_\w{16}|glpat-[\w-]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/u
+
+const holdsNoToken = Schema.makeFilter((text: string) => !providerToken.test(text) || 'a name that holds no credential')
+
 /** A repository by its forge's lower-case host, with a port other than 443, and its path there as the forge writes it. */
 export const RepositoryOnForge = Schema.Struct({
   host: Schema.String.check(Schema.isMaxLength(260), Schema.isPattern(hostName)),
-  path: Schema.String.check(Schema.isMaxLength(500), Schema.isPattern(repositoryPath))
+  path: Schema.String.check(Schema.isMaxLength(500), Schema.isPattern(repositoryPath), holdsNoToken)
 })
 
 export type RepositoryOnForge = typeof RepositoryOnForge.Type
 
-/** A repository and Deploy Target a Runner's machine accepts deploys for, recorded there and not by Kitman. */
-export const AcceptedDeploy = Schema.Struct({ ...RepositoryOnForge.fields, target: DeployTargetName })
+/** The variable a deploy reads its Deploy Target from. */
+export const deployTargetVariable = 'KITMAN_DEPLOY_TARGET'
+
+/** The most variables one accepted deploy may set. */
+export const deployVariableMax = 200
+
+/** One variable's exact name; a shell reads a function from a name with other characters. */
+export const DeployVariableName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u), holdsNoToken)
+
+/**
+ * A repository and Deploy Target a Runner's machine accepts deploys for, recorded there and not by Kitman. Its deploys
+ * may set `variables`, from their Loop or from Secrets, and besides them only their Deploy Target.
+ */
+export const AcceptedDeploy = Schema.Struct({
+  ...RepositoryOnForge.fields,
+  target: DeployTargetName.check(holdsNoToken),
+  variables: Schema.optionalKey(Schema.Array(DeployVariableName).check(Schema.isMaxLength(deployVariableMax)))
+})
 
 export type AcceptedDeploy = typeof AcceptedDeploy.Type
 
@@ -24,6 +46,9 @@ export const acceptedDeployMax = 200
 export const AcceptedDeploys = Schema.Array(AcceptedDeploy).check(Schema.isMaxLength(acceptedDeployMax))
 
 export const repositoryOnForgeText = ({ host, path }: RepositoryOnForge) => `${host}/${path}`
+
+export const acceptedDeployText = ({ variables = [], ...deploy }: AcceptedDeploy) =>
+  `${repositoryOnForgeText(deploy)} to ${deploy.target}${variables.length === 0 ? '' : ` with ${variables.join(', ')}`}`
 
 const isRepositoryOnForge = Schema.is(RepositoryOnForge)
 
@@ -76,5 +101,6 @@ export const isCloneAddressOf = (repository: RepositoryOnForge, address: string)
   return ssh !== undefined && ssh.host === repository.host.replace(/:\d+$/u, '') && ssh.path === repository.path
 }
 
+/** Whether both are of one repository to one target, whatever variables each may set. */
 export const isSameDeploy = (a: AcceptedDeploy, b: AcceptedDeploy) =>
   a.host === b.host && a.path === b.path && a.target === b.target

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { isCloneAddressOf, namedRepository } from './accepted-deploy'
+import * as Schema from 'effect/Schema'
+import { AcceptedDeploy, isCloneAddressOf, namedRepository } from './accepted-deploy'
 
 const platform = { host: 'github.com', path: 'acme/platform' }
 
@@ -35,6 +36,28 @@ describe('namedRepository', () => {
     ''
   ])('refuses %j', named => {
     expect(namedRepository(named)).toBeUndefined()
+  })
+})
+
+describe('AcceptedDeploy', () => {
+  const isAcceptable = Schema.is(AcceptedDeploy)
+  const production = { ...platform, target: 'production' }
+  const random = '16C7e42F292c6912E7710c838347Ae178B4a'
+
+  test.each(['acme/task-scheduler', 'acme/sk-learn-contrib-models', 'sk-hynix/platform'])('accepts %s', path => {
+    expect(isAcceptable({ ...production, path })).toBe(true)
+  })
+
+  test.each([
+    `ghp_${random}`,
+    `glpat-${random}`,
+    `github_pat_${random}`,
+    `sk-proj-${random}`,
+    'eyJhbGci.eyJzdWIi.c2ln'
+  ])('refuses a credential in place of a name: %s', token => {
+    expect(isAcceptable({ ...production, path: `acme/${token}` })).toBe(false)
+    expect(isAcceptable({ ...production, target: `eu/${token}` })).toBe(false)
+    expect(isAcceptable({ ...production, variables: [token] })).toBe(false)
   })
 })
 
