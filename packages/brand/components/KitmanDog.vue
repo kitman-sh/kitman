@@ -8,9 +8,9 @@ const {
   tip = 'var(--white)',
   ball = '',
   asleep = false,
-  ground
+  ground = ''
 } = defineProps<{
-  /** The colour it stands on: its eye and the line round its ear are holes. */
+  /** The colour it stands on, which shows through its eye and round its ear: mint by day and ink by night unless given. */
   readonly ground?: string
   /** Its golden coat, for dark grounds. */
   readonly night?: boolean
@@ -23,7 +23,7 @@ const {
 
 const coat = computed(() => (night ? 'var(--butter)' : 'var(--ink)'))
 
-const hole = computed(() => ground ?? (night ? 'var(--ink)' : 'var(--mint)'))
+const hole = computed(() => ground || (night ? 'var(--ink)' : 'var(--mint)'))
 </script>
 
 <template>
