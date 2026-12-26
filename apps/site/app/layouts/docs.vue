@@ -49,7 +49,7 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
         <SiteIcon :name="menu ? 'close' : 'menu'" :size="22" />
       </button>
     </header>
-    <div :class="['frame', { front, menu }]">
+    <div :class="['frame', { front, listing: menu }]">
       <aside id="pages" class="side" @keydown.esc="close">
         <DocsWay />
         <DocsNav />
@@ -218,7 +218,7 @@ main {
     background: var(--white);
   }
 
-  .menu .side {
+  .listing .side {
     display: grid;
   }
 }
