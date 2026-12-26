@@ -14,7 +14,6 @@ import {
   GitlabConnectComplete,
   GitlabConnectStart
 } from '@kitman/core'
-import type { VerificationStore } from '@kitman/application'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import { ForbiddenError } from '../http-error'
@@ -37,7 +36,6 @@ type ForgeConnectionRouteContext = {
     | GitlabOAuthService
     | TeamService
     | RepoBindingService
-    | VerificationStore
     | WorkspaceAccessService
   >
 }
@@ -189,8 +187,7 @@ export const ForgeConnectionRoutes = new Elysia({ tags: ['ForgeConnections'] })
         Effect.gen(function* () {
           yield* requireAdmin(actor, params.workspaceId)
 
-          if (actor.actorType !== 'human')
-            return yield* new ForbiddenError('Only a person can approve the verifications binding brings in')
+          if (actor.actorType !== 'human') return yield* new ForbiddenError('Only a person can bind repositories')
 
           return yield* bindChosenRepositories(actor, params.workspaceId, params.connectionId, body)
         })
@@ -202,7 +199,7 @@ export const ForgeConnectionRoutes = new Elysia({ tags: ['ForgeConnections'] })
       response: { 200: standardResponse(ForgeRepositoryBindResult) },
       detail: {
         description:
-          'Bind repositories the connection reaches, and the projects of chosen GitLab groups (subgroups included), into one Team, existing or new, each on its default branch with its package.json check scripts approved as verifications. Repositories the Workspace has bound already are left as they are and reported. People only.'
+          "Bind repositories the connection reaches, and the projects of chosen GitLab groups (subgroups included), into one Team, existing or new, each on its default branch; each repository's checks come from its kitman.config.ts or conventional tasks. Repositories the Workspace has bound already are left as they are and reported. People only."
       }
     }
   )

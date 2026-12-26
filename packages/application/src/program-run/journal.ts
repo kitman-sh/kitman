@@ -36,6 +36,7 @@ import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
 import { cancelOpenQuestionsIn } from './questions'
@@ -59,6 +60,8 @@ export type ProgramOutcome =
       readonly failureSummary: string
       /** Its program stopped without ending, as a crash does, so its claims are kept for another Run to take over. */
       readonly died?: true
+      /** The cause on its own host the Runner found its program failed for. */
+      readonly hostCause?: RunnerHostCause
     }
 
 export interface JournalStore {
@@ -177,6 +180,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
   const settle = (
     lease: ProgramLease,
     status: 'suspended' | 'completed' | 'failed' | 'canceled',
+    hostCause: RunnerHostCause | undefined,
     afterwards: (
       tx: Transaction,
       run: typeof runs.$inferSelect,
@@ -188,7 +192,16 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         Effect.gen(function* () {
           const { run, unit } = yield* requireRunLease(tx, lease, true)
           const now = yield* currentDate
-          yield* tx.update(workUnits).set({ status, settledAt: now, updatedAt: now }).where(eq(workUnits.id, unit.id))
+          yield* tx
+            .update(workUnits)
+            .set({
+              status,
+              hostCause: hostCause ?? null,
+              hostRunnerId: hostCause === undefined ? null : lease.leaseOwnerId,
+              settledAt: now,
+              updatedAt: now
+            })
+            .where(eq(workUnits.id, unit.id))
           yield* afterwards(tx, run, now)
         })
       )
@@ -274,7 +287,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         })
       ),
     suspend: lease =>
-      settle(lease, 'suspended', (tx, run, now) =>
+      settle(lease, 'suspended', undefined, (tx, run, now) =>
         Effect.andThen(
           run.resumeRequested
             ? Effect.andThen(
@@ -286,7 +299,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         )
       ),
     finish: (lease, outcome) =>
-      settle(lease, outcome.status, (tx, run, now) =>
+      settle(lease, outcome.status, outcome.status === 'failed' ? outcome.hostCause : undefined, (tx, run, now) =>
         // A replay of a settled Run's journal finishes it again; the first finish already said how it ended.
         !unsettledStatuses.includes(run.status)
           ? Effect.void

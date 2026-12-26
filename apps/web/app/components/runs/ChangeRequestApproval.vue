@@ -214,7 +214,7 @@ defineExpose({ approve, requestChanges: openChanges })
         <h2 id="change-request-approval-heading" class="font-semibold text-highlighted">
           {{ view.open ? 'Waiting on your approval' : 'ChangeRequest' }}
         </h2>
-        <ULink class="text-primary hover:underline" :to="changeRequestQuery.data.value.url" target="_blank">
+        <ULink class="text-link hover:underline" :to="changeRequestQuery.data.value.url" target="_blank">
           {{ changeRequestQuery.data.value.title }}<span class="sr-only"> (opens in a new tab)</span>
         </ULink>
         <UBadge :label="changeRequestQuery.data.value.status" color="neutral" variant="subtle" />
@@ -237,7 +237,7 @@ defineExpose({ approve, requestChanges: openChanges })
             <span v-if="!view.aiReview.atHead" class="ms-2 text-muted">of an earlier head</span>
             <NuxtLink
               v-if="view.aiReview.runId"
-              class="ms-2 text-primary hover:underline"
+              class="ms-2 text-link hover:underline"
               :to="`/runs/${encodeURIComponent(view.aiReview.runId)}`"
             >
               Open the Review

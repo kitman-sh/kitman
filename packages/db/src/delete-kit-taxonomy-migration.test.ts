@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261020203000_delete_kit_taxonomy'
 
 contract('Kit taxonomy deletion migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'deletes the taxonomy Kits and every row referencing them, keeps other Kits and drops only pins nobody touched since the seed',
       () =>

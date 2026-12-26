@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261109143632_migrate_shipped_runs_to_workspace'
 
 contract('Shipped Run migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('moves shipped Runs and Kit pins to the Workspace without changing pinned code or execution state', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

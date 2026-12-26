@@ -103,7 +103,7 @@ defineExpose({ focus })
         <span aria-hidden="true">·</span>
         <span>Step <span class="font-mono">{{ shown.stepKey }}</span></span>
         <span v-if="shown.source.stepTo" aria-hidden="true">·</span>
-        <NuxtLink v-if="shown.source.stepTo" :to="shown.source.stepTo" class="inline-flex items-center gap-1 text-primary hover:underline">
+        <NuxtLink v-if="shown.source.stepTo" :to="shown.source.stepTo" class="inline-flex items-center gap-1 text-link hover:underline">
           <UIcon name="i-lucide-scroll-text" class="size-3.5" aria-hidden="true" />
           Transcript
         </NuxtLink>

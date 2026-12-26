@@ -615,6 +615,52 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
     })
   )
 
+  it.effect('ends the longest unused session of who holds the most when someone else needs one', () =>
+    Effect.gen(function* () {
+      const clock = fakeClock()
+      const app = createHostedMcpTestApp(baseContext(), clock.now)
+
+      const call = (userId: string, method: string, sessionId?: string) =>
+        Effect.promise(() =>
+          app.handle(
+            mcpRequest(
+              {
+                jsonrpc: '2.0',
+                id: 1,
+                method,
+                params: {
+                  protocolVersion: '2025-06-18',
+                  capabilities: {},
+                  clientInfo: { name: 'vitest', version: '1.0.0' }
+                }
+              },
+              { userId, ...(sessionId === undefined ? undefined : { sessionId }) }
+            )
+          )
+        )
+
+      const open = (userId: string) =>
+        Effect.map(call(userId, 'initialize'), response => response.headers.get('mcp-session-id') ?? undefined)
+
+      const early = yield* open('user_2')
+      clock.advance(1)
+      const busy: (string | undefined)[] = []
+
+      for (let index = 0; index < 255; index += 1) {
+        busy.push(yield* open('user_1'))
+        clock.advance(1)
+      }
+
+      const late = yield* open('user_3')
+
+      expect((yield* call('user_3', 'tools/list', late)).status).toBe(200)
+      expect((yield* call('user_2', 'tools/list', early)).status).toBe(200)
+      expect((yield* call('user_1', 'tools/list', busy[0])).status).toBe(404)
+      expect((yield* call('user_1', 'tools/list', busy[1])).status).toBe(200)
+      expect((yield* call('user_1', 'initialize')).status).toBe(429)
+    })
+  )
+
   it.effect('serves MCP initialization over Streamable HTTP', () =>
     Effect.gen(function* () {
       const app = yield* createTestApp(baseContext())

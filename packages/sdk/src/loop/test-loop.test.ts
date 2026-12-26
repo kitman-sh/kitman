@@ -21,6 +21,8 @@ import {
   loopManifest,
   ManifestInvalid,
   note,
+  pageSections,
+  RunFile,
   scriptedFailure,
   StepFailed,
   testLoop,
@@ -195,6 +197,65 @@ describe('testLoop', () => {
 
       expect(replayed.result).toEqual(recorded.result)
       expect(replayed.activities).toEqual([])
+    })
+  )
+
+  it.effect("reads the scripted sections of an agent's page, and no page in a file left out", () =>
+    Effect.gen(function* () {
+      const design = defineLoop({
+        id: 'design',
+        title: 'Design',
+        input: Schema.Struct({}),
+        output: Schema.Struct({ missing: Schema.Array(Schema.String), changed: Schema.Array(Schema.String) }),
+        agents: { designer: 'designer' },
+        checkout: 'none',
+        capabilities: ['agent_work'],
+        run: () =>
+          Effect.gen(function* () {
+            const drawn = yield* agent('designer')('design', {
+              prompt: 'Draw it',
+              output: Schema.Struct({ page: RunFile, screens: Schema.Array(Schema.String) })
+            })
+
+            const sections = yield* pageSections('sections', { file: drawn.page })
+
+            if (!sections.page) return yield* new StepFailed({ step: 'sections', reason: 'The design is not a page' })
+
+            return {
+              missing: drawn.screens.filter(screen => !sections.ids.includes(screen)),
+              changed: sections.changed
+            }
+          })
+      })
+
+      const script = {
+        input: {},
+        outputs: { design: { page: { runFile: 'file-1' }, screens: ['list', 'detail', 'settings'] } }
+      }
+
+      const read = yield* testLoop(design, {
+        ...script,
+        pages: { 'file-1': { ids: ['list', 'detail', 'list'], changed: ['detail'] } }
+      })
+
+      expect(read.result).toEqual(Exit.succeed({ missing: ['settings'], changed: ['detail'] }))
+
+      const unscripted = yield* testLoop(design, { ...script, pages: {} })
+
+      expect(Exit.isFailure(unscripted.result) && Cause.squash(unscripted.result.cause)).toMatchObject({
+        reason: 'The design is not a page'
+      })
+
+      const refused = yield* testLoop(design, {
+        ...script,
+        hostSteps: { sections: scriptedFailure('Run File "design.html" is not available', 'run_file_unavailable') }
+      })
+
+      expect(Exit.isFailure(refused.result) && Cause.squash(refused.result.cause)).toMatchObject({
+        step: 'sections',
+        reason: 'Run File "design.html" is not available',
+        code: 'run_file_unavailable'
+      })
     })
   )
 

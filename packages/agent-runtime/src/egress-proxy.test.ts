@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { once } from 'node:events'
-import { connect, createServer, type AddressInfo, type Server } from 'node:net'
-import { egressAllowed, startEgressProxy } from './egress-proxy'
+import { connect, createServer, isIP, type AddressInfo, type Server } from 'node:net'
+import { egressAllowed, egressPermitted, egressProxyArguments, startEgressProxy, type Egress } from './egress-proxy'
 
 describe('egressAllowed', () => {
   const hosts = ['registry.npmjs.org', 'kitman.example.com:8443', '*.githubusercontent.com']
@@ -15,6 +15,59 @@ describe('egressAllowed', () => {
     expect(egressAllowed(hosts, 'raw.githubusercontent.com', 443)).toBe(true)
     expect(egressAllowed(hosts, 'githubusercontent.com', 443)).toBe(false)
     expect(egressAllowed(hosts, 'evil.example', 443)).toBe(false)
+  })
+})
+
+describe('egressPermitted', () => {
+  it('lets an open network reach anything but a blocked host, however it is spelled', () => {
+    const egress = {
+      hosts: 'open',
+      blocked: ['evil.example', '*.wide.example', 'ported.example:22', '10.0.0.4']
+    } as const
+
+    for (const [host, port] of [
+      ['fine.example', 443],
+      ['wide.example', 443],
+      ['ported.example', 443],
+      ['10.0.0.5', 80],
+      ['2001:db8::1', 443]
+    ] as const)
+      expect([host, egressPermitted(egress, host, port)]).toEqual([host, true])
+
+    for (const [host, port] of [
+      ['evil.example', 443],
+      ['EVIL.example.', 80],
+      ['evil%2eexample', 443],
+      ['a.b.wide.example', 443],
+      ['ported.example', 22],
+      ['10.4', 80],
+      ['0x0a.0.0.4', 80],
+      ['::ffff:10.0.0.4', 80],
+      ['not a host', 443]
+    ] as const)
+      expect([host, egressPermitted(egress, host, port)]).toEqual([host, false])
+  })
+
+  it('refuses a blocked name under an allowed wildcard', () => {
+    const egress = { hosts: ['*.example.com'], blocked: ['evil.example.com'] }
+
+    expect(egressPermitted(egress, 'fine.example.com', 443)).toBe(true)
+    expect(egressPermitted(egress, 'evil.example.com', 443)).toBe(false)
+    expect(egressPermitted(egress, 'example.org', 443)).toBe(false)
+  })
+})
+
+describe('egressProxyArguments', () => {
+  it('names the allowlist and a block list where there is one, or * for an open network and the machine it runs on', () => {
+    expect(egressProxyArguments({ hosts: ['a.example', 'b.example'], blocked: [] })).toEqual(['a.example,b.example'])
+    expect(egressProxyArguments({ hosts: ['a.example'], blocked: ['c.example'] })).toEqual(['a.example', 'c.example'])
+    expect(
+      egressProxyArguments({
+        hosts: 'open',
+        blocked: ['c.example', 'd.example'],
+        runner: { addresses: ['192.168.1.20', '172.17.0.1/16'], except: ['kitman.example:443'] }
+      })
+    ).toEqual(['*', 'c.example,d.example', '192.168.1.20,172.17.0.1/16', 'kitman.example:443'])
   })
 })
 
@@ -315,6 +368,90 @@ describe('the egress proxy', () => {
 
       expect(client.writableLength).toBeGreaterThan(0)
     }).pipe(Effect.scoped)
+  )
+
+  /** The status `target` gets from a proxy with `egress`, where every name resolves to `resolved`. */
+  const statusOf = (egress: Egress, target: string, resolved: readonly string[] = []) =>
+    Effect.gen(function* () {
+      const guarded = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startEgressProxy({
+            ...egress,
+            port: 0,
+            hostname: '127.0.0.1',
+            lookup: (_host, options, callback) => {
+              const found = resolved.map(address => ({ address, family: isIP(address) }))
+
+              return options.all === true
+                ? callback(null, found)
+                : callback(null, found[0]?.address ?? '', found[0]?.family)
+            }
+          })
+        ),
+        server => Effect.sync(() => server.close())
+      )
+
+      const answer = yield* Effect.callback<string>(resume => {
+        const socket = connect(port(guarded), '127.0.0.1', () =>
+          socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`)
+        )
+
+        let received = ''
+        socket.on('data', chunk => (received += chunk.toString()))
+        socket.on('close', () => resume(Effect.succeed(received)))
+      })
+
+      return Number(answer.split(' ')[1])
+    }).pipe(Effect.scoped)
+
+  it.live("keeps an open network off the Runner's machine, by address and by name", () =>
+    Effect.gen(function* () {
+      const at = port(upstream)
+      const open = { hosts: 'open', runner: { addresses: ['192.0.2.7', '198.51.100.1/24'], except: [] } } as const
+
+      for (const host of [
+        '127.0.0.1',
+        '[::1]',
+        '[::ffff:127.0.0.1]',
+        '0.0.0.0',
+        '169.254.169.254',
+        '100.100.100.200',
+        '192.0.2.7',
+        '[::ffff:192.0.2.7]',
+        '198.51.100.99'
+      ])
+        expect([host, yield* statusOf(open, `${host}:${at}`)]).toEqual([host, 403])
+
+      for (const address of ['127.0.0.1', '::ffff:127.0.0.1', '169.254.169.254', '192.0.2.7'])
+        expect([address, yield* statusOf(open, `name.example:${at}`, [address])]).toEqual([address, 502])
+    })
+  )
+
+  it.live('lets an open network reach the hosts it may on that machine, on their port alone', () =>
+    Effect.gen(function* () {
+      const at = port(upstream)
+
+      const open = {
+        hosts: 'open',
+        runner: { addresses: [], except: [`kitman.example:${at}`] }
+      } as const
+
+      expect(yield* statusOf(open, `kitman.example:${at}`, ['127.0.0.1'])).toBe(200)
+      expect(yield* statusOf(open, `kitman.example:${port(echo)}`, ['127.0.0.1'])).toBe(502)
+      expect(yield* statusOf(open, `other.example:${at}`, ['127.0.0.1'])).toBe(502)
+      expect(yield* statusOf({ ...open, blocked: ['kitman.example'] }, `kitman.example:${at}`, ['127.0.0.1'])).toBe(403)
+    })
+  )
+
+  it.live("sends no allowlisted name to a cloud's metadata address", () =>
+    Effect.gen(function* () {
+      const at = port(upstream)
+
+      expect(yield* statusOf({ hosts: ['*.example'] }, `name.example:${at}`, ['169.254.169.254'])).toBe(502)
+      expect(yield* statusOf({ hosts: ['*.example'] }, `name.example:${at}`, ['169.254.169.254', '127.0.0.1'])).toBe(
+        200
+      )
+    })
   )
 
   it.live('tunnels to an allowlisted host and refuses any other', () =>

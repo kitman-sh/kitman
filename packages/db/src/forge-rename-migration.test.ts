@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261027160300_call_code_hosts_forges'
 
 contract('Code host to Forge migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect("renames the CA variable a ForgeConnection's TLS policy names, and nothing else in its settings", () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

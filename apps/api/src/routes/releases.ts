@@ -190,7 +190,7 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
       response: { 200: standardResponse(DeployTargetsView) },
       detail: {
         description:
-          "A repository's Deploy Targets, those its ordered list names in that order and then any other a Deploy named, each with what it runs (running, and runningRelease when Kitman recorded that tag's Release), waiting: the Releases published after the one it runs, or all while it runs none, newest first and at most 20, with the ChangeRequests and Tasks each contains and its latestDeploy to the target, and history: its Deploys newest first, at most 20, each with its status and Run. teamId is the repository's Team, whose Loops a Deploy from the view runs. A Release, ChangeRequest or Task the reader may not see is left out; not found for a repository they may not read."
+          "A repository's Deploy Targets, those its ordered list names in that order and then any other a Deploy named, each with its Runners and what their machines accept, the deploy files last approved for it, what it runs (running, and runningRelease when Kitman recorded that tag's Release), waiting: the Releases published after the one it runs, or all while it runs none, newest first and at most 20, with the ChangeRequests and Tasks each contains and its latestDeploy to the target, and history: its Deploys newest first, at most 20, each with its status and Run. teamId is the repository's Team, whose Loops a Deploy from the view runs. A Release, ChangeRequest or Task the reader may not see is left out; not found for a repository they may not read."
       }
     }
   )

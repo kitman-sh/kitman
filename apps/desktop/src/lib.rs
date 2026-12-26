@@ -1,5 +1,6 @@
 pub mod api;
 pub mod app;
+mod brand;
 pub mod config;
 pub mod demo;
 pub mod inbox;

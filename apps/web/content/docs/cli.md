@@ -5,17 +5,19 @@ description: Pair a machine, repair a machine or checkout, and work with Kitman 
 
 # Kitman CLI
 
-You start in the web; see [Getting Started](/docs/getting-started). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
+You start in the web; see [Your first fetch](/docs/start/first-fetch). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
 
 ## Pair a machine
 
 The **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:
 
 ```sh
-kitman pair <pairing code>
+kitman pair <pairing code> --api-url <your API's address>
 ```
 
-`kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+
+`kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
 ## Repair a machine or a checkout
 
@@ -63,7 +65,7 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
-Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks and commands it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from and a `build` command with its platforms, and exits 1 naming the key path of each error. `--json` prints the resolved value:
 
 ```sh
 kitman validate
@@ -78,29 +80,68 @@ kitman verify run
 kitman verify run test --json
 ```
 
-Approve the verifications Runs use in the current repository, and list them with `kitman verify list --approved`:
+A repository's checks and the commands a Loop's `command` Step runs by name are declared in its `kitman.config.ts`, reviewed and merged with its code; Kitman keeps none of them. Mark a check as the repository's pipeline with `pipeline: true`, for a forge that runs none, or as reading the target branch with `readsTarget: true`, such as a migration history test, so its result is never reused:
 
-```sh
-kitman verify list --approved
-kitman verify add test "bun run test"
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: {
+    test: 'bun run test',
+    quality: { command: 'scripts/check.sh', pipeline: true },
+    'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
+  },
+  commands: { changelog: '.kitman/changelog' }
+})
 ```
 
-For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Shepherd runs it on a Runner for each ChangeRequest head and reports the result:
+If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
 
-```sh
-kitman verify add quality scripts/check.sh --pipeline
+A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { export: 'scripts/export.sh' },
+  repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }]
+})
 ```
 
-Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Shepherd also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
+Name it as `owner/name`, or `host/owner/name` when the Workspace has that name on two forges. It must be connected to the same Workspace, in a Team your Runner serves; a private Team's repository is only for that Team's own Runs. While that command runs, and for nothing else, git reaches `https://github.com/acme/site.git`, or the same URL on its own forge, with a token for that one repository. Use that HTTPS URL with its `.git` and the owner and name as they are on the forge; git uses no token for any other form. When the Run's base branch lists any repository for a command, Kitman takes the list, and that command, from the repository's default branch, and the command must run at a revision that branch holds. A base branch without the entry, such as an older release branch, gives the command none. `deploy` may then be given only tags the default branch holds. Its Step may set no `env` for it but `KITMAN_DEPLOY_TARGET`. `setup`, `start` and `after-merge` can't have one, since Kitman also runs them for agents and checks. Where Kitman cannot make a GitLab token for the repository, enter one as below, to fetch and also to push for `push`; without it the command fails before it starts.
+
+`kitman validate` checks the file and lists what it gives.
+
+Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
 
 ```sh
-kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
+printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch
+kitman repo token list platform/api
+kitman repo token remove platform/api --purpose fetch
 ```
 
-Approve a command that a Loop's `command` Step runs by name, with its own arguments, with `--command`. `verify` never runs it as a check, so `--pipeline` and `--reads-target` are refused with it. Approving the name again without `--command` keeps it a command:
+Older than 19.2, use a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, use a fine-grained personal access token with Code: Download to fetch or Code: Push to push, and with Personal Access Token: Read, so Kitman can check it.
+
+In the web, **Settings → Forges** lists under each GitLab connection how Runners reach its repositories, those without a token first. There whoever may bind the repository enters, replaces or removes a token, and the dialog names the permissions to choose and opens the GitLab page that makes it.
+
+Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
 
 ```sh
-kitman verify add changelog .kitman/changelog --command
+printf %s "$TOKEN" | kitman registry add images --host registry.gitlab.com --username <deploy token user name> --path-prefix acme/app --team platform
+kitman registry list --team platform
+kitman registry remove images --team platform
+```
+
+On GitLab, use a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) with `write_registry` and `read_registry`, as GitLab needs both for a push. `--path-prefix` limits the connection to that path and the repositories below it. Before Kitman keeps the credential it logs in at the registry's token endpoint once, asking to push to `--repository`, or else to the path prefix, and refuses a credential that cannot, with the registry's status. Name with `--repository` one you push to when the prefix is a group or an account: GitLab lists a repository from the first time a push to it is allowed.
+
+The registry must issue tokens that say which repository they are for, as GitLab, Docker Hub and Harbor do. Kitman refuses one that does not, such as GitHub's, whose token holds the credential itself.
+
+A repository names the connection its pushes use in its `kitman.config.ts`. Kitman takes the Team's connection of that name, else the Workspace's:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({ sandbox: { registry: 'images' } })
 ```
 
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
@@ -118,7 +159,15 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
-Each `run`, `loop`, `agent`, `verify`, `constraint`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+Set a Secret from stdin, for the Workspace, for a Team, or for the deploys of a repository to one Deploy Target. Those deploys get its value once a person has approved their deploy files; see [Missions and views](/docs/missions-and-views):
+
+```sh
+printf %s "$TOKEN" | kitman secret set GRAFANA_TOKEN --host grafana.example.com --team API
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm --repository acme/app
+```
+
+Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs
 

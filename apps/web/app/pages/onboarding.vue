@@ -53,7 +53,7 @@ definePageMeta({ layout: 'auth' })
 <template>
   <div class="kitman-onboarding-page">
     <header class="kitman-onboarding-page-header">
-      <img class="size-8" src="/kitman-signal.svg" alt="">
+      <CommonKitman class="kitman-onboarding-dog wag-slow blink" ground="var(--kitman-side)" />
       <h1>Set up {{ workspaceName }}</h1>
       <UButton :to="appDefaultPath" label="Finish later" color="neutral" variant="ghost" size="sm" class="ms-auto" />
     </header>
@@ -98,8 +98,14 @@ definePageMeta({ layout: 'auth' })
 }
 
 .kitman-onboarding-page-header h1 {
-  font-size: 1.05rem;
-  font-weight: 700;
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
   color: var(--ui-text-highlighted);
+}
+
+.kitman-onboarding-dog {
+  width: 4.5rem;
 }
 </style>

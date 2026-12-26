@@ -275,7 +275,7 @@ const seedWorkspace = (label: string) =>
             deliveryTools: [],
             bun: { available: true },
             secretProviderTypes: [],
-            resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 3_600 }
+            resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
           },
           lastHeartbeatAt: now,
           credentialProvisionedAt: now,
@@ -345,8 +345,8 @@ contract('Run Files read through the API', () => {
     () =>
       Effect.gen(function* () {
         const [a, b] = yield* seeded
-        const asA = { cookie: a.owner.cookie }
-        const asB = { cookie: b.owner.cookie }
+        const asA = { origin: apiUrl, cookie: a.owner.cookie }
+        const asB = { origin: apiUrl, cookie: b.owner.cookie }
 
         const listed = yield* call(app, `/v1/runs/${a.runId}/files`, { headers: asA })
 
@@ -388,7 +388,7 @@ contract('Run Files read through the API', () => {
         const [a] = yield* seeded
 
         const issued = yield* call(app, `/v1/runs/${a.runId}/files/urls`, {
-          headers: { cookie: a.owner.cookie },
+          headers: { origin: apiUrl, cookie: a.owner.cookie },
           body: { ids: [fileId(a, 'kept')], use: 'download' }
         })
 
@@ -430,7 +430,7 @@ contract('Run Files read through the API', () => {
     () =>
       Effect.gen(function* () {
         const [a] = yield* seeded
-        const asA = { cookie: a.owner.cookie }
+        const asA = { origin: apiUrl, cookie: a.owner.cookie }
 
         const urls = (ids: readonly string[]) =>
           call(app, `/v1/runs/${a.runId}/files/urls`, { headers: asA, body: { ids, use: 'view' } })
@@ -454,7 +454,7 @@ contract('Run Files read through the API', () => {
     () =>
       Effect.gen(function* () {
         const [a] = yield* seeded
-        const asA = { cookie: a.owner.cookie }
+        const asA = { origin: apiUrl, cookie: a.owner.cookie }
 
         const listed = yield* call(appWithoutContentAccess, `/v1/runs/${a.runId}/files`, { headers: asA })
 
@@ -505,17 +505,17 @@ contract('Run Files read through the API', () => {
         const [, b] = yield* seeded
         // Its own Workspace, so the files the other cases read stay kept.
         const c = yield* seedWorkspace('c')
-        const asC = { cookie: c.owner.cookie }
+        const asC = { origin: apiUrl, cookie: c.owner.cookie }
         const kept = `/v1/runs/${c.runId}/files/${fileId(c, 'kept')}`
 
-        const remove = (api: Api, path: string, headers: { readonly cookie: string }) =>
+        const remove = (api: Api, path: string, headers: { readonly origin: string; readonly cookie: string }) =>
           call(api, path, { method: 'DELETE', headers, body: { note: 'Shows an API token' } })
 
         const unknown = yield* remove(app, `/v1/runs/${c.runId}/files/${id}-nothing`, asC)
 
         expect(unknown.status).toBe(404)
         expect([
-          yield* remove(app, kept, { cookie: b.owner.cookie }),
+          yield* remove(app, kept, { origin: apiUrl, cookie: b.owner.cookie }),
           yield* remove(appWithoutContentAccess, kept, asC)
         ]).toEqual([unknown, unknown])
 
@@ -571,7 +571,7 @@ contract('Run Files read through the API', () => {
       Effect.gen(function* () {
         const [, b] = yield* seeded
         const d = yield* seedWorkspace('d')
-        const asD = { cookie: d.owner.cookie }
+        const asD = { origin: apiUrl, cookie: d.owner.cookie }
         const logId = createId()
         const objectKey = `workspaces/${d.workspaceId}/runs/${d.runId}/files/${logId}`
         objectKeys.push(objectKey)
@@ -632,7 +632,7 @@ contract('Run Files read through the API', () => {
 
         expect(unknown.status).toBe(404)
         expect([
-          yield* call(app, log, { headers: { cookie: b.owner.cookie } }),
+          yield* call(app, log, { headers: { origin: apiUrl, cookie: b.owner.cookie } }),
           yield* call(appWithoutContentAccess, log, { headers: asD })
         ]).toEqual([unknown, unknown])
         expect((yield* call(app, `${log}?length=0`, { headers: asD })).status).toBe(400)
@@ -645,7 +645,7 @@ contract('Run Files read through the API', () => {
     () =>
       Effect.gen(function* () {
         const e = yield* seedWorkspace('e')
-        const asE = { cookie: e.owner.cookie }
+        const asE = { origin: apiUrl, cookie: e.owner.cookie }
         const logId = createId()
         const objectKey = `workspaces/${e.workspaceId}/runs/${e.runId}/files/${logId}`
         objectKeys.push(objectKey)

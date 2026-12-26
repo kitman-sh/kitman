@@ -390,7 +390,7 @@ describe('routeModelChoices', () => {
     expect(routed.choices).toEqual([{ harness: 'opencode', model: 'deepseek-v4.1-flash' }])
   })
 
-  test('orders the tiers by posture and effort for planning and review', () => {
+  test('orders the tiers by posture and effort for planning', () => {
     const tiersOf = (role: RoutingRole, posture: RoutingPosture, effort: AgentEffort) =>
       orderOf({ policy: { posture }, role, domain: 'backend', effort })
 
@@ -445,19 +445,17 @@ describe('routeModelChoices', () => {
   })
 
   test('demotes avoidProvider for reviewer and judge without dropping the last available provider', () => {
-    // Backend authored by google -> reviewer avoids google, picks openai (codex) first, keeps google after
+    // Backend authored by openai -> reviewer avoids openai, keeps its models after the other flagships
     const review = routeModelChoices({
       role: 'reviewer',
       domain: 'backend',
       effort: 'high',
-      avoidProvider: 'google'
+      avoidProvider: 'openai'
     })
 
-    expect(review.choices[0]).toEqual({ harness: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
-    expect(review.provenance.crossVendorAvoided).toBe('google')
-    expect(review.choices.some(choice => choice.harness === 'antigravity' && choice.model === 'gemini-4-neon')).toBe(
-      true
-    )
+    expect(review.choices[0]).toEqual({ harness: 'claude', model: 'sonnet', effort: 'high' })
+    expect(review.provenance.crossVendorAvoided).toBe('openai')
+    expect(review.choices.some(choice => choice.harness === 'codex' && choice.model === 'gpt-6.3-astra')).toBe(true)
 
     // Judge avoids anthropic across both claude and antigravity/claude-opus-5-5
     const judge = routeModelChoices({
@@ -484,7 +482,7 @@ describe('routeModelChoices', () => {
     // Cross-vendor review disabled -> does not demote
     const disabledCrossVendor = routeModelChoices({
       policy: { crossVendorReview: false },
-      role: 'reviewer',
+      role: 'judge',
       domain: 'backend',
       avoidProvider: 'google'
     })
@@ -596,8 +594,8 @@ const orders = {
   designer: 'opus opus55 astra astraPi neon',
   implementer: 'opus opus55 astra astraPi sonnet deepseek haiku neon',
   releaser: 'opus opus55 astra astraPi sonnet deepseek haiku neon',
-  reviewer: 'neon astra astraPi opus opus55 sonnet deepseek haiku',
-  'plan-reviewer': 'astra astraPi opus opus55 neon sonnet deepseek haiku'
+  reviewer: 'sonnet astra astraPi opus opus55 deepseek haiku',
+  'plan-reviewer': 'opus opus55 astra astraPi sonnet deepseek haiku'
 } as const satisfies Record<(typeof familyRankedRoles)[number], string>
 
 describe('default order per role', () => {
@@ -656,8 +654,8 @@ describe('placing a new model by its family and tier', () => {
     expect(orderWith('designer', nova)).toBe('opus opus55 astra astraPi neon nova')
     expect(orderWith('implementer', nova)).toBe('opus opus55 astra astraPi nova sonnet deepseek haiku neon')
     expect(orderWith('releaser', nova)).toBe('opus opus55 astra astraPi nova sonnet deepseek haiku neon')
-    expect(orderWith('reviewer', nova)).toBe('neon astra astraPi opus opus55 nova sonnet deepseek haiku')
-    expect(orderWith('plan-reviewer', nova)).toBe('astra astraPi opus opus55 neon nova sonnet deepseek haiku')
+    expect(orderWith('reviewer', nova)).toBe('sonnet astra astraPi opus opus55 nova deepseek haiku')
+    expect(orderWith('plan-reviewer', nova)).toBe('opus opus55 astra astraPi nova sonnet deepseek haiku')
   })
 
   test('a flagship of a listed family stays with it, and takes its reservation', () => {
@@ -733,14 +731,83 @@ describe('placing a new model by its family and tier', () => {
   })
 })
 
+describe('reviewing code with Sonnet, plans with Opus, and neither with a Google model', () => {
+  const reviewingRoles = ['reviewer', 'plan-reviewer'] as const
+
+  test('Sonnet ranks as a flagship, behind a cheaper tier only where the posture puts that tier first', () => {
+    const orderAt = (posture: RoutingPosture, effort: AgentEffort) =>
+      orderOf({ policy: { posture }, role: 'reviewer', domain: 'backend', effort })
+
+    for (const effort of AgentEfforts) expect(orderAt('best', effort)).toBe(orders.reviewer)
+    expect(orderAt('balanced', 'low')).toBe('sonnet deepseek haiku astra astraPi opus opus55')
+    expect(orderAt('balanced', 'medium')).toBe(orders.reviewer)
+    expect(orderAt('budget', 'low')).toBe('deepseek haiku sonnet astra astraPi opus opus55')
+    expect(orderAt('budget', 'medium')).toBe('sonnet deepseek haiku astra astraPi opus opus55')
+    expect(orderAt('budget', 'high')).toBe(orders.reviewer)
+  })
+
+  test('no posture, effort, author or custom model routes a review to Google', () => {
+    const customModels = ModelTiers.map(tier => customModel(`gemini-${tier}`, { provider: 'google', tier }))
+
+    for (const role of reviewingRoles)
+      for (const posture of RoutingPostures)
+        for (const effort of [undefined, ...AgentEfforts])
+          for (const avoidProvider of [undefined, 'anthropic', 'openai', 'google'] as const) {
+            const { choices } = routeModelChoices({
+              role,
+              domain: 'backend',
+              effort,
+              avoidProvider,
+              policy: { posture, customModels }
+            })
+
+            expect(choices.map(choice => providerOfChoice(choice, customModels))).not.toContain('google')
+          }
+  })
+
+  test('has no choice, not the Runner’s default Harness, when the policy leaves only Google models', () => {
+    const policy = {
+      disabledHarnesses: ['claude', 'codex', 'pi', 'opencode'],
+      disabledModels: ['antigravity/claude-opus-5-5']
+    }
+
+    for (const role of reviewingRoles) {
+      expect(routeModelChoices({ role, policy })).toMatchObject({ choices: [], provenance: { source: 'auto' } })
+      expect(buildRoutingPreview({ policy, roles: [role], domain: 'backend' }).cells[0]).toMatchObject({
+        choices: [],
+        availability: 'unavailable'
+      })
+    }
+  })
+
+  test('a Workspace override and a Kit pin may still name a Google model', () => {
+    const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
+
+    for (const role of reviewingRoles) {
+      expect(routeModelChoices({ role, policy: { overrides: { reviewer: [neon] } } }).choices).toEqual([neon])
+      expect(routeModelChoices({ role, kitAgent: neon }).choices).toEqual([neon])
+    }
+  })
+})
+
 describe('cross-vendor review within a tier', () => {
   const reviewOf = (avoidProvider: ModelProvider, policy: WorkspaceModelRoutingPolicy = {}) =>
     orderOf({ role: 'reviewer', domain: 'backend', avoidProvider, policy })
 
-  test('moves the author’s vendor last in its own tier', () => {
-    expect(reviewOf('anthropic')).toBe('neon astra astraPi opus opus55 sonnet deepseek haiku')
-    expect(reviewOf('google')).toBe('astra astraPi opus opus55 neon sonnet deepseek haiku')
-    expect(reviewOf('openai')).toBe('neon opus opus55 astra astraPi sonnet deepseek haiku')
+  test('moves the author’s vendor last in its own tier, behind Sonnet', () => {
+    expect(reviewOf('anthropic')).toBe('sonnet astra astraPi opus opus55 deepseek haiku')
+    expect(reviewOf('google')).toBe('sonnet astra astraPi opus opus55 deepseek haiku')
+    expect(reviewOf('openai')).toBe('sonnet opus opus55 astra astraPi deepseek haiku')
+  })
+
+  test('keeps Sonnet ahead of another vendor’s standard model, and claims no avoidance of its vendor', () => {
+    const customModels = [customModel('mid', { tier: 'standard' })]
+
+    expect(reviewOf('anthropic', { customModels })).toBe('sonnet astra astraPi opus opus55 mid deepseek haiku')
+    expect(
+      routeModelChoices({ role: 'reviewer', domain: 'backend', avoidProvider: 'anthropic' }).provenance
+        .crossVendorAvoided
+    ).toBeUndefined()
   })
 
   test('keeps the author’s flagship ahead of another vendor’s cheaper model, and claims no avoidance', () => {
@@ -748,10 +815,10 @@ describe('cross-vendor review within a tier', () => {
       role: 'reviewer',
       domain: 'backend',
       avoidProvider: 'anthropic',
-      policy: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/haiku'] }
+      policy: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/haiku', 'claude/sonnet'] }
     } as const
 
-    expect(orderOf(input)).toBe('opus sonnet deepseek')
+    expect(orderOf(input)).toBe('opus deepseek')
     expect(routeModelChoices(input).provenance.crossVendorAvoided).toBeUndefined()
   })
 
@@ -781,9 +848,9 @@ describe('reviewing a plan with another family than its planner’s', () => {
   test.each([true, false])('moves the planner’s family behind the other flagships, cross-vendor review %s', on => {
     const policy = { crossVendorReview: on }
 
-    expect(reviewOf('neon', { policy })).toBe('astra astraPi opus opus55 neon sonnet deepseek haiku')
-    expect(reviewOf('opus', { policy })).toBe('astra astraPi neon opus opus55 sonnet deepseek haiku')
-    expect(reviewOf('astra', { policy })).toBe('opus opus55 neon astra astraPi sonnet deepseek haiku')
+    expect(reviewOf('neon', { policy })).toBe('opus opus55 astra astraPi sonnet deepseek haiku')
+    expect(reviewOf('opus', { policy })).toBe('astra astraPi opus opus55 sonnet deepseek haiku')
+    expect(reviewOf('astra', { policy })).toBe('opus opus55 astra astraPi sonnet deepseek haiku')
   })
 
   test('keeps the family when it is the only flagship, and ignores a cross-vendor author', () => {
@@ -795,12 +862,12 @@ describe('reviewing a plan with another family than its planner’s', () => {
 
   test('moves a cheaper planner’s family behind the flagships when the posture puts its tier first', () => {
     expect(reviewOf('sonnet', { effort: 'low', policy: { posture: 'balanced' } })).toBe(
-      'deepseek haiku astra astraPi opus opus55 neon sonnet'
+      'deepseek haiku opus opus55 astra astraPi sonnet'
     )
   })
 
   test('no other role avoids a family', () => {
-    expect(orderOf({ role: 'reviewer', domain: 'backend', avoidFamily: 'neon' })).toBe(orders.reviewer)
+    expect(orderOf({ role: 'reviewer', domain: 'backend', avoidFamily: 'sonnet' })).toBe(orders.reviewer)
   })
 })
 

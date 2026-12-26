@@ -1,4 +1,4 @@
-import { StepFailed, type VerifyResult } from '@kitman-sh/sdk/loop'
+import { StepFailed, type VerifyResult, type VerifyTier } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { type NotSetUp, type RanAgain, type RerunFailed, setUp } from './set-up'
@@ -377,6 +377,7 @@ export const setUpWith =
   (where: {
     readonly revision?: string
     readonly checks?: readonly string[]
+    readonly tier?: VerifyTier
     readonly suggested?: readonly Check[]
     readonly extra?: readonly Check[]
   }) =>

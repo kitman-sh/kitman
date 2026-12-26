@@ -18,6 +18,7 @@ export {
   DuplicateStep,
   type FirstBranch,
   InputInvalid,
+  leavingSteers,
   LoopEvent,
   OutputInvalid,
   QuestionRefused,
@@ -29,7 +30,6 @@ export {
   type StepRecord,
   stepName,
   type SuggestedVerification,
-  suggestVerification,
   verify,
   type VisitRecord,
   waitFor,
@@ -69,7 +69,9 @@ export {
   type ScriptedSettlement,
   StartChildStep,
   startChild,
+  type StartChildOptions,
   StartedChild,
+  SteerText,
   StopChildStep,
   stopChild
 } from './child-runs'
@@ -101,6 +103,8 @@ export { converse, type Conversation, ConversationSettled, type Ended, type Subm
 export { ConversationGrant, ConversationGrantSubject } from '@kitman/core/conversation'
 
 export { WorkDomain, WorkDomains } from '@kitman/core'
+
+export { ResourceClass, ResourceClasses } from '@kitman/core/resource-class'
 
 export * from './green'
 
@@ -177,6 +181,21 @@ export {
   IntegrationBranchStep,
   type KitmanHostStep,
   LiveBranch,
+  claimOffers,
+  branchPipeline,
+  BranchPipeline,
+  BranchPipelineRequest,
+  BranchPipelineStep,
+  mergeQueue,
+  MergeQueue,
+  MergeQueueStep,
+  enqueueChangeRequest,
+  Enqueued,
+  EnqueueChangeRequestRequest,
+  EnqueueChangeRequestStep,
+  ClaimOffers,
+  ClaimOffersRequest,
+  ClaimOffersStep,
   liveBranches,
   LiveBranches,
   LiveBranchesRequest,
@@ -247,6 +266,10 @@ export {
   ReviewThreads,
   ReviewThreadsStep,
   RunFile,
+  pageSections,
+  PageSections,
+  PageSectionsRequest,
+  PageSectionsStep,
   MissionProposalRead,
   proposal,
   ProposalStep,
@@ -262,8 +285,28 @@ export {
   MissionsSnapshot,
   PmMission,
   getMission,
+  MissionHealth,
+  missionStanding,
+  MissionStanding,
+  MissionStandingStep,
+  missionWork,
+  MissionWork,
+  MissionWorkStep,
+  MissionWorkTask,
+  moveTargetDate,
+  moveTargetDateOption,
+  MoveTargetDateRequest,
+  MoveTargetDateStep,
+  TargetDateMove,
+  TargetDateMoved,
+  TargetDateNotMoved,
   GetMissionStep,
   MissionWithPermissions,
+  recoverRun,
+  RecoverRunRequest,
+  RecoverRunResult,
+  RecoverRunStep,
+  RunRecoveryOutcome,
   claimMissionPm,
   ClaimMissionPmStep,
   MissionPmClaim,
@@ -330,6 +373,9 @@ export {
   VisionConversation,
   startGate,
   StartGateStep,
+  activateMission,
+  ActivateMissionStep,
+  MissionActivation,
   StartGateRequest,
   GateStart,
   GateStarted,
@@ -338,6 +384,41 @@ export {
   ParkTaskStep,
   ParkTaskRequest,
   TaskParked,
+  diagnosisGrounds,
+  DiagnosisGrounds,
+  DiagnosisGroundsStep,
+  PurposedRun,
+  narrowTask,
+  NarrowTaskRequest,
+  NarrowTaskStep,
+  TaskNarrowed,
+  stopIdleRun,
+  StopIdleRunStep,
+  IdleRunStop,
+  Lesson,
+  LessonProposed,
+  proposeLesson,
+  ProposeLessonRequest,
+  ProposeLessonStep,
+  fileKitmanBug,
+  FileKitmanBugRequest,
+  FileKitmanBugStep,
+  KitmanBugFiled,
+  KitmanBugSending,
+  sendKitmanBug,
+  SendKitmanBugRequest,
+  SendKitmanBugStep,
+  BlockedOnFeedback,
+  confirmKitmanBug,
+  ConfirmKitmanBugRequest,
+  ConfirmKitmanBugStep,
+  blockOnFeedback,
+  BlockOnFeedbackRequest,
+  BlockOnFeedbackStep,
+  unparkTasks,
+  UnparkTasksRequest,
+  UnparkTasksStep,
+  TasksUnparked,
   releaseBacklog,
   ReleaseBacklogStep,
   ReleaseBacklogRequest,
@@ -421,6 +502,8 @@ export {
 
 export { ResolvedRevisions, resolveRevisions } from './resolve'
 
+export { buildTrain, Train, trainBranchPrefix, trainHeadMax } from './train'
+
 export { defaultDeployTarget, DeployOutcome, deployStatusOf, DeployTargetName, runDeploy } from './deploy'
 
 export { TagVersions, versions } from './versions'
@@ -434,7 +517,7 @@ export * from './version-scheme'
 export { claim, type Claim, type ClaimKeep, ClaimResult, letGo, mergeTurnResource } from './claims'
 
 /** What a verification is called, as a Loop's Output names one. */
-export { ApprovedCheck, CheckName } from '@kitman/core/work-unit'
+export { ApprovedCheck, CheckName, GateProof, VerifyTier } from '@kitman/core/work-unit'
 
 export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/question-answer'
 

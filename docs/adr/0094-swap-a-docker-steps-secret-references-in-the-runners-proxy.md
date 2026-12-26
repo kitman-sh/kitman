@@ -1,6 +1,7 @@
 # Swap a docker Step's Secret references in the Runner's proxy
 
 - Status: Accepted
+- Amended by: [ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md) (in `vm`, Egress swaps the references)
 - Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (its proxy also serves the program of a Loop an agent wrote, with one unopened route to Kitman's API beside it)
 - Date: 2026-11-08
 - Amends: [ADR-0090](0090-give-a-step-secret-references-and-swap-the-values-outside-its-sandbox.md) (docker no longer refuses Secrets)
@@ -41,8 +42,11 @@ Runner already holds the attempt's registry and reads its refusal log.
 - **An open network goes through the proxy too.** A docker Step whose Agent opens the network and that holds references
   sits on the internal network behind the relay, and the proxy sends to any host but the Runner's own and its docker
   networks'. It reaches HTTP and HTTPS only.
-- A docker Step with no Secrets runs as before: the egress container tunnels to the allowlist, or the Step has the open
-  bridge.
+- **A docker Step with no Secrets has the egress container as its proxy.** It tunnels to the allowlist, or for an open
+  network to any host but the Runner's own machine and its docker networks. There Kitman and the Step's git host stay
+  reachable, each on its own port. No docker Step sits on the bridge.
+- **The internal network gives the host no address.** Docker puts the gateway's on the host even for an internal
+  network, which would reach what listens there without the proxy.
 
 ## Consequences
 

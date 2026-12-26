@@ -19,6 +19,7 @@ import { RunOperations } from '@kitman/application'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
 import type * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import * as Arr from 'effect/Array'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import { canonicalActorIdentity, type ActorContext } from '../auth/actor-context'
@@ -58,6 +59,8 @@ type HostedMcpEntry = {
 
 type HostedMcpSession = HostedMcpEntry & {
   readonly actorKey: string
+  /** Who holds it, whichever Workspace it is for. */
+  readonly holder: string
   readonly transport: WebStandardStreamableHTTPServerTransport
 }
 
@@ -135,7 +138,8 @@ export function createHostedMcpRoutes(options: HostedMcpRouteOptions = {}) {
             if (yield* isInitializationRequest(request)) {
               cleanupIdleEntries(sessions, now())
 
-              if (sessions.size + pendingSessionCreations >= HOSTED_MCP_MAX_ENTRIES) return mcpCapacityError()
+              if (sessions.size + pendingSessionCreations >= HOSTED_MCP_MAX_ENTRIES && !makeRoom(sessions, actor))
+                return mcpCapacityError()
 
               pendingSessionCreations += 1
 
@@ -170,6 +174,36 @@ function cleanupIdleEntries<T extends HostedMcpEntry>(entries: Map<string, T>, c
     entries.delete(key)
     void entry.close().catch(() => {})
   }
+}
+
+const sessionHolder = (actor: ActorContext) => `${actor.actorType}:${actor.actorId}`
+
+/**
+ * Ends one session of whoever holds the most, so that no one keeps the others out: one not in use before one in use, then
+ * the longest unused. Nobody's session ends for someone who holds as many.
+ */
+function makeRoom(sessions: Map<string, HostedMcpSession>, actor: ActorContext) {
+  const held = Arr.groupBy(sessions, ([, session]) => session.holder)
+  const own = held[sessionHolder(actor)]?.length ?? 0
+
+  const most = Object.values(held).reduce<readonly [string, HostedMcpSession][]>(
+    (left, right) => (right.length > left.length ? right : left),
+    []
+  )
+
+  if (most.length <= own + 1) return false
+
+  const [ended] = most.toSorted(
+    ([, left], [, right]) => Math.sign(left.inFlight) - Math.sign(right.inFlight) || left.lastUsedAt - right.lastUsedAt
+  )
+
+  if (ended === undefined) return false
+
+  const [id, session] = ended
+  sessions.delete(id)
+  void session.close().catch(() => {})
+
+  return true
 }
 
 function mcpCapacityError() {
@@ -269,7 +303,14 @@ function createSessionRequest(
       sessionIdGenerator: () => generatedSessionId,
       onsessioninitialized: id => {
         sessionId = id
-        sessionEntry = { actorKey: actorSessionKey(actor), transport, lastUsedAt: now(), inFlight: 1, close }
+        sessionEntry = {
+          actorKey: actorSessionKey(actor),
+          holder: sessionHolder(actor),
+          transport,
+          lastUsedAt: now(),
+          inFlight: 1,
+          close
+        }
         sessions.set(id, sessionEntry)
       },
       onsessionclosed: id => sessions.get(id)?.close()

@@ -25,7 +25,7 @@ const droppedTables = [
 ]
 
 contract('dropping the old Kit model', () => {
-  layer(databaseBefore(carry), { timeout: 120_000 })(it => {
+  layer(databaseBefore(carry))(it => {
     it.effect(
       'drops its tables, keeps installs, and moves Memory, Decisions and Proposals about a Kit to its name',
       () =>

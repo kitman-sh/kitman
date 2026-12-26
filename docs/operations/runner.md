@@ -8,6 +8,8 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
+
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or
 refused credential is replaced: `kitman pair` provisions a new key pair with the
@@ -43,10 +45,31 @@ that serves no Runner binaries (a dev API) gets no service.
 
 `kitman pair` and `kitman runner status` also adopt this user's older Runner
 services. A service that runs anything but the managed `kitman` is rewritten to
-it and restarted, if this machine holds its Runner's credential. A service whose
-Runner is in none of its owner's Workspaces is stopped and removed with its
-stored credential. Nothing is removed unless every Workspace's Runners could be
-listed.
+it and restarted, if this machine holds its Runner's credential and no drop-in of
+its unit sets `ExecStart=`. A service whose Runner is in none of its owner's
+Workspaces is stopped and removed with its stored credential. Nothing is removed
+unless every Workspace's Runners could be listed.
+
+A unit or plist only named like a Runner's service is not one: unless its command
+is `kitman runner start` with the id in its name, Kitman never stops, changes or
+deletes it, and `kitman runner status` does not show it. The same holds for one that
+systemd or launchd loaded under that name from another directory, and for one whose
+file or drop-in Kitman cannot read. Kitman also recognises
+that command in a shell, such as `bash -lc '… kitman runner start <id>'`, and
+behind `env`, `exec`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`,
+`systemd-inhibit`, `systemd-cat`, `caffeinate`, `command`, `timeout`, `taskset`,
+`chrt`, `dbus-run-session`, `sudo` and `mise exec … --`. It reads a unit's own
+drop-ins (`<unit>.d/*.conf`) with it. It does not look inside a script file, and
+leaves a service with a credential file alone. `kitman pair` and
+`kitman runner remove` say when they leave such a file as it is, and
+`kitman runner doctor` shows it as `not a Kitman Runner service`. One exception:
+a Runner that systemd runs from such a unit restarts it to update itself.
+
+`kitman pair` and `kitman runner status` also leave a service as it is when it
+sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
+control plane that names, so cannot tell whether its Runner still exists. So too
+when a drop-in from outside `<unit>.d` sets `EnvironmentFile=` and the command
+gives no `--api-url`.
 
 On a machine:
 
@@ -62,7 +85,183 @@ On a machine:
 - `kitman runner remove [--runner <id>]` removes the Runner from Kitman, if it
   still exists there, then stops and deletes its service and stored credential.
 
+- `kitman runner engine install|status|remove [--runner <id>]` installs, shows
+  and removes the Runner's [Engine](#the-engine) on Linux.
+
 `--runner` can be left out when the machine runs one Runner.
+
+### The Engine
+
+The Engine is smolvm, the program that runs a Runner's Environments
+([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Nothing
+starts an Environment through it yet. `kitman runner engine install` downloads
+the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
+checks its sha256 and unpacks it beside earlier versions. Run again, it changes
+nothing while that version runs and answers; otherwise it repairs what is wrong.
+A download with another hash is deleted, and the error names both hashes.
+
+Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
+data directory, which only the Runner's user can open:
+
+- `versions/<version>`: each unpacked smolvm.
+- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
+  path to 107 bytes, so install refuses a data directory that is too deep.
+- `state`: its machines, images and database, apart from any smolvm you run.
+- `images`: the only directory whose image archives it boots. A released Runner
+  leaves it empty.
+
+It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
+[Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
+Runner's unit, so restarting or updating the Runner leaves it running. systemd
+restarts it on failure, and `KillMode=process` keeps its Environments running
+meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
+cgroup below the service's own. smolvm also binds a loopback port for its
+guests, 10081 unless told otherwise; install picks a free one from 20000 to
+29999, so several Engines fit on one machine.
+
+While it runs, a Runner whose Engine was installed when it started measures its
+Environments once a second: the highest memory in use, the processor time and the
+duration of each Work Unit's work in an Environment, and of its setup and each
+check. It keeps these sizes in `sizes/<runner-id>.json` of its data directory,
+through restarts, until Kitman has taken them. A size whose Environment was lost,
+or went unsampled for over 10 seconds, is marked `partial` and not counted.
+
+Kitman keeps sizes for 90 days and learns from them what work is expected to need
+on that Runner, by repository and kind of work or by check: the 90th percentile of
+the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
+`kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
+what is expected and the highest seen, for the repositories you may read. Nothing
+starts by it yet
+([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
+Without a systemd user manager it can reach, install fails and says so. The
+service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
+Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
+Runner's service, if it sets one.
+
+A project that names no image gets Kitman's own: Debian stable with Docker Engine,
+buildx and Compose, git, Git LFS, mise, curl and a resolver for [Egress](#egress), and no project toolchain. Work in
+it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
+tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
+`kitman` release pins that image by digest, and a Runner refuses one named without
+a digest. `kitman runner engine status` shows the image. A `kitman` run from a
+checkout pins none: it boots `images/environment.tar`, which
+`scripts/platform-images.sh archive <path of that file>` builds.
+
+`kitman runner engine remove` stops it, ends any Environment it left running,
+and deletes its unit, socket, state and every version. `kitman runner remove`
+leaves the Engine and prints this command, which still works once the Runner is
+gone.
+
+#### Harnesses in Environments
+
+An Environment gets each Harness as its maker ships it, never the one installed on
+the machine. Each `kitman` release pins two versions of Claude Code, Codex, Pi,
+OpenCode and Antigravity, with the sha256 of each maker's x86_64 and arm64 archive
+([`harness-releases.ts`](../../packages/agent-runtime/src/environment/harness-releases.ts)).
+The Runner downloads a version when an Environment first needs it, checks it and
+unpacks it unchanged into `engines/<runner-id>/harnesses` of its data directory.
+Nothing starts a Step's Environment yet, so today only the test suite uses them.
+
+- **Read-only.** The Harnesses and the `kitman` program that serves a Step's MCP
+  are one mount at `/opt/kitman`, which even root in the Environment cannot change.
+  A VM of the pinned Engine starts with at most 7 mounts, so they share one: a
+  directory of hard links to the unpacked files.
+- **No updates.** Each maker's documented setting keeps the Harness from updating
+  itself: `DISABLE_UPDATES` for Claude Code, `PI_SKIP_VERSION_CHECK` for Pi,
+  `OPENCODE_DISABLE_AUTOUPDATE` for OpenCode, `AGY_CLI_DISABLE_AUTO_UPDATE` for
+  Antigravity, and the system settings `/etc/codex/config.toml`, mounted read-only,
+  for Codex.
+- **Going back.** `kitman runner settings <runner> --harness-version codex=previous`
+  gives the next Environment the older of the two versions; `codex=current` undoes it.
+  An Environment that exists keeps its own.
+- **The maker's site is down.** The version that is there is used: the one the Harness
+  is set to, or else the newest one before it, even if only an earlier `kitman` pinned
+  it. A Harness set to `previous` never gets the newer one. With none there, the
+  Harness is unavailable, and a Step for it waits as `failed_to_start`.
+- **Another hash.** Nothing of the archive is unpacked or mounted, and the error names
+  both hashes.
+
+A version that `kitman` no longer pins is deleted when the Runner next prepares an
+Environment, once a pinned version of that Harness is there, no Environment has the
+old one mounted, and none was given it in the last hour. A Runner from a checkout mounts the `kitman`
+at `harnesses/kitman-build`; without one, the error gives the command that builds it.
+
+#### Egress
+
+`kitman egress serve --runner <runner> --port <port>` is the program that decides
+every connection out of a Runner's Environments. Nothing starts it or sends an
+Environment through it yet. It listens on `127.0.0.1` only, where the Engine asks
+it about each TCP connection, and either refuses the connection or carries it
+itself; it never lets the Engine connect directly.
+
+- **The name decides.** Egress reads it from the TLS server name or the HTTP
+  `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
+  host. A blocked host is refused even where it is also allowed. Egress looks an
+  allowed name up on this machine and connects to what it finds, at the port the
+  program dialled. The address the program dialled is ignored.
+- **It decides once for each connection**, by the first name in it. A later request
+  on the same connection, or a `Host` inside TLS, is not seen.
+- **A change of policy closes connections.** An open connection that the new policy
+  refuses is closed and logged like any other refusal, as are all of a VM's when its
+  policy is removed.
+- **A name with an underscore is refused** as `no_name`, also below a wildcard.
+- **Private addresses are refused**, also for an allowed name: private networks,
+  loopback, link-local, cloud metadata, this machine's own addresses and its Docker
+  networks.
+- **A wildcard lets a name out.** With `*.example.com` allowed, a program can put
+  data in a name below it, which this machine then looks up
+  ([research](../research/environments/dns.md#wildcard-entries)). List exact hosts
+  where you can.
+- **UDP is refused** by the Engine's own rules, so HTTP/3 does not work.
+
+It keeps its files in `egress/<runner-id>` of the Runner's data directory, which
+only the Runner's user can open:
+
+- `control.sock`: where the Runner gives and removes the policy of each VM: its
+  allowed hosts, its blocked hosts with the level that blocks each, and whose work
+  is in it. A VM without a policy reaches nothing.
+- `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
+  read is logged as `egress_policy_unreadable`, and its VM reaches nothing.
+- `token`: what the Engine shows with each connection. Running VMs hold the token
+  and the port, so keep both over a restart.
+
+Each refusal is one line of JSON, with no content of the connection:
+
+```json
+{ "event": "egress_refused", "vm": "…", "host": "example.com", "port": 443, "reason": "not_allowed" }
+```
+
+| `reason`                                  | Why                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------- |
+| `not_allowed`                             | the host is not listed, or not at that port                               |
+| `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
+| `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
+| `private_address`                         | every address of the host is one of those above                           |
+| `not_found`, `unreachable`                | the host has no address, or none that answers                             |
+| `unknown_vm`                              | the VM has no policy                                                      |
+| `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                       |
+
+Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
+a resolver in the Environment, so looking a name up sends nothing out. A program
+whose host is refused sees a reset or closed connection, not a failed lookup. An
+image a project names itself has no such resolver, and the Engine's own is closed, so
+every lookup in it fails and its programs cannot reach a listed host by name.
+
+#### Access to KVM
+
+The Engine needs `/dev/kvm`. Linux sends a change event for it at every VM start
+and stop, and udev then sets its owner and mode again, so access given with
+`chmod` or `chown` works for the first VM and is then lost. `no_kvm` says which
+of these it is: the device is missing, this user may not open it (with the owner,
+group and mode found), access was lost after a VM, which needs a udev rule, or the
+Engine could not start the VM. Kitman never changes the machine's udev rules.
+
+A Runner makes the same check when it starts, and each heartbeat opens the device
+again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
+Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
+starts its test VM when it next restarts.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -120,53 +319,178 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--concurrency …] [--verification-concurrency …] [--priority …] [--sandbox …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …] [--memory …] [--cpu …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
-| Setting                   | What it does                                                                                                                                                      | When the Runner applies it                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `concurrency`             | Work Units it runs at once, any whole number from 1 (default 1); the Runner starts slots as work needs them, without a restart                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `verificationConcurrency` | Verifications each Runner process runs at once: `auto` (default), one per 3 effective cores rounded up, or any whole number from 1; never more than `concurrency` | At the next heartbeat; Verifications in flight finish first                    |
-| `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                | For the Steps it starts after the next heartbeat; a running Step keeps its own |
-| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                               | When the Runner starts                                                         |
-| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                            | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                      | When the Runner starts                                                         |
-| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                | When the Runner starts                                                         |
+| Setting                 | What it does                                                                                                                                                                                  | When the Runner applies it                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `ioConcurrency`         | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `computeConcurrency`    | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                                            | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `priority`              | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
+| `sandbox`               | Where agents and checks run: `srt`, `docker`, `vm` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one); see [VMs](#vms-for-agents-and-checks)               | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it                                                                                                              | For the checks it starts after the next heartbeat                              |
+| `dockerImage`           | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
+| `checkHosts`            | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
+| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
+| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
+| `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
 
-`verificationConcurrency` caps each Runner process, not the Runner: a Runner with several replicas runs up to that
-many Verifications on each replica. A process running as many as it allows claims with `takesVerifications: false`, so
-Kitman offers that claim every other kind of Work Unit in the usual claim order and no Verification; its other slots
-keep taking agent Steps and orchestration. Its work heartbeats say so too, so a finished Run's Judgement keeps its
-slot rather than give it up for a Verification that process would not claim. Below the cap its claims are unchanged.
-The cap in effect is the lower of `verificationConcurrency` and `concurrency`: lowering `concurrency` keeps the stored
-value, and the Runner reports the cap it applies, so its page shows `auto` with that number, such as "auto (8 on this
-machine)". A Runner's effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own
-cgroup and those above it, so 3.5 CPUs gives 2 Verifications. A Runner running as its service is in its slice (below),
-so a CPU limit set on the slice counts too.
+### Memory and processor
 
-A `verify` Step that asks to run `isolated`, as the Release gate's retry does, is offered only to a Runner that reports
-the `isolate` capability, and runs alone on the process that claims it: that process claims no new work for its slots,
-only leases it already holds, while the isolated one waits or runs; the isolated one starts once the Verifications and
-agent Steps the process was running end; and a Verification or agent Step it had claimed but not started waits for it to
-finish. Orchestration already running keeps running. An agent Step waiting on a person's answer keeps the isolated one
-waiting too. Each wait ends at once when its lease is lost, its Run is stopped or the Runner stops. Other replicas, and
-other Runners on the same machine, are not held back, and neither is a `resolveRevisions` Step (below). Each
-Verification's result holds the `environment` it ran in: the machine's cores, memory and load averages, which other
-processes' work shows in, and the other Work Units its process ran, as they were when it started and when it finished.
+`memoryGib` and `cpuCores` say how much of its machine a Runner may use ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+They change nothing about what it starts yet: `ioConcurrency` and `computeConcurrency` still decide that.
+
+- A number applies as it is, up to what the machine has, or its container or cgroup lets the Runner have.
+- `auto` leaves room for the machine's other users. Memory is all of it, less 2 GiB or a tenth, whichever is more, less
+  what processes outside the Runner's slices use now. Processor is all cores, less those such processes used on average
+  over the last minute. Where a limit on the Runner already leaves others memory or cores, only what they use beyond
+  that is taken off. When others need more, `auto` falls, and nothing that runs is ended for it.
+
+The Engine and its Environments run in the Runner's slice, so they are not other users; nor are its containers under a
+root Docker daemon that puts them in the Runner's slice of the system's systemd. Memory the kernel can take back, such
+as page cache, counts as nobody's. Another Runner on the machine is another user. Without a slice, as in a container, on
+macOS or without a systemd user manager, the Runner cannot tell others from itself: `auto` then leaves only the 2 GiB or
+tenth.
+
+The Runner works both out at each heartbeat and reports them in `appliedSettings.memoryGib`, `appliedSettings.cpuCores`
+and, for what others use, `appliedSettings.othersUse`. `kitman runner show <runner>` prints them. A Runner with several
+replicas shows what the last one to heartbeat reported, and one that is offline shows none. A Runner whose kitman is older
+than these settings is not sent them.
+
+### VMs for agents and checks
+
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, and
+agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
+missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
+an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+`appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
+
+In `vm`, the checks of one Verification, and their baseline, run in a new Environment, deleted when they end:
+
+- It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
+- Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
+  devcontainer or lockfiles install. As in the other sandboxes, a `bun install` that leaves a dependency unlinked is
+  forced once, and the Verification fails when that does not link it.
+- A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
+- It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
+- It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
+  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures.
+  The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
+  in part is closed whole. An address, or `localhost`, is not reached.
+- An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
+  is offered again, and no check fails for it.
+- A Runner deletes the Environments its checks left when it starts again after a crash.
+
+A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
+the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other
+sandbox refuses them.
+
+### Resource classes
+
+Every Work Unit has a resource class, which says what it mostly uses. A Runner process keeps two separate pools of
+slots, so agents waiting on a model never take a slot from checks, and checks never keep an agent from starting.
+
+| Class       | Work that has it by default                                                          | Slots it takes                                        |
+| ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `io`        | Loop programs, agent Steps, and Steps that only read git, such as `resolveRevisions` | One of `ioConcurrency`                                |
+| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                 | One of `computeConcurrency`                           |
+| `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`       | One of `computeConcurrency`, with no other one in use |
+
+A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
+
+Both settings cap each Runner process, not the Runner: a Runner with several replicas runs up to that many on each
+replica. With `auto`, `computeConcurrency` is one Work Unit per 3 effective cores, rounded up, and no more than one per 4
+GiB of 80% of its memory. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
+effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own cgroup and those above
+it. A Runner running as its service is in its slice (below), so a CPU limit set on the slice counts too.
+
+`exclusive` work is offered only to a Runner that reports the `isolate` capability. The process that claims it claims no
+new `compute` work while it waits or runs, and starts it once the `compute` work the process was running ends. `io` work
+keeps running and is claimed as usual. Each wait ends at once when its lease is lost, its Run is stopped or the Runner
+stops. Other replicas, and other Runners on the same machine, are not held back. Each Verification's result holds the
+`environment` it ran in: the machine's cores, memory and load averages, and the other Work Units its process ran, with how
+many of them were `compute`, as they were when it started and when it finished.
+
+A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is
+`compute` and so holds one.
+
+The classes also weigh against each other for a contended CPU. The systemd scope of an `io` Step has `CPUWeight=5`, and
+one of `compute` work 500, so a build an agent starts by itself yields to checks. Containers get `--cpu-shares` in the same
+proportion. Checks in `srt` run in the Runner's own cgroup, at systemd's default of 100. An idle CPU is held back from
+neither.
 
 A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
 none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
 capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
-however many leases the replica holds, and offers its slots none. The process runs up to its `concurrency` of them at
+however many leases the replica holds, and offers its slots none. The process runs up to its `ioConcurrency` of them at
 once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
-another repository's until it ends. Neither its slots, `verificationConcurrency`, CPU pressure nor an isolated
-Verification holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
+another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
+work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
 low disk and an update hold them like every other claim. Kitman leaves them out of the leases it counts against
-`concurrency` and out of the queue throughput that ages other work. An older Runner still takes them in its slots, as
-Verifications, and there they count against its `concurrency`.
+`ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
+slots.
+
+A deploy to a Deploy Target that names its Runners holds none of these slots either. A Runner that reports the
+`deployBesideSlots` capability keeps one claim open per process as capacity slot `deploy-1`, with `deployOnly: true`:
+Kitman offers that claim only a deploy to a target that names the Runner, whoever started the Run and while the Runner
+still serves the repository, and offers such a deploy to no other claim. It runs beside `compute` and `exclusive` work,
+and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
+replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
+lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
+offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a
+released tag, whose commit Kitman recorded and the Runner checks, where an older one would run the base branch's. It must report `deploySecrets` as well: an older one would run the script
+without the Secrets set for the target. A named Runner that is later removed, or no longer serves the
+repository, stays named but is offered none; with no other online, the deploy waits, and says so, until a Workspace owner
+or admin names another.
+
+A Runner registered with the role `deploy` keeps only that claim open. It reports no slots, starts neither Harnesses,
+herdr-core nor an Engine, checks no sandbox or KVM, and runs the deploy command on its host with its own environment.
+It deploys projects of every platform its machine has, macOS ones on a Mac included. Any other named Runner runs a
+`command` Step's `deploy` where its checks run, and a `runDeploy` script on its host.
+
+#### The deploys a machine accepts
+
+A Runner with the role `deploy` runs a deploy only once someone on its machine accepted it, whatever Kitman sends. Any
+other Runner asks for the same consent when Kitman sends it a deploy as one to a target that names it; it relies on Kitman
+to say so, and runs its other work without. `kitman runner deploys accept <repository> <target>` records the consent,
+`revoke` takes it back and `list` shows what the machine accepts. `<repository>` names its forge too, as in `github.com/acme/app`, or is an HTTPS or SSH clone address.
+The three ask Kitman nothing, and need no restart: the Runner reads the record before each such deploy. Revoking does not
+stop a deploy that already runs.
+
+- A deploy may set only the variables its machine accepted by name, whether its Loop sets them (`env`) or they are
+  Secrets, those set for the target with `kitman secret set --deploy-target` included: `kitman runner deploys accept github.com/acme/app production --allow NPM_TOKEN,REGION`. Names are exact, with no
+  patterns. Accepting again adds names; to drop one, revoke the deploy, which drops them all, and accept it anew.
+  `KITMAN_DEPLOY_TARGET` needs no naming, and is refused as a Secret. Kitman chooses the values, so accept no name that
+  changes which code runs, such as `PATH`, `BASH_ENV`, `SHELLOPTS` or `GIT_SSH_COMMAND`, unless you trust Kitman with that.
+- The record is `~/.config/kitman/accepted-deploys.json` (under `$XDG_CONFIG_HOME` when set): forge host, path, target and
+  those names, never Kitman's ids. It holds for every Runner of that user. The Runner accepts nothing while the file does not
+  read, or while another user may change it or its directory.
+- The Runner compares the work's repository, clone address, target and variables with it. A deploy that does not match runs
+  nothing and fails with the reason and the command that accepts it; Kitman does not offer it again.
+- A Runner with the role `deploy` also refuses every agent Step, check and Loop program it is sent. The machine remembers
+  the role in `~/.config/kitman/deploy-only-runners/<runner-id>`, so it holds though Kitman later reports none. Delete that
+  file to let the Runner do other work again.
+- Run no other Runner as the same user on a machine whose consent must hold whatever Kitman sends. An agent Step or check
+  that another Runner runs on the host can change these files, as any program of that user can.
+- Each heartbeat reports what the machine accepts. `kitman runner show` and the Runner's panel show it; nothing in Kitman
+  changes it.
+- A target that names no Runner needs no consent.
+
+`kitman pair <code> --deploy <repository> <target>` joins a machine with the role `deploy` and accepts that deploy in one
+step. The code may be for a new shared Runner, for a Runner that already has the role, or the personal one from **Set up
+your machine**, which registers a Runner beside the one that runs your agents, under the same user. What Kitman sends that
+other Runner can then rewrite the record, so the consent holds against Kitman only when the deploy Runner has a user or
+machine of its own. `--allow` works here too. With `--credential-file`, run
+`kitman runner deploys accept` where the Runner starts instead: in a container, keep the config directory on a volume.
+
+Joining, and each start of a deploy Runner, warns when the user can reach a Docker socket whose daemon runs as root. That
+user is root on the machine, and so is every deploy it runs, so Kitman reports no sandbox for a deploy Runner.
+
+**When you update:** a Runner that a Deploy Target already names refuses its deploys until its machine accepts them, and
+the variables and Secrets they set beside `KITMAN_DEPLOY_TARGET`. The refusal names what is missing.
 
 ### Priority and the Runner's slice
 
@@ -237,10 +561,9 @@ and its agents:
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
 
-A Runner on 0.43.x or before reads only whole numbers from 1 to 32. A current Runner says in each heartbeat that it
-reads `auto`; Kitman sends a Runner that does not say so `auto` as 32 and any number above 32 as 32. 0.43.x reads that
-32 as one Verification per 3 effective cores; earlier Runners run it as 32, never more than their concurrency. Until it
-is updated, such a Runner's page says which settings it cannot apply.
+A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
+work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised
+to at least 8, and its Verification concurrency became `computeConcurrency`.
 
 The Runner reports what it applies in each heartbeat (`appliedSettings` on the Runner), so its page shows where that
 still differs from its settings, and why. A shared Runner never takes `host`. A personal Runner whose setting is a
@@ -267,7 +590,7 @@ These stay on the machine, because they start the Runner or protect its host:
 `KITMAN_RUNNER_CONCURRENCY`, `KITMAN_RUNNER_SANDBOX`, `KITMAN_RUNNER_DOCKER_IMAGE`, `KITMAN_RUNNER_CHECK_HOSTS`,
 `KITMAN_RUNNER_CHECK_DOCKER_IMAGE` and `KITMAN_RUNNER_CHECK_REGISTRY_IMAGE` are deprecated. A Runner reports the values
 they give as it starts, and Kitman adopts each one for a setting nobody has set yet, once, recording it as a change by its
-environment variables. A setting a person chose, even its default, is never adopted; nor is a shared Runner's
+environment variables; `KITMAN_RUNNER_CONCURRENCY` becomes `ioConcurrency`, raised to at least 8. A setting a person chose, even its default, is never adopted; nor is a shared Runner's
 `KITMAN_RUNNER_SANDBOX`, which never set its sandbox. A value Kitman would refuse, such as an image not pinned by
 digest, is left out. After that the Runner ignores them and prints a warning at each start for each one still set.
 Remove them from its service once its settings show what you want. A control plane that keeps no settings refuses a
@@ -281,12 +604,32 @@ starts with `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_
 on `host`, `srt` and `docker` alike:
 
 ```text
-budget = max(2, floor(os.availableParallelism() / concurrency))
+budget = max(2, floor(effective cores / compute concurrency))
 ```
 
-A Runner with 24 cores at `concurrency` 8 gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
-`concurrency` as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
+A Runner with 24 cores that runs 8 `compute` Work Units at once gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
+the compute concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
 sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
+
+### Package cache
+
+A Runner keeps downloaded packages between Runs, so a second Verification or agent Step with the same lockfile installs
+without downloading them again. Each Workspace has its own cache, `cache/<workspace-id>` in the Runner's data directory,
+with a directory in it for Bun, npm, pnpm, Yarn, uv and pip. A sandbox lets work read and write only its own Workspace's
+cache.
+
+Bun installs from it by copying. The Runner sets `BUN_OPTIONS=--backend=copyfile` for agents and checks, so an edit in one
+checkout's `node_modules` changes neither the cache nor another checkout. On a filesystem with reflinks, such as btrfs, the
+copies share their disk blocks. A check or script that replaces `BUN_OPTIONS` on the `host` sandbox gets Bun's hardlinks
+back.
+
+Where the filesystem has reflinks, a checkout also starts from a copy of an earlier install with the same lockfile, kept
+in `bases` in the Runner's data directory. Only what the default branch holds is kept there, never a branch's own install.
+When there is none for the default branch's lockfile, the next verification that has to install makes it, in a checkout of
+that branch, and takes that much longer once.
+
+`KITMAN_RUNNER_CACHE_MAX_GIB` caps all the caches together, at 15 GiB by default. The Runner removes the oldest packages
+once they exceed it and no work is running.
 
 ### Host pressure
 
@@ -302,7 +645,7 @@ CPU pressure counts only contention the Runner did not cause. Between two readin
 from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
 service, its Verifications and its Step scopes, and of its slice in `system.slice`, which holds its containers under a
 root Docker daemon. When other processes use at least half of the host's CPU time, and
-`/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its Verifications one
+`/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its `compute` work one
 at a time. The limit lifts when other processes use 30% or less, or once `some` avg10 is 5% or less and avg60 10% or
 less. CPU pressure never holds a `resolveRevisions` Step, which runs no check, or agent Steps: they mostly wait on
 their model's API, and the Runner's own checks keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
@@ -315,8 +658,8 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run
-whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "mk-desktop" is
-online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host
+whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "build-box" is
+online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host
 CPU, CPU PSI some=31.0%)`.
 
 ## Lifecycle
@@ -338,6 +681,11 @@ are not; a rejected credential stops the Runner. A slot that fails backs off on
 its own, from one second up to 30 seconds, so one failing slot does not stop
 the others.
 
+A `deploy` command must never run twice at once, so its lease works differently. The Runner renews it for 120 seconds
+before the command starts, then every 15 seconds, and retries a renewal that cannot reach Kitman each second. When none
+is answered until 30 seconds before the lease ends, the Runner stops the command and every process it started. Kitman
+ends the attempt as `interrupted` only 30 seconds after the lease ended, and until then no Replica can claim it.
+
 ## Updates
 
 A Runner reports its `kitman` version (`kitman --version`) and whether it runs in a container on every heartbeat.
@@ -356,7 +704,7 @@ updates are off, or its Workspace's channel no longer offers the release it has 
 channel it looks every 2 minutes for a release that channel offers. If Kitman starts refusing its client protocol, or a
 person requests the update, it drains instead: it stops claiming, lets its work in flight finish for up to 5
 minutes (and waits past that for any running Verification, its checks, command or deploy, unless told to switch now, so an update never makes checks start over), then switches and exits the same way. At 5
-minutes it releases any agent Step still running, even one an isolated Verification waits behind, so a Runner takes it and
+minutes it releases any agent Step still running, even one `exclusive` work waits behind, so a Runner takes it and
 an agent Step resumes from its last checkpoint; a Step without one starts again. Its systemd unit sets `TimeoutStopSec=infinity`, so a stop never kills it while it hands back its
 checks and removes their containers; a Runner started as a unit Kitman wrote without it adds it and reloads, without a
 restart, whatever slice it runs in, and leaves a unit that sets its own; `kitman init` run again over such a running
@@ -457,7 +805,15 @@ selects (claude, codex, pi or opencode) in a herdr-core terminal with auto permi
 its Output with `submit_output`; the Runner never reads a result from terminal output. Where that variable is set,
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
 `skills`, `search_run_files`, `test_failures`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
-Mode.
+Mode of Kitman's.
+
+OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
+the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
+Question, and two park checks in a row that find one open park the Step, however the script made the call. Once the call
+ends, the Transcript shows the Kitman calls OpenCode listed for it; a killed script leaves no list, so only its
+`execute` call shows. OpenCode's experimental `full_codemode` ends that call while the script runs on in the background,
+which would hide that the Step waits, so the Runner adds `-full_codemode` to `OPENCODE_FLAGS` for each Step. That wins
+over the operator's config and variable, and keeps their other flags.
 
 Before starting the Harness, the Runner checks that Kitman MCP answers with the brief; if it cannot, the
 StepAttempt fails before any work starts.
@@ -486,11 +842,25 @@ however it ends, the Runner stops every process it started, including one whose 
 starts. What the setup command started, such as a service the checks use, is stopped once the Verification or
 `kitman verify run` ends. A `kitman verify run` outside a Runner finds these processes by their environment alone. A
 Runner that starts again after a crash finds what its checks left only through their scopes, so without a systemd user
-manager those processes stay.
+manager those processes stay, except the checks' herdr-core servers, which it finds as below.
 
 herdr-core runs its core and terminal holders as systemd services, outside the scope of whoever starts them, but they
 keep that caller's environment. So a herdr-core session an agent starts for itself, such as one to try a Runner by hand,
 is stopped with its programs by the environment.
+
+Each Step and check has a herdr-core session of its own, so `herdr-core server stop` in one ends neither the Runner's
+terminals nor its owner's. `HC_SESSION` is `kitman-step-<runner>-<id>`: the first 8 hex digits of the sha256 of the
+Runner's id, and the first 12 of the StepAttempt's, Work Unit's or check's. `HC_SOCKET`, which would win over it, is
+blank. No server runs in it until something there uses herdr-core. When the attempt or check ends, the Runner runs
+`herdr-core server stop` in that session before it stops the processes, which also ends programs the environment does not
+find, and again after, as a process may have started a server meanwhile. It then removes the session's directory in
+`${XDG_STATE_HOME:-~/.local/state}/herdr-core`. A Runner that starts again after a crash does the same for every session
+named for it, which it finds in that directory and in `$XDG_RUNTIME_DIR/herdr-core`. A server that will not stop is logged
+as `step_herdr_core_left`, with its session. A `kitman verify run` names its sessions for the Runner whose Step it runs in.
+Outside a Step it names them for none, so the servers its checks started stay if it is killed.
+
+A process that unsets `HC_SESSION` still reaches the default session. A personal Runner ignores an `HC_SESSION` it
+inherits and uses the default session, except inside a Step or check, where it uses the session that Step or check has.
 
 A Step's temp files go with its attempt's config directory, `kitman-harness-*` in the Runner's temp directory: Claude
 Code keeps its own, otherwise `/tmp/claude-<uid>/<workspace>`, there through `CLAUDE_CODE_TMPDIR`. Kitman MCP's Code
@@ -530,7 +900,6 @@ Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`
 (`runner_claim_slow`) or leaves unanswered for a minute (`runner_claim_unanswered`); Kitman logs a claim
 still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
 included (`runner_claim_ended`).
-
 
 ### SandboxBackend
 
@@ -574,11 +943,28 @@ herdr-core's environment does not reach the agent. It reaches only:
 - npm, PyPI, crates.io, the Go module proxy, RubyGems and Maven Central;
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
-- the network hosts the Run's Team and RepoBinding allow in Kitman (`kitman network-host`, the API, the SDK, or
-  Settings → Agent boundaries), which Kitman sends with each of that Team's and repository's Work Units.
+- the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
+  Agent boundaries), and those allowed for the Run or a Run above it that has not settled, which Kitman sends with each
+  of their Work Units;
+- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
 
-Package managers' caches (`XDG_CACHE_HOME`, npm's and Bun's) point into the config directory, since nothing else
-in the home directory is writable. Claude Code also writes its sessions for the Step's worktree, in
+It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
+`checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
+port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
+refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+enforces no network, so it enforces no block either.
+
+Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
+through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with
+the Work Unit as `policies.webSearch`, and the Runner adds `sandbox.webSearch` of the `kitman.config.ts` at the head of
+the Run's base branch. A Step with no checkout is held to that file too, read with the Runner's own access to the
+repository; if it cannot be read, a Harness with web search runs without it and the Runner logs `runner_repository_policy_unread`.
+Every sandbox gets the same launch: Claude Code with `--disallowedTools WebSearch`, Codex with `web_search="disabled"` and
+Antigravity with a hook that denies `search_web`. Pi and OpenCode have no search of their own, which the Transcript says.
+A Runner too old to know policies ignores them.
+
+`XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
+use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
 `~/.claude/projects/<worktree>`: the Runner empties that directory before the Step and reads only real files inside
 it, so a link the agent leaves there reads nothing. Codex cannot run in srt yet, because it writes all over `~/.codex`:
 a Runner whose agents run in srt does not offer it, and a Codex Step that still reaches srt fails before it starts.
@@ -590,7 +976,7 @@ srt also refuses Unix sockets, which keeps the agent from the SSH agent, the doc
 the host's loopback, so a database on the host is out of reach. Tests that need those cannot run in a Step, nor in
 a check in srt.
 
-On mk-desktop (12 cores, under load), Kitman's own checks in srt with a check's policy and `github.com` added, against
+On a 12-core Linux Runner under load, Kitman's own checks in srt with a check's policy and `github.com` added, against
 the host, warm caches: `bun install` 2 s, `bun run lint` 9 s both ways, `bun run typecheck` 22 s both ways and
 `bun run test` 46 s both ways, all passing. In srt the real herdr-core, installed Pi and installed Codex tests skip, and
 without `github.com` the npm-release tests fail to fetch their pinned Kit sources.
@@ -760,11 +1146,17 @@ config directory mounted at the same paths. The terminal runs `docker exec` into
 Harness argv; the terminal's environment reaches the container by name (`-e <name>`), never on a command line. Containers and networks carry the labels `kitman.runner` and `kitman.step-attempt`. Settling,
 canceling or revoking the StepAttempt removes them, and a Runner removes its own leftovers when it starts.
 
-An allowlisted Step's container sits on a docker network with no route out (`--internal`). Its only way out is an
-egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which tunnels
-HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's `HTTPS_PROXY` and
-`HTTP_PROXY` point at it. Plain `http://` through the proxy is refused. An Agent with `network: 'open'` runs on
-the bridge with normal egress.
+A Step's container sits on a docker network with no route out (`--internal`) and no address of the host's. Its only way
+out is an egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which
+forwards HTTP and tunnels HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's
+`HTTPS_PROXY` and `HTTP_PROXY` point at it. An allowlisted name that resolves to a link-local or cloud metadata address
+is not connected to.
+
+An Agent with `network: 'open'` goes through the proxy too, which then sends to every host but those its Workspace or
+Team blocks and the Runner's own machine: loopback, link-local and cloud metadata addresses, the Runner's addresses and
+the subnets of its docker networks, by address or by name. A Kitman or a git host that runs on that machine stays
+reachable on its own port. Other machines on the Runner's network are reachable. Only what speaks through an HTTP proxy
+works.
 
 A docker Step with Secrets holds references, as in srt: its environment, and the files the Runner writes in its home
 such as Codex's `auth.json`, hold `secret://team/<NAME>` or `secret://workspace/<NAME>`, and the values stay in the
@@ -864,20 +1256,19 @@ add a Runner polling timer.
 ## Verifications
 
 A program's `verify` Step is claimed as a `verification` Work Unit by any Replica. The claim carries the
-revision and the repository's approved checks as Kitman held them when the Step launched; nothing in the
-checkout adds to them. The Replica checks out the revision and the head of the baseline under
+revision; the Replica reads the checks from the kitman.config.ts at the head of the base branch, or the
+conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the head of the baseline under
 `runs/<runId>/`, asks Kitman (`KnownEvidence`) which checks those trees already have evidence for, and runs
 the rest, and again those whose evidence is of a check that could not start or of a checkout set up by another
 `setup` command. They run with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches
-Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Team and RepoBinding allow in
-Kitman, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
-fetch pinned Kit sources from `github.com`). A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
+Kitman, the package registries, the RepoBinding's git host, the network hosts allowed in Kitman for the Run and its Workspace and Team, those the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
+fetch pinned Kit sources from `github.com`), less the hosts its Workspace or Team blocks. A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
 its backend, so a repository's tests can skip what needs the operator's own machine; Kitman's skip the real
-herdr-core and the installed Pi and Codex. A repository whose `.kitman/checks.json` is `{"services": ["postgres"]}`
-gets a disposable Postgres per checkout: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as
+herdr-core and the installed Pi and Codex. A repository whose kitman.config.ts declares `sandbox: { services: [{ kind: 'postgres', checks: [...] }] }`
+gets a disposable Postgres per checkout for the checks it names: the Replica starts `pgvector/pgvector:0.8.7-pg16`, pinned by digest as
 CI pins it, with docker on its host, published on a random `127.0.0.1` port, and removes it once that
 checkout's checks have run. The checks connect as a role that owns the `kitman` database but is not a superuser, so
 they cannot run programs or open connections from the database's container; the Replica makes `vector` first, as
@@ -891,9 +1282,8 @@ checks run, srt's route must reach Postgres itself, so a tunnel that cannot open
 socat's reason, instead of every check. A Replica removes the check databases of Replicas that are stopped or have
 not beaten within 120 seconds when it starts and every 2 minutes after, never those of a live Replica of the same
 Runner. A Runner without docker fails
-such a verification and says why. A check the file names under `"checks"` (`{"services": ["postgres"], "checks":
-["test"]}`) that fails at the head on that Postgres, with each failed test passing at the baseline, runs once more in a
-clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
+such a verification and says why. A check `sandbox.services` names that fails at the head on that Postgres, with
+each failed test passing at the baseline, runs once more in a clean checkout of the head's commit, on a fresh Postgres of its own. A failed test counts as the environment's only when
 its JUnit report shows it passed there, or, named only in output, when that run passed with no report. When every one
 did, the evidence passes and keeps the first run's exit code, output end and those tests as `tests.environmentFailure`,
 with any test that failed only the second time after passing the first as `retryFailedTests`; otherwise the tests that
@@ -950,7 +1340,7 @@ check's verification and says why.
 
 The pipeline check's allowlist is the check's own, so the hosts its jobs reach must be on it. This repository's
 CI installs Debian packages and herdr, and its tests build Kits whose skills come from GitHub, so its
-Team or RepoBinding allows `deb.debian.org`, `security.debian.org`, `releases.herdr.dev` and `github.com`. The job's
+Team or its `kitman.config.ts` allows `deb.debian.org`, `security.debian.org`, `releases.herdr.dev` and `github.com`. The job's
 containers reach the internet only through the check's egress proxy, so a test there must not look up a public name
 itself. The opt-in
 `packages/agent-runtime/src/platform-quality.test.ts` runs it at the checkout's `HEAD` in real srt through

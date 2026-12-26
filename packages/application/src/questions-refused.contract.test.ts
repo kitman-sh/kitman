@@ -244,6 +244,7 @@ contract('Questions of a Step that may ask nobody, against Postgres', () => {
       ProgramRunStore.use(store =>
         store.claimAgentStep({
           workspaceId,
+          pool: 'io',
           teamIds: [teamId],
           runnerId,
           runnerReplicaId: `${runnerId}-replica`,

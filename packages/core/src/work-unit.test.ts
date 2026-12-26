@@ -1,13 +1,15 @@
 import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
-import { claimedKinds, WorkUnit, WorkUnitClaimResult, WorkUnitCompletion, WorkUnitHeartbeatInput } from './work-unit'
+import { WorkUnit, WorkUnitClaimResult, WorkUnitCompletion, WorkUnitHeartbeatInput } from './work-unit'
 
 const workUnit = {
   kind: 'verification',
+  workspaceId: 'workspace-1',
   id: 'verification-1',
   teamId: 'team-1',
   runId: 'run-1',
   stepKey: 'verify',
+  resourceClass: 'compute',
   lease: {
     leaseOwnerId: 'runner-1',
     runnerReplicaId: 'replica-1',
@@ -75,26 +77,5 @@ describe('WorkUnit', () => {
     expect(failed({ restart: { reason: 'harness_error' } })).toBe(true)
     expect(failed({ harnessHold: { reason: 'harness_error' } })).toBe(false)
     expect(failed({ harnessHold: { reason: 'harness_error', scope: 'step' } })).toBe(false)
-  })
-})
-
-describe('the kinds a claim tries', () => {
-  const order = ['agent_step', 'verification', 'orchestration', 'finished_judgement'] as const
-
-  test('all of them, in the claim order', () => {
-    expect(claimedKinds(order, {})).toEqual(order)
-  })
-
-  test('no Verification for a claim that takes none', () => {
-    expect(claimedKinds(order, { takesVerifications: false })).toEqual([
-      'agent_step',
-      'orchestration',
-      'finished_judgement'
-    ])
-  })
-
-  test('no agent Step, nor a finished Run’s Judgement, for a claim that takes none', () => {
-    expect(claimedKinds(order, { takesAgentSteps: false })).toEqual(['verification', 'orchestration'])
-    expect(claimedKinds(order, { takesAgentSteps: false, takesVerifications: false })).toEqual(['orchestration'])
   })
 })

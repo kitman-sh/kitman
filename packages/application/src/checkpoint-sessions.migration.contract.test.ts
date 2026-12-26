@@ -29,6 +29,14 @@ const missionRename = '20261207104805_mission_rename'
 /** The Work Unit column the resume reads that a migration after the rename adds. */
 const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
 
+const verifyRequest = '20261209164702_verify_request'
+
+const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
+
+const resourceClasses = '20261224093630_resource_classes'
+
+const workUnitHostCause = '20261225175131_work_unit_host_cause'
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -176,7 +184,11 @@ contract('keeping checkpoint sessions as Run Files', () => {
               checkpoint: { usedBytes: 2 * session.byteLength }
             })
 
-            yield* (yield* Migrations).apply(workUnitsOverdueSince)
+            const migrations = yield* Migrations
+            yield* Effect.forEach(
+              [workUnitsOverdueSince, verifyRequest, runnerReplicaClaimTurn, resourceClasses, workUnitHostCause],
+              name => migrations.apply(name)
+            )
 
             const resumed = yield* (yield* ProgramRunStore).resumePoint(lease)
             const local = (yield* ObjectStorage).local

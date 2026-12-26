@@ -11,7 +11,10 @@
     "**/*.vue",
     "packages/db/drizzle/**",
     "packages/skill/**",
+    "apps/site/.nuxt/**",
+    "apps/site/.output/**",
     "apps/web/.nuxt/**",
-    "apps/web/.output/**"
+    "apps/web/.output/**",
+    "apps/web/content/docs/loops/**"
   ]
 }

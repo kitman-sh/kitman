@@ -71,7 +71,7 @@ export const approvalView = (input: {
           atHead: sha !== undefined && sha.toLowerCase() === awaitedHead.toLowerCase()
         }
 
-  // Kitman's copy of the head can lag the forge's, as after Shepherd pushes; refreshing tells which is behind.
+  // Kitman's copy of the head can lag the forge's, as after Conductor pushes; refreshing tells which is behind.
   const lagging = awaited !== undefined && !awaited.atHead && input.refreshed !== true
   const open = changeRequest.status === 'open' || changeRequest.status === 'draft'
 

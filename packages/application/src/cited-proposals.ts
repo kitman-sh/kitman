@@ -185,6 +185,7 @@ const entryText = (limit: number) => {
     when 'file' then concat(${event} ->> 'change', ' ', ${event} ->> 'path')
     when 'lifecycle' then ${event} ->> 'state'
     when 'secret_refused' then concat(${event} ->> 'host', ': ', ${event} ->> 'reason')
+    when 'no_web_search' then concat('web search blocked at ', ${event} ->> 'level')
     end, ''), ${limit})`
 }
 
