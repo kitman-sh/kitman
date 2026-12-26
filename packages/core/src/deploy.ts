@@ -70,6 +70,8 @@ export const Deploy = Schema.Struct({
   tag: Schema.String,
   /** The commit deployed; absent when neither the deploy nor a Release of its tag named one. */
   revision: Schema.optionalKey(Schema.String),
+  /** The released tag that supplied the deploy script, on a target that names Runners; absent for any other. */
+  scriptTag: Schema.optionalKey(Schema.String),
   status: DeployStatus,
   detail: Schema.optionalKey(Schema.String),
   source: DeploySource,

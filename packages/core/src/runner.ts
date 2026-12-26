@@ -453,6 +453,11 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It runs such a deploy from the released tag that supplies its script; a Runner without it is offered none, since it
+   * would run the base branch's.
+   */
+  deployFromRelease: Schema.optionalKey(Schema.Boolean),
   /** The deploys its machine accepts, as last reported: only a command there changes them. */
   acceptedDeploys: Schema.optionalKey(AcceptedDeploys),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */

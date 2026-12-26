@@ -116,6 +116,8 @@ export interface AdmissionStore {
     readonly retries?: string
     /** For a Build start, the Runs in its own ancestry that may still be active. */
     readonly buildExcept?: readonly string[]
+    /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
+    readonly inputNotTheirs?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -246,12 +248,17 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
         Effect.gen(function* () {
           const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
 
-          if (parent === undefined) return yield* admitIn(tx, input)
+          const requested: AdmitInput =
+            input.actor.actorType === 'human' && input.inputNotTheirs !== true
+              ? { ...input, inputGivenBy: input.requestedByUserId }
+              : input
+
+          if (parent === undefined) return yield* admitIn(tx, requested)
 
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...input, parent })
+          return yield* admitIn(tx, { ...requested, parent })
         })
       )
       .pipe(noticed),
@@ -460,6 +467,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
    * exceeds the starting Run's grant.
    */
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
+  /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
+  readonly inputGivenBy?: string
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -896,6 +905,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
+      ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
       ...(overridden.length === 0
         ? undefined
         : {

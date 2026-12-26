@@ -377,7 +377,10 @@ function startNext(
     }
 
     return writer.taskId === undefined
-      ? yield* operations.start(launch)
+      ? yield* operations.start({
+          ...launch,
+          ...(writer.inputNotTheirs === true ? { inputNotTheirs: true } : undefined)
+        })
       : yield* operations.assign({ ...launch, task: writer.taskId })
   })
 }

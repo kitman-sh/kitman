@@ -217,10 +217,25 @@ describe('harness adapters', () => {
       args: ['-c', expect.any(String), 'opencode', '--auto'],
       env: {
         OPENCODE_CONFIG_CONTENT:
-          '{"model":"model-x","mcp":{"kitman":{"type":"local","command":["kitman","mcp","run"],"environment":{"KITMAN_STEP_CREDENTIAL":"{env:KITMAN_STEP_CREDENTIAL}","KITMAN_API_URL":"{env:KITMAN_API_URL}"},"timeout":86400000,"codemode":false}}}'
+          '{"model":"model-x","mcp":{"kitman":{"type":"local","command":["kitman","mcp","run"],"environment":{"KITMAN_STEP_CREDENTIAL":"{env:KITMAN_STEP_CREDENTIAL}","KITMAN_API_URL":"{env:KITMAN_API_URL}"},"timeout":86400000}}}'
       },
       files: []
     })
+  })
+
+  test.each([
+    [undefined, '-full_codemode'],
+    ['', '-full_codemode'],
+    ['all,todo', 'all,todo,-full_codemode']
+  ])('keep opencode’s scripts in the foreground, with the operator’s other flags (%s)', (operator, flags) => {
+    const { args } = resolve('opencode')
+
+    const said = execFileSync('sh', ['-c', args[1] ?? '', 'sh', '-c', 'printf %s "$OPENCODE_FLAGS"'], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', ...(operator === undefined ? undefined : { OPENCODE_FLAGS: operator }) }
+    })
+
+    expect(said).toBe(flags)
   })
 
   test('keep a sandboxed opencode’s data in its config directory, with a copy of the operator’s login', () => {
