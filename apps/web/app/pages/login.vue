@@ -125,7 +125,7 @@ async function signIn(provider: SignInProvider) {
         {{ failure }}
       </p>
       <p class="text-sm text-dimmed">
-        Self-hosting? Point the CLI at your server with <code>kitman login --url</code>.
+        Self-hosting? Point the CLI at your server with <code>kitman login --api-url</code>.
       </p>
     </section>
   </main>
