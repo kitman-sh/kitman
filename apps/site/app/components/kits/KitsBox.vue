@@ -115,18 +115,24 @@ h1 {
   top: 21%;
   left: 23%;
   width: 53%;
-  transform: translateY(72%);
+  transform: translateY(102%);
   transition: transform 0.62s cubic-bezier(0.3, 1.5, 0.45, 1);
 }
 
-.open .jack {
+/* It can't resist a peek. */
+.box:hover .jack {
+  transform: translateY(74%);
+}
+
+.open .jack,
+.open:hover .jack {
   transform: none;
   animation: up 0.8s cubic-bezier(0.3, 1.5, 0.45, 1) 0.15s backwards;
 }
 
 @keyframes up {
   from {
-    transform: translateY(72%);
+    transform: translateY(102%);
   }
 }
 

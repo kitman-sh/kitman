@@ -36,7 +36,7 @@ describe('the Kits page', () => {
   })
 
   it('says of Go-to-market what the Kit says', () => {
-    const { description } = Schema.decodeUnknownSync(Package)(read('kits/go-to-market/package.json'))
+    const { description } = Schema.decodeSync(Package)(read('kits/go-to-market/package.json'))
 
     expect(saysOf('@kitman-sh/go-to-market')).toBe(description)
   })

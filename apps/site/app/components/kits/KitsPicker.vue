@@ -212,6 +212,22 @@ const pick = async (id: string) => {
   transition: left 0.6s cubic-bezier(0.45, 0, 0.55, 1);
 }
 
+/* With a wide card, Kitman is bigger. */
+@media (min-width: 1100px) {
+  .scene {
+    zoom: 1.45;
+    margin-inline: calc(-1 * clamp(22px, 2.6vw, 34px) / 1.45);
+  }
+
+  .lawn {
+    height: 220px;
+  }
+
+  .spot {
+    width: 230px;
+  }
+}
+
 @media (max-width: 560px) {
   .card {
     min-height: 460px;
