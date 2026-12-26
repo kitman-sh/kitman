@@ -2948,7 +2948,8 @@ export const RunnerServiceLive = Layer.effect(
           /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
-          deploysFromRelease: runner.capabilities.deployFromRelease === true,
+          deploysToNamedTargets:
+            runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
@@ -4893,7 +4894,7 @@ export const RunnerServiceLive = Layer.effect(
             resolves: canResolve,
             slotsResolve,
             deploys,
-            deploysFromRelease,
+            deploysToNamedTargets,
             readsVersions,
             compares,
             runsCommands,
@@ -4903,8 +4904,8 @@ export const RunnerServiceLive = Layer.effect(
           const resolveOnly = input.resolveOnly === true
           const deployOnly = input.deployOnly === true
 
-          // A Runner from before released deploys would run the base branch's script.
-          if (deployOnly && !deploysFromRelease) return {}
+          // An older Runner would run the base branch's script, or run it without the target's Secrets.
+          if (deployOnly && !deploysToNamedTargets) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
 

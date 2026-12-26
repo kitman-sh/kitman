@@ -3258,12 +3258,12 @@ contract('Runner RPC group against Postgres', () => {
           const change = <E>(write: (db: Db['Service']) => Effect.Effect<unknown, E>) =>
             inRuntime(Effect.flatMap(Db, write))
 
-          const reporting = (deployFromRelease: boolean) =>
+          const reporting = (reported: { readonly deployFromRelease: boolean; readonly deploySecrets: boolean }) =>
             change(db =>
               db
                 .update(runners)
                 .set({
-                  capabilitiesJson: { ...capabilities, deploy: true, deployBesideSlots: true, deployFromRelease }
+                  capabilitiesJson: { ...capabilities, deploy: true, deployBesideSlots: true, ...reported }
                 })
                 .where(eq(runners.id, runnerId))
             )
@@ -3319,7 +3319,9 @@ contract('Runner RPC group against Postgres', () => {
             })
           )
 
-          yield* reporting(true)
+          const current = { deployFromRelease: true, deploySecrets: true }
+
+          yield* reporting(current)
           expect((yield* claim('unapproved')).workUnit).toBeUndefined()
 
           const [binding] = yield* inRuntime(
@@ -3340,10 +3342,12 @@ contract('Runner RPC group against Postgres', () => {
             })
           )
 
-          yield* reporting(false)
-          expect((yield* claim('older')).workUnit).toBeUndefined()
+          for (const lacked of ['deployFromRelease', 'deploySecrets'] as const) {
+            yield* reporting({ ...current, [lacked]: false })
+            expect((yield* claim(`without-${lacked}`)).workUnit).toBeUndefined()
+          }
 
-          yield* reporting(true)
+          yield* reporting(current)
           expect((yield* claim('newer')).workUnit).toMatchObject({
             deploy: {
               tag: released.tag,

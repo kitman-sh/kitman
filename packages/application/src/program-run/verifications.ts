@@ -1737,6 +1737,9 @@ const pinReleased = (tx: Transaction, verification: Verification, now: Date) =>
 
 type DeployFilesContext = Pick<StoreContext, 'db' | 'noticed' | 'deployFiles'>
 
+/** How many deploys' files one claim reads from the forge at once. */
+const deployFileReads = 8
+
 const readWaitingDeployFiles = (
   context: DeployFilesContext,
   input: Parameters<VerificationsStore['readDeployFiles']>[0]
@@ -1763,7 +1766,14 @@ const readWaitingDeployFiles = (
       )
       .orderBy(asc(workUnits.id))
 
-    yield* Effect.forEach(unapproved, ({ id }) => readDeployFilesOf(context, id, now), { discard: true })
+    yield* Effect.forEach(
+      unapproved,
+      ({ id }) =>
+        readDeployFilesOf(context, id, now).pipe(
+          Effect.catch(error => Effect.logWarning('deploy_files_unread', id, error.message))
+        ),
+      { concurrency: deployFileReads, discard: true }
+    )
   })
 
 /** Reads one deploy's files outside any transaction, as the forge may be slow, and then judges them. */
@@ -1875,20 +1885,26 @@ export const lockVerification = (tx: Transaction, verificationId: string) =>
     yield* tx.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.id, verificationId)).for('update')
   })
 
-/** Ends a deploy whose deploy files a person refused, unless it no longer waits for a Runner. */
+/** Ends a deploy whose deploy files a person refused, unless a Runner may still be running it. */
 export const refuseWaitingDeploy = (
   tx: Transaction,
-  { verification, reason }: { readonly verification: Verification; readonly reason: string },
+  { verification, refused }: { readonly verification: Verification; readonly refused: string },
   now: Date
 ) =>
   Effect.gen(function* () {
     const [unit] = yield* tx
-      .select({ status: workUnits.status, leaseId: workUnits.leaseId })
+      .select({ status: workUnits.status, leaseExpiresAt: workUnits.leaseExpiresAt })
       .from(workUnits)
       .where(eq(workUnits.id, verification.id))
       .limit(1)
 
-    if (verification.status !== 'waiting' || unit?.status !== 'active' || unit.leaseId !== null) return
+    if (verification.status !== 'waiting' || unit?.status !== 'active') return
+    const { leaseExpiresAt } = unit
+
+    if (leaseExpiresAt !== null && leaseExpiresAt > deployLostBefore(now)) return
+
+    const mayHaveStarted = leaseExpiresAt !== null || verification.attempt > 1
+    const reason = `${refused}, so ${mayHaveStarted ? 'it was not started again' : 'nothing ran'}`
 
     yield* resolveDeployWait(verification.runId, verification.id)
     yield* failUnrun(tx, verification, reason, now, 'DeployNotApproved')

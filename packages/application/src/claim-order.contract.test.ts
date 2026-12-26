@@ -872,6 +872,7 @@ const secondRunner = (
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
     readonly deployFromRelease?: boolean
+    readonly deploySecrets?: boolean
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
   }
@@ -1159,7 +1160,9 @@ contract('Claiming the oldest Run first', () => {
     it.live('is offered to a Runner its target names only while it still serves the repository, and says so', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
+        yield* run(
+          secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, deploySecrets: true, command: true })
+        )
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
         const named = runner(space, { second: true })
@@ -1290,7 +1293,9 @@ contract('Claiming the oldest Run first', () => {
     it.live('says which Runners it waits for while none is online, and that it needs no slot once one is', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
+        yield* run(
+          secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, deploySecrets: true, command: true })
+        )
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
 

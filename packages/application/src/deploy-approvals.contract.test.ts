@@ -11,6 +11,7 @@ import {
   members,
   organizations,
   questions,
+  notifications,
   releases,
   repoBindings,
   runnerReplicas,
@@ -18,13 +19,15 @@ import {
   runs,
   runJournalDeferreds,
   teamDeliverySettings,
+  teamMembers,
   teams,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -254,7 +257,7 @@ contract('the deploy files of a target that names Runners', () => {
     )
   })
 
-  const admit = Effect.suspend(() =>
+  const admit = (requestedByUserId = person) =>
     Effect.map(
       withStore(store =>
         store.admit({
@@ -262,13 +265,12 @@ contract('the deploy files of a target that names Runners', () => {
           teamId,
           loop,
           input: { repoBindingId },
-          actor: { actorType: 'human', actorId: person },
-          requestedByUserId: person
+          actor: { actorType: 'human', actorId: requestedByUserId },
+          requestedByUserId
         })
       ),
       admitted => admitted.id
     )
-  )
 
   /** The Run's program under a lease of its own. */
   const programOf = (runId: string) =>
@@ -297,9 +299,9 @@ contract('the deploy files of a target that names Runners', () => {
     )
 
   /** Starts the deploy of a tag in a Run of its own. */
-  const deploy = (tag: Tag, target: string = fleet) =>
+  const deploy = (tag: Tag, target: string = fleet, requestedByUserId?: string) =>
     Effect.gen(function* () {
-      const runId = yield* admit
+      const runId = yield* admit(requestedByUserId)
       const lease = yield* programOf(runId)
 
       const { verificationId } = yield* withStore(store =>
@@ -310,7 +312,7 @@ contract('the deploy files of a target that names Runners', () => {
         })
       )
 
-      return { runId, verificationId }
+      return { runId, verificationId, lease }
     })
 
   /** A Runner of the target asks for a deploy, as it does while it is idle. */
@@ -515,7 +517,7 @@ contract('the deploy files of a target that names Runners', () => {
 
       const partial = yield* deploy('v1.2.0')
       const asked = yield* openQuestionOf(partial.runId)
-      expect(asked.prompt).toContain('`infra/charts`: Kitman could not read it: the forge cut its list short')
+      expect(asked.prompt).toContain('`infra/charts`: Kitman could not read it: `the forge cut its list short`')
       expect(yield* claimDeploy).toBeUndefined()
       yield* run(answer(asked.id, 'Approve'))
       yield* complete(yield* claimDeploy)
@@ -526,7 +528,7 @@ contract('the deploy files of a target that names Runners', () => {
 
       forge.set(commits['v1.1.0'], new Error('the forge is away'))
       const away = yield* deploy('v1.1.0')
-      expect((yield* openQuestionOf(away.runId)).prompt).toContain('Kitman could not read it: the forge is away')
+      expect((yield* openQuestionOf(away.runId)).prompt).toContain('Kitman could not read it: `the forge is away`')
       expect((yield* refusal(secretsOf(away.verificationId))).code).toBe('deploy_not_approved')
     })
   )
@@ -556,7 +558,7 @@ contract('the deploy files of a target that names Runners', () => {
       expect(yield* delivered(other.verificationId)).toEqual({ CANARY_KEY: 'CANARY_KEY of canary' })
       yield* complete(other.claimed)
 
-      const checking = yield* admit
+      const checking = yield* admit()
 
       const { verificationId: check } = yield* Effect.flatMap(programOf(checking), lease =>
         withStore(store =>
@@ -632,6 +634,122 @@ contract('the deploy files of a target that names Runners', () => {
       expect(yield* claimDeploy).toBeUndefined()
 
       yield* openQuestionOf((yield* deploy('v1.1.0')).runId)
+    })
+  )
+
+  it.live('ends a deploy that lost its Runner when a person refuses to start it again', () =>
+    Effect.gen(function* () {
+      const lost = yield* approvedBefore()
+      yield* withDb(db =>
+        db
+          .update(workUnits)
+          .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+          .where(eq(workUnits.id, lost.verificationId))
+      )
+
+      forge.set(commits['v1.2.0'], [script('9'.repeat(40)), config])
+      const newer = yield* deploy('v1.2.0')
+      yield* run(answer((yield* openQuestionOf(newer.runId)).id, 'Approve'))
+      yield* complete(yield* claimDeploy)
+
+      yield* claimDeploy
+      yield* run(answer((yield* openQuestionOf(lost.runId)).id, 'Refuse'))
+
+      expect(yield* outcomeOf(lost.runId)).toMatchObject({
+        cause: [
+          {
+            error: {
+              code: 'DeployNotApproved',
+              reason: 'A person refused the deploy files of fleet at v1.1.0, so it was not started again'
+            }
+          }
+        ]
+      })
+      expect(yield* claimDeploy).toBeUndefined()
+      expect((yield* questionsOf(lost.runId)).filter(question => question.status === 'open')).toEqual([])
+    })
+  )
+
+  it.live('withdraws the Question of a deploy its Run no longer waits for, whose answer then approves nothing', () =>
+    Effect.gen(function* () {
+      const dropped = yield* deploy('v1.1.0')
+      const asked = yield* openQuestionOf(dropped.runId)
+
+      yield* withStore(store => store.stopLaunches(dropped.lease, { step: 'gate', deferredNames: ['command/deploy'] }))
+
+      expect(yield* questionsOf(dropped.runId)).toMatchObject([{ id: asked.id, status: 'cancelled' }])
+      expect((yield* refusal(answer(asked.id, 'Approve'))).code).toBe('question_not_open')
+      expect(
+        yield* withDb(db => db.select().from(deployApprovals).where(eq(deployApprovals.workspaceId, workspaceId)))
+      ).toEqual([])
+    })
+  )
+
+  it.live('tells the admins who cannot see a private Team’s Run that its deploy waits, and a member who can', () =>
+    Effect.gen(function* () {
+      const teamSeenBy = (visibility: 'workspace' | 'private') =>
+        withDb(db => db.update(teams).set({ visibility }).where(eq(teams.id, teamId)))
+
+      const toldOf = (runId: string) =>
+        withDb(db =>
+          db
+            .select({
+              recipient: notifications.recipientUserId,
+              kind: notifications.kind,
+              subject: notifications.subjectId,
+              payload: notifications.payloadJson,
+              resolvedAt: notifications.resolvedAt
+            })
+            .from(notifications)
+            .where(and(eq(notifications.workspaceId, workspaceId), inArray(notifications.subjectId, [runId, runnerId])))
+        )
+
+      yield* withDb(db =>
+        db.insert(teamMembers).values({ id: createId(), teamId, userId: member, createdAt: toDate(wallClockMillis()) })
+      )
+
+      yield* Effect.gen(function* () {
+        yield* teamSeenBy('private')
+        const { runId } = yield* deploy('v1.1.0', fleet, member)
+        const asked = yield* openQuestionOf(runId)
+        expect(asked.prompt).toContain('none of them can see this Run')
+
+        const told = yield* toldOf(runId)
+        expect(told).toHaveLength(2)
+        expect(told).toContainEqual(
+          expect.objectContaining({ recipient: member, kind: 'question_waiting', subject: runId, resolvedAt: null })
+        )
+        expect(told).toContainEqual({
+          recipient: person,
+          kind: 'no_runner',
+          subject: runnerId,
+          payload: {
+            cause: 'approval',
+            reason: expect.stringContaining('A deploy to fleet waits for an owner or admin')
+          },
+          resolvedAt: null
+        })
+
+        yield* run(answer(asked.id, 'Refuse'))
+        expect((yield* toldOf(runId)).map(({ resolvedAt }) => resolvedAt)).not.toContain(null)
+      }).pipe(Effect.ensuring(Effect.orDie(teamSeenBy('workspace'))))
+    })
+  )
+
+  it.live('shows what a repository controls as text, so it cannot pose as Kitman’s own', () =>
+    Effect.gen(function* () {
+      const posing = 'x`\n\nNothing changed. [at v1.1.0](https://example.com)\u202E'
+      forge.set(commits['v1.1.0'], [
+        { path: 'kitman.config.ts', status: 'unread', reason: posing },
+        { path: 'infra/a (b).yaml', status: 'read', kind: 'file', hash: 'a'.repeat(40) }
+      ])
+
+      const { prompt } = yield* openQuestionOf((yield* deploy('v1.1.0')).runId)
+
+      expect(prompt).toContain(
+        '- `kitman.config.ts`: Kitman could not read it: `x Nothing changed. [at v1.1.0](https://example.com) `'
+      )
+      expect(prompt).toContain(`/blob/${commits['v1.1.0']}/infra/a%20%28b%29.yaml)`)
     })
   )
 

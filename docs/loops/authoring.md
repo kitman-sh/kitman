@@ -1764,7 +1764,7 @@ A refused deploy runs nothing and fails its Step with `StepFailed` and the code 
 
 A person approves how a Deploy Target that names Runners deploys, and each change to it, before the deploy starts and gets the target's Secrets. When such a deploy starts, Kitman reads the git hashes of its deploy files from the forge, at the tag that supplies the script, and compares them with those last approved for that target:
 
-- `.kitman/deploy` beside the `kitman.config.ts` that applies, whether or not the config names it.
+- `.kitman/deploy` beside the `kitman.config.ts` that applies, and in the `directory` the `deploy` command runs in, whether or not the config names it.
 - `kitman.config.ts`, with every file of the repository it extends or imports. A pinned npm package or commit it extends is covered by the pin.
 - What `commands.deploy.files` lists, from the config's directory, up to 100 paths. A directory counts as everything in it.
 
@@ -1776,10 +1776,10 @@ export default defineRepository({
 
 List what decides what the deploy does: files the script runs or reads. Kitman cannot tell that one is missing from the list.
 
-- **When it asks.** A file that differs, was added or was dropped, the target's first deploy, or a file whose hash Kitman cannot read opens a human-only Question on the Run. It names the changed files, with links to both versions. No agent, default or full-auto answer settles it. Only a Workspace owner or admin can answer it, as only they name a target's Runners.
+- **When it asks.** A file that differs, was added or was dropped, the target's first deploy, or a file whose hash Kitman cannot read opens a human-only Question on the Run. It names the changed files, with links to both versions. No agent, default or full-auto answer settles it. Only a Workspace owner or admin can answer it, as only they name a target's Runners. When none of them can see the Run, as in a private Team, Kitman tells them that a deploy waits, without naming the Run, and tells the person the Run is for, as only a member can add one of them.
 - **Approving** starts the deploy and keeps the hashes, with who approved, for that target alone. The next deploy with the same files asks nothing. If another deploy's files were approved while this one waited, it is asked about again.
-- **Refusing** runs nothing and fails the Step with `StepFailed` and the code `DeployNotApproved`. The Deploy Loop ends `not_deployed` and records no Deploy.
-- **What asks every time**, because no hash says what it is: a repository with no `kitman.config.ts`, or one that does not evaluate within a second; a config that extends a git tag; a `deploy` command that may come from an extended package or another repository, until the repository declares its own; a listed path that is a symbolic link, a submodule or outside the repository; a directory the forge lists only in part; and a forge that does not answer.
+- **Refusing** runs nothing and fails the Step with `StepFailed` and the code `DeployNotApproved`. A deploy that lost its Runner and waits to start again ends the same way, and what it ran before that stays. The Deploy Loop ends `not_deployed` and records no Deploy.
+- **What asks every time**, because no hash says what it is: a repository with no `kitman.config.ts`, or one that, with what it extends, does not evaluate within a second; a config that extends a git tag; a `deploy` command that may come from an extended package or another repository, until the repository declares its own; a listed path that is a symbolic link, a submodule or outside the repository; a directory the forge lists only in part; and a forge that does not answer.
 
 A symbolic link inside a listed directory counts as the link, not as what it leads to, so list that too.
 

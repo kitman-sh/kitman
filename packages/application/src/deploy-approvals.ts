@@ -1,4 +1,5 @@
 import {
+  awaitingApproval,
   createId,
   defaultDeployTarget,
   deployTargetVariable,
@@ -17,7 +18,7 @@ import { approveOption, isWorkspaceAdminIn } from './approval-questions'
 import type { DeployFileReader } from './deploy-file-reader'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { approvedDeploy, awaitsDeployApproval } from './named-deploys'
-import { notify } from './notifications'
+import { deployApprovalCause, notify, readersOf, resolveDeployApprovalWait } from './notifications'
 import type { Transaction } from './program-journal'
 import { repositoryOf } from './release-records'
 import { runQuestionAskedIn } from './run-events'
@@ -70,6 +71,9 @@ export const readDeployFilesAt = (
 const deployTargetOf = ({ commandJson }: Pick<Verification, 'commandJson'>) =>
   commandJson?.env?.[deployTargetVariable] || defaultDeployTarget
 
+/** A path segment in a Markdown link, where a parenthesis would end it. */
+const linkSegment = (segment: string) => encodeURIComponent(segment).replaceAll('(', '%28').replaceAll(')', '%29')
+
 /** A forge's page for a file or directory at a commit; undefined where Kitman does not know its addresses. */
 const forgePage = (
   { provider, host, owner, name }: Pick<RepoBindingRow, 'host' | 'owner' | 'name'> & { readonly provider: string },
@@ -78,7 +82,7 @@ const forgePage = (
 ) => {
   const page = `https://${host}/${owner}/${name}`
   const view = kind === 'directory' ? 'tree' : 'blob'
-  const at = `${revision}/${path.split('/').map(encodeURIComponent).join('/')}`
+  const at = `${revision}/${path.split('/').map(linkSegment).join('/')}`
 
   return new Map<string, string>([
     ['github', `${page}/${view}/${at}`],
@@ -90,8 +94,11 @@ const forgePage = (
   ] satisfies [ForgeKind, string][]).get(provider)
 }
 
-/** Text a repository controls, on one line and with nothing that ends a code span. */
-const shown = (text: string) => text.replace(/[`\s]+/gu, ' ').slice(0, 300)
+/** Text a repository controls as a code span: on one line, with nothing that ends the span or cannot be seen. */
+const shown = (text: string) => `\`${text.replace(/[`\s\p{C}]+/gu, ' ').slice(0, 300)}\``
+
+/** A tag, which a repository controls, with nothing Markdown reads. */
+const tagText = (tag: string) => tag.replace(/[\\`*_[\]()<>!|~]/gu, '\\$&')
 
 const isSameFile = (left: DeployFile, right: DeployFile) =>
   left.status === 'read' && right.status === 'read'
@@ -105,12 +112,12 @@ const changedLines = (binding: RepoBindingRow, approved: Approved | undefined, n
   const version = (at: ReleasedTag, file: DeployFile | undefined) => {
     if (file === undefined) return undefined
 
-    if (file.status === 'absent') return `none at ${at.tag}`
+    if (file.status === 'absent') return `none at ${tagText(at.tag)}`
 
-    if (file.status === 'unread') return `unread at ${at.tag}`
+    if (file.status === 'unread') return `unread at ${tagText(at.tag)}`
     const page = forgePage(binding, at.revision, file)
 
-    return page === undefined ? `${file.hash.slice(0, 12)} at ${at.tag}` : `[at ${at.tag}](${page})`
+    return page === undefined ? `${file.hash.slice(0, 12)} at ${tagText(at.tag)}` : `[at ${tagText(at.tag)}](${page})`
   }
 
   const before = new Map(approved?.filesJson.map(file => [file.path, file]))
@@ -135,7 +142,7 @@ const changedLines = (binding: RepoBindingRow, approved: Approved | undefined, n
       is?.status === 'unread' ? undefined : version(now, is)
     ].filter(part => part !== undefined)
 
-    return [`- \`${shown(path)}\`: ${[...(change === undefined ? [] : [change]), ...versions].join(', ')}`]
+    return [`- ${shown(path)}: ${[...(change === undefined ? [] : [change]), ...versions].join(', ')}`]
   })
 }
 
@@ -143,19 +150,26 @@ const promptOf = (
   binding: RepoBindingRow,
   deploy: { readonly target: string; readonly deployed: string },
   approved: Approved | undefined,
-  files: DeployFiles
+  files: DeployFiles,
+  adminsReadIt: boolean
 ) => {
-  const { target, deployed } = deploy
-  const runs = files.tag === deployed ? deployed : `${deployed}, with the deploy script of ${files.tag}`
+  const { target } = deploy
+  const [deployed, script] = [tagText(deploy.deployed), tagText(files.tag)]
+  const runs = script === deployed ? deployed : `${deployed}, with the deploy script of ${script}`
 
   const why =
     approved === undefined
-      ? `No person has approved the deploy files of ${target} yet. These are the files at ${files.tag} that decide what its deploy runs:`
-      : `These deploy files of ${target} are not as a person last approved them, at ${approved.tag}:`
+      ? `No person has approved the deploy files of ${target} yet. These are the files at ${script} that decide what its deploy runs:`
+      : `These deploy files of ${target} are not as a person last approved them, at ${tagText(approved.tag)}:`
 
   return [
     why,
     changedLines(binding, approved, files).join('\n'),
+    ...(adminsReadIt
+      ? []
+      : [
+          'Only an owner or admin of the Workspace can answer, and none of them can see this Run. A member of its private Team or Mission can add one.'
+        ]),
     `Deploy ${runs}, to ${target}, and give the deploy the Secrets set for ${target}?`
   ].join('\n\n')
 }
@@ -218,6 +232,8 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
       .where(and(eq(deployApprovals.repoBindingId, binding.id), eq(deployApprovals.target, target)))
       .limit(1)
 
+    const admins = yield* workspaceAdminsOf(tx, run.workspaceId)
+    const adminsReadIt = (yield* readersOf(tx, run.id, admins)).length > 0
     const id = createId()
     const deferredName = `deploy-approval/${id}`
 
@@ -231,7 +247,7 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
         stepKey: verification.step,
         waitId: `${run.id}:${deferredName}`,
         deferredName,
-        prompt: promptOf(binding, { target, deployed: released.deployed.tag }, approved, files),
+        prompt: promptOf(binding, { target, deployed: released.deployed.tag }, approved, files, adminsReadIt),
         options: [approveOption, refuseOption],
         optionDescriptionsJson: {
           [approveOption]: `Runs this deploy with the Secrets of ${target}, and later ones without asking while these files stay as they are`,
@@ -249,14 +265,25 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
 
     yield* runQuestionAskedIn(tx, run, { id, name: question.stepKey, humanOnly: true, at: now })
 
-    for (const addressee of yield* workspaceAdminsOf(tx, run.workspaceId))
-      yield* notify(tx, {
-        run,
-        kind: 'question_waiting',
-        cause: question.waitId,
-        shown: question.stepKey,
-        addressee
-      })
+    const waiting = { run, kind: 'question_waiting', cause: question.waitId, shown: question.stepKey } as const
+
+    if (adminsReadIt)
+      return yield* Effect.forEach(admins, addressee => notify(tx, { ...waiting, addressee }), { discard: true })
+
+    // Those who can see the Run can add someone who may answer.
+    yield* notify(tx, waiting)
+    const runnerId = binding.deployTargetRunnersJson[target]?.[0]
+
+    if (runnerId === undefined) return
+
+    yield* notify(tx, {
+      run,
+      kind: 'no_runner',
+      cause: deployApprovalCause(verification.id),
+      shown: awaitingApproval,
+      reason: `A deploy to ${target} waits for an owner or admin to approve its deploy files, in a private Run none of them can see. A member of its Team or Mission can add one.`,
+      waitsFor: { runnerId, recipients: admins }
+    })
   })
 
 /** Records what a person's answer to a deploy's Question decides; the deploy to end, when they refused it. */
@@ -286,6 +313,8 @@ export const approveDeployThroughQuestionIn = (
     const target = deployTargetOf(verification)
     const approves = answer.value === approveOption
     const now = yield* currentDate
+
+    yield* resolveDeployApprovalWait(verification.id)
 
     if (approves) {
       const approval = {
@@ -318,5 +347,5 @@ export const approveDeployThroughQuestionIn = (
 
     return approves
       ? undefined
-      : { verification, reason: `A person refused the deploy files of ${target} at ${files.tag}, so nothing ran` }
+      : { verification, refused: `A person refused the deploy files of ${target} at ${files.tag}` }
   })

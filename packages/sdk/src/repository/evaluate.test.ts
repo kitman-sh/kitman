@@ -679,9 +679,9 @@ describe('listedDeployFiles', () => {
     Effect.gen(function* () {
       const base = config("{ commands: { deploy: { command: '.kitman/deploy', files: ['infra'] } } }")
 
-      expect(yield* listed({ 'kitman.config.ts': config("{ extends: ['./base.ts'] }"), 'base.ts': base })).toEqual([
-        'infra'
-      ])
+      expect(yield* listed({ 'kitman.config.ts': config("{ extends: ['./base.ts'] }"), 'base.ts': base })).toEqual({
+        files: ['infra']
+      })
       expect(
         yield* listed({
           'kitman.config.ts': config(
@@ -689,14 +689,24 @@ describe('listedDeployFiles', () => {
           ),
           'base.ts': base
         })
-      ).toEqual(['Dockerfile'])
+      ).toEqual({ files: ['Dockerfile'] })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.live('lists none for a deploy command that names none, and for a config without one', () =>
     Effect.gen(function* () {
-      expect(yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: '.kitman/deploy' } }") })).toEqual([])
-      expect(yield* listed({ 'kitman.config.ts': config('{}') })).toEqual([])
+      expect(yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: '.kitman/deploy' } }") })).toEqual({
+        files: []
+      })
+      expect(yield* listed({ 'kitman.config.ts': config('{}') })).toEqual({ files: [] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives the directory the deploy command runs in', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: { command: './go', directory: 'ops' } } }") })
+      ).toEqual({ files: [], directory: 'ops' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

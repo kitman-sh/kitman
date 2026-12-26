@@ -27,7 +27,7 @@ export { RepositoryConfigInvalid } from './errors'
 
 export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
 
-export { EvaluationTimeoutMs, repositorySdkModule } from './sandbox'
+export { EvaluationTime, repositorySdkModule } from './sandbox'
 
 export { profilePlatform, repositoryAccessKey } from './schema'
 
@@ -383,8 +383,8 @@ const deployDeclaration = (
   })
 
 /**
- * The deploy files the config at `file`, a path in the checkout at `root`, lists for its `deploy` command. It fails when
- * what the command is, or does, depends on what is outside the checkout and not pinned, or not read here.
+ * The deploy files the config at `file`, a path in the checkout at `root`, lists for its `deploy` command, and the
+ * `directory` it runs in when it names one, both from the config's own directory. It fails when what the command is, or does, depends on what is outside the checkout and not pinned, or not read here.
  */
 export const listedDeployFiles = (root: string, file: string) =>
   Effect.gen(function* () {
@@ -397,14 +397,17 @@ export const listedDeployFiles = (root: string, file: string) =>
       []
     ).pipe(Effect.mapError(fail))
 
-    if (declared === undefined) return []
+    if (declared === undefined) return { files: [] }
 
     if ('elsewhere' in declared)
       return yield* fail(
         `its deploy command may come from ${declared.elsewhere}, which Kitman does not read here; declare commands.deploy in this repository`
       )
 
-    return Predicate.isString(declared.command) ? [] : (declared.command.files ?? [])
+    if (Predicate.isString(declared.command)) return { files: [] }
+    const { directory, files = [] } = declared.command
+
+    return { files, ...(directory === undefined ? undefined : { directory }) }
   })
 
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */

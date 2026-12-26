@@ -12,6 +12,9 @@ const revision = 'a'.repeat(40)
 const config = (body: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
 
+/** A config that takes 400 milliseconds of its own. */
+const busy = (body: string) => `const end = Date.now() + 400\nwhile (Date.now() < end) {}\n${config(body)}`
+
 /** A forge that holds these files, each hashed as `hash of <path>`, with `listed` in place of an entry it would list. */
 const forgeOf = (
   files: Readonly<Record<string, string>>,
@@ -122,6 +125,29 @@ describe('deployFilesAt', () => {
     })
   )
 
+  it.live('reads the script in the directory the deploy command runs in too', () =>
+    Effect.gen(function* () {
+      const files = yield* deployFiles(
+        forgeOf({
+          'apps/shop/kitman.config.ts': config(
+            "{ commands: { deploy: { command: './.kitman/deploy', directory: '../api', files: ['chart.yaml'] } } }"
+          ),
+          'apps/shop/.kitman/deploy': '#!/bin/sh',
+          'apps/shop/chart.yaml': 'name: shop',
+          'apps/api/.kitman/deploy': '#!/bin/sh'
+        }),
+        'apps/shop'
+      )
+
+      expect(files).toEqual([
+        read('apps/api/.kitman/deploy'),
+        read('apps/shop/.kitman/deploy'),
+        read('apps/shop/chart.yaml'),
+        read('apps/shop/kitman.config.ts')
+      ])
+    })
+  )
+
   it.live('says a listed file whose hash cannot be known, and keeps the others', () =>
     Effect.gen(function* () {
       const files = yield* deployFiles(
@@ -167,7 +193,16 @@ describe('deployFilesAt', () => {
     [
       'the config never ends',
       { 'kitman.config.ts': `for (;;) {}\n${config('{}')}` },
-      /it did not finish within 1 seconds/u
+      /it did not finish within a second/u
+    ],
+    [
+      'the configs it is made of together take too long',
+      {
+        'kitman.config.ts': busy("{ extends: ['./one.ts', './two.ts'] }"),
+        'one.ts': busy('{}'),
+        'two.ts': busy('{}')
+      },
+      /two\.ts: it did not finish within a second/u
     ],
     [
       'it extends a git tag, which can move',

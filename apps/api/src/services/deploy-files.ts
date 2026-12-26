@@ -1,6 +1,6 @@
 import type { DeployFile } from '@kitman/core'
 import {
-  EvaluationTimeoutMs,
+  EvaluationTime,
   findRepositoryConfig,
   listedDeployFiles,
   repositoryConfigFile
@@ -11,17 +11,18 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Ref from 'effect/Ref'
 import * as PlatformError from 'effect/PlatformError'
 import type { ForgeClient } from '../forge-gateway/client'
 
-/** The repository's own deploy script, beside its config. */
+/** The repository's own deploy script, beside its config or in the directory its command runs in. */
 const deployScript = '.kitman/deploy'
 
 /** Where the forge's files stand in the file system a config is read from. */
 const root = '/repository'
 
-/** One config may hold up the API no longer than this. */
-const evaluationTimeoutMs = 1_000
+/** The configs of one deploy together may hold up the API no longer than this. */
+const evaluationLimitMs = 1_000
 
 const configsMax = 256
 
@@ -185,8 +186,8 @@ const listedFile = (files: CommitFiles, path: string) =>
   )
 
 /**
- * A Deploy Target's deploy files at a commit, from the forge: the deploy script and what `commands.deploy.files` lists,
- * from the directory of the `kitman.config.ts` that applies at `pathPrefix`, with that config and each file of the
+ * A Deploy Target's deploy files at a commit, from the forge: the deploy script, there and in the
+ * directory the `deploy` command runs in, and what `commands.deploy.files` lists, from the directory of the `kitman.config.ts` that applies at `pathPrefix`, with that config and each file of the
  * repository it is made of. What cannot be known is `unread`, as is the config whose list cannot be.
  */
 export const deployFilesAt = (
@@ -210,7 +211,7 @@ export const deployFilesAt = (
       config.file === undefined || 'unread' in config ? pathPrefix : path.dirname(config.file)
     )
 
-    const listed: { readonly files: readonly string[]; readonly unread?: string } =
+    const listed: { readonly files: readonly string[]; readonly directory?: string; readonly unread?: string } =
       'unread' in config
         ? { files: [], unread: config.unread }
         : config.file === undefined
@@ -219,12 +220,16 @@ export const deployFilesAt = (
               unread: `the repository has no ${repositoryConfigFile}, so nothing says which files decide its deploy`
             }
           : yield* listedDeployFiles(root, config.file).pipe(
-              Effect.map(found => ({ files: found })),
               Effect.catch(error => Effect.succeed({ files: [], unread: error.reason }))
             )
 
+    const scripts = [
+      deployScript,
+      ...(listed.directory === undefined ? [] : [path.join(listed.directory, deployScript)])
+    ]
+
     const paths = new Map(
-      [deployScript, ...listed.files].map(file => [path.join(directory, file).replace(/\/$/u, ''), file])
+      [...scripts, ...listed.files].map(file => [path.join(directory, file).replace(/\/$/u, ''), file])
     )
 
     const beside = yield* Effect.forEach(
@@ -251,7 +256,10 @@ export const deployFilesAt = (
 
     return [...known.values()]
   }).pipe(
-    Effect.provideService(EvaluationTimeoutMs, evaluationTimeoutMs),
+    Effect.provideServiceEffect(
+      EvaluationTime,
+      Effect.map(Ref.make(0), takenMs => ({ limitMs: evaluationLimitMs, takenMs }))
+    ),
     Effect.provide(Layer.merge(fileSystemOf(forge, revision, files, read), Path.layer))
   )
 }
