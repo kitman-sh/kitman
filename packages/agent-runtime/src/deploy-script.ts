@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Path from 'effect/Path'
 import { runCommand, runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
+import { approvedCommand, requireMerged } from './command-repositories'
 import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployCommandRan = 'The deploy command'
@@ -83,8 +84,9 @@ export const deployDetail = (output: string, exitCode: number | undefined, ran =
 /**
  * Runs the base branch's Repository Profile's `deploy` command with the tag and previous tag as its arguments, with the
  * Runner's own environment and `env`. A Runner that may not run it (`mayRun` false) hands the deploy back when it
- * finds one; a repository without one deploys none. `reach` gives the command the further repositories its Profile
- * lists for it; the deploy fails before the script starts when it cannot.
+ * finds one; a repository without one deploys none. One whose Profile lists further repositories for it runs the
+ * command as the default branch has it, in a clean checkout, and only for a revision and tags merged there. `reach`
+ * gives it those the default branch lists; the deploy fails before the script starts when it cannot.
  */
 export const deployTag = <E extends { readonly message: string }, R>(
   work: VerificationWorkUnit,
@@ -96,10 +98,8 @@ export const deployTag = <E extends { readonly message: string }, R>(
   timeout: Duration.Input = deployTimeout
 ) =>
   Effect.gen(function* () {
-    const checkout = yield* checkouts.checkout(
-      { runId: work.runId, id: work.id, baseRevision: work.revision },
-      work.repoBinding
-    )
+    const checkoutWork = { runId: work.runId, id: work.id, baseRevision: work.revision }
+    const checkout = yield* checkouts.checkout(checkoutWork, work.repoBinding)
 
     const path = yield* Path.Path
     const tags = [deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])]
@@ -129,20 +129,30 @@ export const deployTag = <E extends { readonly message: string }, R>(
 
     const { listed } = fromProfile
 
-    const reached =
+    const prepared =
       listed.length === 0
-        ? unreached
-        : yield* reach(listed).pipe(
+        ? { command: fromProfile.command, reached: unreached }
+        : yield* Effect.gen(function* () {
+            const approved = yield* approvedCommand(work, deployCommandName, listed, checkouts)
+
+            // The checkout above may be seeded from a warm base, which holds what unmerged code installed.
+            yield* checkouts.checkout(checkoutWork, work.repoBinding, undefined, { seed: false })
+            yield* requireMerged(approved, checkout, ['HEAD', ...tags.map(tag => `refs/tags/${tag}`)])
+
+            return { command: approved.line, reached: yield* reach(approved.listed) }
+          }).pipe(
             Effect.catch(error =>
               Effect.succeed({ failed: redactCredentials(`deploy did not start: ${error.message}`) })
             )
           )
 
-    if ('failed' in reached) return { failed: reached.failed } as const
+    if ('failed' in prepared) return { failed: prepared.failed } as const
+
+    const { command, reached } = prepared
 
     return yield* runDeploy(
-      ['sh', '-c', `${fromProfile.command.command} "$@"`, 'sh', ...tags],
-      path.join(checkout, fromProfile.command.workingDirectory ?? '.'),
+      ['sh', '-c', `${command.command} "$@"`, 'sh', ...tags],
+      path.join(checkout, command.workingDirectory ?? '.'),
       checkout,
       { env: { ...env, ...reached.env }, redact: reached.redact },
       timeout,

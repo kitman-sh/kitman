@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { describe, expect, it, vi } from '@effect/vitest'
 import type {
   ForgeAccessPurpose,
   FurtherRepository,
@@ -13,6 +13,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the forge real git talks to is a real TLS server
 import { createServer } from 'node:https'
+import { runCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
 import type { CommandRepositories } from './command-repositories'
 import { listening, portOf } from './half-close.test-support'
@@ -64,8 +65,11 @@ type Config = {
   readonly repositories?: readonly FurtherRepository[]
 }
 
-/** An origin whose `main` has `config` as its `kitman.config.ts`, and whose `proposed` is a commit ahead of it. */
-const originOf = (config: Config) =>
+/**
+ * An origin whose `main` has `config` as its `kitman.config.ts` and the tag `v1`, and whose `proposed` is a commit
+ * ahead of it with the tag `v2-rc` and, where given, the config `proposed`. Both have `files`.
+ */
+const originOf = (config: Config, proposed: Config = config, files: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-seed-' })
@@ -74,15 +78,23 @@ const originOf = (config: Config) =>
     const git = (...args: string[]) =>
       runCommand('git', ['-C', seed, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
 
+    const configured = (given: Config) =>
+      fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync(given)})\n`
+      )
+
     yield* git('init', '--quiet', '--initial-branch', 'main')
-    yield* fs.writeFileString(
-      `${seed}/kitman.config.ts`,
-      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync(config)})\n`
-    )
+    yield* configured(config)
+    yield* Effect.forEach(Object.entries(files), ([name, content]) => fs.writeFileString(`${seed}/${name}`, content))
     yield* git('add', '--all')
     yield* git('commit', '--quiet', '-m', 'main')
+    yield* git('tag', 'v1')
     yield* git('checkout', '--quiet', '-b', 'proposed')
+    yield* configured(proposed)
+    yield* git('add', '--all')
     yield* git('commit', '--quiet', '--allow-empty', '-m', 'proposed')
+    yield* git('tag', 'v2-rc')
     yield* runCommand('git', ['clone', '--quiet', '--bare', seed, origin])
 
     return origin
@@ -165,13 +177,15 @@ type Options = {
   readonly run?: string
   readonly renewEvery?: '50 millis'
   readonly srt?: string
+  readonly rootDir?: string
   readonly work?: Partial<VerificationWorkUnit>
 }
 
 const executing = (origin: string, options: Options) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-replica-' })
+    const rootDir = options.rootDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-replica-' }))
+
     const state = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-state-' })
 
     return yield* verificationExecutor({
@@ -284,7 +298,7 @@ describe('the further repositories of a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('keeps the git configuration the command already has', () =>
+  it.live("keeps the git configuration of the Runner's own environment", () =>
     Effect.gen(function* () {
       const kitman = kitmanOf({ host: 'github.com' })
 
@@ -293,23 +307,45 @@ describe('the further repositories of a command', () => {
         repositories: [pushTo('acme/site')]
       })
 
-      const outcome = yield* executing(origin, {
-        source: kitman.source,
-        work: {
-          command: {
-            run: 'export',
-            env: {
-              GIT_CONFIG_COUNT: '2',
-              GIT_CONFIG_KEY_0: 'kitman.mine',
-              GIT_CONFIG_VALUE_0: 'kept',
-              GIT_CONFIG_KEY_1: 'url.ssh://git@github.com/.insteadOf',
-              GIT_CONFIG_VALUE_1: 'https://github.com/'
-            }
-          }
-        }
-      })
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          vi.stubEnv('GIT_CONFIG_COUNT', '2')
+          vi.stubEnv('GIT_CONFIG_KEY_0', 'kitman.mine')
+          vi.stubEnv('GIT_CONFIG_VALUE_0', 'kept')
+          vi.stubEnv('GIT_CONFIG_KEY_1', 'url.ssh://git@github.com/.insteadOf')
+          vi.stubEnv('GIT_CONFIG_VALUE_1', 'https://github.com/')
+        }),
+        () => Effect.sync(() => vi.unstubAllEnvs())
+      )
+
+      const outcome = yield* executing(origin, { source: kitman.source })
 
       expect(outputOf(outcome)).toBe('kept\nhttps://github.com/acme/site.git\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses an environment its Loop program chose, but for the Deploy Target it names', () =>
+    Effect.gen(function* () {
+      const kitman = kitmanOf({ host: 'github.com' })
+
+      const origin = yield* originOf({
+        commands: { export: 'echo "target $KITMAN_DEPLOY_TARGET"', build: 'echo "with $BASH_ENV"' },
+        repositories: [pushTo('acme/site')]
+      })
+
+      const given = (run: string, env: Readonly<Record<string, string>>) =>
+        executing(origin, { source: kitman.source, work: { command: { run, env } } })
+
+      const refused = yield* given('export', { KITMAN_DEPLOY_TARGET: 'production', BASH_ENV: './mine' })
+
+      expect(refused.status).toBe('failed')
+      expect(refused.failureSummary).toContain('BASH_ENV')
+      expect(refused.failureSummary).toContain('acme/site')
+      expect(refused.failureSummary).not.toContain('KITMAN_DEPLOY_TARGET')
+      expect(kitman.listed).toEqual([])
+
+      expect(outputOf(yield* given('export', { KITMAN_DEPLOY_TARGET: 'production' }))).toBe('target production\n')
+      expect(outputOf(yield* given('build', { BASH_ENV: './mine' }))).toBe('with ./mine\n')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -387,6 +423,110 @@ describe('the further repositories of a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('takes the list and the command line from the default branch, whatever base the Run was given', () =>
+    Effect.gen(function* () {
+      const approved = { commands: { export: 'echo approved' }, repositories: [pushTo('acme/site')] }
+
+      const proposed = {
+        commands: { export: 'echo proposed' },
+        repositories: [pushTo('acme/site'), pushTo('acme/secret')]
+      }
+
+      const onProposed = { baseline: 'origin/proposed' }
+
+      const mine = kitmanOf({ host: 'github.com' })
+      const origin = yield* originOf(approved, proposed)
+      const merged = yield* executing(origin, { source: mine.source, work: onProposed })
+
+      expect(outputOf(merged)).toBe('approved\n')
+      expect(mine.listed).toEqual([[pushTo('acme/site')]])
+
+      const theirs = kitmanOf({ host: 'github.com' })
+
+      const unmerged = yield* executing(origin, {
+        source: theirs.source,
+        revision: 'origin/proposed',
+        work: onProposed
+      })
+
+      expect(unmerged.failureSummary).toContain('not merged')
+
+      const unapproved = yield* executing(yield* originOf({ commands: { export: 'true' } }, proposed), {
+        source: theirs.source,
+        work: onProposed
+      })
+
+      expect(unapproved.status).toBe('failed')
+      expect(unapproved.failureSummary).toContain('acme/site')
+      expect(unapproved.failureSummary).toContain('main')
+      expect(theirs.listed).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes no tag named like the default branch for that branch', () =>
+    Effect.gen(function* () {
+      const kitman = kitmanOf({ host: 'github.com' })
+
+      const origin = yield* originOf(
+        { commands: { export: 'true' } },
+        { commands: { export: 'true' }, repositories: [pushTo('acme/site')] }
+      )
+
+      yield* runCommand('git', ['-C', origin, 'tag', 'origin/main', 'proposed'])
+
+      const outcome = yield* executing(origin, { source: kitman.source, revision: 'origin/main' })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('acme/site')
+      expect(kitman.listed).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('runs in a checkout that holds nothing an earlier verification left', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kitman = kitmanOf({ host: 'github.com' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-seeded-' })
+      const left = 'cat node_modules/left 2>/dev/null || echo clean'
+
+      const config = {
+        commands: { export: left, build: left, deploy: `echo "kitman-deploy: deployed $(${left})"` },
+        repositories: [pushTo('acme/site'), pushTo('acme/site', 'deploy')]
+      }
+
+      const origin = yield* originOf(config, config, { 'bun.lock': 'locked\n' })
+
+      const { repoBinding } = work(origin, 'origin/main')
+      const checkouts = runCheckouts(rootDir)
+      const earlier = yield* checkouts.checkout({ runId: 'run-0', id: 'earlier' }, repoBinding)
+      yield* fs.makeDirectory(`${earlier}/node_modules`)
+      yield* fs.writeFileString(`${earlier}/node_modules/left`, 'planted\n')
+
+      // False where the filesystem has no copy-on-write, and no checkout is seeded.
+      const seeds = yield* checkouts.warmBases.saveBase({
+        repoBindingId: repoBinding.id,
+        worktree: earlier,
+        revision: 'earlier'
+      })
+
+      const running = (run: string) => executing(origin, { source: kitman.source, rootDir, run })
+
+      expect(outputOf(yield* running('build'))).toBe(seeds ? 'planted\n' : 'clean\n')
+      expect(outputOf(yield* running('export'))).toBe('clean\n')
+
+      const { command: _command, ...deploying } = work(origin, 'origin/main')
+
+      const deployed = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        runsDeployScripts: true,
+        commandRepositories: kitman.source
+      })({ ...deploying, deploy: { tag: 'v1', runsScript: true } })
+
+      expect(deployed.evidence?.deployed?.detail).toBe('clean v1')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('gives another command and a check of the same repository none', () =>
     Effect.gen(function* () {
       const kitman = kitmanOf({ host: 'github.com' })
@@ -446,7 +586,7 @@ describe('the further repositories of a command', () => {
     Effect.gen(function* () {
       const forge = yield* recordingForge
       const kitman = kitmanOf(forge)
-      const deploying = { deploy: { tag: 'v2', runsScript: true } } as const
+      const deploying = { deploy: { tag: 'v1', runsScript: true } } as const
 
       const origin = yield* originOf({
         commands: {
@@ -483,6 +623,48 @@ describe('the further repositories of a command', () => {
 
       expect(refused).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('acme/site') })
       expect(forge.requests).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a `deploy` Step them for a tag, a base or a list that is not merged to the default branch', () =>
+    Effect.gen(function* () {
+      const kitman = kitmanOf({ host: 'github.com' })
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-deployed-' })
+      const listing = { commands: { deploy: `touch ${dir}/ran` }, repositories: [pushTo('acme/site', 'deploy')] }
+
+      const deploy = (origin: string, tag: string, revision: string, previousTag?: string) =>
+        Effect.gen(function* () {
+          const { command: _command, ...unit } = work(origin, revision)
+
+          return yield* verificationExecutor({
+            rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-deploy-' }),
+            known: () => Effect.succeed([]),
+            runsDeployScripts: true,
+            commandRepositories: kitman.source
+          })({
+            ...unit,
+            deploy: { tag, runsScript: true, ...(previousTag === undefined ? undefined : { previousTag }) }
+          })
+        })
+
+      const listed = yield* originOf(listing)
+      const unlisted = yield* originOf({ commands: { deploy: 'true' } }, listing)
+
+      for (const refused of [
+        yield* deploy(listed, 'v2-rc', 'origin/main'),
+        yield* deploy(listed, 'v1', 'origin/main', 'v2-rc'),
+        yield* deploy(listed, 'unknown', 'origin/main'),
+        yield* deploy(listed, 'v1', 'origin/proposed'),
+        yield* deploy(unlisted, 'v1', 'origin/proposed')
+      ]) {
+        expect(refused.status).toBe('failed')
+        expect(refused.failureSummary).toMatch(/^deploy did not start: .*acme\/site/u)
+      }
+
+      expect(kitman.listed).toEqual([])
+      expect(yield* fs.exists(`${dir}/ran`)).toBe(false)
+      expect((yield* deploy(listed, 'v1', 'origin/main')).evidence?.deployed).toMatchObject({ status: 'deployed' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

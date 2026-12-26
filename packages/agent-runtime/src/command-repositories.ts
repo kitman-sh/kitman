@@ -7,8 +7,17 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
-import type { GitCredential } from './agent-step-executor'
+import type { GitCredential, RunCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
+import {
+  configProfile,
+  profileAtHeadOf,
+  profileNetwork,
+  profileRepositories,
+  repositoryCommand,
+  type ProfileSource,
+  type RepositoryCommandLine
+} from './repository-profile'
 import type { SecretRegistry } from './secret-proxy'
 
 /** Kitman's answers about the further repositories of the command a Work Unit this Runner holds runs. */
@@ -47,33 +56,87 @@ const naming = (repository: string, message: string) =>
 
 const listedNames = (listed: readonly FurtherRepository[]) => listed.map(entry => entry.repository).join(', ')
 
-/** Fails unless `checkout` holds only what was merged to the base branch, whose config approved the repositories. */
-export const requireMerged = (
+/** What a merge to the repository's default branch approved for a command: its command line and further repositories. */
+export type ApprovedCommand = {
+  readonly line: RepositoryCommandLine
+  readonly listed: readonly FurtherRepository[]
+  readonly network: readonly string[]
+  readonly branch: string
+}
+
+/** The full ref: git takes a tag named `origin/<branch>` before the branch. */
+const headRef = (branch: string) => `refs/remotes/origin/${branch}`
+
+/**
+ * What the default branch approves for the command `name`, for which the Run's base branch lists `listed`: a Run can be
+ * given any branch as its base, and only a merge changes the default one. Fails when it approves no repository.
+ */
+export const approvedCommand = (
+  source: ProfileSource,
+  name: string,
   listed: readonly FurtherRepository[],
-  checkout: string,
-  baseRevision: string | undefined
+  checkouts: RunCheckouts
 ) =>
   Effect.gen(function* () {
-    if (baseRevision !== undefined) {
-      const merged = yield* runCommand('git', [
-        '-C',
-        checkout,
-        'merge-base',
-        '--is-ancestor',
-        'HEAD',
-        baseRevision
-      ]).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false)
+    const branch = source.repoBinding.defaultTargetBranch
+    const { read } = yield* profileAtHeadOf(source, checkouts, branch, headRef(branch))
+    const line = yield* repositoryCommand(read, name)
+    const approved = profileRepositories(read, name)
+    const config = configProfile(read)
+
+    if (line === undefined || config === undefined || approved.length === 0)
+      return yield* refused(
+        `the default branch ${branch} does not list ${listedNames(listed)} for it, so no merge has approved that`
       )
 
-      if (merged) return
-    }
-
-    return yield* refused(
-      `it may use ${listedNames(listed)} only at a revision its base branch holds, and this one is not merged there`
-    )
+    return {
+      line,
+      listed: approved,
+      network: profileNetwork(config.profile),
+      branch
+    } satisfies ApprovedCommand
   })
+
+/** Fails unless the default branch, as `checkout` last fetched it, holds each of `revisions`. */
+export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: string, revisions: readonly string[]) =>
+  Effect.forEach(
+    revisions,
+    revision =>
+      Effect.gen(function* () {
+        const merged = yield* runCommand('git', [
+          '-C',
+          checkout,
+          'merge-base',
+          '--is-ancestor',
+          revision,
+          headRef(branch)
+        ]).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false)
+        )
+
+        if (!merged)
+          return yield* refused(
+            `it may use ${listedNames(listed)} only for what the default branch ${branch} holds, and ${revision} is not merged there`
+          )
+      }),
+    { discard: true }
+  )
+
+/** The one variable a Loop program may set: the Deploy Loop names its target in it. */
+const programVariables: ReadonlySet<string> = new Set(['KITMAN_DEPLOY_TARGET'])
+
+/** Fails when the Loop program chose the command's `env`: a variable such as `BASH_ENV` can make it run other code. */
+export const requireNoProgramEnvironment = (
+  { listed }: ApprovedCommand,
+  env: Readonly<Record<string, string>> = {}
+) => {
+  const chosen = Object.keys(env).filter(name => !programVariables.has(name))
+
+  return chosen.length === 0
+    ? Effect.void
+    : refused(`it may use ${listedNames(listed)}, so its Step may not set ${chosen.join(', ')} in its env; use args`)
+}
 
 /** One credential of a held repository; `index` tells its reference from another's. */
 type Transfer = {

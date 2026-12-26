@@ -6,8 +6,8 @@ import {
   type HeldRepository
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { repoBindings, runVerifications, stepAttempts, workUnits } from '@kitman/db'
-import { and, eq, sql } from 'drizzle-orm'
+import { repoBindings, runVerifications, runs, stepAttempts, teams, workUnits } from '@kitman/db'
+import { and, eq, notExists, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { heldLeaseWhere } from '../lease'
@@ -29,8 +29,8 @@ export interface ForgeAccessStore {
   ) => Effect.Effect<RepoBindingRow, Error>
   /**
    * Records the `listed` further repositories of the command the held verification runs, in place of any recorded
-   * before. Fails, naming it, for one that is not bound in the Workspace where the Runner serves it, or that
-   * `connected` answers no connection reaches.
+   * before. Fails, naming it, for one that is not bound in the Workspace where the Runner serves it, is a private
+   * Team's other than the Run's, or that `connected` answers no connection reaches.
    */
   readonly commandRepositories: (
     lease: ProgramLease,
@@ -49,16 +49,31 @@ const commandOf = ({
   commandJson?.run ?? (deployJson === null ? undefined : deployCommandName)
 
 export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
-  /** The active RepoBindings of the Workspace Runner `runnerId` serves that `name`, with or without a host, names. */
-  const boundAs = (workspaceId: string, runnerId: string, name: string) =>
+  /** An active RepoBinding Runner `runnerId` serves, of no private Team but `teamId`, that of the Run it works for. */
+  const usableBy = ({ runnerId, teamId }: { readonly runnerId: string; readonly teamId: string | null }) =>
+    and(
+      eq(repoBindings.status, 'active'),
+      runnerServesRepository(runnerId, repoBindings),
+      or(
+        teamId === null ? undefined : eq(repoBindings.teamId, teamId),
+        notExists(
+          db
+            .select({ id: teams.id })
+            .from(teams)
+            .where(and(eq(teams.id, repoBindings.teamId), eq(teams.visibility, 'private')))
+        )
+      )
+    )
+
+  /** The RepoBindings of the Workspace that `name`, with or without a host, names and the command may use. */
+  const boundAs = (workspaceId: string, holder: Parameters<typeof usableBy>[0], name: string) =>
     db
       .select()
       .from(repoBindings)
       .where(
         and(
           eq(repoBindings.workspaceId, workspaceId),
-          eq(repoBindings.status, 'active'),
-          runnerServesRepository(runnerId, repoBindings),
+          usableBy(holder),
           sql`lower(${name}) in (
             lower(${repoBindings.owner} || '/' || ${repoBindings.name}),
             lower(${repoBindings.host} || '/' || ${repoBindings.owner} || '/' || ${repoBindings.name})
@@ -67,7 +82,11 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
       )
 
   const furtherRepository = (
-    held: { readonly repositories: readonly CommandRepository[] | null; readonly runnerId: string },
+    held: {
+      readonly repositories: readonly CommandRepository[] | null
+      readonly runnerId: string
+      readonly teamId: string | null
+    },
     purpose: ForgeAccessPurpose,
     repository: string
   ) =>
@@ -82,15 +101,9 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
       const [binding] = yield* db
         .select()
         .from(repoBindings)
-        .where(
-          and(
-            eq(repoBindings.id, listed.repoBindingId),
-            eq(repoBindings.status, 'active'),
-            runnerServesRepository(held.runnerId, repoBindings)
-          )
-        )
+        .where(and(eq(repoBindings.id, listed.repoBindingId), usableBy(held)))
 
-      return binding ?? (yield* refused(`${repository} is no longer bound in the Workspace`))
+      return binding ?? (yield* refused(`${repository} is no longer bound in the Workspace for this Run`))
     })
 
   return {
@@ -103,9 +116,11 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
             commandBranch: sql<string | null>`${runVerifications.commandJson} ->> 'branch'`,
             train: runVerifications.trainJson,
             repositories: runVerifications.repositoriesJson,
+            teamId: runs.teamId,
             repoBinding: repoBindings
           })
           .from(workUnits)
+          .innerJoin(runs, eq(runs.id, workUnits.runId))
           .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
           .leftJoin(runVerifications, eq(runVerifications.id, workUnits.id))
           .leftJoin(
@@ -127,7 +142,7 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
         if (repository !== undefined)
           return yield* furtherRepository(
-            { repositories: held.repositories, runnerId: lease.leaseOwnerId },
+            { repositories: held.repositories, runnerId: lease.leaseOwnerId, teamId: held.teamId },
             purpose,
             repository
           )
@@ -147,8 +162,14 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
     commandRepositories: (lease, listed, connected) =>
       Effect.gen(function* () {
         const [verification] = yield* db
-          .select()
+          .select({
+            workspaceId: runVerifications.workspaceId,
+            commandJson: runVerifications.commandJson,
+            deployJson: runVerifications.deployJson,
+            teamId: runs.teamId
+          })
           .from(runVerifications)
+          .innerJoin(runs, eq(runs.id, runVerifications.runId))
           .where(eq(runVerifications.id, lease.workUnitId))
 
         const command = verification === undefined ? undefined : commandOf(verification)
@@ -160,11 +181,15 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
           listed.filter(entry => entry.command === command),
           ({ repository, access }) =>
             Effect.gen(function* () {
-              const [binding, ...others] = yield* boundAs(verification.workspaceId, lease.leaseOwnerId, repository)
+              const [binding, ...others] = yield* boundAs(
+                verification.workspaceId,
+                { runnerId: lease.leaseOwnerId, teamId: verification.teamId },
+                repository
+              )
 
               if (binding === undefined)
                 return yield* refused(
-                  `${repository}, which the command ${command} uses, is not bound in this Workspace where this Runner serves it`
+                  `${repository}, which the command ${command} uses, is not bound in this Workspace where this Runner and the Run's Team may use it`
                 )
 
               if (others.length > 0)

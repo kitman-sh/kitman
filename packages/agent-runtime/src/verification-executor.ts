@@ -93,7 +93,14 @@ import {
   type StallBound
 } from './check-stall'
 import { deployTag } from './deploy-script'
-import { openCommandRepositories, requireMerged, type CommandRepositories } from './command-repositories'
+import {
+  approvedCommand,
+  openCommandRepositories,
+  requireMerged,
+  requireNoProgramEnvironment,
+  type ApprovedCommand,
+  type CommandRepositories
+} from './command-repositories'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
 import {
@@ -2377,9 +2384,9 @@ const commandFileFound = (command: RunnableCommand, checkout: string) =>
       .pipe(Effect.orElseSucceed(() => false))
   })
 
-/** The further repositories the base branch's Repository Profile lists for a command, and who gives access to them. */
-type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source' | 'listed' | 'renewEvery'> & {
-  readonly baseRevision: string | undefined
+/** What was approved for a command with further repositories, and who gives access to them. */
+type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source' | 'renewEvery'> & {
+  readonly approved: ApprovedCommand
 }
 
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
@@ -2401,7 +2408,8 @@ const runApprovedCommand = <E, R>(
   run: (hosts: readonly string[]) => (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient } | undefined,
   revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input } | undefined,
-  further: FurtherAccess
+  /** None for a command without further repositories. */
+  further: FurtherAccess | undefined
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -2428,15 +2436,18 @@ const runApprovedCommand = <E, R>(
       const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
       const secretEnv = referenced?.references ?? secretValues
 
-      const { baseRevision, ...access } = further
-
-      if (access.listed.length > 0) yield* requireMerged(access.listed, checkout, baseRevision)
+      if (further !== undefined) {
+        yield* requireNoProgramEnvironment(further.approved, command.env)
+        yield* requireMerged(further.approved, checkout, ['HEAD'])
+      }
 
       const repositories =
-        access.listed.length === 0
+        further === undefined
           ? undefined
           : yield* openCommandRepositories({
-              ...access,
+              source: further.source,
+              renewEvery: further.renewEvery,
+              listed: further.approved.listed,
               work,
               directory: filesDir,
               sandboxed,
@@ -2666,13 +2677,17 @@ const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckout
 /**
  * The command line a `command` Step runs: the base branch's Repository Profile's command of its name, or without a
  * `kitman.config.ts` its conventional task. None, so the Step is missing, when neither gives one; a file that does not
- * evaluate fails.
+ * evaluate fails. A command with further repositories runs as the default branch has it.
  */
 const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
     const { read, at } = yield* profileAtBaseWhere(work, checkouts)
 
-    const line = yield* repositoryCommand(read, command.run)
+    const listed = profileRepositories(read, command.run)
+
+    const approved = listed.length === 0 ? undefined : yield* approvedCommand(work, command.run, listed, checkouts)
+
+    const line = approved?.line ?? (yield* repositoryCommand(read, command.run))
 
     const config = configProfile(read)
 
@@ -2686,9 +2701,8 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             command: line.command,
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
-          network: config === undefined ? [] : profileNetwork(config.profile),
-          repositories: profileRepositories(read, command.run),
-          baseRevision: at.revision,
+          network: approved?.network ?? (config === undefined ? [] : profileNetwork(config.profile)),
+          approved,
           signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
@@ -2801,7 +2815,11 @@ export const verificationExecutor =
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
-      const hostedRunner = (network: readonly string[], sandbox: VerificationSandbox | undefined) =>
+      const hostedRunner = (
+        network: readonly string[],
+        sandbox: VerificationSandbox | undefined,
+        sharesPackages = true
+      ) =>
         checkRunner(
           withHosts(work, network),
           sandbox,
@@ -2811,7 +2829,7 @@ export const verificationExecutor =
           input.hostDocker,
           input.budget,
           input.systemdScope,
-          packageCache,
+          sharesPackages ? packageCache : undefined,
           input.checksUnderWay,
           input.reapProcesses
         )
@@ -2893,8 +2911,17 @@ export const verificationExecutor =
               if ('failed' in holding)
                 return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
+              // A warm base and the package cache hold what unmerged code installed.
+              const approved = 'missing' in atBase ? undefined : atBase.approved
+              const reuses = approved === undefined
+
               const checkedOut = yield* checkouts
-                .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
+                .checkout(
+                  { runId: work.runId, id: work.id, baseRevision: work.revision },
+                  work.repoBinding,
+                  undefined,
+                  { seed: reuses }
+                )
                 .pipe(
                   Effect.flatMap(head =>
                     Effect.map(
@@ -2937,7 +2964,9 @@ export const verificationExecutor =
 
               // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
-              const run = (hosts: readonly string[]) => hostedRunner([...atBase.network, ...hosts], sandbox)(head)
+
+              const run = (hosts: readonly string[]) =>
+                hostedRunner([...atBase.network, ...hosts], sandbox, reuses)(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
@@ -2947,12 +2976,13 @@ export const verificationExecutor =
                 deploysAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
                 input.runFiles,
                 revocations,
-                {
-                  source: input.commandRepositories,
-                  listed: atBase.repositories,
-                  baseRevision: atBase.baseRevision,
-                  renewEvery: input.repositoryRenewalEvery
-                }
+                approved === undefined
+                  ? undefined
+                  : {
+                      source: input.commandRepositories,
+                      approved,
+                      renewEvery: input.repositoryRenewalEvery
+                    }
               )
 
               if ('failed' in commanded)

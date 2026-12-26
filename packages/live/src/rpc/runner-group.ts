@@ -291,9 +291,10 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * The further repositories the `command` or `deploy` Step the Runner holds may use: those the Repository Profile it
-   * read at the Run's base branch head lists for that command. From then until the Step ends `ForgeAccess` answers for
-   * them. Fails, naming it, when one is not bound in the Workspace or no connection reaches it.
+   * The further repositories the `command` or `deploy` Step the Runner holds may use: those the Repository Profile at
+   * the head of the repository's default branch lists for that command. From then until the Step ends `ForgeAccess`
+   * answers for them. Fails, naming it, when one is not bound in the Workspace, is a private Team's other than the
+   * Run's, or no connection reaches it.
    */
   Rpc.make('CommandRepositories', {
     payload: { lease: ProgramLease, repositories: FurtherRepositories },

@@ -4737,6 +4737,53 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      "refuses a private Team's repository to another Team's command, though its Runner serves both",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-private')
+          const { workspaceId } = mine.runner
+          const now = toDate(wallClockMillis())
+
+          const ofTeam = (id: string, visibility: 'private' | 'workspace', repository: string) =>
+            mine.change(db =>
+              Effect.gen(function* () {
+                yield* db
+                  .insert(teams)
+                  .values({ id, organizationId: workspaceId, name: id, visibility, createdAt: now, updatedAt: now })
+                yield* db
+                  .update(repoBindings)
+                  .set({ teamId: id })
+                  .where(eq(repoBindings.id, `${workspaceId}-github.com-${repository}`))
+              })
+            )
+
+          const show = (id: string, visibility: 'private' | 'workspace') =>
+            mine.change(db => db.update(teams).set({ visibility }).where(eq(teams.id, id)))
+
+          yield* ofTeam(`${workspaceId}-hidden`, 'private', 'acme/site')
+          yield* ofTeam(`${workspaceId}-open`, 'workspace', 'acme/docs')
+
+          expect(yield* refusalOf(mine.list([pushTo('acme/site')]))).toMatchObject({
+            code: 'capability_denied',
+            message: expect.stringContaining('acme/site')
+          })
+          yield* mine.list([pushTo('acme/docs')])
+          expect(yield* mine.ask('acme/docs', 'push')).toBeDefined()
+
+          // The Team can turn private while the command runs.
+          yield* show(`${workspaceId}-open`, 'private')
+          expect(yield* refusalOf(mine.ask('acme/docs', 'push'))).toMatchObject({ code: 'capability_denied' })
+
+          // A private Team's own work still reaches its own repository.
+          yield* show(`${workspaceId}-team`, 'private')
+          yield* mine.bind('acme/own')
+          yield* mine.list([pushTo('acme/own')])
+          expect(yield* mine.ask('acme/own', 'push')).toBeDefined()
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       "fails a command before it starts for a GitLab repository without a token of its own, never giving it the connection's, not in the 30 days either",
       () =>
         Effect.gen(function* () {
