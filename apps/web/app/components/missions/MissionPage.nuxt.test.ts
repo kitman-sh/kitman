@@ -28,7 +28,8 @@ const pmShown = {
     unreportedAttempts: 0,
     releasedTasks: 2,
     perTask: { input: '500', output: '50', cached: '5', incomplete: false }
-  }
+  },
+  interruptions: { asked: 1, rated: 1, mine: 0 }
 }
 
 const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
@@ -345,6 +346,7 @@ describe('the head of a Mission page', () => {
     expect(panel.text()).toContain('running')
     expect(panel.text()).toContain('Run run-pm-1')
     expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('PM interruptions1 asked, 1 rated, 0 of 1 yours')
     expect(panel.text()).toContain('500 input, 50 output, 5 cached')
     expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
       'Retried once after AgentBackendRefusal in implement'

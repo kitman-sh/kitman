@@ -130,6 +130,20 @@ describe('renderNotification', () => {
     })
   })
 
+  test('asks whose decision an answered PM interruption was, and links the Run', () => {
+    expect(
+      renderNotification({
+        kind: 'question_rating',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', taskKey: 'ENG-1', taskTitle: 'Add a greeting', cause: 'scope' }
+      })
+    ).toEqual({
+      title: 'Build: was this yours to decide?',
+      body: 'ENG-1 Add a greeting: the PM put the Question "scope" to you, and it is answered. Rate whether it was yours to decide.',
+      link: '/runs/run-1'
+    })
+  })
+
   test("says why a Mission's PM passed a Question on", () => {
     expect(
       renderNotification({

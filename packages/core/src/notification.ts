@@ -28,7 +28,8 @@ export const NotificationKinds = [
   'delivery_conflicted',
   'idea_drafted',
   'gate_ready',
-  'forge_tokens_needed'
+  'forge_tokens_needed',
+  'question_rating'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -427,6 +428,14 @@ export const renderNotification = (notification: {
         title: `Runners need tokens for ${payload.host ?? 'a GitLab connection'}`,
         body: forgeTokensNeededWords(payload),
         link: '/settings/forges'
+      }
+    case 'question_rating':
+      return {
+        title: `${loop}: was this yours to decide?`,
+        body: about(
+          `The PM put the Question "${payload.cause ?? 'a question'}" to you, and it is answered. Rate whether it was yours to decide.`
+        ),
+        link: runLink
       }
     case 'update_drafted':
       return {

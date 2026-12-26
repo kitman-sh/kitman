@@ -55,6 +55,9 @@ const subjectNamed = (client: KitmanEffectClient, workspaceId: string, named: st
 const tokenWords = (tokens: PmTokens) =>
   `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
 
+export const pmInterruptionsLine = ({ asked, rated, mine }: NonNullable<PmShow['interruptions']>) =>
+  `PM interruptions: ${asked} asked, ${rated} rated, ${mine} of ${rated} yours`
+
 const failureWords = ({ runId, summary }: NonNullable<PmShow['actions']['items'][number]['failure']>) =>
   terminalText(
     [runId === undefined ? undefined : `Child Run ${runId}`, summary].filter(part => part !== undefined).join(': ')
@@ -96,8 +99,8 @@ const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
       ]
 
 /**
- * What `kitman pm show` prints: the PM's state, its Runs' Loop versions, its spend, its actions newest first and the
- * Questions whose turn lapsed.
+ * What `kitman pm show` prints: the PM's state, its Runs' Loop versions, its spend, its PM interruptions, its
+ * actions newest first and the Questions whose turn lapsed.
  */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
@@ -108,6 +111,7 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
     ...(pm.runs === undefined || pm.runs.length === 0 ? [] : ['Loop versions:', ...pm.runs.map(runVersionLine)]),
     `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
     `Tasks released while a PM was on: ${spend.releasedTasks}`,
+    ...(pm.interruptions === undefined ? [] : [pmInterruptionsLine(pm.interruptions)]),
     `Per released Task: ${
       spend.perTask === 'none yet'
         ? 'none yet'

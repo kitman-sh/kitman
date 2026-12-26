@@ -270,6 +270,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunFileList,
@@ -2154,6 +2155,10 @@ export class KitmanClient {
 
   answerRun(runId: string, input: RunAnswer): Promise<Question> {
     return this.run(this.effectClient.answerRun(runId, input))
+  }
+
+  rateQuestion(questionId: string, input: QuestionRating): Promise<Question> {
+    return this.run(this.effectClient.rateQuestion(questionId, input))
   }
 
   listRunActions(runId: string): Promise<RunActionList> {
