@@ -196,6 +196,8 @@ class BoundedTokenizer extends Tokenizer {
   }
 
   #settleAttributeValue() {
+    // parse5 holds what it has read as a range of the input until something asks for it.
+    this._flushRun('')
     this.#attributeValue += flat(this.currentAttr.value)
     this.currentAttr.value = ''
   }
@@ -245,22 +247,39 @@ class BoundedTokenizer extends Tokenizer {
    * Keeps only the text that can change the tree. Between two tags that is the first character that is no space, and
    * before it the first two spaces, since a `pre` skips a line feed, and three tokens, since a null can part them.
    */
-  protected override _appendCharToCurrentCharacterToken(type: Token.CharacterToken['type'], character: string) {
-    if (this.#hasText) return
+  #keeps(type: Token.CharacterToken['type']) {
+    if (this.#hasText) return false
 
     if (this.currentCharacterToken?.type === type) {
-      if (this.currentCharacterToken.chars.length < 2) this.currentCharacterToken.chars += character
+      this._flushRun('')
 
-      return
+      return this.currentCharacterToken.chars.length < 2
     }
 
     this.#hasText = type === Token.TokenType.CHARACTER
 
-    if (!this.#hasText && this.#textTokens === 3) return
+    if (!this.#hasText && this.#textTokens === 3) return false
 
     this.#textTokens += 1
-    super._appendCharToCurrentCharacterToken(type, character)
+
+    return true
   }
+
+  protected override _emitCodePoint(codePoint: number) {
+    if (this.#keeps(characterType(codePoint))) super._emitCodePoint(codePoint)
+  }
+
+  /** What parse5 emits this way is never a space or a null. */
+  protected override _emitChars(characters: string, offset?: number) {
+    if (this.#keeps(Token.TokenType.CHARACTER)) super._emitChars(characters, offset)
+  }
+}
+
+/** The kind of text token parse5 puts a code point in: its spaces are tab, line feed, form feed, carriage return and space. */
+const characterType = (codePoint: number): Token.CharacterToken['type'] => {
+  if (codePoint === 0) return Token.TokenType.NULL_CHARACTER
+
+  return [9, 10, 12, 13, 32].includes(codePoint) ? Token.TokenType.WHITESPACE_CHARACTER : Token.TokenType.CHARACTER
 }
 
 /** The elements parse5 opens again where a page misnests them, except for a fourth with the same attributes. */
