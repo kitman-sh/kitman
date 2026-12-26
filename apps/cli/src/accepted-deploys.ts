@@ -1,5 +1,5 @@
 import {
-  type AcceptedDeploy,
+  AcceptedDeploy,
   acceptedDeployMax,
   AcceptedDeploys,
   acceptedDeployText,
@@ -9,7 +9,6 @@ import {
   isSameDeploy,
   namedRepository
 } from '@kitman/core/accepted-deploy'
-import { DeployTargetName } from '@kitman/core/deploy'
 import { reachedRootDockerSocket } from '@kitman/agent-runtime/runner-slice'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -24,7 +23,7 @@ import { printJson } from './output'
 
 const AcceptedDeploysFile = Schema.Struct({ version: Schema.Literal(1), deploys: AcceptedDeploys })
 
-const isTargetName: (name: string) => boolean = Schema.is(DeployTargetName)
+const isTargetName: (name: string) => boolean = Schema.is(AcceptedDeploy.fields.target)
 
 const isVariableName: (name: string) => boolean = Schema.is(DeployVariableName)
 
@@ -96,8 +95,8 @@ export const acceptedDeploys = Effect.gen(function* () {
 const writeAcceptedDeploys = (deploys: readonly AcceptedDeploy[]) =>
   Effect.flatMap(acceptedDeploysPath, file => writePrivateJsonFile(file, { version: 1, deploys }))
 
-/** Records that this machine accepts `deploy`, adding its variables to those accepted before; what it accepts then. */
-export const acceptDeploy = (deploy: AcceptedDeploy) =>
+/** What accepting `deploy` too would record, its variables added to those accepted before; fails when it cannot be. */
+export const withAcceptedDeploy = (deploy: AcceptedDeploy) =>
   Effect.gen(function* () {
     const accepted = yield* acceptedDeploys
 
@@ -110,11 +109,15 @@ export const acceptDeploy = (deploy: AcceptedDeploy) =>
       })
 
     if (before !== undefined) {
-      if (variables.length === (before.variables ?? []).length) return { added: false, deploy: before }
+      if (variables.length === (before.variables ?? []).length)
+        return { added: false, deploy: before, deploys: accepted }
       const widened = { ...before, variables }
-      yield* writeAcceptedDeploys(accepted.map(other => (other === before ? widened : other)))
 
-      return { added: true, deploy: widened }
+      return {
+        added: true,
+        deploy: widened,
+        deploys: accepted.map(other => (other === before ? widened : other))
+      }
     }
 
     if (accepted.length >= acceptedDeployMax)
@@ -122,9 +125,17 @@ export const acceptDeploy = (deploy: AcceptedDeploy) =>
         message: `This machine accepts ${acceptedDeployMax} deploys already; revoke one first`
       })
 
-    yield* writeAcceptedDeploys([...accepted, deploy])
+    return { added: true, deploy, deploys: [...accepted, deploy] }
+  })
 
-    return { added: true, deploy }
+/** Records that this machine accepts `deploy`; what it accepts then. */
+export const acceptDeploy = (deploy: AcceptedDeploy) =>
+  Effect.gen(function* () {
+    const next = yield* withAcceptedDeploy(deploy)
+
+    if (next.added) yield* writeAcceptedDeploys(next.deploys)
+
+    return next
   })
 
 /** `kitman runner deploys accept|list|revoke`: what this machine accepts, without asking Kitman. */
@@ -195,7 +206,7 @@ export const RootDockerSocket = Context.Reference<ReturnType<typeof reachedRootD
   { defaultValue: () => reachedRootDockerSocket() }
 )
 
-/** What joining as a deploy Runner says when its user can reach the Docker socket. */
+/** What joining or starting as a deploy Runner says when its user can reach the Docker socket. */
 export const dockerRootWarning = Effect.gen(function* () {
   const socket = yield* yield* RootDockerSocket
 

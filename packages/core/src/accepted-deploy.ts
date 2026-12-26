@@ -7,7 +7,7 @@ const repositoryPath = /^(?!\.\.?(?:\/|$))[\w.~+-]+(?:\/(?!\.\.?(?:\/|$))[\w.~+-
 
 /** A forge or model provider token, or a JWT: what a Runner reports of its machine must hold none. */
 const providerToken =
-  /(?:^|[^A-Za-z0-9])(?:sk-(?:ant-|proj-|or-v[0-9]|[A-Za-z0-9]{20})|gh[opsur]_[A-Za-z0-9]{16}|github_pat_\w{16}|glpat-[\w-]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/u
+  /(?:^|[^A-Za-z0-9])(?:sk-(?:ant-|proj-|(?:svcacct|admin)-[\w-]{32}|or-v[0-9]|[A-Za-z0-9]{20})|gh[opsur]_[A-Za-z0-9]{16}|github_pat_\w{16}|glpat-[\w-]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/u
 
 const holdsNoToken = Schema.makeFilter((text: string) => !providerToken.test(text) || 'a name that holds no credential')
 

@@ -85,6 +85,7 @@ describe('kitman runner deploys', () => {
     { args: ['accept', 'acme/app', 'production'], says: 'Name the repository with its forge' },
     { args: ['accept', 'github.com/acme/app'], says: 'Name a repository and a Deploy Target' },
     { args: ['accept', 'github.com/acme/app', 'a b'], says: 'is no Deploy Target name' },
+    { args: ['accept', 'github.com/acme/app', `eu/ghp_${'a1B2'.repeat(9)}`], says: 'is no Deploy Target name' },
     { args: ['accept', 'github.com/acme/app', 'production', 'staging'], says: 'runner deploys takes' },
     { args: ['accept', 'github.com/acme/app', 'production', '--allow', 'NPM_*'], says: 'exact variable names' },
     { args: ['accept', 'github.com/acme/app', 'production', '--allow', 'A,,B'], says: 'exact variable names' },
