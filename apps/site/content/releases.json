@@ -1,0 +1,894 @@
+{
+  "versions": [
+    {
+      "version": "0.14.3",
+      "day": "2026-11-28"
+    },
+    {
+      "version": "0.14.4",
+      "day": "2026-11-29"
+    },
+    {
+      "version": "0.14.5",
+      "day": "2026-11-29"
+    },
+    {
+      "version": "0.14.6",
+      "day": "2026-11-29"
+    },
+    {
+      "version": "0.16.0",
+      "day": "2026-11-30"
+    },
+    {
+      "version": "0.16.1",
+      "day": "2026-11-30"
+    },
+    {
+      "version": "0.17.0",
+      "day": "2026-11-30"
+    },
+    {
+      "version": "0.18.0",
+      "day": "2026-11-30"
+    },
+    {
+      "version": "0.19.0",
+      "day": "2026-11-30"
+    },
+    {
+      "version": "0.27.1",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.28.0",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.29.0",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.30.0",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.31.0",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.32.0",
+      "day": "2026-12-01"
+    },
+    {
+      "version": "0.42.2",
+      "day": "2026-12-02"
+    },
+    {
+      "version": "0.43.0",
+      "day": "2026-12-02"
+    },
+    {
+      "version": "0.44.0",
+      "day": "2026-12-03"
+    },
+    {
+      "version": "0.45.0",
+      "day": "2026-12-03"
+    },
+    {
+      "version": "0.46.0",
+      "day": "2026-12-03"
+    },
+    {
+      "version": "0.47.0",
+      "day": "2026-12-03"
+    },
+    {
+      "version": "0.48.0",
+      "day": "2026-12-04"
+    },
+    {
+      "version": "0.48.1",
+      "day": "2026-12-04"
+    },
+    {
+      "version": "0.49.0",
+      "day": "2026-12-04"
+    },
+    {
+      "version": "0.50.0",
+      "day": "2026-12-04"
+    },
+    {
+      "version": "0.50.1",
+      "day": "2026-12-04"
+    },
+    {
+      "version": "0.51.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.52.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.53.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.54.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.55.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.56.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.57.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.58.0",
+      "day": "2026-12-05"
+    },
+    {
+      "version": "0.59.0",
+      "day": "2026-12-06"
+    },
+    {
+      "version": "0.60.0",
+      "day": "2026-12-06"
+    },
+    {
+      "version": "0.60.1",
+      "day": "2026-12-06"
+    },
+    {
+      "version": "0.61.0",
+      "day": "2026-12-06"
+    },
+    {
+      "version": "0.62.0",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.63.0",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.64.0",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.64.1",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.65.0",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.68.2",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.68.3",
+      "day": "2026-12-07"
+    },
+    {
+      "version": "0.72.0",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.72.1",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.73.0",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.73.1",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.74.0",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.75.0",
+      "day": "2026-12-08"
+    },
+    {
+      "version": "0.76.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.77.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.78.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.80.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.81.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.82.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.83.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.84.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.85.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.92.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.93.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.94.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.95.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.96.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.97.0",
+      "day": "2026-12-09"
+    },
+    {
+      "version": "0.98.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.99.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.100.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.101.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.102.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.103.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.104.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.105.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.106.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.107.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.108.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.109.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.110.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.111.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.112.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.113.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.114.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.115.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.116.0",
+      "day": "2026-12-10"
+    },
+    {
+      "version": "0.117.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.118.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.119.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.120.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.121.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.122.0",
+      "day": "2026-12-11"
+    },
+    {
+      "version": "0.123.1",
+      "day": "2026-12-15"
+    },
+    {
+      "version": "0.124.0",
+      "day": "2026-12-15"
+    },
+    {
+      "version": "0.124.1",
+      "day": "2026-12-15"
+    },
+    {
+      "version": "0.124.2",
+      "day": "2026-12-15"
+    },
+    {
+      "version": "0.124.3",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.4",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.5",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.6",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.7",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.8",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.9",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.10",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.11",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.12",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.13",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.124.14",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.125.0",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.0",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.1",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.2",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.3",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.4",
+      "day": "2026-12-16"
+    },
+    {
+      "version": "0.126.5",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.6",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.7",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.8",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.9",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.10",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.11",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.126.12",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.127.0",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.127.1",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.127.2",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.127.3",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.128.1",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.129.0",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.129.2",
+      "day": "2026-12-17"
+    },
+    {
+      "version": "0.130.0",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.130.1",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.130.2",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.130.3",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.130.4",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.131.0",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.132.0",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.132.1",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.133.0",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.0",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.1",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.2",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.3",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.4",
+      "day": "2026-12-18"
+    },
+    {
+      "version": "0.134.5",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.134.6",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.135.0",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.135.1",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.135.2",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.136.0",
+      "day": "2026-12-19"
+    },
+    {
+      "version": "0.137.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.138.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.139.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.140.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.141.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.142.0",
+      "day": "2026-12-20"
+    },
+    {
+      "version": "0.142.1",
+      "day": "2026-12-21"
+    },
+    {
+      "version": "0.143.0",
+      "day": "2026-12-21"
+    },
+    {
+      "version": "0.143.1",
+      "day": "2026-12-21"
+    },
+    {
+      "version": "0.143.2",
+      "day": "2026-12-21"
+    },
+    {
+      "version": "0.144.0",
+      "day": "2026-12-21"
+    },
+    {
+      "version": "0.145.1",
+      "day": "2026-12-22"
+    },
+    {
+      "version": "0.145.2",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.146.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.146.1",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.146.2",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.146.3",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.147.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.147.1",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.148.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.149.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.150.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.151.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.152.0",
+      "day": "2026-12-23"
+    },
+    {
+      "version": "0.153.0",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.154.0",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.154.1",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.155.0",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.156.0",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.157.0",
+      "day": "2026-12-24"
+    },
+    {
+      "version": "0.158.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.159.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.160.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.161.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.162.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.163.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.164.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.165.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.166.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.167.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.168.0",
+      "day": "2026-12-25"
+    },
+    {
+      "version": "0.169.0",
+      "day": "2026-12-26"
+    },
+    {
+      "version": "0.170.0",
+      "day": "2026-12-26"
+    },
+    {
+      "version": "0.171.0",
+      "day": "2026-12-26"
+    },
+    {
+      "version": "0.172.0",
+      "day": "2026-12-26"
+    },
+    {
+      "version": "0.173.0",
+      "day": "2026-12-26"
+    },
+    {
+      "version": "0.174.0",
+      "day": "2026-12-26"
+    }
+  ],
+  "releases": [
+    {
+      "version": "0.174.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.174.0: machines accept their own deploys, and deploys run the released script",
+      "body": "**If a Deploy Target names Runners, its deploys stop working until you update those Runners and accept the deploys on their machines.** Targets that name no Runners deploy as before, unless the Runner that takes the deploy has the role `deploy`.\n\n## Before you upgrade\n\nUpdate the control plane first, then your Runners and the `kitman` CLI. There is one database migration, which adds two empty columns. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n\nFor each Deploy Target that names Runners:\n\n1. **Update every Runner it names.** An older Runner is offered none of the target's deploys, so they wait. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n2. **Accept the deploy on each Runner's machine,** as the user the Runner runs as: `kitman runner deploys accept github.com/acme/app production`. Until then, the updated Runner refuses the deploy. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n3. **Allow the variables and Secrets the deploy sets,** by exact name: add `--allow NPM_TOKEN,REGION` to that command. `KITMAN_DEPLOY_TARGET` needs no naming. Kitman chooses the values, so do not allow a name that can change which code runs, such as `PATH`. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n4. **Check that the tag you deploy has a working `deploy` command.** The command now comes from that tag, not from the base branch. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n\nA refused deploy runs nothing, and Kitman does not offer it again. If the machine refused it, the reason includes the command that accepts it. Run that, then start the deploy again. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n\n## Your machine decides what it deploys\n\n- **A machine keeps its own list of the deploys it accepts,** by repository and Deploy Target. Kitman cannot change the list. Use `kitman runner deploys accept`, `revoke` and `list` on the machine. Changes apply to the next deploy without a restart, but revoking does not stop a deploy that is already running. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n- **Join a deploy machine in one step** with `kitman pair <code> --deploy <repository> <target>`. It gives the Runner the role `deploy` and accepts that deploy. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n- **A Runner with the role `deploy` now refuses agent Steps, checks and Loop programs itself,** even if Kitman sends them. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n- **You are warned when a deploy Runner's user can reach a Docker socket whose daemon runs as root,** because every deploy is then root on that machine. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n- **See what a machine accepts** in `kitman runner show` and in the Runner's panel in the web app. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n\nFor this to protect you whatever Kitman sends, give the deploy Runner a user or machine of its own. Work that another Runner runs as the same user can change the list. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n\n## Deploys run the released code\n\nThese changes apply to Deploy Targets that name Runners.\n\n- **The `deploy` command and script come from the released tag,** in a clean checkout, never from the base branch. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n- **A tag that was moved after its release is refused.** So is a tag with no Release in Kitman, or one whose commit Kitman does not know. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n- **Roll back to a tag whose own script no longer works** by choosing a newer released tag to supply the script: `kitman run start deploy --input '{\"tag\":\"v1.3.2\",\"rollback\":true,\"scriptTag\":\"v1.4.0\"}'`. Only a person can choose `scriptTag`, never an agent. The deploy history shows which tag's script ran when it was not the deployed tag's own. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n\n## OpenCode\n\n- **OpenCode Steps now call Kitman's tools through OpenCode's own Code Mode.** A Step that waits for your answer inside a script is still seen as waiting and gives up its slot. ([#12](https://github.com/kitman-sh/kitman/pull/12), KIT-1297)\n- **The Transcript lists the Kitman calls a script made once the script ends.** Until then you see only one `execute` call. ([#12](https://github.com/kitman-sh/kitman/pull/12), KIT-1297)\n- **Kitman switches off OpenCode's experimental `full_codemode` for its Steps,** even if you turned it on, because it would hide that a Step is waiting. Your other `OPENCODE_FLAGS` are kept. ([#12](https://github.com/kitman-sh/kitman/pull/12), KIT-1297)\n\n## For Loop authors\n\n- **New Step `pageSections(name, { file })`** lets a Loop check an HTML Run File without an agent. It returns the ids of the page's `section` elements and which are marked `data-changed`. Pages over 32 MiB or nested more than 512 elements deep are refused with a reason. In `testLoop`, script the result with `pages`. ([#13](https://github.com/kitman-sh/kitman/pull/13), KIT-1275)\n- **The shipped Deploy Loop is now 1.4.0** and takes `scriptTag`. If you use your own version of it, add that Input to get the same. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n- **A refused deploy fails its Step with the code `DeployRefused`.** The Deploy Loop records it as failed and ends `deploy_failed`. `testLoop` now passes on the failure codes you script for `command` and `runDeploy`, which it used to drop. ([#111](https://github.com/kitman-sh/kitman/pull/111), KIT-1404)\n\n## Research, with no change to the product\n\n- **Claude artifacts:** with the settings Kitman already ships, a Claude Code Step can publish a private claude.ai artifact and read its comments. This was tested on a Runner that uses the host sandbox and is signed in to claude.ai. ([#11](https://github.com/kitman-sh/kitman/pull/11), KIT-1273)\n- **Sharing one Codex login between Environments:** not safe when they use it at once, or with a copy each. Taking strict turns with one file worked, but only against a fake sign-in server. ([#116](https://github.com/kitman-sh/kitman/pull/116), KIT-1408)\n- **Sharing the processor between Environments:** giving them weights works without root. At 300 against 100, the heavier one got 61 to 68% on one busy machine. ([#112](https://github.com/kitman-sh/kitman/pull/112), KIT-1324)\n- **Docker builds that need a certificate to reach a host:** possible with a `docker-buildx` plugin, if the Dockerfile asks for the certificate. It was tested with a test certificate, not the one Kitman would use. ([#113](https://github.com/kitman-sh/kitman/pull/113), KIT-1321)\n\n## Known limits\n\n- An accepted deploy that uses a Secret has not been run end to end in tests. One that uses an ordinary variable has. ([#115](https://github.com/kitman-sh/kitman/pull/115), KIT-1403)\n- If an OpenCode script asks a question and gets its answer within 30 seconds, the Step's 20-minute stall limit may not restart. ([#12](https://github.com/kitman-sh/kitman/pull/12), KIT-1297)\n- `pageSections` can list markup that is really inside a script, if that script contains `<!--` followed by a nested `<script>` pair. ([#13](https://github.com/kitman-sh/kitman/pull/13), KIT-1275)\n\n\n<!-- kitman-effect:a0d07ea0096ca4ddf48d95677bac979f55b83c0f -->"
+    },
+    {
+      "version": "0.173.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.173.0: pinned Harness versions, groundwork for Environments",
+      "body": "This release prepares Runners to give agents pinned versions of their Harnesses inside Environments, the virtual machines that Runs will work in later. **Kitman does not run your work in Environments yet, so your Runs do not change.** They still use the Harnesses installed on your machine.\n\n## Before you upgrade\n\nThere are no breaking changes and no database migration. Update the control plane first, then your Runners and the `kitman` CLI. The new `--harness-version` flag needs the updated control plane, and says so if yours is older. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n\n## Groundwork for Environments\n\n- **Each `kitman` release now pins two versions of five Harnesses,** a current and a previous one. The code that downloads them from their makers is in this release, but no Runner uses it for your work yet. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n\n  | Harness | Current | Previous |\n  | --- | --- | --- |\n  | Claude Code | 2.1.358 | 2.1.357 |\n  | Codex | 0.180.0 | 0.179.0 |\n  | Pi | 1.11.0 | 1.10.0 |\n  | OpenCode | 2.6.7 | 2.6.6 |\n  | Antigravity | 1.6.4 | 1.6.3 |\n\n- **New Runner setting: go back a version when a new one misbehaves.** `kitman runner settings <runner> --harness-version codex=previous` chooses the older version, and `codex=current` undoes it. You can set it now, but it has no effect until Runs work in Environments. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n- **The setting is also in the API,** as `previousHarnesses` in `runners.updateSettings`. Each change is recorded in the Runner's settings history. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n- **How it will work:** a download that does not match its pinned checksum is refused. An Environment gets the Harnesses read-only, with their own updates switched off. If a maker's site is down, a Harness on its current version can fall back to an older one already on the machine. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n\n## Installing the Engine\n\n- **`kitman runner engine install` gives up sooner when the download server does not answer:** after 30 seconds instead of 10 minutes. A download that has started still has 10 minutes. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n\n## Known limits\n\n- The web app shows changes to the new setting in the Runner's history, but cannot change it. Use the CLI or the API. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n- The change's author reports testing the Harnesses in real virtual machines on x64 only. The arm64 downloads are pinned but were not run. Whether each maker's setting really stops an update was not tested either. ([#110](https://github.com/kitman-sh/kitman/pull/110), KIT-1369)\n\n\n<!-- kitman-effect:716cf3210114d01a0b8cc4b95cd5e8451723e2dc -->"
+    },
+    {
+      "version": "0.172.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.172.0: choose which Runners deploy to a target, and releases that deploy again",
+      "body": "This release has one database migration, which adds two columns. Update the control plane first, then your Runners and the `kitman` CLI. There are no breaking changes: a Deploy Target that names no Runners deploys as before.\n\n## Before you upgrade\n\n- **Coming from 0.170.0 or earlier? Read the 0.171.0 notes too.** 0.171.0 was tagged but could not deploy, so its changes reach you with this release, and its upgrade steps for Runners and `deploy` commands still apply. ([#109](https://github.com/kitman-sh/kitman/pull/109), KIT-1526)\n- **Update a Runner before you name it for a Deploy Target.** An older Runner is offered none of that target's deploys. The Run says why it waits, but nobody gets a notification about it. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n\n## Choose which Runners deploy\n\n- **A Deploy Target can name the Runners that deploy to it.** Its deploys then go only to those Runners, whoever started the Run. Without named Runners, a deploy still runs on the personal Runner of whoever started the Run. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- **Workspace owners and admins set them** with `kitman release targets <repository> <target> --runners <runner>,<runner>`, and clear them with `--runners none`. In Code Mode, use `deployTargets.setRunners`. `kitman release targets <repository>` shows them. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- **Each named Runner must belong to the Workspace and serve the repository.** Someone else's personal Runner can be named only if it was registered with the role `deploy`. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- **These deploys do not wait for the Runner's other work.** Each runs in a slot of its own. A target, and a Runner, runs one such deploy at a time. Low memory, low disk space or a Runner update can still delay one. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- **If no named Runner is online, the deploy waits,** and the Workspace's owners and admins get a notification that names the Runners. This includes a named Runner that was removed: the deploy does not go elsewhere until someone names another. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n\n## Machines that only deploy\n\n- **Register one with `kitman runner register <name> --backend herdr --role deploy`.** It takes only deploys to targets that name it, never agent Steps, checks or Loop programs, and needs no coding agent or virtualization. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- **It runs the deploy command on the machine itself, outside any sandbox,** with that machine's own environment. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n\n## Fixed\n\n- **Kitman releases can deploy again.** In 0.171.0 the Environment image stopped at startup when run as a container, which failed the release's image check on x64 and arm64. Environments that run as virtual machines are unaffected. ([#109](https://github.com/kitman-sh/kitman/pull/109), KIT-1526)\n\n## Known limits\n\n- The web app cannot name a target's Runners or give a Runner the `deploy` role yet. Use the CLI or the API. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- A Runner that is running one of these deploys can look idle in its activity list. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- If a Loop cancels a waiting deploy and carries on, the notification about it stays until the Run ends. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402)\n- Deploys to named Runners are covered by automated tests, but had not been run against a real target when the change merged. The Environment image fix was tried by hand on x64 only; the release's own image check covers arm64. ([#108](https://github.com/kitman-sh/kitman/pull/108), KIT-1402; [#109](https://github.com/kitman-sh/kitman/pull/109), KIT-1526)\n\n\n<!-- kitman-effect:17d0b3578ecaa3e52c50213ffc2dda8d81656ad4 -->"
+    },
+    {
+      "version": "0.171.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.171.0: safer deploys, Investigations that land from Build, and separate herdr-core sessions",
+      "body": "This release has no database migration. Update the control plane first, then your Runners and the `kitman` CLI.\n\n## Before you upgrade\n\n- **Update the Runners that deploy as well as the control plane.** The protection against two deploys running at once needs both. ([#35](https://github.com/kitman-sh/kitman/pull/35), KIT-1316)\n- **Expect a `deploy` command to be stopped if its Runner loses Kitman for about 90 seconds.** Kitman then runs it again, up to 3 attempts in all, so your script must be safe to stop partway and run again. ([#35](https://github.com/kitman-sh/kitman/pull/35), KIT-1316)\n- **If you fork Build or test it with `testLoop`:** see \"For Loop authors\" below. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n\n## Deploys\n\n- **Fixed: a second deploy attempt could start while the first was still running.** This could happen when a Runner lost its connection to Kitman during a deploy. Now the Runner stops the deploy command and every process it started before another attempt can begin. Kitman waits 30 seconds more before it counts the attempt as cut off. ([#35](https://github.com/kitman-sh/kitman/pull/35), KIT-1316)\n- **A short loss of connection does not stop a deploy.** The Runner keeps trying to reach Kitman, and the deploy goes on if it succeeds in time. ([#35](https://github.com/kitman-sh/kitman/pull/35), KIT-1316)\n\n## Investigations in Build\n\n- **Build can now finish an Investigation that asks for a change to the repository,** such as a research note kept there. Before, it always stopped with \"No conclusion was given\". The change lands once its checks and reviews pass, and the ChangeRequest records the conclusion and its sources. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n- **If an Investigation only asks a question, Build stops early and points you to Research.** It reads the Task once and does no other work. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n- **Known limits:** if a fix ends up undoing the whole change, Build can record the first conclusion instead of the revised one. If a review says the scope is not met but names nothing missing, Build can still land the change. The new prompts were tested with scripted answers, not a real agent. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n\n## Agents and your herdr-core terminals\n\n- **Fixed: an agent or check that ran `herdr-core server stop` could end your terminals and every other agent's.** Each Step and check now has a herdr-core session of its own. You still find and watch agents with `hc ls` and `hc attach` as before. ([#106](https://github.com/kitman-sh/kitman/pull/106), KIT-1519)\n- **herdr-core servers that a Step or check starts are stopped when it ends.** If the Runner crashed meanwhile, it stops them when it starts again. ([#106](https://github.com/kitman-sh/kitman/pull/106), KIT-1519)\n- **Known limits:** a process that unsets `HC_SESSION` still reaches your default session. After a crash, a Runner can fail to start within its 30-second limit if many leftover servers do not respond. ([#106](https://github.com/kitman-sh/kitman/pull/106), KIT-1519)\n\n## For Loop authors\n\n- **`testLoop` scripts for a Build of an Investigation need the new Step `deliverable/read`,** unless the Build continues an open ChangeRequest. The implementer must also give a `conclusion` with `text` and `sources`, or is asked once more in `implemented/conclusion`. Builds of other Tasks get no new Step. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n- **If your fork of Build replaces `implemented`, return `conclusion` for an Investigation.** Otherwise Build leaves it unsettled. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n- **Build is now 4.9.0.** `steps.rallied`, `steps.reviewed` and `steps.fixed` take an optional `conclusion`, and Build's Output includes it. ([#105](https://github.com/kitman-sh/kitman/pull/105), KIT-1443)\n\n## Groundwork for Environments\n\nEnvironments are the virtual machines that Runs will work in later. Kitman does not run your work in them yet, so nothing here changes your Runs.\n\n- **New command: `kitman egress serve --runner <runner> --port <port>`.** It decides which hosts an Environment may connect to, refuses private addresses, and logs each refusal with its reason. Nothing starts it or sends an Environment through it yet. The Runner operations guide in the repository lists its rules and limits. ([#107](https://github.com/kitman-sh/kitman/pull/107), KIT-1352)\n- **Research: an agent's terminal can run under herdr-core inside an Environment.** You can attach from outside, and it survives a pause, and restarts of the Engine and of the machine's herdr-core. ([#103](https://github.com/kitman-sh/kitman/pull/103), KIT-1319)\n- **Research: Codex 0.180.0, Pi 1.11.0 and OpenCode 2.6.7 work in an Environment with an API key,** and their sessions resume in a second one. This was tested on x64 against a fake model server, not with a real provider's key. ([#104](https://github.com/kitman-sh/kitman/pull/104), KIT-1320)\n- **For contributors:** `bun run test:environments` has new cases for both. It now needs `herdr-core` installed ([#103](https://github.com/kitman-sh/kitman/pull/103), KIT-1319), and downloads the three agents' releases once ([#104](https://github.com/kitman-sh/kitman/pull/104), KIT-1320).\n\n\n<!-- kitman-effect:f3720bc7977a2eff1b530382b079f57f67192c46 -->"
+    },
+    {
+      "version": "0.170.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.170.0: PMs ask about target dates at risk, and GitLab tokens in Settings",
+      "body": "This release has two small database migrations. Update the control plane first, then your Runners and the `kitman` CLI.\n\n## Before you upgrade\n\n- **Run the database migrations with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies them. They add one column for further repositories ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395), and one column and an index for target date Questions ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685).\n- **Update every Runner before you add `repositories` to a `kitman.config.ts`.** An older Runner does not know the key and fails to read the file. Update the `kitman` CLI too, so `kitman validate` accepts it. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **Expect new Questions from PMs that are already on.** If a Mission's forecast already runs past its target date, its PM asks the lead about it once after the upgrade. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **Kit authors who test `pm-mission`, and API clients that read `runnerAccess`:** see \"For Loop and API authors\" below.\n\n## Target dates at risk\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM now asks the Mission's lead what to do when the forecast first passes the target date.** It asks once for each target date and recommends an answer. It also notices when nothing happens in the Mission and only time has passed. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **You can answer Cut scope, Keep going or Move the target date.** With **Cut scope**, you choose and cut the Tasks yourself. To move to another day than the one offered, answer with a later date, such as `2027-01-10`. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **The PM offers to move the date only if the person who turned it on leads the Mission or is a Workspace admin.** Only a person can answer that Question, never an agent. Otherwise, the lead can change the date on the Mission page. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **If the date can't be moved, you see why.** The Run page and the Inbox show **Not applied** with the reason, for example because someone changed the date after the PM asked. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **Fixed: the PM now notices when you set, move or clear a target date.** Before, it could miss that until the Mission's next event. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **Known limits:** the answer box for a Question that offers a move invites your own words, but accepts only the options or a later date. If someone edits the target date at the same moment the PM moves it, their edit can be overwritten. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n\n## GitLab tokens in Settings\n\n- **You can now enter, replace and remove a GitLab repository's tokens in Settings → Forges.** In 0.169.0 this needed the CLI. The dialog names the permissions to choose, links to the GitLab page that makes the token, and tells you why if Kitman refuses it. Anyone who may connect the repository can do this. ([#100](https://github.com/kitman-sh/kitman/pull/100), KIT-1393)\n- **Each GitLab connection lists how Runners reach its repositories:** with tokens Kitman makes, with tokens someone entered and when they end, or with the connection's own token and until which day. Repositories that lack a token come first, then those whose access ends soonest. If you have an older GitLab and are in the 30 days that 0.169.0 gave you, use this list to see what is left to do. ([#100](https://github.com/kitman-sh/kitman/pull/100), KIT-1393)\n- **Known limits:** you can't enter or replace a token while the connection is broken, or until Kitman has read the GitLab's version. If you remove a token while the connection is broken, the warning can say that Kitman makes one instead, but it can't until you reconnect. The dialog was not tried against a real GitLab. ([#100](https://github.com/kitman-sh/kitman/pull/100), KIT-1393)\n\n## Commands that use another repository\n\n- **One command can now read or push to another repository in your Workspace,** for example to export code to a public copy. List it in `kitman.config.ts`: `repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }]`. `kitman validate` shows what is listed. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **Only that command gets access, and only while it runs.** Agents, checks and Loop programs never do. You can't list a repository for `setup`, `start` or `after-merge`, but you can for `deploy`. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **Only merged code gets access.** The list and the command come from the default branch, and the command must run at a revision merged there. Any tags given to `deploy` must be merged there too. A person must approve a change to `kitman.config.ts`, even in a full-auto Team. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **The other repository must be connected to the same Workspace, in a Team your Runner serves.** A private Team's repository is only for that Team's own Runs. Where Kitman can't make a GitLab token, enter one for `fetch`, and one for `push` if the command pushes. Without it, the command fails before it starts. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **In the command, use the full HTTPS address ending in `.git`,** such as `https://github.com/acme/site.git`. Git gets no token for any other form. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n- **Known limits:** a token that was already issued stays valid after the command ends, for up to an hour on GitHub and until midnight UTC on GitLab. This was not tried against a real GitHub or GitLab, or in a real sandbox. ([#101](https://github.com/kitman-sh/kitman/pull/101), KIT-1395)\n\n## For Loop and API authors\n\n- **`testLoop` scripts for `pm-mission` may need new Steps.** If the forecast passes the target date, add `deadline_mission:<date>` and the Question `ask_deadline:<date>`. The software-engineering Kit's changelog has the details. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **New Step for a Mission's PM:** `moveTargetDate`. `missionStanding` also returns `deadlineAsked` and `unappliedMove`, and there is a new Event, `mission.target_date_changed`. ([#102](https://github.com/kitman-sh/kitman/pull/102), KIT-685)\n- **Repositories whose `runnerAccess` is `missing` now also list `purposes`:** `fetch`, `push` or both. Forge connections can report `makesRunnerTokens`. Update the SDK if your code reads either. ([#100](https://github.com/kitman-sh/kitman/pull/100), KIT-1393)\n\n## For contributors\n\nThese two are research only and don't change how Kitman runs.\n\n- **Kitman's proxy works behind the Engine's egress hook.** It swaps a Secret's reference for its value only for the hosts that Secret allows. Streaming and large downloads work; HTTP/2 and WebSocket do not. `bun run test:environments` has two new cases and now needs `openssl`. ([#98](https://github.com/kitman-sh/kitman/pull/98), KIT-1318)\n- **A proposal for letting a PM land, tag and deploy when a person grants it.** None of it is built yet, and three decisions are still open. ([#96](https://github.com/kitman-sh/kitman/pull/96), KIT-1219)\n\n\n<!-- kitman-effect:6591301d2dab11c37aff2e50a352d01ed931dcfe -->"
+    },
+    {
+      "version": "0.169.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.169.0: enter GitLab tokens yourself, and PMs that draft Mission Updates",
+      "body": "This release has one database migration. Update the control plane first, then your Runners and the `kitman` CLI. If you use a GitLab older than 19.2, you have 30 days to enter tokens for your repositories, so read the next section first.\n\n## Before you upgrade\n\n- **Run the database migration with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies it. It adds a table for entered tokens and columns on connections and repositories. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **GitLab older than 19.2: enter a fetch token and a push token for each repository within 30 days.** Until then, Runners still get the connection's own token. After that, fetches and pushes without an entered token fail, and the error names the command to run. The 30 days start when Kitman tells your Workspace's owners and admins in their Inbox, soon after the upgrade. A new connection, or one you disconnect and connect again, gets no 30 days. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **Update Runners older than 0.160.0.** They cannot use an entered token. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **Changed: a Mission's PM now drafts Mission Updates by itself.** If you already ran `kitman mission updates <mission> auto`, they post without approval. Run `kitman mission updates <mission> approve` to review them first. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **Breaking for Kits that fork Mission Update or `pm-mission`:** see \"For Loop and API authors\" below. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n\n## GitLab tokens\n\n- **You can now enter a GitLab token where Kitman cannot make one:** on a GitLab older than 19.2, or a newer one that refuses. Use `kitman repo token set <owner/name> --purpose fetch` (or `push`), with the token on stdin. `list` and `remove` work too, but nobody can read a token back. There is no form for it in the web app. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **Which token to make:** before 19.2, a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, a fine-grained personal access token with Code: Download or Code: Push, plus the user permission Personal Access Token: Read. From 19.2 until 19.5, make it as the GitLab user that Kitman's connection belongs to. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **Kitman checks each token with GitLab first.** It refuses one that has ended, reaches another project or lacks a permission. Anyone who may connect the repository can enter one, but never an agent. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **Kitman does not renew entered tokens.** Enter a new one before the old one ends. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n- **GitLab sends far fewer emails about Kitman's tokens.** Kitman made and revoked a token for each Step, and GitLab emailed the connected user each time. Now a Runner shares one token per repository and purpose until midnight UTC. Expect about one email a day for each of those, and up to two daily summaries of expiring and expired tokens. ([#89](https://github.com/kitman-sh/kitman/pull/89), KIT-1510)\n- **The trade-off:** a token now outlives its Step, by a day at most. It still reaches only one repository and can only fetch or only push. Kitman revokes it early if you remove the Runner, but not if you disconnect GitLab. ([#89](https://github.com/kitman-sh/kitman/pull/89), KIT-1510)\n- **Known limits:** entered tokens were tested against simulated GitLab answers, not a real older GitLab. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n\n## Mission Updates from the PM\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM drafts an Update when the Mission's health changes, a Milestone closes or the Mission completes.** Unless you allowed automatic posting, the draft waits in the Inbox, usually the Mission lead's, to be posted, edited or discarded. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **Kitman now computes the health; no agent chooses it.** A Mission is off track once its target date has passed, at risk while the PM has a Task parked or the forecast runs past the target date, and on track otherwise. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **The last Update lists what happened to every Task:** released and in which version, done but not released, or not done and why. A Mission with too many Tasks to name gets counts instead. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **Known limits:** a newer draft replaces one still waiting, so a Milestone's draft can disappear before you post it. If you change the target date, the PM may not notice until the Mission's next event. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n\n## When Kitman itself is at fault\n\n- **The PM now files a Task for the bug and blocks the stuck Task with it.** It is called `Kitman bug: <error class>`. Other Tasks in the Mission that hit the same fault are blocked by the same one. ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703)\n- **It sends the bug to Kitman as Feedback if your Workspace lets agents do that.** Otherwise it asks a person, the Mission's lead first, and recommends **Send**. **Don't send** sends nothing. The PM's guess at the cause is never sent. ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703)\n- **Once you run a Kitman version with the fix, the PM moves the parked Tasks back to pickup.** It leaves alone any Task that someone already moved. ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703)\n- **Known limits:** if the PM stops while its Question is open, it asks again only when the fault comes back. A Task stays parked if its Team has no pickup state. ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703)\n\n## Lessons and Questions from the PM\n\n- **When a PM works out why a Task is stuck, it can now propose a lesson as Memory** about the Mission or its Vision. The people who review that Memory accept or reject it. ([#91](https://github.com/kitman-sh/kitman/pull/91), KIT-683)\n- **Repeated proposals no longer pile up.** If you are not a reviewer and propose Memory about a Vision or Mission that already waits for review, Kitman says so and stores nothing. ([#91](https://github.com/kitman-sh/kitman/pull/91), KIT-683)\n- **Fixed: the PM no longer asks about an unfinished Run, such as a Review, when its Task is already Done or canceled.** It could recommend parking a finished Task. If the Task closes before you answer, your answer is recorded but not acted on. ([#99](https://github.com/kitman-sh/kitman/pull/99), KIT-1011)\n\n## For Loop and API authors\n\n- **Breaking: Mission Update is now 4.0.0.** `steps.written` needs `health` and `healthReason`, and its agent returns only `note`. In `testLoop` scripts, set `standing` in `hostSteps` instead of giving `health` in `written/write`. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **If you fork `pm-mission` and replace its `agents`, add `writer`.** The Loop also needs `read_mission` and `draft_update`. ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684)\n- **Creating or proposing Memory can now return `{ status: 'already_proposed' }`** with no Memory in it. Handle this in code that calls `memories.create`, `memories.propose`, `createMemory` or `proposeMemory`. ([#91](https://github.com/kitman-sh/kitman/pull/91), KIT-683)\n- **`testLoop` scripts for `pm-mission` may need new Steps** for Kitman faults ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703), Mission Updates ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684) and unfinished Runs ([#99](https://github.com/kitman-sh/kitman/pull/99), KIT-1011). The software-engineering Kit's changelog names them.\n- **New Steps:** `missionStanding` and `missionWork` ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684); `proposeLesson` ([#91](https://github.com/kitman-sh/kitman/pull/91), KIT-683); `fileKitmanBug`, `sendKitmanBug`, `confirmKitmanBug`, `blockOnFeedback` and `unparkTasks` ([#90](https://github.com/kitman-sh/kitman/pull/90), KIT-703). All but the first two are only for a Mission's PM.\n- **New options:** `draftUpdate` takes `draftKey`, for a Mission's PM only ([#92](https://github.com/kitman-sh/kitman/pull/92), KIT-684), and `failureStanding` takes `actedAs` ([#99](https://github.com/kitman-sh/kitman/pull/99), KIT-1011).\n- **New SDK operations for repository tokens:** `listRepoTokens`, `setRepoToken` and `removeRepoToken`. Repositories also report `runnerAccess`: `made`, `entered`, `missing`, or `connection` with its end date. There is a new notification kind, `forge_tokens_needed`. ([#80](https://github.com/kitman-sh/kitman/pull/80), KIT-1392)\n\n## For contributors\n\n- **Research only, no change to how Kitman runs:** a report on whether an Environment's name lookups can stay inside it. They can for exact host names, but not for wildcard entries such as `*.example.com`. It adds a case to `bun run test:environments`, which now also needs unprivileged user namespaces. ([#97](https://github.com/kitman-sh/kitman/pull/97), KIT-1317)\n\n\n<!-- kitman-effect:b832426c1078cd27816cc7af86fa6692de94aee4 -->"
+    },
+    {
+      "version": "0.168.0",
+      "day": "2026-12-26",
+      "name": "Kitman 0.168.0: a PM gets stuck Tasks moving or parks them",
+      "body": "This release has two database migrations. Update the control plane first, then your Runners and the `kitman` CLI. Missions with a PM behave differently after the upgrade, so read the next section first.\n\n## Before you upgrade\n\n- **Run the database migrations with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies both. One lets a network host belong to a Run, and rebuilds a unique index on network hosts ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361). The other adds an empty column for ratings ([#8](https://github.com/kitman-sh/kitman/pull/8), KIT-681).\n- **Changed: a PM now acts on a Task that keeps failing.** Before, it only recorded that the Task needed diagnosis. Now it can edit the Task's acceptance criteria, create a related Task, start up to two more Builds, or move the Task to Backlog. To keep it from parking some Tasks, give it a standing order such as \"never park Tasks labelled release-blocker\". ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **Before you roll the control plane back to 0.167.0, remove every host you allowed for a Run.** 0.167.0 does not know about Run hosts and would allow them for the whole Workspace. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n\n## When a Task keeps failing\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM now works out why a Task is stuck.** It does this when a Build fails again after its retry, or when a Run goes idle again after the PM recovered it. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **First, it narrows the Task and builds it once more.** It can move some acceptance criteria to a new, related Task in the same Mission, and it tells the new Build what to do differently. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **If that Build fails too, it takes the Task over or parks it.** It takes over a Task that a person created or is assigned to, with one last Build. It parks any other Task, and one whose last Build fails. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **It parks a Task at once when another Build would not help,** or when Kitman itself looks at fault. The note then names the Runs that show it. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **A parked Task goes to Backlog with a note and the `Parked by PM` Label.** The PM leaves it alone until someone moves it out of Backlog, which also removes the Label. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **The PM asks the Mission's lead when the decision is theirs,** and recommends an answer. Only a person can approve dropping a criterion, or splitting off work the Mission leaves out of scope. If nobody answers and the Question settles or is canceled, the Task is parked. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **Private Teams stay private.** If someone who can read the PM's Run is not in the Task's Team, the PM does not diagnose the Task or show its content. It asks the lead what to do. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **Known limit:** a standing order against parking applies while the PM is diagnosing. A Task whose last Build fails is still parked. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n\n## Rate what a PM asks you\n\n- **You can now tell Kitman whether a PM's Question was yours to decide.** Once a Question that a PM asked you or handed on to you is answered, your Inbox asks **Was this yours to decide?** Choose **Yes** or **No**, there or on the Run page. ([#8](https://github.com/kitman-sh/kitman/pull/8), KIT-681)\n- **You can change your rating.** The Inbox item stays until you mark it done. Only the person the Question was addressed to can rate it. ([#8](https://github.com/kitman-sh/kitman/pull/8), KIT-681)\n- **`kitman pm show` and the PM panel in the web app show the result,** for example `PM interruptions: 4 asked, 3 rated, 2 of 3 yours`. Questions in Runs or Missions you cannot see are left out. ([#8](https://github.com/kitman-sh/kitman/pull/8), KIT-681)\n\n## Allow a host for one Run\n\n- **You can now let a single Run reach a network host,** without opening it for the whole Team or Workspace. Use `kitman network-host add docs.example.com --run <run>`; `list` and `remove` take `--run` too. There is no control for it in the web app yet. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n- **It covers the Run's agent Steps and checks, and those of its Child Runs.** It applies to work handed out from then on, not to a Step that is already running. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n- **It ends when the Run settles,** and counts again if the Run is resumed. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n- **Only a person who may answer the Run's Questions can change it, never an agent.** That is whoever requested the Run, whoever one of its open Questions is addressed to, or a Workspace owner or admin. Each change is in the audit log. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n- **A block still wins.** A host that the Workspace or Team blocks stays blocked, and a Run cannot block hosts itself. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n\n## For Loop and API authors\n\n- **New operation: `questions.rate`** (`rateQuestion` in the SDK) takes `{ mine: true }` or `{ mine: false }`. The rating comes back as `pm.mine` on the Question, and the counts as `interruptions` when you show a PM. There is a new notification kind, `question_rating`. ([#8](https://github.com/kitman-sh/kitman/pull/8), KIT-681)\n- **`networkHosts.add`, `list` and `remove` take `runId`.** A Run's hosts are listed only when you ask for that Run. ([#68](https://github.com/kitman-sh/kitman/pull/68), KIT-1361)\n- **New Steps for a Mission's PM: `diagnosisGrounds`, `narrowTask` and `stopIdleRun`.** ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **`parkTask` now adds the `Parked by PM` Label** and takes an optional `note` for the Task's thread. `releaseBacklog` skips Tasks with that Label. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **`startRun` and `startChild` take `steer`,** which the new Run's first agent Step reads. `startChild` also takes `purpose`. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n- **If you test `pm-mission` with `testLoop`, update your scripts.** A Build that fails again after its retry now also needs `diagnosis_grounds:<key>` and `diagnose:<key>`. Without them, the PM asks its lead. ([#88](https://github.com/kitman-sh/kitman/pull/88), KIT-682)\n\n\n<!-- kitman-effect:21b4a9d2153aa65b96cad9b2ca190ffc70cc0d76 -->"
+    },
+    {
+      "version": "0.167.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.167.0: block web search, and run projects on the right platform",
+      "body": "This release has three database migrations. Update the control plane first, then your Runners. If you have macOS or Windows projects, read the next section before you upgrade.\n\n## Before you upgrade\n\n- **Run the database migrations with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies all three. They add columns for project platforms ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340) and prepared bugs ([#6](https://github.com/kitman-sh/kitman/pull/6), KIT-702), and a table for web search blocks ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367). The first also rebuilds the unique index on connected repositories, so that it covers only active ones. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **Update every Runner before you rely on a web search block.** An older Runner ignores the block, and its agents can still search. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **Changed: macOS projects now run only on a Mac.** This applies to repositories with `sandbox.platform: 'macos'` in their `kitman.config.ts`. The Mac needs an updated Runner, the `srt` sandbox, and at least one Harness that starts in it. Codex and Antigravity do not run in `srt`. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **Changed: Kitman refuses Runs in Windows projects** (`sandbox.platform: 'windows'`). Before, any Runner took the work. If the platform is set by mistake, correct it on the default branch. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n\n## Block web search\n\n- **You can now switch off web search for agents.** Block it for a Workspace, a Team or a Run with `kitman policy block webSearch --workspace`, `--team <team>` or `--run <run>`. It applies from each Run's next Step, and to the Runs it starts. There is no control for it in the web app yet. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **Nothing below a block can lift it.** `kitman policy unblock` lifts only that level's own block, and `kitman policy show` lists the levels that block. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **Only people can change a block, never an agent.** A Workspace's needs an owner or admin. A Team's can be changed by whoever may change its network hosts, and a Run's by whoever may answer its Questions. Each change is in the audit log. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **A repository can block it too,** with `sandbox: { webSearch: 'blocked' }` in its `kitman.config.ts`. Kitman reads this from the base branch, so it counts once merged. `kitman validate` prints it; `kitman policy show` does not. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **It works for Claude Code, Codex and Antigravity.** Pi and OpenCode have no web search of their own, and the Run's Transcript says so. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **Known limits:** agents can still open pages on hosts they may reach, so block those as network hosts. Your own `kitman run attach` session does not follow a repository's block. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n\n## Projects that need a platform\n\n- **Kitman offers Steps and checks only to Runners that can run the project.** Linux projects run on Linux and on a Mac. When no online Runner fits, the Run names the platform it needs. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **macOS projects always run in `srt`,** whatever the Runner's sandbox setting, and even if the Agent requires `docker`. This is weaker isolation than a VM, and the Run says so. We have not tested this on a real Mac. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **The first Run may still go to the wrong Runner.** Until a Runner has read the platform, any Runner may be offered the work. One that cannot run it fails the Step and says why. Retry it, and it goes to a Runner that fits. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **After you change a project from Windows to another platform, run `kitman repo add` for it again.** Kitman then forgets the old platform. Choosing a repository that is already connected from the GitHub or GitLab list does not do this. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **You can add a repository again after removing it.** ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **Known issue:** you can still resume a failed Run in a Windows project, but no Runner takes its Steps. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n\n## Report a Kitman bug an agent found\n\n- **An agent can now prepare a bug report about Kitman and ask you to send it.** The Question shows exactly what would be sent. **Send** files it once, as your Feedback. **Don't send** sends nothing. ([#6](https://github.com/kitman-sh/kitman/pull/6), KIT-702)\n- **Only the person asked can answer.** Agents, defaults, full auto and Workspace admins cannot answer for them. That person must also be able to read every Run the report uses. ([#6](https://github.com/kitman-sh/kitman/pull/6), KIT-702)\n- **On a control plane that does not file or forward Feedback, Send fails and nothing is sent.** The agent can still ask. ([#6](https://github.com/kitman-sh/kitman/pull/6), KIT-702)\n\n## Fixes\n\n- **Steps no longer fail at once when GitLab does not recognise a new token yet.** The Runner tries again up to four times, over about 15 seconds. This covers only tokens Kitman made, not the Runner's own git sign-in. We tested it against a simulated server, not GitLab itself. ([#83](https://github.com/kitman-sh/kitman/pull/83), KIT-1506)\n- **On Linux, Kitman now also stops a check's leftover process that has only just started.** On a busy machine it could miss one, which then ran beside the next check. ([#82](https://github.com/kitman-sh/kitman/pull/82), KIT-1505)\n\n## For Loop and API authors\n\n- **Agents take `webSearch: 'blocked'`,** which switches web search off for their own Steps. An Agent that extends one cannot switch it on again. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **New SDK operations for policies:** `listPolicies`, `blockPolicy` and `unblockPolicy`. ([#79](https://github.com/kitman-sh/kitman/pull/79), KIT-1367)\n- **New operations for agents: `feedback.prepareBug` and `feedback.confirmQuestion`.** Only an agent working on the Run can use them. The answer and the `question.settled` event carry `feedbackId` after a Send. ([#6](https://github.com/kitman-sh/kitman/pull/6), KIT-702)\n- **Starting a Run in a Windows project fails with `project_platform_unsupported`.** A Loop with `checkout: 'none'` still starts, but its checks there are refused. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n- **Runners report `projectPlatforms`.** One that reports none counts as Linux only. ([#60](https://github.com/kitman-sh/kitman/pull/60), KIT-1340)\n\n## For contributors\n\n- **Groundwork for starting work by its size:** `roomPlan` decides what a Runner would start next from memory and processor. Nothing uses it yet, so Runners start work as before. ([#81](https://github.com/kitman-sh/kitman/pull/81), KIT-1344)\n- **The Pairing Code test no longer misses events past the first page.** ([#87](https://github.com/kitman-sh/kitman/pull/87), merged without a ChangeRequest listed for this release)\n\n\n<!-- kitman-effect:caaa348018a568b871ceb3cd54a308a4a92d1b6e -->"
+    },
+    {
+      "version": "0.166.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.166.0: a PM asks once when a Runner's host is broken",
+      "body": "This release has two database migrations. Update the control plane first, then your Runners.\n\n## Before you upgrade\n\n- **Run the database migrations with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies both. They only add empty columns: one for how far a joining machine is ([#73](https://github.com/kitman-sh/kitman/pull/73), KIT-1351) and two for what broke on a Runner's host ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860).\n- **Update your Runners to get the changes below.** The PM only learns that a host is broken from an updated Runner ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860), and an older Runner ignores the memory and processor settings ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345).\n- **If you roll the control plane back, restart your updated Runners.** Until then the older control plane refuses their heartbeats, so they look offline. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n\n## When a Runner's host is broken\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM no longer retries Runs that failed because of their Runner's host.** Before, it retried each one once, which failed the same way, and told nobody about the shared cause. It now treats four causes this way: a full disk, Docker being unavailable, the sandbox being unavailable, and a refused harness login. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **It asks a person once per Runner and cause, and names the Runs.** It asks as soon as two Runs have stopped, or 30 minutes after a single one. Runs that stop the same way while the Question is open join it. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **Answer \"The host is fixed: retry them\" once you have fixed it.** Each failed Run that still needs it is retried once. A Run that ended partial gets a new Conductor on the ChangeRequest it left open; if it left none, start that work again yourself. **Leave them failed** retries nothing. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **Runs of a paused Mission wait until it resumes.** A failed Release still has its own Question. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **Known limit:** Runs that ended partial before the PM started are not picked up. Failed ones are. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n\n## Checks\n\nThese apply to every Run, with or without a PM.\n\n- **Checks that fail on a full disk no longer count against your change.** The verification fails and says that the Runner's disk is full. A disk counts as full below 1 GiB free, or below 2% on a disk smaller than 50 GiB. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **Resuming a failed Run now runs its failed checks again.** Commands and deploys still run only once. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n\n## Runner memory and processor\n\n- **You can now set how much memory and processor a Runner may use, but this does not change what it starts yet.** IO and compute concurrency still decide that. Use `kitman runner settings <runner> --memory auto|<GiB> --cpu auto|<cores>`, with numbers from 1 up. The Runner's page has no fields for them yet. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n- **The default, `auto`, leaves room for the machine's other users.** It keeps 2 GiB or a tenth of the memory free, whichever is more, and takes off what other processes use now. A number applies as it is, up to what the machine has. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n- **`kitman runner show <runner>` prints what the Runner may use now,** and what others on its machine use. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n- **Known issue:** in a container, on macOS or without a systemd user manager, a Runner cannot tell what others use. It shows this as unknown, and `auto` only keeps the 2 GiB or tenth free. The same can happen to a Runner you start from a terminal, until its first work runs. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n\n## For Loop and API authors\n\n- **`run.failed` and `run.partial` can carry `hostCause`, `runnerId` and `runnerName`** when a Runner's host caused the failure. `hostCause` is `disk_full`, `docker`, `sandbox` or `credentials`. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **`retryRun` takes `attempt`,** and fails with `run_not_resumable` if the Run is no longer failed on that attempt. ([#20](https://github.com/kitman-sh/kitman/pull/20), KIT-860)\n- **`runners.updateSettings` takes `memoryGib` and `cpuCores`.** What the Runner may use comes back in `appliedSettings`. ([#78](https://github.com/kitman-sh/kitman/pull/78), KIT-1345)\n- **New operation: `pairingCodes.report`** (`reportPairingProgress` in the SDK) lets a joining machine say which step it has reached, or why it stopped, using only its Pairing Code. It works until the code expires, and for 30 minutes after the code is redeemed. The person who made the code reads it as `progress` in the code's status. `kitman pair` does not send reports yet, and the pairing dialog does not show them. ([#73](https://github.com/kitman-sh/kitman/pull/73), KIT-1351)\n\n\n<!-- kitman-effect:3bdf166ebc642ecf6cbaa1cc9fd8abfc91f67290 -->"
+    },
+    {
+      "version": "0.165.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.165.0: a PM plans the Missions you accept",
+      "body": "This release has no database migration. If a Vision of yours has a PM, check its planned Missions before you upgrade.\n\n## Before you upgrade\n\n- **A PM can start planning Missions you accepted earlier.** This applies to Missions made from a Proposal that still have the status planned, in a Vision whose PM is on or is turned on later. If you already planned one yourself, set it active or cancel it first. Otherwise the PM plans it again and can file a second set of Tasks. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **Give each Team that gets Missions an active default repository.** It must be one that the person who turned the PM on can see. Without it, Kitman refuses to start the planning, and the PM asks a person what to do. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **Update your Runners to get the Gemini Neon change below.** ([#66](https://github.com/kitman-sh/kitman/pull/66), KIT-1488)\n- **Changed for your own Loops: `startRun` fails with `team_not_found`, not `not_found`,** when the Run's Delivery Owner cannot see the Team it names. Update any code that checks for the old code. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n\n## Missions a PM plans\n\nThis applies to Visions with a PM (`kitman pm on`).\n\n- **When you accept a proposed Mission, the PM now plans it.** It starts one Plan Run with the Promise, scope and Team you accepted. The Run files the Tasks and the gate Task without asking anyone to approve the plan. The PM then sets the Mission active and starts driving it. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **If planning fails, the Mission stays planned and the PM asks what to do.** It asks the Mission's lead first and recommends an answer. **Plan again** starts a new Plan Run. **I will plan it** leaves the Mission to you. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **A PM you turn on later catches up.** It plans Missions accepted while no PM was on, and follows a Plan Run that an earlier PM started instead of starting another. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **A PM that was already on may miss some older Missions.** After the upgrade it plans those accepted since it was turned on, but not those accepted before that. To include them, turn the PM off and on again. This also ends the Runs driving its Missions, and the new PM starts new ones. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n\n## Models\n\n- **Gemini Neon now runs at the effort its Agent asks for.** Before, it always ran at High. When Neon is chosen for an Agent set to medium, such as the shipped implementer, it now runs at medium. The shipped planner asks for high, so it runs as before. ([#66](https://github.com/kitman-sh/kitman/pull/66), KIT-1488)\n\n## Runner settings\n\n- **You can now choose where checks run on the Runner's page.** The new **Checks run in** field starts at **Same as agents**. Before, you could set this only with the CLI or the API. ([#76](https://github.com/kitman-sh/kitman/pull/76), KIT-1328)\n- **Virtual machine is now a choice for agents and for checks, but no work runs in VMs yet.** If you choose it, the Runner uses another sandbox and the page says what is missing. ([#76](https://github.com/kitman-sh/kitman/pull/76), KIT-1328)\n- **A sandbox the Runner reports it cannot run is disabled,** with the reason beside it. ([#76](https://github.com/kitman-sh/kitman/pull/76), KIT-1328)\n- **Known issue:** Virtual machine can look available until you save it, because a Runner checks for it only once it is chosen. ([#76](https://github.com/kitman-sh/kitman/pull/76), KIT-1328)\n\n## For Loop authors\n\n- **New Step: `activateMission`** sets a planned Mission active. Only the Mission's current PM Run may use it, and the Mission needs a gate Task. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **`startRun` takes `defaultRepository: true`,** which refuses the start unless the Run's Team has an active default repository the Delivery Owner can see. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **`startRun` refuses more starts with `not_found`:** when the Delivery Owner has left the Workspace, or may no longer read the Run that an earlier start with the same key made. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **`listMissions` and `getMission` also return `proposalRevision` and `planRunId`.** ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n- **`testLoop` results have `startedRuns`,** the Runs that `startRun` started or found. ([#5](https://github.com/kitman-sh/kitman/pull/5), KIT-688)\n\n## For contributors\n\n- **Tests for CLI sign-in refresh and for the Memory panel no longer depend on how fast the machine is.** ([#75](https://github.com/kitman-sh/kitman/pull/75) and [#77](https://github.com/kitman-sh/kitman/pull/77), merged without a ChangeRequest listed for this release)\n\n\n<!-- kitman-effect:cb0ef348bb241664c0bba261cdd91c15baaedd74 -->"
+    },
+    {
+      "version": "0.164.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.164.0: allow and block hosts in Settings, and GitLab tokens for one repository",
+      "body": "This release has two database migrations. If you use GitLab 19.2 or newer, check your connection's token before you upgrade.\n\n## Before you upgrade\n\n- **Run the database migrations with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies both. Each adds one new, empty table: one for GitLab tokens ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391) and one for the sizes of finished work ([#69](https://github.com/kitman-sh/kitman/pull/69), KIT-1330).\n- **GitLab 19.2 or newer: check that Kitman may make tokens.** The connection's token needs the `api` scope, and GitLab must let its user make personal access tokens. This also applies to a token you pasted yourself. Without it, every fetch and push by a Runner fails with GitLab's status. ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391)\n- **GitLab 19.2 or newer: update your Runners soon after the control plane.** An older Runner fails when it pushes to a shared branch that someone else has moved, because its push token cannot read. ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391)\n\n## GitLab\n\n- **A Runner no longer gets your connection's own token on GitLab 19.2 or newer.** Kitman makes it a token for one repository instead. For a Step's work, that token can only download or only push code, and Kitman revokes it when the work ends. ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391)\n- **You will see these tokens in GitLab,** with names that start with `kitman-`, under the user the connection belongs to. ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391)\n- **Older GitLab versions and GitHub work as before.** ([#58](https://github.com/kitman-sh/kitman/pull/58), KIT-1391)\n\n## Network hosts in Settings\n\n- **Settings → Agent boundaries → Network hosts now shows allowed and blocked hosts in one table,** with the level, who approved each host and when. The Workspace's page lists its own hosts and those of every Team you can see. A Team's page lists its own and, read-only, the Workspace's. ([#71](https://github.com/kitman-sh/kitman/pull/71), KIT-1364)\n- **You can now block a host, and change the Workspace's hosts, in Settings.** Before you confirm a block, Kitman names the levels that allow the host now. It does not name private Teams you are not in. ([#71](https://github.com/kitman-sh/kitman/pull/71), KIT-1364)\n- **An allowed host that a block covers shows as Blocked,** with the level that blocks it. ([#71](https://github.com/kitman-sh/kitman/pull/71), KIT-1364)\n- **Hosts named in a repository's `kitman.config.ts` are not listed one by one.** Each such repository has one read-only row that points to the file. ([#71](https://github.com/kitman-sh/kitman/pull/71), KIT-1364)\n- **Known issue:** if you switch to another Team or Workspace while a host is being removed and the removal fails, no error is shown. Check the list when you return. ([#71](https://github.com/kitman-sh/kitman/pull/71), KIT-1364)\n\n## Reviews\n\nThese are the defaults. Your Workspace's overrides and models pinned by a Kit are still followed.\n\n- **Claude Sonnet now reviews code first,** then GPT-6.3 Astra, then Claude Opus. Gemini Neon did this before, which could use up a Google subscription that planning also needs. ([#70](https://github.com/kitman-sh/kitman/pull/70), KIT-1493)\n- **Claude Opus now reviews plans first,** then GPT-6.3 Astra. A plan still goes to a different model family than the one that wrote it while another flagship model can run. ([#70](https://github.com/kitman-sh/kitman/pull/70), KIT-1493)\n- **Kitman no longer picks a Google model for any review,** custom ones included. If your Workspace enables only Google models, reviews fail and say why. Enable another model, or set an override for `reviewer`. ([#70](https://github.com/kitman-sh/kitman/pull/70), KIT-1493)\n- **Code that Claude Opus built is now usually reviewed by another Claude model.** To have another vendor review first, set an override for `reviewer` under **Settings → Model routing**. ([#70](https://github.com/kitman-sh/kitman/pull/70), KIT-1493)\n\n## Missions with their own branch\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM now lands the Mission's branch once every Task is done.** Before, the finished branch stayed unlanded. It starts one Land in each repository where the Tasks' work reached that branch, and records it in `kitman pm show`. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **A PM that starts or restarts after the last Task finished lands the branch too.** ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **With a manual release trigger, the branch still lands but no Release starts,** and the PM says so. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **If the PM starts no Land, it records why,** for example because another Land already delivers the branch. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **Known issue:** if a Land that only prepares the branch, without merging it, is still running when the last Task finishes, the PM counts it as the delivery and the branch stays unmerged. Start a Land yourself in that case. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n\n## Runners\n\n- **Kitman leaves a service alone unless it starts the Runner in its name.** `kitman runner status` could delete an unrelated service, such as `kitman-runner-ssh-agent.service`, because of its name. `kitman pair` and `kitman init` could overwrite one. ([#14](https://github.com/kitman-sh/kitman/pull/14), KIT-1308)\n- **Some custom Runner services are no longer managed.** Kitman does not recognise one that starts its Runner from a script file, with a credential file, or with a binary named like `kitman-linux-amd64`. It no longer shows, moves or removes these. `kitman runner doctor` shows such a service as `not a Kitman Runner service`. ([#14](https://github.com/kitman-sh/kitman/pull/14), KIT-1308)\n- **A service whose command is set in a systemd drop-in is not moved onto the managed `kitman`.** ([#14](https://github.com/kitman-sh/kitman/pull/14), KIT-1308)\n- **New: `kitman runner sizes <runner>` shows what work is expected to need** in memory, cores and time, by repository and by kind of work or check, with the highest seen. It learns from the last 20 sizes, and Kitman keeps sizes for 90 days. Only a Runner with the optional Engine measures them. Kitman does not schedule work by them yet. ([#69](https://github.com/kitman-sh/kitman/pull/69), KIT-1330)\n- **New: a separate sandbox for checks.** `kitman runner settings <runner> --check-sandbox` takes `srt`, `docker`, `vm` or `host`; `none`, the default, follows the Runner's sandbox. ([#72](https://github.com/kitman-sh/kitman/pull/72), KIT-1327)\n- **You can choose `vm` as a sandbox, but no work runs in VMs yet.** The Runner uses another sandbox and reports what is missing as `sandbox_missing`. ([#72](https://github.com/kitman-sh/kitman/pull/72), KIT-1327)\n\n## For Loop and API authors\n\n- **`runners.sizes` lists a Runner's sizes** in the API, SDK and MCP. In the SDK's Promise client, use `listRunnerSizes`, which is typed. ([#69](https://github.com/kitman-sh/kitman/pull/69), KIT-1330)\n- **`runners.updateSettings` takes `checkSandbox`,** and `sandbox` accepts `vm`. ([#72](https://github.com/kitman-sh/kitman/pull/72), KIT-1327)\n- **`getMission` returns more:** the Mission's own branch, its progress, its release trigger and, once every Task is done, the repositories where that branch has work. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **Land takes `waitForBranch`,** which waits up to about eight days for another Run to leave the branch instead of ending `busy`. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n- **`startRun` now checks what its Input names.** It refuses a ChangeRequest or repository the Run's Delivery Owner may not see, another Team's ChangeRequest, and a private Team's repository when the Run would work outside that Team. A Run with no Team of its own takes the Team of the ChangeRequest or repositories it names. ([#10](https://github.com/kitman-sh/kitman/pull/10), KIT-951)\n\n## For contributors\n\n- **The affected-tests test now prints Vitest's own output when it fails.** It does not fix the one CI failure that prompted it, whose cause is still unknown. ([#74](https://github.com/kitman-sh/kitman/pull/74))\n\n\n<!-- kitman-effect:87098f8442463948e98a268d1a051fb09b98209c -->"
+    },
+    {
+      "version": "0.163.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.163.0: a PM asks you about failed Releases",
+      "body": "This release has one database migration, and one breaking change for Kits that fork or reuse Build's Steps.\n\n## Before you upgrade\n\n- **Run the database migration with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies it. It adds one empty column to Questions. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **Update your Runners too.** On an older Runner, a Build is not asked for a repository's first checks, as described under Builds, and can still fail for having none. ([#65](https://github.com/kitman-sh/kitman/pull/65), KIT-1486)\n- **Breaking for your own Loops: `steps.implemented` now always needs the `verify` capability.** Before, it needed it only for the `docs` and `migration` Outcomes. If a `testLoop` script lists every Step of a Build, add `implemented/declared`. ([#65](https://github.com/kitman-sh/kitman/pull/65), KIT-1486)\n\n## Failed Releases and Deploys\n\nThis applies to Missions that a PM drives (`kitman pm on`).\n\n- **The PM looks into the failure and asks what to do.** It reads why the Release or its Deploy failed, then asks the Mission's lead, with a recommendation and its reason. If the lead cannot see the PM's Run, or there is none, the Question goes to the Vision's owner, then to the person who turned the PM on. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **You choose between a retry and handling it yourself.** ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n  - If nothing was published, **Retry the Release** starts the Release again for the same scope.\n  - If the tag was published, **Deploy <tag> again** deploys that tag and cuts no new version.\n  - **I will handle it** starts nothing.\n- **The PM no longer retries a failed Release without asking.** Before, it retried one once when the cause was infrastructure, such as a lost Runner. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **An outdated retry does not start.** If a later Release of the same scope is running or has released by the time you answer, the PM records that it did not retry. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **Some failures cannot be retried from the Question.** One example is a Release set that may already have tagged some of its repositories. The Question then says why. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n\n## Builds\n\n- **A Build can now add a repository's first checks.** Kitman reads checks from the base branch, so such a Build used to fail with nothing to verify it. Now, if the base branch declares no checks and the implementer named none, Build asks it for them once and runs those. If it still names none, the Build fails as before. ([#65](https://github.com/kitman-sh/kitman/pull/65), KIT-1486)\n- **Existing checks still decide.** When the base branch declares checks, a change to them is judged by the base branch's version. ([#65](https://github.com/kitman-sh/kitman/pull/65), KIT-1486)\n\n## Runners on Linux\n\n- **`kitman runner doctor` shows whether the machine can start VMs.** For each Runner on this machine, the new `vms` column says `ready`, `not tried` with the reason, or `no_kvm`. For `no_kvm`, the cause and a fix are printed below the table; with `--json` they are in `vmsMessage` and `vmsFix`. ([#62](https://github.com/kitman-sh/kitman/pull/62), KIT-1326)\n- **It tells apart the common causes:** no KVM device, no permission to open it, permission lost after a VM starts or stops, and an Engine that could not start a VM. Kitman suggests a udev rule where one is needed, but never changes your machine's rules. ([#62](https://github.com/kitman-sh/kitman/pull/62), KIT-1326)\n- **If the Runner has the optional Engine, doctor starts and stops a small VM,** so the command can take longer than before. ([#62](https://github.com/kitman-sh/kitman/pull/62), KIT-1326)\n- **Your work is not affected.** Kitman still runs no Steps or checks in VMs, so a missing KVM device does not stop a Runner, and only doctor reports it. ([#62](https://github.com/kitman-sh/kitman/pull/62), KIT-1326)\n\n## For Loop authors\n\n- **`runResult` returns more about a Run:** its Input, Task, Team and repository, and what a Release published. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **`startRun` takes a `teamId`,** so a Run without a Task can stay in a private Team. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **`failureStanding` understands Releases.** Leave out `attempt` for one. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n- **A PM's Question may only name a Mission that PM drives.** Kitman refuses any other. ([#4](https://github.com/kitman-sh/kitman/pull/4), KIT-676)\n\n## For contributors\n\n- **A new version of the Engine must pass the whole real-VM suite before it can be pinned.** `bun run test:environments` records the pass, and an ordinary test fails when the pinned version or a hash differs from that record. The Engine version does not change in this release. The recorded pass is on x86_64; the suite has not been run on arm64. ([#64](https://github.com/kitman-sh/kitman/pull/64), KIT-1315)\n\n<!-- kitman-effect:02e8db8d5a40203154d63eb17363c16a899a78b2 -->"
+    },
+    {
+      "version": "0.162.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.162.0: block network hosts for a Workspace or Team",
+      "body": "This release has one database migration and small breaking changes to how network hosts are managed. Update the control plane first, then your Runners.\n\n## Before you upgrade\n\n- **Run the database migration with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies it. Hosts your Teams already allow stay allowed. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n- **Update the control plane before any Runner.** A 0.162.0 Runner asks for some git credentials in a way an older control plane does not know. Older Runners keep working with a 0.162.0 control plane. ([#59](https://github.com/kitman-sh/kitman/pull/59), KIT-1463)\n- **Update every Runner before you rely on a block.** An older Runner does not enforce blocks: a repository's own `network` list, or an Agent with an open network, can still reach a blocked host there. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n- **Remove Team blocks before you go back to 0.161.0.** That version does not know blocks and would treat a Team's blocked hosts as allowed. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n\n**Breaking changes to network hosts** ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n\n- **Agents can no longer change network hosts.** Only a person can, through the CLI, API or SDK, or in Settings. An agent acting for a Team member could do it before.\n- **`--workspace` takes no value in `kitman network-host`.** It now means the Workspace's own hosts. If a script passed a Workspace there, select it with `kitman workspace use <workspace>` first.\n- **Listings from the API and SDK contain more.** Without a filter, they include the Workspace's own hosts, which have no `teamId`, and blocked hosts. Read the new `effect` field (`allow` or `block`), or filter by it.\n\n## Network access\n\n- **Block a host for a whole Workspace or one Team.** A block wins over everything that allows the host: a repository's `network` list, an Agent's own hosts, a Runner's check hosts and an open network. A repository cannot block. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n- **Allow a host for the whole Workspace.** Before, you had to add it to each Team. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n\n  ```sh\n  kitman network-host add github.com --workspace\n  kitman network-host block pastebin.com --workspace   # or --team <team>\n  kitman network-host unblock pastebin.com --workspace\n  ```\n\n- **Who can change them:** the Workspace's hosts take an owner or admin. A Team's take a member of that Team, or an owner or admin. The audit log records each change. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n- **What a block covers:** `*.example.com` covers every name under `example.com`, and a host without a port is blocked on every port. It applies to the name, not to the addresses behind it. It also covers hosts Kitman allows by default, so blocking your model provider or a package registry can stop work. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n- **Limits:** while any host is blocked, an Agent with an open network can only use HTTP and HTTPS. The `host` sandbox does not restrict the network, so blocks have no effect there. Settings shows only the hosts a Team allows, so use the CLI, API or SDK for blocks and for the Workspace's hosts. ([#37](https://github.com/kitman-sh/kitman/pull/37), KIT-1359)\n\n## Signing in with the CLI\n\n- **A rate-limited sign-in refresh is tried again.** When Kitman answers 429 and says how long to wait, the CLI waits and retries, up to three attempts and at most 60 seconds per wait. Before, the command failed at once with `OAuth token refresh failed with 429`. You can still see that error if the limit lasts longer or the answer gives no wait. ([#21](https://github.com/kitman-sh/kitman/pull/21), KIT-790)\n- **The CLI tells you when to sign in again.** If your session cannot be renewed, the error now says to run `kitman login`, including when the stored session has no refresh token or Kitman refuses the token it just issued. ([#21](https://github.com/kitman-sh/kitman/pull/21), KIT-790)\n\n## Runners\n\n- **Runners get narrower git access for their own upkeep.** To check that it can reach a repository, a Runner now gets a read-only credential. To delete the leftover checkpoints of finished Runs, it gets write access only while there are some to delete. On GitHub, each token covers just that repository. Refusals are in the audit log as `forge_access_refused`. ([#59](https://github.com/kitman-sh/kitman/pull/59), KIT-1463)\n- **A Runner no longer checks repositories of Teams it does not serve.** ([#59](https://github.com/kitman-sh/kitman/pull/59), KIT-1463)\n\n## The optional Engine on Linux\n\nKitman still runs no Steps or checks in the Engine, so these changes do not affect how your work runs.\n\n- **There is now a default image for the Engine's microVMs.** Projects that name no image will get it: Debian with Docker, Buildx, Compose, git, Git LFS, mise and curl. It has no language toolchains; mise fetches the versions your project names. Each release fixes the exact image, and `kitman runner engine status` shows it. ([#61](https://github.com/kitman-sh/kitman/pull/61), KIT-1331)\n- **If you run Kitman from a checkout and installed the Engine earlier,** run `kitman runner engine install` again so that it can start an image you build yourself. ([#61](https://github.com/kitman-sh/kitman/pull/61), KIT-1331)\n- **A Runner with the Engine installed can measure what runs in it.** It records peak memory, processor time and duration, and keeps them in its own data directory. Nothing uses the numbers yet. If you install the Engine while the Runner is running, restart the Runner to turn this on. ([#63](https://github.com/kitman-sh/kitman/pull/63), KIT-1329)\n\n\n<!-- kitman-effect:cea48d792eb7b8626a98cde21d350ed2436e234b -->"
+    },
+    {
+      "version": "0.161.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.161.0: store and check push credentials for container registries",
+      "body": "This release has no breaking changes. It has one database migration, which adds a table for registry credentials and changes no existing data.\n\n## Before you upgrade\n\n- **Run the database migration with the control plane update.** The release's migration step (the migration image, or `bun run release:migrate` from a checkout) applies it. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n- **Before you add `sandbox.registry` to a `kitman.config.ts`:** older versions of Kitman refuse a file that contains it. Update the control plane, every Runner that works in the repository and the `kitman` CLI to 0.161.0 before you merge it. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n- **If your registry is on a private network,** add its host name to `KITMAN_FORGE_PRIVATE_HOSTS` on the control plane, and its token endpoint's host name if that is private too. Otherwise Kitman refuses to call it. HTTPS is always required. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n\n## Container registries\n\n- **Kitman can keep a push credential for a container registry, but does not push with it yet.** You can store and check the credential now, as a Registry Connection. No Run, check or command receives it or a token made from it in this release, so keep your current way of pushing images. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n- **Add, list and remove connections with `kitman registry`.** The credential is read from stdin, stored encrypted, and never shown again. Adding a name that exists replaces that connection. The API and SDK have the same three operations. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n\n  ```sh\n  printf %s \"$TOKEN\" | kitman registry add images --host registry.gitlab.com --username deployer --path-prefix acme/app --team platform\n  kitman registry list --team platform\n  kitman registry remove images --team platform\n  ```\n\n- **A credential that cannot push is refused when you add it.** Kitman asks the registry for permission to push to `--repository`, or else to `--path-prefix`, and keeps nothing if the registry says no. You need to give at least one of the two. With `--path-prefix`, the connection covers only that path and the repositories below it. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n- **GitHub's container registry does not work with this.** The registry must issue tokens that say which repository they are for, as GitLab, Docker Hub and Harbor do. Kitman refuses GitHub's because its token contains the credential itself. On GitLab, use a deploy token with both `write_registry` and `read_registry`. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n- **Teams manage their own connections.** With `--team`, a member of that Team or a Workspace owner or admin can add or remove one. Without it, the connection belongs to the Workspace and takes an owner or admin. The audit log records each change, without the credential. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n\n## Repository settings\n\n- **A repository can name the connection its pushes will use.** Set `sandbox.registry` to the connection's name. `kitman validate` checks that the name is well formed and prints it, but does not check that the connection exists. The setting has no other effect yet. ([#39](https://github.com/kitman-sh/kitman/pull/39), KIT-1396)\n\n  ```ts\n  import { defineRepository } from '@kitman-sh/sdk/repository'\n\n  export default defineRepository({ sandbox: { registry: 'images' } })\n  ```\n\n\n<!-- kitman-effect:667b5e33665d6d240da449b5e928d48bd764f7fe -->"
+    },
+    {
+      "version": "0.160.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.160.0: running containers are left alone, and git access is limited to the work at hand",
+      "body": "This release has no database migration. Most installations only need to update the control plane first, then their Runners. Runners with automatic updates on follow by themselves.\n\n## Before you upgrade\n\n- **Update the control plane before any Runner.** A 0.160.0 Runner asks Kitman for git credentials in a new way that an older control plane does not know. Older Runners keep working with a 0.160.0 control plane. ([#38](https://github.com/kitman-sh/kitman/pull/38), KIT-1390)\n- **GitHub App with the Workflows permission:** the tokens Runners now use for a Step's or check's git transfers carry only the Contents permission. If you added Workflows to your App so that Kitman could push changes under `.github/workflows`, GitHub will refuse those pushes from a 0.160.0 Runner. Workflows is not among the permissions Kitman's setup guide asks for, so an App set up from the guide is not affected. ([#38](https://github.com/kitman-sh/kitman/pull/38), KIT-1390)\n- **Before you add `platforms` or `emulate` to a `build` command:** older versions of Kitman refuse a `kitman.config.ts` that contains them. Update the control plane, every Runner that works in the repository and the `kitman` CLI to 0.160.0 before you merge either. ([#40](https://github.com/kitman-sh/kitman/pull/40), KIT-1397)\n- **If you installed the optional Engine with 0.159.0,** run `kitman runner engine install` again on 0.160.0. Without that, its service can fail to restart while a VM is running. ([#56](https://github.com/kitman-sh/kitman/pull/56), KIT-1314)\n\n## Runners and checks\n\n- **A Runner no longer removes the Docker containers of work in progress.** If Docker refused part of the cleanup after a crashed Runner, each heartbeat tried again and also removed the containers of Steps that were running, within seconds of their start. The retry now waits until none of that Runner's Steps is using Docker. ([#9](https://github.com/kitman-sh/kitman/pull/9), KIT-914)\n- **Conductor says when the Runner is at fault.** When a check fails on a Runner without naming a failing test, Conductor has its reviewer Agent read the log. If the Runner itself stopped every failing check, for example because its containers did not start, Conductor stops as `needs_you` and says why. It does not spend a fix round on it or blame the target branch or another ChangeRequest. ([#9](https://github.com/kitman-sh/kitman/pull/9), KIT-914)\n\n## Git access\n\n- **Runners get git credentials for one piece of work at a time.** A Runner must hold the work it asks for, and gets push access only when that work may write to the repository. ([#38](https://github.com/kitman-sh/kitman/pull/38), KIT-1390)\n  - **GitHub App connections:** the token reaches that one repository, with read access to fetch and write access to push.\n  - **GitLab and other tokens:** they still reach as much as the connection does.\n- **A refusal is final, and recorded.** If Kitman refuses the credential, the Runner no longer falls back to its own git login, so the work fails with the reason. The audit log records it as `forge_access_refused`. The Runner's own login is still used when no connection covers the repository's host, or when Kitman or the forge is unavailable. ([#38](https://github.com/kitman-sh/kitman/pull/38), KIT-1390)\n\n## Repository settings\n\n- **A repository can name the command that builds its images, but Kitman does not act on the platforms yet.** Add `platforms` to `build`, with `linux/amd64`, `linux/arm64` or both, and `emulate: true` if a Runner of another architecture may build them. `kitman validate` checks and prints them. Kitman does not yet choose a Runner by platform or start `build` for a Release. A `build` without `platforms` stays an ordinary command. ([#40](https://github.com/kitman-sh/kitman/pull/40), KIT-1397)\n\n  ```ts\n  import { defineRepository } from '@kitman-sh/sdk/repository'\n\n  export default defineRepository({\n    commands: {\n      build: {\n        command: 'scripts/build-images',\n        platforms: ['linux/amd64', 'linux/arm64'],\n        emulate: true\n      }\n    }\n  })\n  ```\n\n## If you fork or import Conductor\n\n- **Add `reviewer` if your fork replaces Conductor's `agents`.** The new `runnerStopped` Step uses it. Without it, Conductor treats these failures as it did before. ([#9](https://github.com/kitman-sh/kitman/pull/9), KIT-914)\n- **Some Steps have new results.** `ciFixed` can answer `infrastructure`, `failureRechecked` can end as `NeedsYou`, `trainTargetChecked` can end as `TrainOff`, and `targetChecked` and `belowChecked` can report checks the Runner stopped. Handle these if your code reads those results. ([#9](https://github.com/kitman-sh/kitman/pull/9), KIT-914)\n\n## For people working on Kitman itself\n\n- **There is one interface for running work in microVMs.** Code can now start, use and delete Environments on the Engine through it. Runners do not use it yet, so your work runs as before. `bun run test:environments` tests it with real VMs. ([#56](https://github.com/kitman-sh/kitman/pull/56), KIT-1314)\n- **GitLab tokens for a single project are possible.** A live test on gitlab.com showed that a connection's OAuth token can create one. The findings are in `docs/research/environments/gitlab-tokens.md`, and Kitman does not create such tokens yet. ([#15](https://github.com/kitman-sh/kitman/pull/15), KIT-1325)\n- **CI is less likely to fail for reasons outside the code.** Two tests now wait properly on a busy machine ([#41](https://github.com/kitman-sh/kitman/pull/41), KIT-1465), and CI retries its Postgres image and uses a mirror when Docker Hub refuses it ([#55](https://github.com/kitman-sh/kitman/pull/55), merged without a ChangeRequest listed for this release).\n\n\n<!-- kitman-effect:f77db2745391e9491bcb17b4f163df5357d7fe81 -->"
+    },
+    {
+      "version": "0.159.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.159.0: sign off commits where a repository asks for it, and a clearer PM history",
+      "body": "This release has no breaking changes and no database migration. You do not need to do anything to upgrade.\n\n**Before you use the new settings:** `signOff`, `sandbox.image`, `sandbox.dockerfile` and `sandbox.platform` are new in `kitman.config.ts`, and older versions of Kitman refuse a file that contains them. Update your control plane, every Runner that works in the repository, and the `kitman` CLI to 0.159.0 before you merge any of them.\n\n## Repository settings\n\n- **Kitman can sign off its commits.** If a repository requires a `Signed-off-by` line, for example through a DCO check, set `signOff: true`. Without the line, that check failed on the pull requests Kitman pushed to. Kitman now adds it, as `Kitman <runner@kitman.invalid>`, when it commits a Step's work, a change it applies or reverts, or what a command changed. Merge commits do not get the line. The setting is off by default, and takes effect once it is on the base branch. ([#42](https://github.com/kitman-sh/kitman/pull/42), KIT-1467)\n\n  ```ts\n  import { defineRepository } from '@kitman-sh/sdk/repository'\n\n  export default defineRepository({ signOff: true })\n  ```\n\n- **A repository can state its image and platform, but Kitman does not act on them yet.** Under `sandbox`, name an `image` pinned by digest or a `dockerfile`, not both, and a `platform`: `linux` (the default), `macos` or `windows`. Steps and checks still run in the Runner's own sandbox, and a Runner takes the work whatever `platform` says. ([#36](https://github.com/kitman-sh/kitman/pull/36), KIT-1338)\n- **`kitman validate` shows the new settings.** It prints the platform, and the sign-off setting, image or Dockerfile when set, with the config each comes from. (#42 and #36)\n\n## PM\n\n- **A PM's actions list only what it did.** `kitman pm show` and the PM panel in the web app no longer fill up with entries such as \"Read task.state_changed\" for each Event the PM read. Entries already recorded are hidden too. What the PM did still appears with its reason. ([#7](https://github.com/kitman-sh/kitman/pull/7), KIT-779)\n\n## Runners on Linux\n\n- **You can install the Engine ahead of its use.** The Engine is smolvm, the program that will run a Runner's work in microVMs. Nothing runs in it yet, so installing it is optional and does not change how your work runs. `kitman runner engine install` downloads smolvm 1.45.0, checks its sha256 and runs it as a service separate from the Runner. `kitman runner engine status` shows it, and `kitman runner engine remove` deletes it. It needs x86_64 or arm64 and a systemd user manager. `kitman runner remove` leaves the Engine in place and prints the command that removes it. ([#34](https://github.com/kitman-sh/kitman/pull/34), KIT-1313)\n\n## For people working on Kitman itself\n\n- **Fewer tests fail at random.** Fixes cover the desktop session tests, the Runner's process and command output tests, and the test of a repository config that runs out of memory. ([#43](https://github.com/kitman-sh/kitman/pull/43), KIT-1468)\n\n\n<!-- kitman-effect:d04679fa03b3c58a772116bddf381227cd0e19db -->"
+    },
+    {
+      "version": "0.158.0",
+      "day": "2026-12-25",
+      "name": "Kitman 0.158.0: repository settings now come only from kitman.config.ts",
+      "body": "**This release has breaking changes. Read \"Before you upgrade\" first: the database migration deletes settings, and it does not check that you have moved them.**\n\nKitman no longer keeps its own copy of a repository's checks, commands, standing constraints and network hosts. They come from the `kitman.config.ts` on the base branch, reviewed and merged with your code. ([#3](https://github.com/kitman-sh/kitman/pull/3), KIT-725)\n\n## Before you upgrade\n\nIf you run Kitman's control plane, do this from a checkout of 0.158.0, **before** its database migration runs. The commands use the control plane's `POSTGRES_URL` and your own git credentials.\n\n1. **Write the drafts.** `bun run db:repository-config-drafts` changes nothing in the database. It writes a `kitman.config.ts` draft for each repository with settings that no merged file covers, including those in `.kitman/checks.json` and an executable `.kitman/deploy`.\n2. **Review each draft and merge it** to the repository's default target branch. Comments mark what you must complete, such as the URL a `start` command needs. If the repository already has a `kitman.config.ts`, add the missing parts to it.\n3. **Freeze and check.** `bun run db:repository-config-cutover-check --freeze` stops further changes to the old settings and lists every repository that still has something to move. Upgrade once it lists none. If you decide not to upgrade, `--thaw` allows changes again.\n4. **Update old Runners.** A Runner too old to read `kitman.config.ts` is no longer given deploys, measurements or agent Steps that work in a repository.\n\nThe migration permanently deletes the approved checks and commands, the standing constraints, and the network hosts set for a repository. Back up the database first if you may need them.\n\n## Breaking changes\n\n- **Checks and commands.** Without a `kitman.config.ts`, Kitman uses only the conventional tasks it finds in mise, a justfile, a Makefile or `package.json`: the checks `typecheck`, `type-check`, `lint`, `test` and `check`, and the commands `setup`, `start`, `after-merge` and `deploy`. A repository with neither has no checks of its own.\n- **Deploys.** `.kitman/deploy` no longer runs just because it exists. Declare it with `commands: { deploy: '.kitman/deploy' }`. Without a `deploy` command or a conventional `deploy` task, the Deploy Loop waits for a deploy Event instead.\n- **Postgres and changed-file rules.** `.kitman/checks.json` is no longer read. Name the checks that need a Postgres under `sandbox.services`, and put `changedCommand` and `paths` on the check itself.\n- **Network hosts.** A repository lists its hosts under `network`. Hosts set for a Team stay in Kitman and are not affected.\n- **CLI.** `kitman verify add`, `kitman verify remove`, `kitman verify list --approved`, `kitman constraint` and `kitman network-host --repo` are gone. `kitman verify list` shows the checks your checkout resolves, and `kitman validate` checks the file.\n- **API, MCP and SDK.** The operations for approved verifications and standing constraints are removed, and network host operations take only a Team. `suggestVerification` is removed from the Loop SDK, so Loops that import it must drop it before they are rebuilt.\n\nA complete file looks like this:\n\n```ts\nimport { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({\n  checks: {\n    test: 'bun run test',\n    quality: { command: 'scripts/check.sh', pipeline: true }\n  },\n  commands: { deploy: '.kitman/deploy' },\n  constraints: ['rule:protected_paths:db/released/**'],\n  network: ['github.com'],\n  sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }\n})\n```\n\n## What else you will notice\n\n- **Settings → Agent boundaries is shorter.** It now holds only a Team's network hosts. The sections for approved verifications and standing constraints are gone. ([#3](https://github.com/kitman-sh/kitman/pull/3), KIT-725)\n- **Suggested checks are no longer approved in Kitman.** When a repository has no checks, a Build can still run the ones its agent suggests, labelled as suggestions. To keep one, add it to `kitman.config.ts`. ([#3](https://github.com/kitman-sh/kitman/pull/3), KIT-725)\n- **Reviews use medium effort by default.** The software-engineering Kit's reviewers, including the code, quality and plan reviewers, ran at high effort before. This uses less of your model quota. (commit 510f6d94, merged without a ChangeRequest listed for this release)\n\n## For people working on Kitman itself\n\n- **Type checks and web lint use new tools.** `bun check` with `vize` replaces `vue-tsc`, `tsc --noEmit` and the web app's ESLint. You need Bun 1.5.0 or later. (commit af8de120, merged without a ChangeRequest listed for this release)\n\n\n<!-- kitman-effect:ddd5a58cd130adcff842733058e7ded459963dd1 -->"
+    },
+    {
+      "version": "0.157.0",
+      "day": "2026-12-24",
+      "name": "Kitman 0.157.0: maintenance release, no product changes",
+      "body": "Nothing changes in how Kitman behaves in this release. It has no breaking changes, and you do not need to do anything to upgrade. Everything merged since 0.156.0 is in Kitman's own tests and CI.\n\n## For people working on Kitman itself\n\n- **Tests allow for a slow host.** Three groups of tests could fail when the machine was busy, for example while verifying several Builds at once. The runner update and runner start tests now wait for the work they check to happen, and the time limit per test is now 60 seconds in the suites run through `scripts/bun-test.sh` (was 5), and in the MCP app and agent runtime suites (was 30). ([#2](https://github.com/kitman-sh/kitman/pull/2), KIT-1453)\n- **CI runs for GitHub's merge queue.** The platform and desktop jobs now also run on merge queue events. (commit bf758072, merged without a ChangeRequest)\n\n\n<!-- kitman-effect:cffa1f5b2614ca2826d881328a4050a3ec06d000 -->"
+    }
+  ]
+}

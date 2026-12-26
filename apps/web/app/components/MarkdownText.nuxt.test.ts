@@ -15,6 +15,25 @@ describe('MarkdownText', () => {
     expect(wrapper.text()).toContain('See the pixel here.')
   })
 
+  test('links a page of the app at the path the app is served at, and other sites as written', async () => {
+    const app = useRuntimeConfig().app
+    const { baseURL } = app
+    app.baseURL = '/app/'
+
+    try {
+      const wrapper = await mountSuspended(MarkdownText, {
+        props: { text: 'See [the Task](/work/tasks/PLA-1) and [the forge](https://forge.example/1).' }
+      })
+
+      expect(wrapper.findAll('a').map(link => link.attributes('href'))).toEqual([
+        '/app/work/tasks/PLA-1',
+        'https://forge.example/1'
+      ])
+    } finally {
+      app.baseURL = baseURL
+    }
+  })
+
   test('lets a parent wait until markdown added after mount has rendered', async () => {
     const texts = ref(['## First'])
     let rendered = async () => {}

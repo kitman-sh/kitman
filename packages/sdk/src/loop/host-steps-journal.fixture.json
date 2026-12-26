@@ -33,6 +33,12 @@
         "_tag": "Success",
         "value": null
       },
+      "page_sections/page/1": {
+        "_tag": "Success",
+        "value": {
+          "page": false
+        }
+      },
       "create_tasks/tasks/1": {
         "_tag": "Success",
         "value": {
@@ -106,6 +112,27 @@
         "_tag": "Success",
         "value": {
           "closed": true
+        }
+      },
+      "branch_pipeline/branchChecks/1": {
+        "_tag": "Success",
+        "value": {
+          "head": "branch-head",
+          "status": "none",
+          "jobs": []
+        }
+      },
+      "merge_queue/queue/1": {
+        "_tag": "Success",
+        "value": {
+          "available": false,
+          "queued": false
+        }
+      },
+      "enqueue_change_request/enqueued/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "queued"
         }
       },
       "rerun_pipeline/rerun/1": {
@@ -243,6 +270,12 @@
           "branches": []
         }
       },
+      "claim_offers/line/1": {
+        "_tag": "Success",
+        "value": {
+          "waiting": []
+        }
+      },
       "record_revert/reverted/1": {
         "_tag": "Success",
         "value": {
@@ -307,6 +340,34 @@
             "updateTargetDate": false,
             "moveGateToPickup": false
           }
+        }
+      },
+      "mission_standing/mission-standing/1": {
+        "_tag": "Success",
+        "value": {
+          "at": "1970-01-01T00:00:00.000Z",
+          "status": "active",
+          "openTasks": 0,
+          "parked": [],
+          "leadTimes": {},
+          "reported": {
+            "updateId": "update",
+            "health": "on_track"
+          }
+        }
+      },
+      "mission_work/mission-work/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": [],
+          "milestones": []
+        }
+      },
+      "move_target_date/date-moved/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Moved",
+          "targetDate": "1970-01-01"
         }
       },
       "claim_mission_pm/claimed/1": {
@@ -389,6 +450,68 @@
           "needed": true
         }
       },
+      "proposal_grounds/shape-vision/1": {
+        "_tag": "Success",
+        "value": {
+          "vision": {
+            "id": "vision",
+            "name": "vision",
+            "status": "planned"
+          },
+          "measures": [],
+          "missions": [],
+          "proposals": [],
+          "teams": [],
+          "at": "1970-01-01T00:00:00.000Z"
+        }
+      },
+      "pm_conversation_grounds/converse-grounds/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Vision",
+          "vision": {
+            "id": "vision",
+            "name": "vision",
+            "status": "active"
+          },
+          "measures": [],
+          "memories": [],
+          "pm": {
+            "state": "off",
+            "actions": []
+          },
+          "proposals": []
+        }
+      },
+      "propose_mission/propose-mission/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal:Faster builds",
+          "revision": 1,
+          "revised": false
+        }
+      },
+      "revise_mission_proposal/revise-proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "revision": 2,
+          "revised": true
+        }
+      },
+      "withdraw_mission_proposal/withdraw-proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "withdrawn": true
+        }
+      },
+      "record_proposal_round/record-shape/1": {
+        "_tag": "Success",
+        "value": {
+          "recorded": true
+        }
+      },
       "start_gate/gate/1": {
         "_tag": "Success",
         "value": {
@@ -397,11 +520,58 @@
           "stateId": "pickup"
         }
       },
+      "activate_mission/activate/1": {
+        "_tag": "Success",
+        "value": {
+          "missionId": "mission",
+          "activated": true
+        }
+      },
       "park_task/parked/1": {
         "_tag": "Success",
         "value": {
           "taskId": "task",
           "stateId": "backlog"
+        }
+      },
+      "diagnosis_grounds/diagnosis/1": {
+        "_tag": "Success",
+        "value": {
+          "task": {
+            "id": "task",
+            "key": "task",
+            "title": "task",
+            "acceptanceCriteria": [],
+            "labels": [],
+            "requestedByPerson": false,
+            "closed": false,
+            "parked": false
+          },
+          "mission": {
+            "id": "mission",
+            "name": "mission",
+            "outOfScope": []
+          },
+          "runs": []
+        }
+      },
+      "narrow_task/narrowed/1": {
+        "_tag": "Success",
+        "value": {
+          "taskId": "task"
+        }
+      },
+      "stop_idle_run/idle-stopped/1": {
+        "_tag": "Success",
+        "value": {
+          "outcome": "stopped"
+        }
+      },
+      "propose_lesson/lesson/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "proposed",
+          "memoryId": "memory-lesson-1"
         }
       },
       "release_backlog/backlog-released/1": {
@@ -492,72 +662,51 @@
           "startedByRunId": "test-run"
         }
       },
-      "proposal_grounds/shape-vision/1": {
+      "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
         "value": {
-          "vision": {
-            "id": "vision",
-            "name": "vision",
-            "status": "planned"
-          },
-          "measures": [],
-          "missions": [],
-          "proposals": [],
-          "teams": [],
-          "at": "1970-01-01T00:00:00.000Z"
+          "blockerTaskId": "kitman-bug:mission",
+          "blockerTaskKey": "kitman-bug:mission",
+          "errorClass": "unknown",
+          "created": true,
+          "sending": "agent"
         }
       },
-      "pm_conversation_grounds/converse-grounds/1": {
+      "send_kitman_bug/bug-sent/1": {
         "_tag": "Success",
         "value": {
-          "_tag": "Vision",
-          "vision": {
-            "id": "vision",
-            "name": "vision",
-            "status": "active"
-          },
-          "measures": [],
-          "memories": [],
-          "pm": {
-            "state": "off",
-            "actions": []
-          },
-          "proposals": []
+          "feedbackId": "feedback:blocker",
+          "fixed": false
         }
       },
-      "propose_mission/propose-mission/1": {
+      "confirm_kitman_bug/bug-confirmed/1": {
         "_tag": "Success",
         "value": {
-          "proposalId": "proposal:Faster builds",
-          "revision": 1,
-          "revised": false
+          "questionId": "test-question/bug-confirmed",
+          "runId": "test-run"
         }
       },
-      "revise_mission_proposal/revise-proposal/1": {
+      "block_on_feedback/blocked/1": {
         "_tag": "Success",
         "value": {
-          "proposalId": "proposal-1",
-          "revision": 2,
-          "revised": true
+          "feedbackId": "feedback",
+          "fixed": false
         }
       },
-      "withdraw_mission_proposal/withdraw-proposal/1": {
+      "unpark_tasks/unparked/1": {
         "_tag": "Success",
         "value": {
-          "proposalId": "proposal-1",
-          "withdrawn": true
-        }
-      },
-      "record_proposal_round/record-shape/1": {
-        "_tag": "Success",
-        "value": {
-          "recorded": true
+          "unparked": [],
+          "withoutPickup": []
         }
       }
     },
     "deferreds": {}
   },
   "output": {
+    "page": {
+      "page": false
+    },
     "tasks": {
       "tasks": [
         {
@@ -605,6 +754,18 @@
     },
     "closed": {
       "closed": true
+    },
+    "branchChecks": {
+      "head": "branch-head",
+      "status": "none",
+      "jobs": []
+    },
+    "queue": {
+      "available": false,
+      "queued": false
+    },
+    "enqueued": {
+      "status": "queued"
     },
     "rerun": {
       "head": "head",
@@ -690,6 +851,9 @@
     "live": {
       "branches": []
     },
+    "line": {
+      "waiting": []
+    },
     "reverted": {
       "revertedAt": "2026-01-01T00:00:00.000Z",
       "revision": "merged-change-request-1",
@@ -734,6 +898,25 @@
         "updateTargetDate": false,
         "moveGateToPickup": false
       }
+    },
+    "missionStood": {
+      "at": "1970-01-01T00:00:00.000Z",
+      "status": "active",
+      "openTasks": 0,
+      "parked": [],
+      "leadTimes": {},
+      "reported": {
+        "updateId": "update",
+        "health": "on_track"
+      }
+    },
+    "work": {
+      "tasks": [],
+      "milestones": []
+    },
+    "dateMoved": {
+      "_tag": "Moved",
+      "targetDate": "1970-01-01"
     },
     "claimed": {
       "_tag": "Claimed"
@@ -782,14 +965,90 @@
     "standing": {
       "needed": true
     },
+    "grounds": {
+      "vision": {
+        "id": "vision",
+        "name": "vision",
+        "status": "planned"
+      },
+      "measures": [],
+      "missions": [],
+      "proposals": [],
+      "teams": [],
+      "at": "1970-01-01T00:00:00.000Z"
+    },
+    "conversation": {
+      "_tag": "Vision",
+      "vision": {
+        "id": "vision",
+        "name": "vision",
+        "status": "active"
+      },
+      "measures": [],
+      "memories": [],
+      "pm": {
+        "state": "off",
+        "actions": []
+      },
+      "proposals": []
+    },
+    "missionProposed": {
+      "proposalId": "proposal:Faster builds",
+      "revision": 1,
+      "revised": false
+    },
+    "revisedProposal": {
+      "proposalId": "proposal-1",
+      "revision": 2,
+      "revised": true
+    },
+    "withdrawn": {
+      "proposalId": "proposal-1",
+      "withdrawn": true
+    },
+    "roundRecorded": {
+      "recorded": true
+    },
     "gate": {
       "_tag": "Started",
       "taskId": "gate:mission",
       "stateId": "pickup"
     },
+    "activated": {
+      "missionId": "mission",
+      "activated": true
+    },
     "parked": {
       "taskId": "task",
       "stateId": "backlog"
+    },
+    "diagnosis": {
+      "task": {
+        "id": "task",
+        "key": "task",
+        "title": "task",
+        "acceptanceCriteria": [],
+        "labels": [],
+        "requestedByPerson": false,
+        "closed": false,
+        "parked": false
+      },
+      "mission": {
+        "id": "mission",
+        "name": "mission",
+        "outOfScope": []
+      },
+      "runs": []
+    },
+    "narrowed": {
+      "taskId": "task"
+    },
+    "idleStopped": {
+      "outcome": "stopped"
+    },
+    "lesson": {
+      "status": "proposed",
+      "memoryId": "memory-lesson-1"
     },
     "backlogReleased": {
       "released": []
@@ -849,49 +1108,28 @@
         "startedByRunId": "test-run"
       }
     },
-    "grounds": {
-      "vision": {
-        "id": "vision",
-        "name": "vision",
-        "status": "planned"
-      },
-      "measures": [],
-      "missions": [],
-      "proposals": [],
-      "teams": [],
-      "at": "1970-01-01T00:00:00.000Z"
+    "bugFiled": {
+      "blockerTaskId": "kitman-bug:mission",
+      "blockerTaskKey": "kitman-bug:mission",
+      "errorClass": "unknown",
+      "created": true,
+      "sending": "agent"
     },
-    "conversation": {
-      "_tag": "Vision",
-      "vision": {
-        "id": "vision",
-        "name": "vision",
-        "status": "active"
-      },
-      "measures": [],
-      "memories": [],
-      "pm": {
-        "state": "off",
-        "actions": []
-      },
-      "proposals": []
+    "bugSent": {
+      "feedbackId": "feedback:blocker",
+      "fixed": false
     },
-    "missionProposed": {
-      "proposalId": "proposal:Faster builds",
-      "revision": 1,
-      "revised": false
+    "bugConfirmed": {
+      "questionId": "test-question/bug-confirmed",
+      "runId": "test-run"
     },
-    "revisedProposal": {
-      "proposalId": "proposal-1",
-      "revision": 2,
-      "revised": true
+    "blocked": {
+      "feedbackId": "feedback",
+      "fixed": false
     },
-    "withdrawn": {
-      "proposalId": "proposal-1",
-      "withdrawn": true
-    },
-    "roundRecorded": {
-      "recorded": true
+    "unparked": {
+      "unparked": [],
+      "withoutPickup": []
     }
   },
   "steps": [
@@ -935,6 +1173,14 @@
       "name": "comment",
       "kind": "comment",
       "status": "succeeded"
+    },
+    {
+      "name": "page",
+      "kind": "page_sections",
+      "status": "succeeded",
+      "result": {
+        "page": false
+      }
     },
     {
       "name": "tasks",
@@ -1027,6 +1273,33 @@
       "status": "succeeded",
       "result": {
         "closed": true
+      }
+    },
+    {
+      "name": "branchChecks",
+      "kind": "branch_pipeline",
+      "status": "succeeded",
+      "result": {
+        "head": "branch-head",
+        "status": "none",
+        "jobs": []
+      }
+    },
+    {
+      "name": "queue",
+      "kind": "merge_queue",
+      "status": "succeeded",
+      "result": {
+        "available": false,
+        "queued": false
+      }
+    },
+    {
+      "name": "enqueued",
+      "kind": "enqueue_change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "queued"
       }
     },
     {
@@ -1199,6 +1472,14 @@
       }
     },
     {
+      "name": "line",
+      "kind": "claim_offers",
+      "status": "succeeded",
+      "result": {
+        "waiting": []
+      }
+    },
+    {
       "name": "reverted",
       "kind": "record_revert",
       "status": "succeeded",
@@ -1276,6 +1557,40 @@
           "updateTargetDate": false,
           "moveGateToPickup": false
         }
+      }
+    },
+    {
+      "name": "mission-standing",
+      "kind": "mission_standing",
+      "status": "succeeded",
+      "result": {
+        "at": "1970-01-01T00:00:00.000Z",
+        "status": "active",
+        "openTasks": 0,
+        "parked": [],
+        "leadTimes": {},
+        "reported": {
+          "updateId": "update",
+          "health": "on_track"
+        }
+      }
+    },
+    {
+      "name": "mission-work",
+      "kind": "mission_work",
+      "status": "succeeded",
+      "result": {
+        "tasks": [],
+        "milestones": []
+      }
+    },
+    {
+      "name": "date-moved",
+      "kind": "move_target_date",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Moved",
+        "targetDate": "1970-01-01"
       }
     },
     {
@@ -1464,12 +1779,117 @@
       }
     },
     {
+      "name": "activate",
+      "kind": "activate_mission",
+      "status": "succeeded",
+      "result": {
+        "missionId": "mission",
+        "activated": true
+      }
+    },
+    {
       "name": "parked",
       "kind": "park_task",
       "status": "succeeded",
       "result": {
         "taskId": "task",
         "stateId": "backlog"
+      }
+    },
+    {
+      "name": "diagnosis",
+      "kind": "diagnosis_grounds",
+      "status": "succeeded",
+      "result": {
+        "task": {
+          "id": "task",
+          "key": "task",
+          "title": "task",
+          "acceptanceCriteria": [],
+          "labels": [],
+          "requestedByPerson": false,
+          "closed": false,
+          "parked": false
+        },
+        "mission": {
+          "id": "mission",
+          "name": "mission",
+          "outOfScope": []
+        },
+        "runs": []
+      }
+    },
+    {
+      "name": "narrowed",
+      "kind": "narrow_task",
+      "status": "succeeded",
+      "result": {
+        "taskId": "task"
+      }
+    },
+    {
+      "name": "idle-stopped",
+      "kind": "stop_idle_run",
+      "status": "succeeded",
+      "result": {
+        "outcome": "stopped"
+      }
+    },
+    {
+      "name": "lesson",
+      "kind": "propose_lesson",
+      "status": "succeeded",
+      "result": {
+        "status": "proposed",
+        "memoryId": "memory-lesson-1"
+      }
+    },
+    {
+      "name": "bug-filed",
+      "kind": "file_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "blockerTaskId": "kitman-bug:mission",
+        "blockerTaskKey": "kitman-bug:mission",
+        "errorClass": "unknown",
+        "created": true,
+        "sending": "agent"
+      }
+    },
+    {
+      "name": "bug-sent",
+      "kind": "send_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "feedbackId": "feedback:blocker",
+        "fixed": false
+      }
+    },
+    {
+      "name": "bug-confirmed",
+      "kind": "confirm_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "questionId": "test-question/bug-confirmed",
+        "runId": "test-run"
+      }
+    },
+    {
+      "name": "blocked",
+      "kind": "block_on_feedback",
+      "status": "succeeded",
+      "result": {
+        "feedbackId": "feedback",
+        "fixed": false
+      }
+    },
+    {
+      "name": "unparked",
+      "kind": "unpark_tasks",
+      "status": "succeeded",
+      "result": {
+        "unparked": [],
+        "withoutPickup": []
       }
     },
     {

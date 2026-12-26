@@ -181,8 +181,8 @@ describe('runDisplay', () => {
     const waiting = (entry: RunWaiting) =>
       runDisplay(input(run('running'), { claimed: false, waiting: [entry] })).summary
 
-    expect(waiting({ ...turn, holder: { runId: 'run-7', loopId: 'shepherd' } })).toBe(
-      'Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd'
+    expect(waiting({ ...turn, holder: { runId: 'run-7', loopId: 'conductor' } })).toBe(
+      'Waiting for its turn on merge:repo-1:main, held by Run run-7 of conductor'
     )
     expect(waiting(turn)).toBe('Waiting for its turn on merge:repo-1:main, held by a Run of a private Team')
     expect(
@@ -193,7 +193,7 @@ describe('runDisplay', () => {
     ).toBe('Waiting for its turn on merge:repo-1:main, held by Ada since 2026-11-22T09:00:00.000Z: 0.14.0-rc.1 is cut')
   })
 
-  test('names the merge turn of a RepoBinding branch as Shepherd claims it', () => {
+  test('names the merge turn of a RepoBinding branch as Conductor claims it', () => {
     expect(mergeTurnResource('Repo_1', 'release/0.14.0')).toBe('merge:repo_1:release-0.14.0')
     expect(mergeTurnResource(undefined, 'main')).toBe('merge:main')
   })
@@ -282,6 +282,16 @@ describe('runDisplay', () => {
         state: 'running',
         retried: false,
         summary: 'In review, judge; #10 in the queue, behind 1 Run already in progress'
+      })
+    })
+
+    test('says its own next Step waits for a slot when one Child Run woke it and another still runs', () => {
+      expect(
+        runDisplay(input(run('running'), { waiting: [...waitsOn('judge'), { ...place(3), name: 'program' }] }))
+      ).toEqual({
+        state: 'running',
+        retried: false,
+        summary: 'In judge; #3 in the queue, behind 1 Run already in progress'
       })
     })
 

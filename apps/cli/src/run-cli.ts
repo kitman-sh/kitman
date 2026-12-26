@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect'
 import { cliErrorJson, cliErrorLine } from './cli-error'
 import { runEffect } from './commands'
 import { printJson } from './output'
+import { terminalConsole } from './terminal-text'
 
 export const runCli = (args: readonly string[]) => {
   const program = runEffect(args).pipe(
@@ -14,7 +15,8 @@ export const runCli = (args: readonly string[]) => {
 
       return args.includes('--json') ? printJson(cliErrorJson(error)) : Console.error(cliErrorLine(error))
     }),
-    Effect.provide(BunServices.layer)
+    Effect.provide(BunServices.layer),
+    Effect.updateService(Console.Console, terminalConsole)
   )
 
   // Failures are reported above; runMain only turns them into a non-zero exit.

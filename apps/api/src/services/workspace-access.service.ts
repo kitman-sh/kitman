@@ -4,7 +4,8 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
-import { teamMembers, teams } from '@kitman/db'
+import { teams } from '@kitman/db'
+import { readableTeam } from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { ForbiddenError, NotFoundError, toApiError } from '../http-error'
@@ -98,19 +99,10 @@ export const WorkspaceAccessServiceLive = Layer.effect(
     const db = yield* Db
 
     const hiddenTeams = (actor: ActorContext, workspaceId: string) => {
-      const reader = teamReaderOf(actor)
-
-      if (reader === undefined) return Effect.succeed(new Set<string>())
-
-      const notMember =
-        reader.person === undefined
-          ? undefined
-          : sql`NOT EXISTS (SELECT 1 FROM ${teamMembers} WHERE ${teamMembers.teamId} = ${teams.id} AND ${teamMembers.userId} = ${reader.person})`
-
       return db
         .select({ id: teams.id })
         .from(teams)
-        .where(and(eq(teams.organizationId, workspaceId), eq(teams.visibility, 'private'), notMember))
+        .where(and(eq(teams.organizationId, workspaceId), sql`NOT ${readableTeam(teams.id, teamReaderOf(actor))}`))
         .pipe(Effect.map(rows => new Set(rows.map(row => row.id))))
     }
 

@@ -18,13 +18,17 @@ import {
   GateInMilestone,
   GateNotReady,
   GateStartNotAllowed,
+  isParkedByPm,
   isPickupState,
   MissionId,
+  defaultLabelColor,
+  Label,
   LabelId,
   lacksStatedScope,
   MilestoneId,
   MoveTaskToTeam,
   PlanTask,
+  parkedByPmLabel,
   Priority,
   relate,
   RelateTasks,
@@ -285,6 +289,11 @@ export class TaskCommands extends Context.Service<
     /** Adds the Workspace's Labels. */
     readonly addLabels: (input: Change & typeof TaskLabelsChange.Type) => Effect.Effect<Task, ChangeError>
     readonly removeLabels: (input: Change & typeof TaskLabelsChange.Type) => Effect.Effect<Task, ChangeError>
+    /**
+     * Moves the Task to a Backlog state with the Workspace's "Parked by PM" Label, made when missing. Whatever later moves
+     * the Task out of Backlog takes the Label off with it.
+     */
+    readonly park: (input: Change & typeof TaskStateChange.Type) => Effect.Effect<Task, ChangeError>
     readonly setType: (input: Change & typeof TaskTypeChange.Type) => Effect.Effect<Task, ChangeError>
     /** Sets the Type of every Task, or of none when one is refused. */
     readonly setTypes: (
@@ -595,6 +604,25 @@ export const TaskCommandsLive = Layer.effect(
         return yield* takeTurn(ruled)
       })
 
+    /** `events`, then the "Parked by PM" Label's removal when they take the Task out of Backlog. */
+    const leavingPark = (input: Change, task: Task, events: readonly TaskEvent[], team: Team) =>
+      Effect.gen(function* () {
+        const next = events.reduce(evolveTask, task)
+
+        if (next === undefined || task.stateCategory !== 'backlog' || next.stateCategory === 'backlog') return events
+
+        const marks = (yield* labels.among(input.workspaceId, next.labelIds)).filter(isParkedByPm)
+
+        if (marks.length === 0) return events
+
+        const command = new RemoveTaskLabels({
+          ...changeOf(input, next.updatedAt),
+          labelIds: marks.map(label => label.id)
+        })
+
+        return [...events, ...(yield* Effect.fromResult(decideTask(next, command, { team, number: next.number })))]
+      })
+
     /** Decides `command` on the Task with what `facts` loads, saves it over the revision it read, and records history. */
     const apply = <E = never>(
       input: Change,
@@ -609,7 +637,8 @@ export const TaskCommandsLive = Layer.effect(
           if (team === undefined) return yield* Effect.die(`Task ${task.id} has no Team`)
 
           const decided = { team, number: task.number, ...(yield* facts(task)) }
-          const events = yield* Effect.fromResult(decideTask(task, command(yield* now), decided))
+          const commanded = yield* Effect.fromResult(decideTask(task, command(yield* now), decided))
+          const events = yield* leavingPark(input, task, commanded, decided.destination?.team ?? team)
 
           const next = events.reduce(evolveTask, task)
 
@@ -906,6 +935,28 @@ export const TaskCommandsLive = Layer.effect(
       }),
       removeLabels: Effect.fn('TaskCommands.removeLabels')(function* (input) {
         return yield* apply(input, at => new RemoveTaskLabels({ ...changeOf(input, at), labelIds: input.labelIds }))
+      }),
+      park: Effect.fn('TaskCommands.park')(function* (input) {
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const parked = yield* labels.ensure(
+              new Label({
+                id: LabelId.make(yield* ids.next),
+                workspaceId: input.workspaceId,
+                name: parkedByPmLabel,
+                color: defaultLabelColor(parkedByPmLabel)
+              })
+            )
+
+            yield* apply(input, at => new ChangeTaskState({ ...changeOf(input, at), stateId: input.stateId }))
+
+            return yield* apply(
+              input,
+              at => new AddTaskLabels({ ...changeOf(input, at), labelIds: [parked.id] }),
+              () => labelFacts(input.workspaceId, [parked.id])
+            )
+          })
+        )
       }),
       setType: Effect.fn('TaskCommands.setType')(function* (input) {
         return yield* setType(input)

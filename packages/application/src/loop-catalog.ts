@@ -182,7 +182,8 @@ const agentFields = (agent: { readonly [field: string]: JsonValue }) => ({
   ...agentTools(agent.tools),
   ...agentSkills(agent.skills),
   ...agentNetwork(agent.network),
-  ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined)
+  ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined),
+  ...(agent.webSearch === 'blocked' ? { webSearch: 'blocked' as const } : undefined)
 })
 
 const agentRole = (role: JsonValue | undefined): Pick<AgentListing, 'role'> => {

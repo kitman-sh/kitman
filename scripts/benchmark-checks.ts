@@ -27,6 +27,7 @@ const workspaces = [
   'apps/worker',
   'packages/agent-runtime',
   'packages/application',
+  'packages/brand',
   'packages/context',
   'packages/core',
   'packages/db',

@@ -267,6 +267,7 @@ function askAgent() {
     />
 
     <div v-if="view.merged" class="kitman-review-banner kitman-status-done" role="status">
+      <CommonKitman class="kitman-review-dog wag" />
       <RunsRunStatusGlyph glyph="check" />
       <p><strong>Merged on the forge.</strong> Kitman saw the ChangeRequest merge and moves the Task on from here.</p>
     </div>

@@ -1,8 +1,11 @@
 import { createId } from '@kitman/core'
-import { accounts } from '@kitman/db'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { toDate } from '@kitman/core/time'
+import { accounts, jwkss } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { linkOAuthAccount } from 'better-auth/oauth2'
-import { eq } from 'drizzle-orm'
+import { symmetricEncrypt } from 'better-auth/crypto'
+import { eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
@@ -45,6 +48,51 @@ const signUp = (auth: BetterAuthService['Service']['auth']) =>
 
     return { userId: user.id, email }
   })
+
+contract('stored signing keys', () => {
+  it.live('are deleted at boot when another secret encrypted them, and kept otherwise', () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => createBetterAuthDb(testPostgresUrl ?? 'postgres://unused')),
+      db =>
+        Effect.gen(function* () {
+          const sealed = (secret: string) =>
+            Effect.gen(function* () {
+              const id = createId()
+              const privateKey = yield* Effect.promise(() => symmetricEncrypt({ key: secret, data: '{}' }))
+
+              yield* Effect.promise(() =>
+                db.insert(jwkss).values({
+                  id,
+                  publicKey: '{}',
+                  privateKey: encodeJsonStringSync(privateKey),
+                  // Older than any key in use, so no test that signs meanwhile takes this one.
+                  createdAt: toDate(0)
+                })
+              )
+
+              return id
+            })
+
+          const own = yield* sealed(testBetterAuthSecret)
+          const other = yield* sealed('the-secret-this-kitman-had-before')
+
+          yield* boot(Effect.void)
+
+          const left = yield* Effect.promise(() =>
+            db
+              .select()
+              .from(jwkss)
+              .where(inArray(jwkss.id, [own, other]))
+          )
+
+          expect(left.map(key => key.id)).toEqual([own])
+
+          yield* Effect.promise(() => db.delete(jwkss).where(eq(jwkss.id, own)))
+        }),
+      db => Effect.promise(() => db.$client.end())
+    )
+  )
+})
 
 contract('stored sign-in tokens', () => {
   it.live('encrypts plaintext tokens at boot, drops the ID token, and leaves the rows alone on the next boot', () =>

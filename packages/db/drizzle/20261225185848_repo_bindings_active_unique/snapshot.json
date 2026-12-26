@@ -1,0 +1,116 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6f3b7ffa-fc1b-4bc2-8f93-42f82db08b9d",
+  "prevIds": [
+    "c8b3485a-6d00-42ce-9ef9-585c2604ff29"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "project_platform"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.project_platform",
+        "n|col|public.repo_bindings.project_platform",
+        "e|col|public.repo_bindings.project_platform"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "project_platform"
+      ],
+      "writes": [
+        "s|col|public.runs.project_platform",
+        "n|col|public.runs.project_platform",
+        "e|col|public.runs.project_platform"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_bindings",
+        "repo_bindings_workspace_provider_host_owner_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "n|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "e|idx|public.repo_bindings_workspace_provider_host_owner_name_uidx",
+        "n|rel|public.repo_bindings_workspace_provider_host_owner_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.repo_bindings.workspace_id",
+        "n|col|public.repo_bindings.provider",
+        "n|col|public.repo_bindings.host",
+        "n|col|public.repo_bindings.owner",
+        "n|col|public.repo_bindings.name"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.repo_bindings.host.name.owner.provider.workspace_id"
+      ],
+      "sqlHash": "245e8af1b533067a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "project_platform",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "project_platform",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"repo_bindings_workspace_provider_host_owner_name_uidx\"]",
+      "set": {
+        "where": "\"status\" = 'active'"
+      }
+    }
+  ]
+}

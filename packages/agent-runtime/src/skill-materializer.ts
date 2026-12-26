@@ -14,7 +14,8 @@ import * as Path from 'effect/Path'
 import type { PlatformError } from 'effect/PlatformError'
 import * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
-import { runCommand, type CommandFailed } from './command'
+import { gitAlone, gitIn } from './checkout-git'
+import { type CommandFailed } from './command'
 import { readManifestSkillPaths } from './config-convergence'
 import { optionalEnv } from './env'
 import { isCommitHash, SourceResolver } from './source-resolver'
@@ -559,12 +560,12 @@ const checkoutGitTree = (url: string, ref: string) =>
     const scratch = yield* tempDirectoryScoped(fs, { prefix: 'kitman-git-' })
     const repository = path.join(scratch, 'repository')
     const tree = path.join(scratch, 'tree')
-    const git = (...args: string[]) => runCommand('git', ['--git-dir', repository, ...args])
+    const git = gitIn(repository)
 
     yield* fs.makeDirectory(tree)
-    yield* runCommand('git', ['init', '--quiet', '--bare', repository])
+    yield* gitAlone('init', '--quiet', '--bare', repository)
     yield* git('fetch', '--quiet', '--depth', '1', '--', url, ref)
-    yield* git('--work-tree', tree, 'checkout', 'FETCH_HEAD', '--', '.')
+    yield* git.with({ workTree: tree })('checkout', 'FETCH_HEAD', '--', ':(top)')
 
     return tree
   })

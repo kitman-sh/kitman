@@ -6,13 +6,16 @@ import { sandboxName } from '~~/shared/types/runner-access'
 import {
   runnerAppliesPriority,
   runnerPriorityNotes,
+  runnerSandboxChoices,
   runnerSettingChangeSentence,
+  runnerSettingLabels,
   runnerSettingsForm,
   runnerSettingsFormRefusals,
   runnerSettingsNotApplied,
   runnerSettingsSavedStatus,
   runnerSettingsUpdate,
-  shownVerificationConcurrency
+  sameAsAgents,
+  shownConcurrency
 } from '~~/shared/types/runner-settings'
 
 const props = defineProps<{
@@ -35,33 +38,37 @@ watch(
 
 const personal = computed(() => props.runner.ownership.kind === 'personal')
 
-const appliedVerifications = computed(() => props.runner.appliedSettings?.verificationConcurrency)
-
-const verificationModeItems = [
-  { label: 'auto, one per 3 cores', value: 'auto' as const },
-  { label: 'A number', value: 'number' as const }
+const pools = [
+  {
+    setting: 'ioConcurrency' as const,
+    description:
+      'Work Units that mostly wait, such as agents and orchestration, each Runner process runs at once. auto runs 12.'
+  },
+  {
+    setting: 'computeConcurrency' as const,
+    description:
+      "Work Units that keep the CPU busy, such as Verifications and commands, each Runner process runs at once. auto fits its machine's cores and memory."
+  }
 ]
 
-// A number starts from what the Runner applies now, so switching from auto keeps it running the same.
-const verificationMode = computed({
-  get: () => (form.verificationConcurrency === 'auto' ? 'auto' : 'number'),
-  set: (mode: 'auto' | 'number') => {
-    form.verificationConcurrency = mode === 'auto' ? 'auto' : String(appliedVerifications.value ?? 1)
-  }
-})
+const shownPool = (setting: (typeof pools)[number]['setting']) =>
+  shownConcurrency(props.settings[setting], props.runner.appliedSettings?.[setting])
 
 const priorityItems = [
   { label: 'normal', value: 'normal' as const },
   { label: 'background, only on CPU nothing else wants', value: 'background' as const }
 ]
 
-const readsAutoSettings = computed(() => props.runner.capabilities.readsAutoSettings === true)
+const sandboxItems = computed(() =>
+  runnerSandboxChoices({
+    personal: personal.value,
+    unavailable: props.runner.capabilities.sandboxUnavailable ?? []
+  })
+)
 
-const sandboxItems = computed(() => [
-  { label: 'srt', value: 'srt' as const },
-  { label: sandboxName('docker'), value: 'docker' as const },
-  ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])
-])
+const checkSandboxItems = computed(() => [{ label: 'Same as agents', value: sameAsAgents }, ...sandboxItems.value])
+
+const wrappedDescription = { itemDescription: 'whitespace-normal' }
 
 const runnerHarnesses = computed(() =>
   [
@@ -89,7 +96,7 @@ const changes = computed(() => runnerSettingsUpdate(props.settings, form))
 
 const unsaved = computed(() =>
   Object.keys(refusals.value).length > 0
-    ? 'Enter whole numbers from 1 up first'
+    ? 'Correct the numbers first'
     : Object.keys(changes.value).length === 0
       ? 'Change a setting first'
       : undefined
@@ -98,7 +105,6 @@ const unsaved = computed(() =>
 const notApplied = computed(() =>
   runnerSettingsNotApplied(props.settings, props.runner.appliedSettings, {
     shared: !personal.value,
-    readsAutoSettings: readsAutoSettings.value,
     problems: props.runner.state.kind === 'needs_attention' ? props.runner.state.problems : []
   })
 )
@@ -129,7 +135,6 @@ async function save() {
 
   if (props.runner.id === runnerId) status.value = runnerSettingsSavedStatus(
       saved,
-      readsAutoSettings.value,
       runnerAppliesPriority(props.runner.appliedSettings)
     )
 }
@@ -146,36 +151,15 @@ async function save() {
     </div>
 
     <form v-if="canManage" class="grid gap-3 sm:grid-cols-2" @submit.prevent="save">
-      <UFormField label="Concurrency" description="Work Units it runs at once." :error="refusals.concurrency">
-        <UInput v-model="form.concurrency" inputmode="numeric" aria-label="Concurrency" class="w-full" />
-      </UFormField>
       <UFormField
-        label="Verification concurrency"
-        description="Verifications each Runner process runs at once; it never runs more than its concurrency. auto, the default, runs one per 3 of its machine's cores."
-        :help="
-          settings.verificationConcurrency === 'auto' && appliedVerifications !== undefined
-            ? shownVerificationConcurrency(settings.verificationConcurrency, appliedVerifications)
-            : undefined
-        "
+        v-for="{ setting, description } in pools"
+        :key="setting"
+        :label="runnerSettingLabels[setting]"
+        :description="description"
+        :error="refusals[setting]"
+        :help="settings[setting] === 'auto' ? shownPool(setting) : undefined"
       >
-        <USelect
-          v-model="verificationMode"
-          :items="verificationModeItems"
-          aria-label="Verification concurrency"
-          class="w-full"
-        />
-      </UFormField>
-      <UFormField
-        v-if="verificationMode === 'number'"
-        label="Verifications at once"
-        :error="refusals.verificationConcurrency"
-      >
-        <UInput
-          v-model="form.verificationConcurrency"
-          inputmode="numeric"
-          aria-label="Verifications at once"
-          class="w-full"
-        />
+        <UInput v-model="form[setting]" :aria-label="runnerSettingLabels[setting]" class="w-full" placeholder="auto" />
       </UFormField>
       <UFormField
         label="Priority"
@@ -183,8 +167,23 @@ async function save() {
       >
         <USelect v-model="form.priority" :items="priorityItems" aria-label="Priority" class="w-full" />
       </UFormField>
-      <UFormField label="Sandbox" description="Where its agents and checks run.">
-        <USelect v-model="form.sandbox" :items="sandboxItems" aria-label="Sandbox" class="w-full" />
+      <UFormField label="Sandbox" description="Where its agents run, and its checks unless they have their own.">
+        <USelect
+          v-model="form.sandbox"
+          :items="sandboxItems"
+          :ui="wrappedDescription"
+          aria-label="Sandbox"
+          class="w-full"
+        />
+      </UFormField>
+      <UFormField :label="runnerSettingLabels.checkSandbox" description="Where its checks run.">
+        <USelect
+          v-model="form.checkSandbox"
+          :items="checkSandboxItems"
+          :ui="wrappedDescription"
+          :aria-label="runnerSettingLabels.checkSandbox"
+          class="w-full"
+        />
       </UFormField>
       <UFormField label="Docker image" description="Pinned by digest, name@sha256:…; applies when it restarts.">
         <UInput v-model="form.dockerImage" aria-label="Docker image" class="w-full" placeholder="None" />
@@ -241,17 +240,9 @@ async function save() {
       </div>
     </form>
     <dl v-else class="runner-facts">
-      <div>
-        <dt>Concurrency</dt>
-        <dd>{{ settings.concurrency }}</dd>
-      </div>
-      <div>
-        <dt>Verification concurrency</dt>
-        <dd>
-          {{
-            shownVerificationConcurrency(settings.verificationConcurrency, runner.appliedSettings?.verificationConcurrency)
-          }}
-        </dd>
+      <div v-for="{ setting } in pools" :key="setting">
+        <dt>{{ runnerSettingLabels[setting] }}</dt>
+        <dd>{{ shownPool(setting) }}</dd>
       </div>
       <div>
         <dt>Priority</dt>
@@ -260,6 +251,10 @@ async function save() {
       <div>
         <dt>Sandbox</dt>
         <dd>{{ sandboxName(settings.sandbox) }}</dd>
+      </div>
+      <div>
+        <dt>{{ runnerSettingLabels.checkSandbox }}</dt>
+        <dd>{{ settings.checkSandbox === null ? 'Same as agents' : sandboxName(settings.checkSandbox) }}</dd>
       </div>
       <div>
         <dt>Docker image</dt>

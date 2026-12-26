@@ -142,6 +142,7 @@ const sessionLaunch = (input: {
       configDir: input.directory,
       home,
       kitSetup: materializeKitSetup(input.harness, kits, agentSkills(input.open.agent)),
+      webSearchOff: input.open.policies?.webSearch !== undefined,
       mcp: {
         command: kitman,
         args: ['mcp', 'run'],

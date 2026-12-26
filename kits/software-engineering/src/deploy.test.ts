@@ -5,6 +5,7 @@ import {
   type Comparison,
   type ComparedChange,
   type RecordDeployRequest,
+  scriptedFailure,
   testLoop,
   type TestLoopScript
 } from '@kitman-sh/sdk/loop'
@@ -115,6 +116,73 @@ describe('deploy', () => {
         expect(run.questions).toEqual([])
         expect(run.agentLaunches).toEqual([])
         expect(run.steps.find(step => step.name === 'record/deploy')?.kind).toBe('record_deploy')
+      })
+    ))
+
+  it('records a deploy Kitman refused as failed, with the reason, and asks nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const recorded: unknown[] = []
+
+        const reason =
+          "kitman.config.ts at v1.3.2 does not evaluate, so nothing ran: a person can choose a newer released tag as the Run's scriptTag"
+
+        const run = yield* deployRun({
+          input: { tag: 'v1.3.2', rollback: true },
+          hostSteps: runs('v1.4.0'),
+          commands: { 'run/command': scriptedFailure(reason, 'DeployRefused') },
+          activities: { deploy: { record: recording(recorded) } }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'deploy_failed',
+          reason,
+          tag: 'v1.3.2',
+          previous: 'v1.4.0',
+          rollback: true
+        })
+        expect(recorded).toEqual([expect.objectContaining({ tag: 'v1.3.2', status: 'failed', detail: reason })])
+        expect(run.questions).toEqual([])
+      })
+    ))
+
+  it('deploys nothing and records nothing when a person refuses the deploy files, also as a rollback', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const reason = 'A person refused the deploy files of production at v1.3.2, so nothing ran'
+
+        for (const rollback of [true, false]) {
+          const recorded: unknown[] = []
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.3.2', rollback },
+            hostSteps: runs('v1.3.1'),
+            comparisons: { 'guard/compare': comparison() },
+            commands: { 'run/command': scriptedFailure(reason, 'DeployNotApproved') },
+            activities: { deploy: { record: recording(recorded) } }
+          })
+
+          expect(value(run.result)).toEqual({
+            status: 'not_deployed',
+            reason,
+            tag: 'v1.3.2',
+            target: 'production',
+            previous: 'v1.3.1'
+          })
+          expect(recorded).toEqual([])
+        }
+      })
+    ))
+
+  it('fails on any other failed deploy command, which may have changed the target', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* deployRun({
+          input: { tag: 'v1.4.0', scriptTag: 'v1.5.0' },
+          commands: { 'run/command': scriptedFailure('The Runner was lost') }
+        })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
       })
     ))
 

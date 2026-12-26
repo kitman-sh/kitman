@@ -7,7 +7,9 @@ import {
   type RunFileSearchLimits
 } from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
+import { webOrigin } from '@kitman/core/web-address'
 import { InternalError } from '../http-error'
+import { exampleSecretInUse } from './example-secrets'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -20,6 +22,7 @@ export interface AppConfigValue {
   readonly postgresUrl: Redacted.Redacted<string>
   readonly betterAuthSecret: Redacted.Redacted<string>
   readonly betterAuthUrl: string
+  /** The web app's public address, with the path it is served at when that is not the root. */
   readonly webAppUrl?: string
   readonly githubClientId?: string
   readonly githubClientSecret?: Redacted.Redacted<string>
@@ -37,6 +40,10 @@ export interface AppConfigValue {
   /** The public intake's requests per hour per source address; absent (auto), no per-address limit. */
   readonly feedbackIntakeRateLimit?: number
   readonly authCookieDomain?: string
+  /** The header our proxy puts the client's address in; absent, the last `X-Forwarded-For` hop. */
+  readonly clientAddressHeader?: string
+  /** Whether anyone may make an account with an email address and a password; off unless `true`. */
+  readonly passwordSignUp?: boolean
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
   readonly assetS3?: {
     readonly endpoint: string
@@ -75,6 +82,10 @@ export interface AppConfigValue {
   }
 }
 
+/** The origins whose pages act for the person signed in there: the web app's, the API's own, and those CORS lets in. */
+export const ownOrigins = (config: Pick<AppConfigValue, 'betterAuthUrl' | 'webAppUrl' | 'corsOrigins'>) =>
+  new Set([config.betterAuthUrl, config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins].map(webOrigin))
+
 export class AppConfig extends Context.Service<AppConfig, AppConfigValue>()('AppConfig') {}
 
 export const AppConfigLive = Layer.effect(AppConfig)(
@@ -90,6 +101,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const gitlabBaseUrl = yield* Config.String('GITLAB_BASE_URL').pipe(Config.withDefault(''))
     const cliOauthClientId = yield* Config.String('KITMAN_CLI_OAUTH_CLIENT_ID').pipe(Config.withDefault('kitman-cli'))
     const credentialEncryptionKey = yield* Config.Redacted('KITMAN_CREDENTIAL_ENCRYPTION_KEY').pipe(Config.option)
+    const secretKeyring = yield* Config.Redacted('KITMAN_SECRET_KEYRING').pipe(Config.withDefault(Redacted.make('')))
     const assetS3Endpoint = yield* Config.String('KITMAN_ASSET_S3_ENDPOINT').pipe(Config.option)
     const assetS3InternalEndpoint = yield* Config.String('KITMAN_ASSET_S3_INTERNAL_ENDPOINT').pipe(Config.option)
     const assetS3Bucket = yield* Config.String('KITMAN_ASSET_S3_BUCKET').pipe(Config.option)
@@ -172,6 +184,8 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     )).trim()
 
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
+    const passwordSignUp = yield* Config.String('KITMAN_ENABLE_PASSWORD_SIGN_UP').pipe(Config.withDefault(''))
+    const clientAddressHeader = yield* Config.String('KITMAN_CLIENT_ADDRESS_HEADER').pipe(Config.withDefault(''))
 
     const githubAppKeys = [
       'GITHUB_APP_SLUG',
@@ -249,6 +263,23 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         return trimmed ? Redacted.make(trimmed) : undefined
       }
     })
+
+    // Better Auth signs with a public default when it gets no secret.
+    if (Redacted.value(betterAuthSecret).trim() === '') {
+      return yield* new InternalError({
+        message: 'BETTER_AUTH_SECRET is empty. Make one with: openssl rand -base64 32'
+      })
+    }
+
+    const exampleSecret = exampleSecretInUse({
+      betterAuthUrl,
+      webAppUrl: webAppUrl.trim() || 'http://localhost:3010',
+      betterAuthSecret: Redacted.value(betterAuthSecret),
+      credentialEncryptionKey: Option.match(credentialEncryptionKey, { onNone: () => '', onSome: Redacted.value }),
+      secretKeyring: Redacted.value(secretKeyring)
+    })
+
+    if (exampleSecret !== undefined) return yield* exampleSecret
 
     if (hasGithubClientId !== hasGithubClientSecret) {
       return yield* new InternalError({
@@ -430,7 +461,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       cliOauthClientId: cliOauthClientId.trim() || 'kitman-cli',
       corsOrigins: corsOriginsRaw
         .split(',')
-        .map(origin => origin.trim())
+        .map(origin => webOrigin(origin.trim()))
         .filter(Boolean),
       port,
       hosting,
@@ -440,6 +471,8 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         ? undefined
         : { feedbackIntakeRateLimit: Number(feedbackIntakeRateLimit) }),
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
+      ...(clientAddressHeader.trim() ? { clientAddressHeader: clientAddressHeader.trim() } : undefined),
+      passwordSignUp: passwordSignUp.trim() === 'true',
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,
       assetPresignSeconds,

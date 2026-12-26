@@ -1,8 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { canonicalSha256, createId, LiveEventTypes, type DeployStatus, type TriggerIngress } from '@kitman/core'
+import {
+  canonicalSha256,
+  createId,
+  LiveEventTypes,
+  type DeployStatus,
+  type RunnerCapabilities,
+  type TriggerIngress
+} from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
+  agentHosts,
+  agents,
   deploys,
   events,
   liveEvents,
@@ -10,6 +19,8 @@ import {
   organizations,
   releases,
   repoBindings,
+  runners,
+  secrets,
   teamDeliverySettings,
   teams,
   users
@@ -26,7 +37,14 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
-import { deployTargetsOf, listDeploys, recordDeployIn, runningOn, setDeployTargetsIn } from './deploy-records'
+import {
+  deployTargetsOf,
+  listDeploys,
+  recordDeployIn,
+  runningOn,
+  setDeployTargetRunnersIn,
+  setDeployTargetsIn
+} from './deploy-records'
 import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
 
@@ -556,6 +574,199 @@ contract('Deploy records against Postgres', () => {
       expect(hidden).toEqual([undefined, undefined])
     })
   )
+
+  describe('the Runners a target names', () => {
+    const registered = (
+      name: string,
+      runner: Partial<typeof runners.$inferInsert> = {},
+      ofWorkspace: string = workspaceId
+    ) =>
+      Effect.flatMap(KitmanDb, db =>
+        Effect.gen(function* () {
+          const now = toDate(wallClockMillis())
+          const runnerId = `${id}-${name}`
+
+          yield* db.insert(agentHosts).values({ id: `${runnerId}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values({
+            id: `${runnerId}-agent`,
+            name,
+            hostId: `${runnerId}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runners).values({
+            id: runnerId,
+            workspaceId: ofWorkspace,
+            agentIdentityId: `${runnerId}-agent`,
+            scopeKind: 'workspace',
+            teamAccessMode: 'all',
+            name,
+            status: 'active',
+            capabilitiesJson: {
+              harnesses: [],
+              configWriters: [],
+              sandboxBackends: [],
+              deliveryTools: [],
+              bun: { available: true },
+              secretProviderTypes: [],
+              resourceLimits: {}
+            },
+            createdAt: now,
+            updatedAt: now,
+            ...runner
+          })
+
+          return runnerId
+        })
+      )
+
+    const named = (target: string, runnerIds: readonly string[], userId?: string, bindingId = repoBindingId) =>
+      Effect.flatMap(KitmanDb, db =>
+        db.transaction(tx =>
+          setDeployTargetRunnersIn(tx, reader(), { repoBindingId: bindingId, target, runnerIds, userId })
+        )
+      )
+
+    const runnersOf = (targets: Effect.Success<ReturnType<typeof named>>, target: string) =>
+      targets?.targets.find(state => state.target === target)?.runners
+
+    it.effect('are shown by name, each target its own, and none leaves it as it was', () =>
+      Effect.gen(function* () {
+        const eu = yield* run(registered('fleet-eu'))
+        const us = yield* run(registered('fleet-us'))
+
+        yield* run(
+          Effect.all([named('fleet', [eu, us, eu]), named('spare', [us]), named('third', [eu])], {
+            concurrency: 'unbounded'
+          })
+        )
+        const set = yield* run(named('third', []))
+
+        expect(runnersOf(set, 'fleet')).toEqual([
+          { id: eu, name: 'fleet-eu' },
+          { id: us, name: 'fleet-us' }
+        ])
+        expect(runnersOf(set, 'spare')).toEqual([{ id: us, name: 'fleet-us' }])
+        expect(set?.targets.map(target => target.target)).not.toContain('third')
+        expect(set?.targets.find(target => target.target === 'production')).not.toHaveProperty('runners')
+        expect(yield* run(named('fleet', [eu], undefined, secretRepoBindingId))).toBeUndefined()
+      })
+    )
+
+    it.effect('show their role, what their machines accept, and what those must accept', () =>
+      Effect.gen(function* () {
+        const accepting = (name: string, acceptedDeploys: RunnerCapabilities['acceptedDeploys'], role?: 'deploy') =>
+          run(
+            registered(name, {
+              ...(role === undefined ? undefined : { role }),
+              capabilitiesJson: {
+                harnesses: [],
+                configWriters: [],
+                sandboxBackends: [],
+                deliveryTools: [],
+                bun: { available: true },
+                secretProviderTypes: [],
+                resourceLimits: {},
+                ...(acceptedDeploys === undefined ? undefined : { acceptedDeploys })
+              }
+            })
+          )
+
+        const app = { host: 'gitlab.com', path: 'acme/platform' }
+        const ready = yield* accepting('ready', [{ ...app, target: 'vault', variables: ['NPM_TOKEN'] }], 'deploy')
+        const elsewhere = yield* accepting('elsewhere', [{ ...app, target: 'staging' }])
+        const gone = yield* accepting('gone', undefined)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(secrets).values(
+              [
+                { name: 'NPM_TOKEN', teamId: null, deployTarget: 'vault' },
+                { name: 'HIDDEN_KEY', teamId: secretTeamId, deployTarget: 'vault' },
+                { name: 'OTHER_KEY', teamId: null, deployTarget: 'staging' }
+              ].map(secret => ({
+                ...secret,
+                id: createId(),
+                workspaceId,
+                deployRepoBindingId: repoBindingId,
+                ciphertext: 'x',
+                wrappedKey: 'x',
+                keyId: 'x',
+                setByActorType: 'human' as const,
+                setByActorId: ada,
+                setAt: toDate(wallClockMillis())
+              }))
+            )
+          )
+        )
+        yield* run(named('vault', [ready, elsewhere, gone]))
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, gone)))
+        )
+
+        const targets = yield* run(
+          Effect.flatMap(KitmanDb, db => db.transaction(tx => deployTargetsOf(tx, reader(), repoBindingId)))
+        )
+
+        expect(runnersOf(targets, 'vault')).toEqual([
+          { id: ready, name: 'ready', role: 'deploy', accepts: ['NPM_TOKEN'] },
+          { id: elsewhere, name: 'elsewhere' },
+          { id: gone, name: 'gone', outOfReach: true }
+        ])
+        expect(targets?.targets.find(state => state.target === 'vault')?.consent).toEqual({
+          repository: 'gitlab.com/acme/platform',
+          variables: ['NPM_TOKEN']
+        })
+      })
+    )
+
+    it.effect('may be named for a target called as an object property is', () =>
+      Effect.gen(function* () {
+        const eu = yield* run(registered('fleet-object'))
+
+        expect(runnersOf(yield* run(named('constructor', [eu])), 'constructor')).toEqual([
+          { id: eu, name: 'fleet-object' }
+        ])
+        expect(runnersOf(yield* run(named('constructor', [])), 'constructor')).toBeUndefined()
+      })
+    )
+
+    it.effect('must be of the Workspace and serve the repository, and a personal one its owner names', () =>
+      Effect.gen(function* () {
+        const elsewhere = `${id}-elsewhere`
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .insert(organizations)
+              .values({ id: elsewhere, name: 'Elsewhere', slug: elsewhere, createdAt: toDate(wallClockMillis()) })
+          )
+        )
+        const foreign = yield* run(registered('foreign', {}, elsewhere))
+        const removed = yield* run(registered('removed', { status: 'disabled' }))
+        const teamless = yield* run(registered('teamless', { teamAccessMode: 'selected' }))
+        const laptop = yield* run(registered('laptop', { scopeKind: 'personal', ownerUserId: ada }))
+        const machine = yield* run(registered('machine', { scopeKind: 'personal', ownerUserId: ada, role: 'deploy' }))
+
+        const refused = (runnerId: string) =>
+          run(Effect.flip(named('strict', [runnerId], `${id}-another-admin`))).pipe(
+            Effect.map(error => ('code' in error ? error.code : undefined))
+          )
+
+        expect(yield* refused(foreign)).toBe('deploy_runner_unknown')
+        expect(yield* refused(removed)).toBe('deploy_runner_unknown')
+        expect(yield* refused(teamless)).toBe('deploy_runner_out_of_reach')
+        expect(yield* refused(laptop)).toBe('deploy_runner_personal')
+
+        expect(runnersOf(yield* run(named('strict', [laptop], ada)), 'strict')).toHaveLength(1)
+        // One already named stays, whoever adds another.
+        expect(runnersOf(yield* run(named('strict', [laptop, machine], `${id}-another-admin`)), 'strict')).toHaveLength(
+          2
+        )
+      })
+    )
+  })
 
   it.effect('has Tasks read again as what a target runs changes, or the order its repository lists it in', () =>
     Effect.gen(function* () {

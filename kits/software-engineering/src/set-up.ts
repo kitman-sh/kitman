@@ -1,4 +1,4 @@
-import { ask, step, verify, VerifyResult } from '@kitman-sh/sdk/loop'
+import { ask, step, verify, VerifyResult, VerifyTier } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { SuggestedCheck } from './suggested-check'
@@ -9,6 +9,8 @@ const CheckRun = Schema.Struct({
   revision: Schema.optional(Schema.String),
   /** The approved checks that run with it; all of them when left out. */
   checks: Schema.optional(Schema.Array(Schema.String)),
+  /** The tier of the approved checks that run with it; every tier when left out. */
+  tier: Schema.optional(VerifyTier),
   /** The checks that run with it when the repository has none approved. */
   suggested: Schema.optional(Schema.Array(SuggestedCheck)),
   /** The other checks an agent named that run with it; one of its name is left out. */
@@ -35,7 +37,7 @@ export const setUp = step('setUp', {
     run: CheckRun.annotate({ description: 'The check to run again, and where.' })
   },
   success: Schema.Union([RanAgain, RerunFailed, NotSetUp]),
-  run: ({ prompt, run: { check, revision, checks, suggested, extra = [] } }) =>
+  run: ({ prompt, run: { check, revision, checks, tier, suggested, extra = [] } }) =>
     Effect.gen(function* () {
       const answer = yield* ask('ask', {
         prompt,
@@ -63,6 +65,7 @@ export const setUp = step('setUp', {
       return yield* verify('verify', {
         ...(revision === undefined ? undefined : { revision }),
         ...(checks === undefined ? undefined : { checks }),
+        ...(tier === undefined ? undefined : { tier }),
         ...(suggested === undefined ? undefined : { suggested }),
         extra: [check, ...extra.filter(entry => entry.name !== check.name)]
       }).pipe(

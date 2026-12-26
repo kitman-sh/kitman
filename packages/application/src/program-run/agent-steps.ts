@@ -1,5 +1,4 @@
 import {
-  afterMergeCommandName,
   harnessesThatCanRun,
   JudgementNeeds,
   choiceLaunch,
@@ -10,7 +9,9 @@ import {
   offeredChoice,
   reportedModelName,
   safeFailureSummary,
+  projectPlatformsOf,
   type AgentChoice,
+  type ProjectPlatform,
   type RunnerAppliedChange,
   type BoundaryChange,
   type CatchUp,
@@ -27,10 +28,10 @@ import {
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
-  approvedVerifications,
   changeRequests,
   questions,
   repoBindings,
@@ -60,7 +61,8 @@ import {
   ne,
   notExists,
   or,
-  sql
+  sql,
+  type SQL
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -80,9 +82,11 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
+import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   staleLease,
@@ -99,10 +103,12 @@ import {
   claimOrderBy,
   reachedWorkUnit,
   heldByClaim,
+  inPool,
   lapsedLease,
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
@@ -144,7 +150,17 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly runBaseRevision?: string
   /** The branch whose head holds the Repository Profile the Step reads; the default branch when null. */
   readonly baselineBranch?: string | null
+  /** The platform its repository's project needs, once known. */
+  readonly projectPlatform?: ProjectPlatform
 }
+
+const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' | 'repoBindingId' | 'checkout'>) =>
+  worksInProject(attempt)
+    ? Effect.map(
+        tx.select({ platform: runPlatform }).from(runs).where(eq(runs.id, attempt.runId)).limit(1),
+        ([run]) => run?.platform ?? null
+      )
+    : Effect.succeed(null)
 
 export interface AgentStepsStore {
   /** Launches a program's agent Step as a StepAttempt; a replay gets back the one it already launched. */
@@ -169,8 +185,12 @@ export interface AgentStepsStore {
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
       /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
       readonly questions?: 'refuse'
+      /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
+      readonly steers?: 'leave'
       /** Explicit work domain override for dynamic model routing. */
       readonly domain?: WorkDomain
+      /** `io` when left out, since an agent mostly waits on its model. */
+      readonly resourceClass?: ResourceClass
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
@@ -184,12 +204,16 @@ export interface AgentStepsStore {
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
     readonly runnerReplicaId: string
+    /** The pool of the slot that claims. */
+    readonly pool: ResourcePool
     readonly capacitySlot: string
     readonly idempotencyKey: string
     /** Harnesses the Runner has; a Step whose Agent needs another is left for a Runner that has it. */
     readonly harnesses: readonly string[]
     /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
     readonly defaultHarness?: string
+    /** Which of them start in `srt`, where the Runner reports it: a macOS project's Step launches on no other. */
+    readonly harnessesInSrt?: readonly string[]
     /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
     readonly harnessProviders?: HarnessProviders
     /** Models opted out on this Runner; choices naming them are skipped. */
@@ -198,6 +222,10 @@ export interface AgentStepsStore {
     readonly sandboxBackends: readonly string[]
     /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
     readonly appliesChanges?: boolean
+    /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+    readonly readsProfiles?: boolean
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly personalOwnerUserId?: string
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
@@ -245,8 +273,8 @@ export interface AgentStepsStore {
    * presigned GET; without object storage the session is left out.
    */
   readonly resumePoint: (lease: ProgramLease) => Effect.Effect<ResumedCheckpoint | undefined, Error>
-  /** Checkpoints of these Teams' settled Runs that are still to be deleted. */
-  readonly settledCheckpoints: (teamIds: readonly string[]) => Effect.Effect<
+  /** Checkpoints of the settled Team Runs the Runner serves that are still to be deleted. */
+  readonly settledCheckpoints: (runnerId: string) => Effect.Effect<
     readonly {
       readonly stepAttemptId: string
       readonly ref: string | null
@@ -254,11 +282,8 @@ export interface AgentStepsStore {
     }[],
     Error
   >
-  /** Deletes settled Runs' checkpoints whose refs the Runner deleted, and marks their sessions for disposal. */
-  readonly forgetCheckpoints: (
-    teamIds: readonly string[],
-    stepAttemptIds: readonly string[]
-  ) => Effect.Effect<void, Error>
+  /** Deletes the `settledCheckpoints` whose refs the Runner deleted, and marks their sessions for disposal. */
+  readonly forgetCheckpoints: (runnerId: string, stepAttemptIds: readonly string[]) => Effect.Effect<void, Error>
   /** The Runner's report: the pushed revision and the Run's change once the Output is in, or why the attempt failed. */
   readonly completeAgentStep: (
     lease: ProgramLease,
@@ -287,6 +312,8 @@ export interface AgentStepsStore {
           readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
@@ -296,15 +323,21 @@ export interface AgentStepsStore {
 }
 
 type StepClaimant = TeamReach & {
+  readonly pool?: ResourcePool | undefined
   readonly runnerId: string
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string | undefined
+  readonly harnessesInSrt?: readonly string[] | undefined
   readonly harnessProviders?: HarnessProviders | undefined
   readonly disabledModels?: readonly string[] | undefined
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
   readonly appliesChanges?: boolean | undefined
+  /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+  readonly readsProfiles?: boolean | undefined
+  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+  readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
 }
 
 /**
@@ -313,10 +346,17 @@ type StepClaimant = TeamReach & {
  */
 export const baselineBranchIn = (tx: Transaction, work: { readonly runId: string; readonly repoBindingId: string }) =>
   Effect.gen(function* () {
-    const [run] = yield* tx.select({ baseBranch: runs.baseBranch }).from(runs).where(eq(runs.id, work.runId)).limit(1)
+    const [run] = yield* tx
+      .select({ baseBranch: runs.baseBranch, repoBindingId: runs.repoBindingId })
+      .from(runs)
+      .where(eq(runs.id, work.runId))
+      .limit(1)
+
+    // The Run's base branch is one of its own repository; another's baseline is that repository's default branch.
+    if (run?.repoBindingId !== work.repoBindingId) return null
 
     const seen = new Set<string>()
-    let branch = run?.baseBranch ?? null
+    let branch = run.baseBranch
 
     while (branch !== null && !seen.has(branch)) {
       seen.add(branch)
@@ -399,12 +439,25 @@ const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
   const toollessRunner = harnessesThatCanRun(input, JudgementNeeds)
+  const srtRunner = harnessesThatCanRun(input, { srt: true })
+  const platforms = projectPlatformsOf(input)
+
+  const inProject = (where: SQL | undefined) =>
+    exists(
+      q
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.id, workUnits.runId), where))
+    )
+
+  const forcedIntoSrt = platforms.includes('macos') ? inProject(sql`${stepPlatform} = 'macos'`) : sql`false`
 
   return and(
     sql`${workUnits.kind} = 'agent_step'`,
     sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
+    inPool(input.pool),
     reachedWorkUnit(q, input, true),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     notExists(parkedOnQuestion(q)),
@@ -429,12 +482,18 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
             refused.value->>'harness',
             CASE WHEN ${toolless}
               THEN ${toollessRunner.defaultHarness ?? null}::text
+              WHEN ${forcedIntoSrt}
+              THEN ${srtRunner.defaultHarness ?? null}::text
               ELSE ${input.defaultHarness ?? null}::text
             END
           ) AS harness,
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
-      WHERE CASE WHEN ${toolless} THEN ${launchableOn(toollessRunner)} ELSE ${launchableOn(input)} END
+      WHERE CASE
+        WHEN ${toolless} THEN ${launchableOn(toollessRunner)}
+        WHEN ${forcedIntoSrt} THEN ${launchableOn(srtRunner)}
+        ELSE ${launchableOn(input)}
+      END
       AND ${launchesModel({
         providers: sql`${encodeJsonStringSync(input.harnessProviders ?? {})}::jsonb`,
         harness: sql`launch.harness`,
@@ -469,12 +528,16 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     )`,
     or(
       sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
+      forcedIntoSrt,
       input.sandboxBackends.length === 0
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
-    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`
+    input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
+    // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
+    input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId),
+    inProject(platformAmong(stepPlatform, platforms))
   )
 }
 
@@ -575,25 +638,6 @@ export const agentStepsStore = ({
 
         const stepAttemptId = createId()
 
-        // The approved command as it was when the Step launched.
-        const [afterMerge] =
-          launch.mergeTarget === undefined || run.repoBindingId === null
-            ? []
-            : yield* tx
-                .select({
-                  command: approvedVerifications.command,
-                  workingDirectory: approvedVerifications.workingDirectory
-                })
-                .from(approvedVerifications)
-                .where(
-                  and(
-                    eq(approvedVerifications.repoBindingId, run.repoBindingId),
-                    eq(approvedVerifications.kind, 'command'),
-                    eq(approvedVerifications.name, afterMergeCommandName)
-                  )
-                )
-                .limit(1)
-
         yield* tx.insert(stepAttempts).values({
           id: stepAttemptId,
           workspaceId: run.workspaceId,
@@ -622,6 +666,8 @@ export const agentStepsStore = ({
             role: launch.role,
             agentId: launch.agentId,
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
             ...(domain === undefined ? undefined : { domain }),
@@ -629,6 +675,7 @@ export const agentStepsStore = ({
             ...recoveryState(earlier?.launchJson ?? null),
             ...(agent?.network === undefined ? undefined : { network: agent.network }),
             ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
+            ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
             ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
             ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
             ...(launch.secrets === undefined || launch.secrets.length === 0
@@ -639,17 +686,7 @@ export const agentStepsStore = ({
             outputSchema: launch.outputSchema,
             ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(applyChange === undefined ? undefined : { applyChange }),
-            ...(afterMerge === undefined
-              ? undefined
-              : {
-                  afterMerge: {
-                    command: afterMerge.command,
-                    ...(afterMerge.workingDirectory === null
-                      ? undefined
-                      : { workingDirectory: afterMerge.workingDirectory })
-                  }
-                })
+            ...(applyChange === undefined ? undefined : { applyChange })
           },
           createdAt: now,
           updatedAt: now
@@ -659,6 +696,7 @@ export const agentStepsStore = ({
           workspaceId: run.workspaceId,
           teamId: run.teamId,
           runId: run.id,
+          launchJson: launch,
           createdAt: now
         })
 
@@ -724,6 +762,8 @@ export const agentStepsStore = ({
                   ownHolds,
                   disabledModels: input.disabledModels,
                   runId: candidateRow.attempt.runId,
+                  repoBindingId: candidateRow.attempt.repoBindingId,
+                  checkout: candidateRow.attempt.checkout,
                   launch: candidateLaunch,
                   now
                 })
@@ -757,7 +797,10 @@ export const agentStepsStore = ({
           const choosing = launchJson !== null && candidate.attempt.startedAt === null
 
           const placed = choosing ? placedStepChoices(launchJson) : []
-          const runnable = launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson))
+          const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
+
+          const runnable =
+            launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson, projectPlatform))
 
           const offer = choosing
             ? offeredChoice(
@@ -862,6 +905,8 @@ export const agentStepsStore = ({
               ? undefined
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
+          const claimedPlatform = yield* projectPlatformOf(tx, attempt)
+
           return {
             attempt,
             unit,
@@ -869,9 +914,9 @@ export const agentStepsStore = ({
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
-            // Steers are for the agents doing the Run's work; a judge or a base sync reads only its brief.
+            // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
             steering:
-              judge || isBaseSync(attempt) || isChangeApply(attempt)
+              judge || isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave'
                 ? []
                 : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
             ...(asked === undefined
@@ -885,7 +930,8 @@ export const agentStepsStore = ({
             ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
-            ...(baselineBranch === undefined ? undefined : { baselineBranch })
+            ...(baselineBranch === undefined ? undefined : { baselineBranch }),
+            ...(claimedPlatform === null ? undefined : { projectPlatform: claimedPlatform })
           }
         })
       )
@@ -972,8 +1018,8 @@ export const agentStepsStore = ({
 
       return { ...workspace, session: { ...session, url, ...(headers === undefined ? undefined : { headers }) } }
     }),
-  settledCheckpoints: teamIds => settledCheckpoints(db, teamIds, 100),
-  forgetCheckpoints: (teamIds, stepAttemptIds) => forgetCheckpoints(db, teamIds, stepAttemptIds),
+  settledCheckpoints: runnerId => settledCheckpoints(db, runnerId, 100),
+  forgetCheckpoints: (runnerId, stepAttemptIds) => forgetCheckpoints(db, runnerId, stepAttemptIds),
   pendingSteers: stepAttemptId => pendingSteers(db, stepAttemptId),
   recordSteerDelivery: input => recordSteerDelivery(db, input),
   completeAgentStep: (lease, reported) =>
@@ -997,6 +1043,13 @@ export const agentStepsStore = ({
           if (current !== undefined && current.status !== 'waiting') return
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
+
+          const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
+
+          const recordHostCause =
+            hostCause === undefined
+              ? Effect.void
+              : recordHostCauseIn(tx, { workUnitId: lease.workUnitId, runnerId: lease.leaseOwnerId, hostCause })
 
           const outcome =
             reported.status === 'completed'
@@ -1098,12 +1151,19 @@ export const agentStepsStore = ({
 
               const launchable = yield* launchableAt(
                 tx,
-                { runId: attempt.runId, launch: passed.launch },
+                {
+                  runId: attempt.runId,
+                  repoBindingId: attempt.repoBindingId,
+                  checkout: attempt.checkout,
+                  launch: passed.launch
+                },
                 lease.leaseOwnerId,
                 now
               )
 
-              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt))
+              if (launchable === undefined || (attempt.deadlineAt !== null && launchable >= attempt.deadlineAt)) {
+                yield* recordHostCause
+
                 return yield* Effect.flatMap(earlierFailures(tx, attempt), earlier =>
                   settleAgentStep(
                     tx,
@@ -1118,6 +1178,7 @@ export const agentStepsStore = ({
                     now
                   )
                 )
+              }
 
               const summary = !passed.untried
                 ? clipped(
@@ -1133,6 +1194,7 @@ export const agentStepsStore = ({
           }
 
           if (outcome.status !== 'completed') {
+            yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
 
             return yield* settleAgentStep(
@@ -1197,15 +1259,20 @@ export const agentStepsStore = ({
 })
 
 /**
- * A base sync's Output with only the Runner's catch-up report and merged target, never ones the agent wrote. A merge
+ * A base sync's Output with only the Runner's catch-up report, merged target and head, never ones the agent wrote. A merge
  * the Runner made cleanly is already committed, so the Runner's account of it stands whatever the agent answered.
  */
 const withSyncReport = (
   output: JsonValue,
-  runner: { readonly catchUp?: CatchUp; readonly syncedTarget?: string; readonly cleanSync?: 'up_to_date' | 'merged' }
+  runner: {
+    readonly catchUp?: CatchUp
+    readonly syncedTarget?: string
+    readonly cleanSync?: 'up_to_date' | 'merged'
+    readonly revision?: string
+  }
 ): JsonValue => {
   if (!RuntimeType.isJsonObject(output)) return output
-  const { catchUp: _claimed, base: _claimedBase, ...answered } = output
+  const { catchUp: _claimed, base: _claimedBase, head: _claimedHead, ...answered } = output
 
   const clean =
     runner.cleanSync === undefined
@@ -1217,7 +1284,8 @@ const withSyncReport = (
   return {
     ...clean,
     ...(runner.catchUp === undefined ? undefined : { catchUp: runner.catchUp }),
-    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget })
+    ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget }),
+    ...(runner.revision === undefined ? undefined : { head: runner.revision })
   }
 }
 

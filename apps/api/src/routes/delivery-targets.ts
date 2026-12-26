@@ -67,7 +67,7 @@ const inProject = <A, E, R>(
 
 /**
  * Where delivery lands, by layer: the Workspace sets the default, a Team overrides it and a Project overrides its Team.
- * A Run of Build, Review, Shepherd, Release or Land epic may override what it resolves to with its own `deliveryTarget`.
+ * A Run of Build, Review, Conductor, Release or Land epic may override what it resolves to with its own `deliveryTarget`.
  */
 export const DeliveryTargetRoutes = new Elysia({ tags: ['DeliveryTargets'] })
   .get(

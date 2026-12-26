@@ -240,6 +240,10 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               <UIcon name="i-lucide-shield-x" class="size-3.5" aria-hidden="true" />
               <span><strong>Refused {{ row.reference ?? 'a tunnel' }}</strong> for {{ row.host }}: {{ row.reason }}</span>
             </p>
+            <p v-else-if="row.kind === 'no_web_search'" class="kitman-transcript-steer">
+              <UIcon name="i-lucide-globe-lock" class="size-3.5" aria-hidden="true" />
+              <span>{{ row.text }}</span>
+            </p>
             <div v-else-if="row.kind === 'harness_error'" class="text-error">
               <p><strong>The Harness said of its error:</strong></p>
               <pre>{{ row.text }}</pre>

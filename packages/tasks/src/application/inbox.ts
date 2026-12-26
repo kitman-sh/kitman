@@ -63,6 +63,13 @@ export const NotificationPayload = Schema.Struct({
   /** The files a delivery conflict is on, and how many more it is on than these. */
   files: Schema.optionalKey(Schema.Array(Schema.String)),
   moreFiles: Schema.optionalKey(Schema.Int),
+  /** A forge's host, the repositories there that need tokens and how many more, and when Runners stop without them. */
+  host: Schema.optionalKey(Schema.String),
+  repositories: Schema.optionalKey(Schema.Array(Schema.String)),
+  moreRepositories: Schema.optionalKey(Schema.Int),
+  endsAt: Schema.optionalKey(Schema.String),
+  /** Why a Mission's PM passed a Question on to its person, or which Runners a Run waits for. */
+  reason: Schema.optionalKey(Schema.String),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Schema.String)
 })
@@ -93,6 +100,9 @@ export type NotificationDraft = {
   readonly fromPm?: true
 }
 
+/** A subject whose Notifications are resolved, or every subject of a kind. */
+type ResolvedSubject = Pick<NotificationSubject, 'kind'> & { readonly id?: string }
+
 type Recipient = { readonly workspaceId: string; readonly userId: UserId }
 
 /** Subjects the recipient may not see, such as a proposal citing a Transcript they cannot read; shown nowhere. */
@@ -117,9 +127,12 @@ export class NotificationRepository extends Context.Service<
   NotificationRepository,
   {
     readonly insert: (draft: NotificationDraft) => Effect.Effect<void>
-    /** Resolves the subject's unresolved Notifications of these kinds, for everyone, or only those with `cause`. */
+    /**
+     * Resolves the subject's unresolved Notifications of these kinds, for everyone, or only those with `cause`; without
+     * an `id`, those about any subject of its kind.
+     */
     readonly resolve: (input: {
-      readonly subject: NotificationSubject
+      readonly subject: ResolvedSubject
       readonly kinds: readonly NotificationKind[]
       readonly cause?: string
       readonly at: Date
@@ -166,12 +179,16 @@ export class Notifications extends Context.Service<
   Notifications,
   {
     readonly notify: (request: NotificationRequest) => Effect.Effect<void>
-    /** Resolves the subject's Notifications of these kinds, or only those with `cause`; they leave the Inbox. */
-    readonly resolve: (input: {
-      readonly subject: NotificationSubject
-      readonly kinds: readonly NotificationKind[]
-      readonly cause?: string
-    }) => Effect.Effect<void>
+    /**
+     * Resolves the subject's Notifications of these kinds, or only those with `cause`; they leave the Inbox. A subject
+     * without an `id` stands for every one of its kind, and takes a `cause`.
+     */
+    readonly resolve: (
+      input: { readonly kinds: readonly NotificationKind[] } & (
+        | { readonly subject: NotificationSubject; readonly cause?: string }
+        | { readonly subject: ResolvedSubject; readonly cause: string }
+      )
+    ) => Effect.Effect<void>
     /** Notifies a Task's events: assignment, mentions and state changes. */
     readonly taskEvents: (events: readonly TaskEvent[]) => Effect.Effect<void>
     /** Tells a Task's subscribers about its Runs or ChangeRequests, once per `cause`. */
@@ -345,7 +362,17 @@ export const NotificationsLive = Layer.effect(
 
 export const InboxSubjects = Schema.Array(
   Schema.Struct({
-    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'mission_update', 'runner', 'mission']),
+    kind: Schema.Literals([
+      'task',
+      'run',
+      'proposal',
+      'memory',
+      'mcp_approval',
+      'mission_update',
+      'runner',
+      'mission',
+      'forge_connection'
+    ]),
     id: Schema.String
   })
 )

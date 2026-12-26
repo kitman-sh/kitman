@@ -150,7 +150,7 @@ describe('Settings › Invite member dialog', () => {
   })
 })
 
-describe('Settings › Another forge dialog', () => {
+describe('Settings › access token dialog', () => {
   test('submits with "Connect" and has a close button', async () => {
     const dialog = await openDialog('forges', 'Connect')
 

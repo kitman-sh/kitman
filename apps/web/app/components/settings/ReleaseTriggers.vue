@@ -11,8 +11,9 @@ defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
       <div>
         <h2 id="release-trigger-heading">When Release runs</h2>
         <p>
-          On each merge, once a Milestone's Tasks are all done, once a {{ missionCopy.noun }}'s are, or only when a person, a Schedule
-          or a Loop starts it. A {{ missionCopy.noun }} inherits its Team's choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
+          On each merge, once a Milestone's Tasks are all done, once a {{ missionCopy.noun }}'s are, once for all the
+          merges that wait when no Run is landing work on the default branch any more, or only when a person, a Schedule
+          or a Loop starts it. A {{ missionCopy.noun }} inherits its Team's choice, and a Team the Workspace's; a Conductor or Release Run can still override it for itself, as for a
           hotfix. Canceled and duplicate Tasks do not hold a Milestone or {{ missionCopy.noun }} open.
         </p>
       </div>

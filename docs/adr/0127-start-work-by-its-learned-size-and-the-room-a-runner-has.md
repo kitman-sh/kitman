@@ -6,7 +6,7 @@
 
 ## Context
 
-A Runner runs a set number of Work Units at once, and a set number of checks among them. The numbers are guesses about size, and size varies too much for one guess. On mk-desktop since 16 December, for work of 20 s or more, 102 agent Steps had a peak memory of 1.1 GB in the median, 7.3 GB at the 90th percentile and 13.5 GB at most, and used 0.18 cores in the median; 189 checks had 3.1 GB, 5.3 GB at the 90th percentile, and used 2.7 cores. So a number that is safe for large work leaves the machine idle with small work, and the kind of work alone does not tell its size.
+A Runner runs a set number of Work Units at once, and a set number of checks among them. The numbers are guesses about size, and size varies too much for one guess. On one Runner since 16 December, for work of 20 s or more, 102 agent Steps had a peak memory of 1.1 GB in the median, 7.3 GB at the 90th percentile and 13.5 GB at most, and used 0.18 cores in the median; 189 checks had 3.1 GB, 5.3 GB at the 90th percentile, and used 2.7 cores. So a number that is safe for large work leaves the machine idle with small work, and the kind of work alone does not tell its size.
 
 In an Environment ([ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md)) each piece of work has a machine of its own, so what it uses can be measured, and limited, exactly.
 

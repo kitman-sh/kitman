@@ -7,6 +7,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import TaskLaunchDialog from '~/components/tasks/TaskLaunchDialog.vue'
 import TaskLoopMenu from '~/components/tasks/TaskLoopMenu.vue'
+import PmRatings from '~/components/pm/PmRatings.vue'
 import { browserFetchJson, refusedForBlockers } from '~/utils/browser-request'
 import { awaitedApproval } from '~/utils/change-request-approval'
 import { readValue, readView } from '~/utils/kitman-atoms'
@@ -157,6 +158,8 @@ provideMainActionGroup()
 const pauseAction = computed(() => runPauseAction(actions.value))
 
 const people = useWorkspacePeople(() => run.value?.workspaceId ?? '')
+
+const personId = useSignedInPersonId(computed(() => run.value?.workspaceId ?? ''))
 
 const nameOf = (userId: string) => people.value.find(person => person.id === userId)?.name
 
@@ -775,6 +778,7 @@ const statusColor = (status: string) => {
               @confirm="stop"
               @keep="keepRunning"
             />
+            <div class="kitman-run-about">
             <ul class="kitman-run-facts" aria-label="About this Run">
               <li>
                 <RunsRunStatusPill :status="status" />
@@ -789,7 +793,7 @@ const statusColor = (status: string) => {
               <li v-if="run.purpose"><UIcon name="i-lucide-target" /><span>Purpose: <span class="font-mono">{{ run.purpose }}</span></span></li>
               <li v-if="run.retriedBy">
                 <UIcon name="i-lucide-rotate-ccw" />
-                <span>Retried by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.retriedBy.runId}`">Run {{ run.retriedBy.runId }}</NuxtLink>: {{ run.retriedBy.reason }}</span>
+                <span>Retried by <NuxtLink class="text-link hover:underline" :to="`/runs/${run.retriedBy.runId}`">Run {{ run.retriedBy.runId }}</NuxtLink>: {{ run.retriedBy.reason }}</span>
               </li>
               <li v-if="facts.branch">
                 <UIcon name="i-lucide-git-branch" />
@@ -805,8 +809,8 @@ const statusColor = (status: string) => {
               </li>
               <li v-if="facts.changeRequest">
                 <UIcon name="i-lucide-git-pull-request" />
-                <ULink class="text-primary hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
-                <NuxtLink class="text-primary hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
+                <ULink class="text-link hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
+                <NuxtLink class="text-link hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
               </li>
               <li v-if="facts.releaseWhen"><UIcon name="i-lucide-rocket" /><span>{{ facts.releaseWhen }}</span></li>
               <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
@@ -814,17 +818,20 @@ const statusColor = (status: string) => {
               <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
               <li v-for="integration in facts.integrationBranches" :key="integration.name"><UIcon name="i-lucide-git-branch-plus" /><span :title="integration.name">{{ integration.label }}</span></li>
               <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
+              <li v-if="facts.isolationNotice" data-isolation-notice><UIcon name="i-lucide-shield-alert" /><span>{{ facts.isolationNotice }}</span></li>
               <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
               <li v-if="run.parentRunId">
                 <UIcon name="i-lucide-corner-left-up" />
-                <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
+                <NuxtLink class="text-link hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
               </li>
               <li v-if="run.startedByRunId">
                 <UIcon name="i-lucide-corner-left-up" />
-                <span>Started by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.startedByRunId}`">Run {{ run.startedByRunId }}</NuxtLink></span>
+                <span>Started by <NuxtLink class="text-link hover:underline" :to="`/runs/${run.startedByRunId}`">Run {{ run.startedByRunId }}</NuxtLink></span>
               </li>
               <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
             </ul>
+              <RunsRunKitman :state="state" :loop-id="run.loopId" />
+            </div>
             <p v-if="shown.closures.length" class="text-sm text-muted">
               Closed as {{ shown.closures[0]?.kind }} by {{ shown.closures[0]?.closedByUserId }} · <CommonTimestamp :at="shown.closures[0]?.closedAt" /><span v-if="shown.closures[0]?.reason">: {{ shown.closures[0]?.reason }}</span>
             </p>
@@ -849,6 +856,7 @@ const statusColor = (status: string) => {
               :workspace-id="run.workspaceId"
             />
           </CommonMainActionRank>
+          <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert
             v-if="actionError"
             color="error"
@@ -1123,11 +1131,12 @@ const statusColor = (status: string) => {
                               class="mt-2"
                               @click="bannerView?.focusAnswer(entry.questionId)"
                             />
+                            <p v-if="entry.notApplied" data-question-not-applied class="text-sm text-warning wrap-anywhere">Not applied: {{ entry.notApplied }}</p>
                           </template>
                         </template>
                         <template v-else-if="entry.kind === 'child'">
                           <h3 class="kitman-resource-title">Child Run {{ entry.name }}</h3>
-                          <NuxtLink class="text-sm text-primary hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
+                          <NuxtLink class="text-sm text-link hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
                         </template>
                         <template v-else-if="entry.kind === 'artifact'">
                           <h3 class="kitman-resource-title">{{ entry.title }}</h3>

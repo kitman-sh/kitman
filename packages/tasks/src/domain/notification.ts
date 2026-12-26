@@ -23,13 +23,25 @@ export const NotificationKind = Schema.Literals([
   'runner_problem',
   'delivery_conflicted',
   'idea_drafted',
-  'gate_ready'
+  'gate_ready',
+  'forge_tokens_needed',
+  'question_rating'
 ])
 
 export type NotificationKind = typeof NotificationKind.Type
 
 export const NotificationSubject = Schema.Struct({
-  kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'mission_update', 'runner', 'mission']),
+  kind: Schema.Literals([
+    'task',
+    'run',
+    'proposal',
+    'memory',
+    'mcp_approval',
+    'mission_update',
+    'runner',
+    'mission',
+    'forge_connection'
+  ]),
   id: Schema.String
 })
 
@@ -56,26 +68,22 @@ export const actionKinds = NotificationKind.literals.filter(kind => actions[kind
 /** The kinds a Task's subscribers hear. */
 export type TaskNews = 'commented' | 'state_changed' | 'run_progress' | 'change_request_update'
 
-type RunOutcome =
-  | 'run_failed'
-  | 'review_ready'
-  | 'no_runner'
-  | 'run_finished'
-  | 'drift_unresolved'
-  | 'start_blocked'
-  | 'idea_drafted'
+type RunOutcome = 'run_failed' | 'review_ready' | 'run_finished' | 'drift_unresolved' | 'start_blocked' | 'idea_drafted'
 
 /** A cause of Notifications, with the people it concerns. */
 export type NotificationCause = { readonly actor?: Actor } & (
   | { readonly kind: 'question_waiting'; readonly deliveryOwner?: UserId; readonly assignee?: UserId }
   | { readonly kind: RunOutcome; readonly deliveryOwner?: UserId }
+  /** `recipients` in place of the Delivery Owner, when others can bring a Runner online. */
+  | { readonly kind: 'no_runner'; readonly deliveryOwner?: UserId; readonly recipients?: readonly UserId[] }
   | { readonly kind: 'proposal_waiting' | 'memory_proposed' | 'approval_waiting'; readonly deciders: readonly UserId[] }
   | { readonly kind: 'assigned'; readonly assignee: UserId }
   | { readonly kind: 'mentioned'; readonly mentioned: readonly UserId[] }
   | { readonly kind: TaskNews; readonly subscribers: readonly UserId[] }
   | { readonly kind: 'update_drafted' | 'gate_ready'; readonly owner: UserId }
-  | { readonly kind: 'runner_problem'; readonly recipients: readonly UserId[] }
+  | { readonly kind: 'runner_problem' | 'forge_tokens_needed'; readonly recipients: readonly UserId[] }
   | { readonly kind: 'delivery_conflicted'; readonly lead: UserId }
+  | { readonly kind: 'question_rating'; readonly rater: UserId }
 )
 
 const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
@@ -99,9 +107,14 @@ const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
     case 'change_request_update':
       return cause.subscribers
     case 'runner_problem':
+    case 'forge_tokens_needed':
       return cause.recipients
+    case 'no_runner':
+      return cause.recipients ?? [cause.deliveryOwner]
     case 'delivery_conflicted':
       return [cause.lead]
+    case 'question_rating':
+      return [cause.rater]
     default:
       return [cause.deliveryOwner]
   }

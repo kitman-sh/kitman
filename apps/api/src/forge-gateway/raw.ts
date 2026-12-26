@@ -21,6 +21,7 @@ export const rawOperations = {
   retarget: { verb: 'threads.update', label: "changing a ChangeRequest's target branch" },
   enqueueMerge: { verb: 'threads.merge', label: 'adding a ChangeRequest to the merge queue' },
   isQueued: { verb: 'threads.merge', label: 'reading the merge queue' },
+  hasMergeQueue: { verb: 'threads.merge', label: 'reading whether a branch has a merge queue' },
   revert: { verb: 'threads.create', label: 'reverting a merged ChangeRequest' },
   isRebasing: { verb: 'threads.get', label: 'reading whether a ChangeRequest is being rebased' },
   approveAt: { verb: 'threads.approve', label: 'approving a ChangeRequest at a commit' },
@@ -58,6 +59,8 @@ interface RawTable {
   readonly enqueueMerge: (repo: RepoRef, target: QueueTarget) => Raw<void>
   /** A missing merge queue or train reads as not queued. */
   readonly isQueued: (repo: RepoRef, target: QueueTarget) => Raw<boolean>
+  /** Whether ChangeRequests into `branch` land through a merge queue, or a GitLab project's merge trains. */
+  readonly hasMergeQueue: (repo: RepoRef, branch: string) => Raw<boolean>
   /** Returns the revert commit. */
   readonly revert: (repo: RepoRef, number: string, sha: string) => Raw<string | undefined>
   readonly isRebasing: (repo: RepoRef, number: string) => Raw<boolean>
@@ -196,6 +199,12 @@ const GitHubQueueNode = Schema.Struct({
   )
 })
 
+const GitHubBranchQueue = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({ mergeQueue: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String }))) })
+  )
+})
+
 const GitHubReview = Schema.Struct({
   user: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Id }))),
   state: Schema.optionalKey(Schema.String),
@@ -236,6 +245,9 @@ const GitLabCreatedBranch = Schema.Struct({
 })
 
 const GitLabTrain = Schema.Array(Schema.Struct({ merge_request: Schema.optionalKey(Schema.Struct({ iid: Id })) }))
+
+/** Left out on a tier without merge trains. */
+const GitLabTrains = Schema.Struct({ merge_trains_enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)) })
 
 const GitLabRevert = Schema.Struct({ merge_commit_sha: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 
@@ -443,6 +455,13 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
             : Effect.fail(unreadable(provider.forge, 'isQueued', false))
         )
       ),
+    hasMergeQueue: (repo, branch) =>
+      graphql(
+        'hasMergeQueue',
+        GitHubBranchQueue,
+        'query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){id}}}',
+        { owner: repo.owner, name: repo.name, branch }
+      ).pipe(Effect.map(({ repository }) => repository?.mergeQueue !== undefined && repository.mergeQueue !== null)),
     rulesets: repo => list('rulesets', GitHubRuleset, `${path(repo)}/rulesets`, { includes_parents: 'true' }),
     approveAt: (repo, number, sha) =>
       read('approveAt', GitHubReview, 'POST', `${path(repo)}/pulls/${encodeURIComponent(number)}/reviews`, {
@@ -545,6 +564,10 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
         GitLabTrain,
         `${path(repo)}/merge_trains/${encodeURIComponent(target.targetBranch)}`
       ).pipe(Effect.map(train => (train ?? []).some(entry => String(entry.merge_request?.iid) === target.number))),
+    hasMergeQueue: repo =>
+      read('hasMergeQueue', GitLabTrains, 'GET', path(repo)).pipe(
+        Effect.map(project => project.merge_trains_enabled === true)
+      ),
     revert: (repo, number, sha) =>
       read('revert', GitLabRevert, 'POST', `${mergeRequest(repo, number)}/revert`, { query: { sha }, body: {} }).pipe(
         Effect.map(reverted => reverted.merge_commit_sha ?? undefined)
@@ -699,6 +722,7 @@ export function rawCalls(provider: ForgeProvider) {
     retarget: (repo: RepoRef, number: string, targetBranch: string) =>
       run('retarget', retarget => retarget(repo, number, targetBranch)),
     enqueueMerge: (repo: RepoRef, target: QueueTarget) => run('enqueueMerge', enqueue => enqueue(repo, target)),
+    hasMergeQueue: (repo: RepoRef, branch: string) => run('hasMergeQueue', has => has(repo, branch)),
     isQueued: (repo: RepoRef, target: QueueTarget) => run('isQueued', isQueued => isQueued(repo, target)),
     revert: (repo: RepoRef, number: string, sha: string) => run('revert', revert => revert(repo, number, sha)),
     isRebasing: (repo: RepoRef, number: string) => run('isRebasing', isRebasing => isRebasing(repo, number)),

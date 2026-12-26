@@ -1,0 +1,118 @@
+{
+  "title": "Rust",
+  "repository": "https://github.com/brave/brave-search-cli",
+  "commit": "67e0b17f9d69b7ba4e0f42eedaa28025f836fe9b",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global conda:gcc@16.2.0 conda:binutils@2.46.1 && mise install && cargo fetch --locked",
+      "exitCode": 0,
+      "seconds": 41,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "cargo test --locked",
+      "exitCode": 0,
+      "seconds": 233,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 89,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "static.crates.io",
+      "class": "registries and their file hosts",
+      "countsUse": {
+        "how": "the download counts of crates are made from its logs",
+        "source": "https://blog.rust-lang.org/2024/03/11/crates-io-download-changes/"
+      },
+      "neededBy": "install",
+      "failure": "error: failed to download from `https://static.crates.io/crates/windows_x86_64_gnullvm/0.52.6/download`"
+    },
+    {
+      "address": "index.crates.io",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "[35] SSL connect error (Recv failure: Connection reset by peer)"
+    },
+    {
+      "address": "conda.anaconda.org",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "counts of the downloads of each package are published by the hour",
+        "source": "https://github.com/anaconda/anaconda-package-data"
+      },
+      "neededBy": "install",
+      "failure": "conda:gcc@16.2.0: failed to list versions for 'gcc': error sending request for url (https://conda.anaconda.org/conda-forge/noarch/repodata_shards.msgpack.zst)"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:rust@stable: failed to read GitHub releases of rust-lang/rust from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it: error sending request: client error (Connect): Connec…"
+    },
+    {
+      "address": "sh.rustup.rs",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://sh.rustup.rs/ attempt 3 failed after 1.7ms (transient): error sending request; retrying in 3.020632139s"
+    },
+    {
+      "address": "static.rust-lang.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:rust@stable: ~/.cache/mise/rust/rustup-init exited with non-zero status: exit code 1; last stderr: error: command failed: downloader https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init /tmp/tmp.hWXTXAIzwb/rustup-init x86_64-unknown-linux-gn…"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: rust:1-slim@sha256:f47a8de237dcbb0b0ce1099901e60a89728e3d51f24e664b40e947171538ade7: failed to resolve source metadata for docker.io/library/rust:1-slim@sha256:f47a8de237dcbb0b0ce1099901e60a89728e3d51f24e664b40e947171538ade7: failed to do request: Head \"https…"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:39998->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: rust:1-slim@sha256:f47a8de237dcbb0b0ce1099901e60a89728e3d51f24e664b40e947171538ade7: failed to resolve source metadata for docker.io/library/rust:1-slim@sha256:f47a8de237dcbb0b0ce1099901e60a89728e3d51f24e664b40e947171538ade7: failed to copy: httpReadSeeker: f…"
+    },
+    {
+      "address": "deb.debian.org",
+      "class": "Debian and Ubuntu packages",
+      "neededBy": "build",
+      "failure": "8.340 W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Connection failed [IP: 198.18.0.2 80]"
+    }
+  ],
+  "notes": [
+    "Rust needs a C compiler to link, and the image has none: without one, `cargo test` says ``linker `cc` not found``. mise fetches one from `conda.anaconda.org`. `conda:gcc` alone links, but gives no `ar`, which a crate with C code such as `ring` needs, so `conda:binutils` is there too.",
+    "mise fetches every tool this project needs. A project that does without `conda.anaconda.org` needs an image of its own that holds Debian's `gcc` and `libc6-dev`. Measured by hand on 2026-12-26: with those two added to this image, all of its tests passed.",
+    "The project asks for Rust's `stable`, so the version installed changes with time.",
+    "`deb.debian.org` is asked over plain HTTP, on port 80."
+  ]
+}
