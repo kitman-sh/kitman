@@ -536,18 +536,18 @@ describe('runReplica', () => {
         })
       )
 
-      const processGroup = yield* Deferred.await(started)
-      const groupAlive = () => processAlive(-processGroup)
-      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(-processGroup)))
-      const aliveAtStart = groupAlive()
+      const deployProcess = yield* Deferred.await(started)
+      const deployAlive = () => processAlive(deployProcess)
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(-deployProcess)))
+      const aliveAtStart = deployAlive()
 
       // The process ends in real time, so each second of the lease gives it a moment to.
-      for (let second = 1; second < leaseSeconds && groupAlive(); second += 1) {
+      for (let second = 1; second < leaseSeconds && deployAlive(); second += 1) {
         yield* TestClock.adjust('1 second')
         yield* TestClock.withLive(Effect.sleep('10 millis'))
       }
 
-      const aliveAtLeaseEnd = groupAlive()
+      const aliveAtLeaseEnd = deployAlive()
       yield* Fiber.interrupt(running)
 
       expect(aliveAtStart).toBe(true)
