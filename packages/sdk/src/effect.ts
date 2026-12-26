@@ -172,6 +172,10 @@ import type {
   TeamDeliverySettingsUpdate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Memory,
   MemoryEdit,
   MemoryListQuery,
@@ -210,6 +214,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunDriftDismiss,
@@ -266,6 +271,10 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
   RegistryConnectionAdd,
   RegistryConnectionList,
   RegistryConnectionSummary,
@@ -367,6 +376,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -406,6 +419,10 @@ export type {
   RepoBindingCreate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Follow,
   FollowCreate,
   FollowDelete,
@@ -661,6 +678,8 @@ export type PmShow = {
     readonly releasedTasks: number
     readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
   }
+  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. Absent from an older server. */
+  readonly interruptions?: { readonly asked: number; readonly rated: number; readonly mine: number }
 }
 
 /** A page of a cursor-paged read: after `cursor`, at most `limit` items. */
@@ -717,15 +736,17 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked. */
+/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked; a Run only allows. */
 export type NetworkHostScopeOptions =
   | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
   | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
+  | { readonly runId: string; readonly effect?: 'allow' }
 
-/** Narrows a listing of network hosts to one level and one effect. */
+/** Narrows a listing of network hosts to one level and one effect; a Run's are listed only by its `runId`. */
 export type NetworkHostListOptions = {
   readonly level?: 'workspace'
   readonly teamId?: string
+  readonly runId?: string
   readonly effect?: 'allow' | 'block'
 }
 
@@ -1105,6 +1126,26 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Effect.Effect<PreparedBug, KitmanClientError> {
+    return this.request('prepareFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Effect.Effect<FeedbackConfirmQuestion, KitmanClientError> {
+    return this.request(
+      'confirmFeedbackQuestion',
+      `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared/${segment(draftId)}/question`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
   }
 
   listFeedbackDrafts(
@@ -2646,6 +2687,36 @@ export class KitmanEffectClient {
     )
   }
 
+  listPolicies(workspaceId: string, scope: PolicyScope): Effect.Effect<PolicyBlockList, KitmanClientError> {
+    return this.request('listPolicies', `/workspaces/${segment(workspaceId)}/policies${policyQuery(scope)}`, {
+      headers: this.headers()
+    })
+  }
+
+  blockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<PolicyBlockSummary, KitmanClientError> {
+    return this.request('blockPolicy', `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(scope)
+    })
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<{ readonly unblocked: PolicyName }, KitmanClientError> {
+    return this.request(
+      'unblockPolicy',
+      `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}${policyQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
   listRegistryConnections(
     workspaceId: string,
     options: SecretScopeOptions = {}
@@ -2931,6 +3002,39 @@ export class KitmanEffectClient {
     return this.request(
       'removeRepoBinding',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Effect.Effect<RepoTokenList, KitmanClientError> {
+    return this.request(
+      'listRepoTokens',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens`,
+      { headers: this.headers() }
+    )
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Effect.Effect<RepoTokenSummary, KitmanClientError> {
+    return this.request(
+      'setRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Effect.Effect<{ readonly removed: RepoTokenPurpose }, KitmanClientError> {
+    return this.request(
+      'removeRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -4111,6 +4215,14 @@ export class KitmanEffectClient {
     input: QuestionReplyCreate
   ): Effect.Effect<QuestionMessage, KitmanClientError> {
     return this.request('replyToQuestion', `/runs/${segment(runId)}/questions/${segment(questionId)}/replies`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  rateQuestion(questionId: string, input: QuestionRating): Effect.Effect<Question, KitmanClientError> {
+    return this.request('rateQuestion', `/questions/${segment(questionId)}/rating`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
@@ -5408,12 +5520,18 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
+function policyQuery(scope: PolicyScope): string {
+  return `?${new URLSearchParams({ ...scope }).toString()}`
+}
+
 function networkHostQuery(options: NetworkHostListOptions): string {
   const search = new URLSearchParams()
 
   if (options.level !== undefined) search.set('level', options.level)
 
   if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.runId !== undefined) search.set('runId', options.runId)
 
   if (options.effect !== undefined) search.set('effect', options.effect)
 

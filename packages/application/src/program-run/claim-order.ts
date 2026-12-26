@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { WorkUnitClaimInput } from '@kitman/core'
+import type { ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -56,6 +56,8 @@ type Claimant = TeamReach & {
   readonly personalOwnerUserId?: string
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string
+  /** Which of them start in `srt`, where the Runner reports it. */
+  readonly harnessesInSrt?: readonly string[]
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean
@@ -77,6 +79,8 @@ type Claimant = TeamReach & {
   readonly readsProfiles?: boolean
   /** The Runner runs `exclusive` work alone. */
   readonly isolates?: boolean
+  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
   readonly now?: Date
@@ -379,13 +383,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const waiting = [
         ...captures.map(capture => ({ ...capture, need: captureNeed })),
-        ...steps.map(({ harnesses, sandbox, appliesChange, usesSurfaces, inRepository, ...step }) => ({
+        ...steps.map(({ harnesses, sandbox, appliesChange, usesSurfaces, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, usesSurfaces, inRepository })
+            capabilities: agentStepCapabilities({ appliesChange, usesSurfaces, inRepository }),
+            projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))

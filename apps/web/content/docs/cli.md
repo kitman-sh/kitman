@@ -154,6 +154,16 @@ If the repository requires a `Signed-off-by` line on every commit, such as one w
 
 `kitman validate` checks the file and lists what it gives.
 
+Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
+
+```sh
+printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch
+kitman repo token list platform/api
+kitman repo token remove platform/api --purpose fetch
+```
+
+Older than 19.2, use a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, use a fine-grained personal access token with Code: Download to fetch or Code: Push to push, and with Personal Access Token: Read, so Kitman can check it.
+
 Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
 
 ```sh

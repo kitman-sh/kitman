@@ -52,6 +52,8 @@ export type { LoopInputField } from './loop-input-fields'
 
 export { ForgeKinds, ForgeLabels } from './repo-binding'
 
+export { noWebSearchLine } from './policy'
+
 export { writtenFromText } from './notification'
 
 export type {

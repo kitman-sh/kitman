@@ -495,7 +495,11 @@ export type TestLoopResult<Out, E> = {
     readonly to?: string
     readonly settled: boolean
   }[]
+  /** What each host Step that ran, rather than replayed from the journal, asked of Kitman, in order. */
+  readonly hostRequests: readonly HostRequestRecord[]
 }
+
+type HostRequestRecord = { readonly step: string; readonly kind: string; readonly request: unknown }
 
 type AnswerRecord = {
   readonly step: string
@@ -1568,6 +1572,7 @@ export const testLoopTaking =
     const answers: AnswerRecord[] = []
     const conversations: ConversationRecord[] = []
     const stopped: StoppedLaunch[] = []
+    const hostRequests: HostRequestRecord[] = []
     const launched = new Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>()
 
     let latestSteps: readonly StepRecord[] = []
@@ -1583,6 +1588,8 @@ export const testLoopTaking =
         fallback: HostStepRun<Request, Result>
       ) =>
       (request: Request, name: string) => {
+        hostRequests.push({ step: name, kind: step.kind, request })
+
         const result = script.hostSteps?.[name]
 
         if (result === undefined) return fallback(request, name)
@@ -1730,6 +1737,7 @@ export const testLoopTaking =
         stopped,
         childRuns: [...runEvents.children.values()],
         startedRuns: [...runEvents.started.values()],
+        hostRequests,
         openedQuestions: [...runEvents.questions.values()].map(({ questionId, step, request, settled }) => ({
           questionId,
           step,

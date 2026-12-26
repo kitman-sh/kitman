@@ -46,6 +46,14 @@ import {
   startGate,
   activateMission,
   parkTask,
+  diagnosisGrounds,
+  narrowTask,
+  fileKitmanBug,
+  sendKitmanBug,
+  confirmKitmanBug,
+  blockOnFeedback,
+  unparkTasks,
+  stopIdleRun,
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
@@ -215,6 +223,37 @@ export const hostStepsLoop = defineLoop({
         gate: yield* startGate('gate', 'mission'),
         activated: yield* activateMission('activate', 'mission'),
         parked: yield* parkTask('parked', 'task', 'mission'),
+        diagnosis: yield* diagnosisGrounds('diagnosis', 'task', 'mission'),
+        narrowed: yield* narrowTask('narrowed', { taskId: 'task', missionId: 'mission', keep: [] }),
+        idleStopped: yield* stopIdleRun('idle-stopped', {
+          missionId: 'mission',
+          runId: 'idle',
+          reason: 'Nothing moves it'
+        }),
+        bugFiled: yield* fileKitmanBug('bug-filed', {
+          missionId: 'mission',
+          taskId: 'task',
+          runIds: ['build-run'],
+          suspectedCause: 'It lost the Output'
+        }),
+        bugSent: yield* sendKitmanBug('bug-sent', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run']
+        }),
+        bugConfirmed: yield* confirmKitmanBug('bug-confirmed', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run'],
+          recommendation: 'Send',
+          reason: 'A Task waits on its fix'
+        }),
+        blocked: yield* blockOnFeedback('blocked', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          feedbackId: 'feedback'
+        }),
+        unparked: yield* unparkTasks('unparked', { missionId: 'mission', blockerTaskId: 'blocker' }),
         backlogReleased: yield* releaseBacklog('backlog-released', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',

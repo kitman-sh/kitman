@@ -50,6 +50,54 @@ export const RepoBindingCredentialRef = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('ssh_agent') })
 ])
 
+/** What a token a person enters for a repository is for: a Runner's git transfers, or an agent's reads of its forge. */
+export const RepoTokenPurposes = ['fetch', 'push', 'agent'] as const
+
+export const RepoTokenPurpose = Schema.Literals(RepoTokenPurposes)
+
+export type RepoTokenPurpose = (typeof RepoTokenPurpose)['Type']
+
+/** The command that enters a repository's token, as a person runs it. */
+export const repoTokenSetCommand = (repository: string, purpose: string) =>
+  `<command> | kitman repo token set ${repository} --purpose ${purpose}`
+
+export const repoTokenPurposeRefused = 'A token is for fetch, push or agent'
+
+/**
+ * What a Runner's transfers of a GitLab repository use: a token Kitman makes for each, one a person `entered` for each
+ * purpose, or the `connection`'s own until `endsAt`. `missing`: they fail until a person enters one.
+ */
+export const RunnerAccess = Schema.Union([
+  Schema.Struct({ state: Schema.Literals(['made', 'entered', 'missing']) }),
+  Schema.Struct({ state: Schema.Literal('connection'), endsAt: Timestamp })
+])
+
+export type RunnerAccess = (typeof RunnerAccess)['Type']
+
+/** A token entered for a repository, as anyone who may enter one sees it: never the token. */
+export const RepoTokenSummary = Schema.Struct({
+  purpose: RepoTokenPurpose,
+  enteredByUserId: Id,
+  enteredAt: Timestamp,
+  /** Absent for a token that has no end. */
+  endsAt: Schema.optionalKey(Timestamp)
+})
+
+export type RepoTokenSummary = (typeof RepoTokenSummary)['Type']
+
+export const RepoTokenList = Schema.Struct({ items: Schema.Array(RepoTokenSummary) })
+
+export type RepoTokenList = (typeof RepoTokenList)['Type']
+
+export const repoTokenSetRefused = 'A token is 1 to 4096 characters without spaces'
+
+/** Enters a repository's token for one purpose; a refusal never quotes the token. */
+export const RepoTokenSet = Schema.Struct({
+  token: Schema.String.check(Schema.isPattern(new RegExp('^[\\x21-\\x7e]+$', 'u')), Schema.isMaxLength(4096))
+})
+
+export type RepoTokenSet = (typeof RepoTokenSet)['Type']
+
 export const RepoBinding = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -74,6 +122,8 @@ export const RepoBinding = Schema.Struct({
       message: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240)))
     })
   ),
+  /** Absent for other forges, a repository no connection reaches, and until Kitman has read its GitLab's version. */
+  runnerAccess: Schema.optionalKey(RunnerAccess),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

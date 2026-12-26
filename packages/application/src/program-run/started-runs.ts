@@ -31,6 +31,7 @@ import {
   namedChangeRequest,
   refuseSecondRun,
   repoBindingNotFound,
+  steerStarted,
   workspaceTask
 } from './admission'
 import { readerOf } from './missions'
@@ -52,6 +53,8 @@ export type StartRunRequest = {
   readonly visionId?: string
   /** Refuses the start with repo_binding_not_found unless its Team has an active default repository. */
   readonly defaultRepository?: boolean
+  /** What the Run's first agent Step reads as a steer from its starter; a Run found by the key gets none. */
+  readonly steer?: string
 }
 
 export type StartedRun = {
@@ -391,6 +394,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
             ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
             startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
           })
+
+          if (request.steer !== undefined) yield* steerStarted(tx, run.id, caller.id, request.steer)
 
           return { runId: run.id, status: run.status, startedByRunId: caller.id }
         })

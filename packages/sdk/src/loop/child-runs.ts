@@ -1,4 +1,4 @@
-import { RunStatuses } from '@kitman/core/loop'
+import { RunStatuses, RunSteerInput } from '@kitman/core/loop'
 import { runSettledEvent } from '@kitman/core/event-reads'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -186,12 +186,17 @@ const ownChildInTest = (test: TestRunEvents, runId: string, step: string) => {
     : Effect.succeed(child)
 }
 
+/** The first steer a started Run's agent reads, held to what a person's steer is. */
+export const SteerText = RunSteerInput.fields.text
+
 export const StartChildRequest = Schema.Struct({
   loop: Schema.String,
   input: Schema.Json,
   /** The Loop is named by its id alone: Kitman checks the Input against its Input schema. */
   byId: Schema.optionalKey(Schema.Boolean),
-  constraints: Schema.optionalKey(Schema.Array(Schema.String))
+  constraints: Schema.optionalKey(Schema.Array(Schema.String)),
+  purpose: Schema.optionalKey(Schema.String),
+  steer: Schema.optionalKey(SteerText)
 })
 
 /** The Child Run started, and the Run that started it, which its `run.settled` is correlated by. */
@@ -356,6 +361,13 @@ export const ChildRunsStep = defineStep({
     }))
 })
 
+export type StartChildOptions = CallOptions & {
+  /** Why the child was started, such as `pm:takeover`; its `run.failed` and `run.partial` carry it. */
+  readonly purpose?: string
+  /** What the child's first agent Step reads as a steer. */
+  readonly steer?: string
+}
+
 /**
  * Starts a Child Run of `loop` and returns its id at once, with the calling Run's own id, without waiting for its
  * Output; a replay returns the same ids and starts nothing. Read its terminal transition as a `run.settled` Event with
@@ -365,19 +377,19 @@ export function startChild<In, Out>(
   name: string,
   loop: TypedLoop<In, Out>,
   input: In,
-  options?: CallOptions
+  options?: StartChildOptions
 ): ReturnType<typeof StartChildStep.step>
 export function startChild(
   name: string,
   loop: LoopById,
   input: Schema.Json,
-  options?: CallOptions
+  options?: StartChildOptions
 ): ReturnType<typeof StartChildStep.step>
 export function startChild<In, Out>(
   name: string,
   loop: TypedLoop<In, Out> | LoopById,
   input: In | Schema.Json,
-  options?: CallOptions
+  options?: StartChildOptions
 ) {
   const constraints = options?.constraints ?? []
 
@@ -395,7 +407,9 @@ export function startChild<In, Out>(
       loop: loop.id,
       input: json,
       ...(byId ? { byId: true } : undefined),
-      ...(constraints.length === 0 ? undefined : { constraints })
+      ...(constraints.length === 0 ? undefined : { constraints }),
+      ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
+      ...(options?.steer === undefined ? undefined : { steer: options.steer })
     })
   })
 }

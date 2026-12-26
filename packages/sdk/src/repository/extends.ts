@@ -267,6 +267,7 @@ const overlaySandbox = (top: RepositorySandbox, below: RepositorySandbox): Repos
   const { image, dockerfile } = top.image === undefined && top.dockerfile === undefined ? below : top
   const platform = top.platform ?? below.platform
   const registry = top.registry ?? below.registry
+  const webSearch = top.webSearch ?? below.webSearch
   const topServices = top.services ?? []
 
   const services =
@@ -282,7 +283,8 @@ const overlaySandbox = (top: RepositorySandbox, below: RepositorySandbox): Repos
     ...(dockerfile === undefined ? undefined : { dockerfile }),
     ...(platform === undefined ? undefined : { platform }),
     ...(services === undefined ? undefined : { services }),
-    ...(registry === undefined ? undefined : { registry })
+    ...(registry === undefined ? undefined : { registry }),
+    ...(webSearch === undefined ? undefined : { webSearch })
   }
 }
 
@@ -325,7 +327,7 @@ export type RepositoryProfileSources = {
   readonly settings: Readonly<Record<string, string>>
   /** By the service's kind. */
   readonly services: Readonly<Record<string, string>>
-  /** By the key: `image`, `dockerfile`, `platform` or `registry`. */
+  /** By the key: `image`, `dockerfile`, `platform`, `registry` or `webSearch`. */
   readonly sandbox: Readonly<Record<string, string>>
 }
 
@@ -337,7 +339,7 @@ export type ResolvedRepositoryConfig = {
 const settingsOf = (profile: RepositoryProfile) => (profile.signOff === undefined ? [] : ['signOff'])
 
 const sandboxKeys = ({ sandbox }: RepositoryProfile) =>
-  (['image', 'dockerfile', 'platform', 'registry'] as const).filter(key => sandbox?.[key] !== undefined)
+  (['image', 'dockerfile', 'platform', 'registry', 'webSearch'] as const).filter(key => sandbox?.[key] !== undefined)
 
 const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))

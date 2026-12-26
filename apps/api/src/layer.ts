@@ -18,11 +18,13 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
   SecretKeyringLive,
   SecretStoreLive,
   NetworkHostStoreLive,
+  PolicyStoreLive,
   RegistryConnectionStoreLive,
   OwnersLive,
   KitStoreLive,
@@ -69,6 +71,7 @@ import { RepositoryReadinessServiceLive } from './services/repository-readiness.
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { ForgeTokensLive } from './services/forge-tokens.service'
+import { RepoTokensLive } from './services/repo-tokens.service'
 import { DataLifecycleServiceLive } from './services/data-lifecycle.service'
 import { forgeHttpClient } from './services/forge-http'
 import { FollowingServiceLive } from './services/following.service'
@@ -95,7 +98,7 @@ import { TaskLinkServiceLive } from './services/task-link.service'
 import { TaskThreadServiceLive } from './services/task-thread.service'
 import { WorkspaceAccessServiceLive } from './services/workspace-access.service'
 import { WorkspaceServiceLive } from './services/workspace.service'
-import { KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
+import { KitmanFeedbackService, KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
 import { WorkspaceSetupServiceLive } from './services/workspace-setup.service'
 import { PairingServiceLive } from './services/pairing.service'
 import { SignInOnboardingLive } from './services/sign-in-onboarding'
@@ -231,8 +234,20 @@ const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, AppConfigLive))
 )
 
+const RepoTokensAppLive = RepoTokensLive.pipe(
+  Layer.provide(Layer.mergeAll(InfraLive, SecretKeyringLive, ForgeConnectionServiceAppLive))
+)
+
 const ForgeTokensAppLive = ForgeTokensLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, CredentialEncryptionServiceAppLive, ForgeConnectionServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      TasksAppLive,
+      CredentialEncryptionServiceAppLive,
+      ForgeConnectionServiceAppLive,
+      RepoTokensAppLive
+    )
+  )
 )
 
 const ChangeRequestServiceAppLive = ChangeRequestServiceLive.pipe(
@@ -315,6 +330,8 @@ const SecretStoreAppLive = SecretStoreLive.pipe(Layer.provide(Layer.merge(Applic
 
 const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
+const PolicyStoreAppLive = PolicyStoreLive.pipe(Layer.provide(ApplicationDbLive))
+
 /** Registries are hosts a person names, so calls to them get the forge client's guard against non-public addresses. */
 const RegistryConnectionStoreAppLive = RegistryConnectionStoreLive.pipe(
   Layer.provide(
@@ -355,8 +372,23 @@ const DriftLayer = DriftAppLive.pipe(Layer.provide(NotifyingDbLive))
 
 const RunServiceAppLive = RunServiceLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
 
+const ConfirmedFeedbackFilerAppLive = Layer.effect(
+  ConfirmedFeedbackFiler,
+  Effect.gen(function* () {
+    return (yield* KitmanFeedbackService).confirmedFiler
+  })
+).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, TasksAppLive, ObjectStorageAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      ApplicationDbLive,
+      SecretStoreAppLive,
+      TasksAppLive,
+      ObjectStorageAppLive,
+      ConfirmedFeedbackFilerAppLive
+    )
+  )
 )
 
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))
@@ -442,6 +474,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
       ProgramRunStoreAppLive,
       SecretStoreAppLive,
       NetworkHostStoreAppLive,
+      PolicyStoreAppLive,
       TranscriptStoreAppLive,
       HostEffectsAppLive,
       ForgeContentAccessAppLive,
@@ -509,6 +542,7 @@ const AppServices = Layer.mergeAll(
   RepoBindingServiceAppLive,
   ForgeConnectionServiceAppLive,
   ForgeTokensAppLive,
+  RepoTokensAppLive,
   GithubAppServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(ForgeConnectionServiceAppLive, ChangeRequestProviderServiceAppLive, WorkspaceAccessAppLive)
@@ -539,6 +573,7 @@ const AppServices = Layer.mergeAll(
   RunOperationsAppLive,
   SecretStoreAppLive,
   NetworkHostStoreAppLive,
+  PolicyStoreAppLive,
   RegistryConnectionStoreAppLive,
   OwnersAppLive,
   KitStoreAppLive,

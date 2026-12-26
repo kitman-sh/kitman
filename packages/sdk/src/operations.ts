@@ -217,7 +217,9 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'Policy',
   'RegistryConnection',
+  'RepoToken',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -229,6 +231,8 @@ const authorityVerbs = new Set([
   'join',
   'add',
   'remove',
+  'block',
+  'unblock',
   'mint',
   'redeem',
   'set',
@@ -333,6 +337,22 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "An agent's idea for Kitman, from its Run input.runId, kept as a draft in this Workspace: nothing leaves. Only agents draft; a person who may read that Run reads it and may send it as their own Feedback."
+  },
+  {
+    name: 'prepareFeedbackBug',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'prepareBug'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's Kitman bug from the evidence of input.runIds, prepared from its Run input.runId as a draft in this Workspace holding exactly the payload a person's send carries: nothing leaves. Ask a person to send it with feedback.confirmQuestion."
+  },
+  {
+    name: 'confirmFeedbackQuestion',
+    parameters: ['workspaceId', 'draftId', 'input'],
+    namespacePath: ['feedback', 'confirmQuestion'],
+    tags: ['workspaces'],
+    summary:
+      "Asks input.to, one person who can see the preparing Run, a human-only feedback_confirm Question on that Run showing the prepared bug's exact payload, with Send and Don't send. Only their Send makes Kitman send it, once, as their own Feedback; its question.settled carries the Feedback id."
   },
   {
     name: 'listFeedbackDrafts',
@@ -1649,7 +1669,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A repository names its own in its kitman.config.ts."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A Run's (options.runId) are listed only by its id, and stay listed once it settles. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1657,7 +1677,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets the Workspace's (scope.level 'workspace') or a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin. Audited."
+      "Lets the Workspace's (scope.level 'workspace'), a Team's (scope.teamId) or one Run's (scope.runId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it; a Run cannot block. A Run's host reaches its Child Runs too and ends when it settles, until it is resumed. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin, and a Run's a person who may answer its Questions. Audited."
   },
   {
     name: 'removeNetworkHost',
@@ -1665,7 +1685,31 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
     summary:
-      "Takes an allowed host away from the Workspace (scope.level 'workspace') or a Team (scope.teamId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+      "Takes an allowed host away from the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listPolicies',
+    parameters: ['workspaceId', 'scope'],
+    namespacePath: ['policies', 'list'],
+    tags: ['policies'],
+    summary:
+      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+  },
+  {
+    name: 'blockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'block'],
+    tags: ['policies'],
+    summary:
+      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+  },
+  {
+    name: 'unblockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'unblock'],
+    tags: ['policies'],
+    summary:
+      "Lifts the block the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId) set itself, and no other level's. Only a person may, never an agent. Audited."
   },
   {
     name: 'listRegistryConnections',
@@ -1883,6 +1927,29 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'remove'],
     tags: ['repo-bindings'],
     summary: 'Unbind a repository from the Workspace, deleting the webhook Kitman made for it.'
+  },
+  {
+    name: 'listRepoTokens',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'tokens', 'list'],
+    tags: ['repo-bindings'],
+    summary:
+      "The tokens entered for a GitLab repository's Runners where Kitman cannot make them: each one's purpose, who entered it, when, and when it ends. Tokens are never returned. Only a person may, never an agent."
+  },
+  {
+    name: 'setRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose', 'input'],
+    namespacePath: ['repoBindings', 'tokens', 'set'],
+    tags: ['repo-bindings'],
+    summary:
+      "Enters a GitLab repository's token (input.token) for one purpose, fetch, push or agent, or replaces it, once GitLab says that it has not ended, reaches that project only and holds what the purpose needs. Only a person may, never an agent. Audited without the token."
+  },
+  {
+    name: 'removeRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose'],
+    namespacePath: ['repoBindings', 'tokens', 'remove'],
+    tags: ['repo-bindings'],
+    summary: "Forgets a GitLab repository's token for one purpose. Only a person may, never an agent. Audited."
   },
   {
     name: 'moveRepoBinding',
@@ -2485,6 +2552,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs'],
     summary:
       'Reply to the Run that asked an open Question, without answering it. Only a person who may answer the Question may reply; an agent is refused, and so is a reply on a closed Question.'
+  },
+  {
+    name: 'rateQuestion',
+    parameters: ['questionId', 'input'],
+    namespacePath: ['questions', 'rate'],
+    tags: ['runs'],
+    summary:
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
   },
   {
     name: 'listRunActions',

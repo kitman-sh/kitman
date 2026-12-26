@@ -629,7 +629,10 @@ contract('following up a Run’s Task on Postgres', () => {
       const source = yield* run(w.newTask('Ship the page'))
       const { lease } = yield* run(w.lease({ taskId: source.id }))
 
-      expect(yield* refusalCode(w.followUp(lease, { kind: 'split' }))).toBe('follow_up_kind_reserved')
+      for (const kind of ['split', 'narrowed', 'kitman-fault'])
+        expect(yield* refusalCode(w.followUp(lease, { step: `reserved-${kind}`, kind }))).toBe(
+          'follow_up_kind_reserved'
+        )
 
       for (const [index, kind] of ['', 'Show', 'a b', 'x'.repeat(41)].entries())
         expect(yield* refusalCode(w.followUp(lease, { step: `invalid-${index}`, kind }))).toBe('follow_up_kind_invalid')

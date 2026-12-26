@@ -149,6 +149,20 @@ describe('kitman validate', () => {
     )
   )
 
+  it.live('prints a web search block with the config it comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'] }"),
+          'shared/kitman.config.ts': repositoryConfig("{ sandbox: { webSearch: 'blocked' } }")
+        })
+        yield* validate([root])
+
+        expect(yield* logged).toContain('Web search: blocked  from shared/kitman.config.ts')
+      })
+    )
+  )
+
   it.live('prints a Dockerfile, and linux as the platform when no config names one', () =>
     cliTest(root =>
       Effect.gen(function* () {

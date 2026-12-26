@@ -846,7 +846,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         attemptId: attempt.id,
         workspace,
         sandboxed: request.sandbox.backend !== 'host',
-        blockedHosts: policy.blockedHosts
+        blockedHosts: policy.blockedHosts,
+        ...(request.projectPlatform === undefined ? undefined : { projectPlatform: request.projectPlatform })
       })
 
       return { queue, token }

@@ -40,6 +40,14 @@ import {
   WithdrawMissionProposalStep
 } from './pm-proposals'
 import { PmConversationGroundsStep } from './pm-conversation'
+import { DiagnosisGroundsStep, NarrowTaskStep, StopIdleRunStep } from './pm-nonconvergence'
+import {
+  BlockOnFeedbackStep,
+  ConfirmKitmanBugStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  UnparkTasksStep
+} from './kitman-bugs'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
@@ -77,6 +85,42 @@ export {
   PmConversationSubject,
   VisionConversation
 } from './pm-conversation'
+
+export {
+  diagnosisGrounds,
+  DiagnosisGrounds,
+  DiagnosisGroundsStep,
+  IdleRunStop,
+  narrowTask,
+  NarrowTaskRequest,
+  NarrowTaskStep,
+  PurposedRun,
+  stopIdleRun,
+  StopIdleRunStep,
+  TaskNarrowed
+} from './pm-nonconvergence'
+
+export {
+  fileKitmanBug,
+  FileKitmanBugRequest,
+  FileKitmanBugStep,
+  KitmanBugFiled,
+  KitmanBugSending,
+  sendKitmanBug,
+  SendKitmanBugRequest,
+  SendKitmanBugStep,
+  BlockedOnFeedback,
+  confirmKitmanBug,
+  ConfirmKitmanBugRequest,
+  ConfirmKitmanBugStep,
+  blockOnFeedback,
+  BlockOnFeedbackRequest,
+  BlockOnFeedbackStep,
+  unparkTasks,
+  UnparkTasksRequest,
+  UnparkTasksStep,
+  TasksUnparked
+} from './kitman-bugs'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -1945,7 +1989,12 @@ export const ActivateMissionStep = defineStep({
 })
 
 /** A Task of the Mission to park in Backlog. */
-export const ParkTaskRequest = Schema.Struct({ taskId: Schema.String, missionId: Schema.String })
+export const ParkTaskRequest = Schema.Struct({
+  taskId: Schema.String,
+  missionId: Schema.String,
+  /** Why it is parked, posted on its thread. */
+  note: Schema.optionalKey(Schema.String)
+})
 
 /** The Task moved, and the state it is in now. */
 export const TaskParked = Schema.Struct({
@@ -2185,6 +2234,14 @@ export const hostSteps = [
   StartGateStep,
   ActivateMissionStep,
   ParkTaskStep,
+  DiagnosisGroundsStep,
+  NarrowTaskStep,
+  StopIdleRunStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  ConfirmKitmanBugStep,
+  BlockOnFeedbackStep,
+  UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
   StartChildStep,
@@ -2566,13 +2623,14 @@ export const startGate = (name: string, missionId: string) => StartGateStep.step
 export const activateMission = (name: string, missionId: string) => ActivateMissionStep.step(name, { missionId })
 
 /**
- * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run; only the Mission's
- * PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `not_found` for a Task outside the
+ * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run, with the Label
+ * "Parked by PM", which Kitman takes off once anyone moves the Task out of Backlog, and `note` on its thread; only the
+ * Mission's PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `not_found` for a Task outside the
  * Mission or one its Delivery Owner cannot see, `task_closed` for a completed, canceled or duplicate Task, and
  * `no_backlog_state` when its Team has none.
  */
-export const parkTask = (name: string, taskId: string, missionId: string) =>
-  ParkTaskStep.step(name, { taskId, missionId })
+export const parkTask = (name: string, taskId: string, missionId: string, note?: string) =>
+  ParkTaskStep.step(name, { taskId, missionId, ...(note === undefined ? undefined : { note }) })
 
 /**
  * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
