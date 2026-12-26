@@ -69,6 +69,7 @@ export const suites: readonly Suite[] = [
       'packages/agent-runtime/src/environment/*'
     ]
   },
+  { run: 'bun run test:measure-large-repository', reads: [] },
   { run: 'bun run test:project-type-hosts', reads: ['docs/research/environments/project-types{.md,/*.json}'] }
 ]
 
