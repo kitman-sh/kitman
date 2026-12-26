@@ -807,9 +807,9 @@ printf '#!/bin/sh\\n' >program && chmod +x program
 ln -s 1/1.txt link
 commit second`
 
-/** Prints a checkout's commit, and one hash of each file's kind, mode, name and content. */
+/** Prints a checkout's commit, and one hash of each file's kind, name and content, and of which are programs. */
 const checkoutContents = `git rev-parse HEAD
-find . -name .git -prune -o ! -type d -printf '%y %m %p %l\\n' -type f -exec sha256sum {} + | LC_ALL=C sort | sha256sum`
+find . -name .git -prune -o ! -type d -printf '%y %p %l\\n' -type f -exec sha256sum {} + -perm -u=x -printf 'program %p\\n' | LC_ALL=C sort | sha256sum`
 
 /** What mise finds a checkout to name, of tools it could not have fetched. */
 const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout

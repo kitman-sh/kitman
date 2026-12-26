@@ -7,22 +7,25 @@ for one with 857,599 files. Started from a snapshot that the machine had already
 - **The faster way in is to copy `.git` alone and check out inside**, not to stream the whole checkout as `check-run` does.
   With many files it took about a third of the time, first `git status` included. With much history the two were about equal.
 - **A later start from a snapshot stayed under 10 s up to 12 GiB of files, the largest size measured**, when the VM's file
-  cache was emptied before saving. In the series that kept the cache, starts passed 10 s from 1 GiB on.
+  cache was emptied before saving. In the series that kept the cache and also used smolvm's `--lazy-disks`, starts passed
+  10 s from 1 GiB on. Which of the two makes the difference is not proven.
 - **The first start of a snapshot on a machine passed 10 s in every one of these measurements**, even for an empty VM, because
   it unpacks the snapshot.
 
-| What limits it                | Where it shows                                                                                    |
-| ----------------------------- | ------------------------------------------------------------------------------------------------- |
-| Copying the history in        | 82 to 126 s of the 105 to 161 s for 6.5 GiB                                                       |
-| Writing the files             | 58 to 63 s of the 68 to 72 s for 857,599 files                                                    |
-| Unpacking a snapshot          | 46 to 66 s of the first start from 8.9 GB, 21 to 24 s from 2.7 GB                                 |
-| File entries on the VM's disk | 857,599 files use 85% of those of a 20 GiB disk, and only 6.0 GB of its space                     |
-| Memory                        | Git's file cache fills the VM's 4 GiB in every case; a clone inside needs up to 2 GB more for Git |
+| What limits it                | Where it shows                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Copying the history in        | 82 to 126 s of the 105 to 161 s for 6.5 GiB                                                                  |
+| Writing the files             | 58 to 63 s of the 68 to 72 s for 857,599 files                                                               |
+| Unpacking a snapshot          | 46 to 66 s of the first start from 8.9 GB, 21 to 24 s from 2.7 GB                                            |
+| File entries on the VM's disk | 857,599 files use 85% of those of a 20 GiB disk, and only 6.0 GB of its space                                |
+| Memory                        | Git's file cache fills the VM's 4 GiB in every case; in a clone inside, Git's processes use up to 2 GB of it |
 
 ## What was run
 
 Measured on 2026-12-25 with smolvm 1.45.0 and [Kitman's own image](../../../docker/environment/Dockerfile), in VMs with 4
 processors, 4 GiB of memory and a 20 GiB disk (24 GiB in the size series), on a Linux x64 machine with 24 threads and 32 GB.
+Git was 2.47.3 in the VMs and 2.56.1 on the machine, whose kernel was Linux 7.3.6. These three were read a day later, from
+the image that was measured and from the machine, which had neither been updated nor restarted since.
 
 | Repository                                | Files   | History | Stands for   |
 | ----------------------------------------- | ------- | ------- | ------------ |
@@ -34,7 +37,6 @@ Read the numbers with these limits:
 - **A busy machine**, with a load average of 3 to 57 from other work. Single times are too high: compare them, and do not use
   them as limits.
 - **Three rounds**, unless a table shows four. linux has four of the streamed checkout and three of the later start.
-- The versions of the machine's kernel and Git were not recorded.
 - Two more clones of linux inside failed after 16 s, most likely because the measuring script blocked its own way to the Git
   server. They are left out; the three in the table all finished.
 
@@ -92,25 +94,36 @@ a worktree, and a start from it includes making that a worktree of its own.
 ### The size where a start passes 10 s
 
 VMs with files of a chosen size and no repository. Each was saved once and started four times: the first start, then three
-later ones. Times are of the later starts.
+later ones. Seconds, each start.
 
-| Files in the VM | Cache emptied before saving          | Cache kept, and smolvm's `--lazy-disks` |
-| --------------- | ------------------------------------ | --------------------------------------- |
-| None            | 8 to 13 s, at a load of about 45     | not noted                               |
-| 1 GiB           | not measured                         | some pass 10 s                          |
-| 2 GiB           | 5 to 9 s                             | 13 to 14 s                              |
-| 4 GiB           | not measured                         | two of three pass 10 s                  |
-| 6 GiB           | 5 to 9 s                             | not measured                            |
-| 12 GiB          | 5 to 9 s, from a snapshot of 13.2 GB | 18 to 25 s                              |
+**Cache emptied before saving**, at a load of 22 to 46:
 
-- **With the cache emptied no size passed 10 s**, so where that limit lies beyond 12 GiB is not known. Only the empty VM did,
-  on a very busy machine, so load alone can do it.
-- **With the cache kept the limit is about 1 GiB.** The two repositories agree: winget-pkgs, at 2.7 GB, was on both sides of
-  10 s, and linux was over it.
+| Files in the VM | Snapshot, in MB | First start | Later starts    |
+| --------------- | --------------- | ----------- | --------------- |
+| None            | 695             | 22.7        | 7.9, 12.5, 12.0 |
+| 2 GiB           | 2,884           | 24.7        | 8.5, 7.1, 7.6   |
+| 6 GiB           | 6,961           | 36.7        | 6.2, 4.9, 5.3   |
+| 12 GiB          | 13,191          | 58.8        | 5.7, 5.6, 6.3   |
+
+**Cache kept, and smolvm's `--lazy-disks`**, at a load of 17 to 48:
+
+| Files in the VM | Snapshot, in MB | First start | Later starts     |
+| --------------- | --------------- | ----------- | ---------------- |
+| None            | 759             | 19.9        | 9.6, 11.3, 11.3  |
+| 0.5 GiB         | 1,811           | 20.9        | 7.4, 6.9, 8.0    |
+| 1 GiB           | 2,853           | 24.1        | 10.2, 10.0, 10.8 |
+| 2 GiB           | 4,929           | 42.5        | 13.7, 12.7, 12.8 |
+| 4 GiB           | 8,326           | 39.9        | 12.5, 10.6, 8.8  |
+| 8 GiB           | 12,441          | 71.4        | 19.1, 11.9, 15.1 |
+| 12 GiB          | 16,567          | 110.0       | 21.2, 25.2, 17.5 |
+
+- **With the cache emptied no size of files passed 10 s**, so where that limit lies beyond 12 GiB is not known. Only the empty
+  VM did, at the highest load of that series, so load alone can do it.
+- **With the cache kept and lazy disks the limit is about 1 GiB.** The two repositories, whose cache was kept without lazy
+  disks, agree: winget-pkgs, at 2.7 GB, was on both sides of 10 s, and linux was over it.
 - **What makes the difference is not proven**, as the series differ in both the cache and the disks.
-- **The first start** took 20 to 23 s for the empty VM, and was never under 10 s. In the later [trial of the script](#repeating-it),
-  at a load of 15 to 28, it took 9 to 12 s for an empty VM and one with 0.25 GiB.
-- Only these ranges were kept of this series, not each start.
+- **The first start** was never under 10 s in either series. In the later [trial of the script](#repeating-it), at a load of 15
+  to 28, it took 9 to 12 s for an empty VM and one with 0.25 GiB.
 
 ## Reading the change out
 
@@ -126,13 +139,15 @@ The bundles were 5 KB and 17 KB, the tars 150 KB and 60 KB.
 
 ## Disk and memory
 
-| What                                                | linux         | winget-pkgs   |
-| --------------------------------------------------- | ------------- | ------------- |
-| Used on the VM's disk                               | 8.7 GB        | 6.0 GB        |
-| File entries used, of 1.31 million on 20 GiB        | not noted     | 1.11 million  |
-| Today: a worktree, whose history the clone holds    | 1.8 GB        | 3.5 GB        |
-| Today: most memory of Git, attaching to a warm base | 520 to 523 MB | 696 to 698 MB |
-| Today: most memory of Git, making the bundle        | 317 to 318 MB | 321 MB        |
+| What                                                           | linux         | winget-pkgs   |
+| -------------------------------------------------------------- | ------------- | ------------- |
+| Used on the VM's disk                                          | 8.7 GB        | 6.0 GB        |
+| File entries used, of 1.31 million on 20 GiB                   | not noted     | 1.11 million  |
+| Today: a worktree, whose history the clone holds               | 1.8 GB        | 3.5 GB        |
+| Today: most memory of Git, adding a worktree                   | 877 to 969 MB | 789 to 790 MB |
+| Today: most memory of Git, attaching to a warm base            | 520 to 523 MB | 696 to 698 MB |
+| Today: most memory of Git, first `git status` from a warm base | 63 to 64 MB   | 899 to 900 MB |
+| Today: most memory of Git, making the bundle                   | 317 to 318 MB | 321 MB        |
 
 - **A somewhat larger repository than winget-pkgs runs out of file entries** long before it runs out of space. The disk's size
   sets their number.
@@ -142,7 +157,8 @@ The bundles were 5 KB and 17 KB, the tars 150 KB and 60 KB.
 ## For the Tasks that follow
 
 1. Bring a checkout in as `.git` and a checkout inside, not as a stream of all files.
-2. Empty the VM's file cache before saving a snapshot.
+2. Empty the VM's file cache before saving a snapshot, and leave `--lazy-disks` off: that series stayed under 10 s. To choose
+   only one of the two, measure them apart first.
 3. Unpack a snapshot on a machine before a Step needs it: the first start is always slow.
 4. Give the disk enough file entries, not only space.
 
@@ -154,18 +170,21 @@ bun scripts/measure-large-repository.ts https://github.com/torvalds/linux
 
 [The script](../../../scripts/measure-large-repository.ts) takes the HTTPS URL of a public repository, or the directory of a
 clone. It repeats every step above three times beside today's setup, then the size series, and prints a table of each round
-with the disk, the memory and the load. It uses no login and an Engine of its own, and deletes all it made but the Engine's
-download. For a repository of either size it takes hours and tens of GB; `--sizes none` leaves out the size series, and
-`--rounds` and `--disk-gib` set the rounds and the size of the disk.
+with the disk, the memory and the load. It uses no login and an Engine of its own. It leaves behind the Engine's download,
+and the build cache and base layers that Docker keeps of the image; it deletes all else it made. For a repository of either
+size it takes hours and tens of GB; `--sizes none` leaves out the size series, and `--rounds` and `--disk-gib` set the rounds
+and the size of the disk.
 
-It was made from the scripts that measured the above, and was only tried on a small repository: `tj/commander.js`, on
-2026-12-26, with one round and sizes of 0 and 0.25 GiB. Its peak memory is never less than its own, about 55 MB.
+It was made from the scripts that measured the above, and was not run on the two repositories again. It was tried on
+2026-12-26 with one round each: on `tj/commander.js` with sizes of 0 and 0.25 GiB, and on a generated repository of 300,000
+small files without the size series, which took 5 minutes. The peak memory it gives for a command on the machine is never
+less than its own, which was about 55 MB in the first trial and 137 MB in the second.
 
-`bun run test:environments` has the case "brings a checkout into an Environment as its `.git` and a checkout inside, whole and
-with a clean `git status`" in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It uses a generated
-repository of 2,003 files and the same commands as the script, and compares each file's content, mode and kind with the
-original. It measures no time. It needs KVM and Docker, and is skipped without them. Only `bun run test:environments`
-records that it passed, not a Task's checks.
+`bun run test:environments` has the case "brings a checkout into an Environment as its `.git` and a checkout inside, whole
+and with a clean `git status`" in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It uses a generated
+repository of 2,003 files and the same commands as the script, and compares each file's content and kind, and which files are
+programs, with the original. It measures no time. It needs KVM and Docker, and is skipped without them. Only
+`bun run test:environments` records that it passed, not a Task's checks.
 
 ## Not tested
 

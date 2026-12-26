@@ -1,6 +1,7 @@
 // Measures how one repository behaves in an Environment, beside a worktree on this machine as Runners use today. It
-// starts an Engine of its own, and keeps nothing but the Engine's download. docs/research/environments/large-repositories.md
-// has the results for two very large repositories, which take hours and tens of GB.
+// starts an Engine of its own, and leaves only the Engine's download and what Docker caches of the image's build.
+// docs/research/environments/large-repositories.md has the results for two very large repositories, which take hours and
+// tens of GB.
 import { runCommand } from '@kitman/agent-runtime/command'
 import { closedNetwork } from '@kitman/agent-runtime/environment/engine-http'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
@@ -82,15 +83,33 @@ const gitServer = '192.0.2.1:9418'
 
 const seconds = (millis: number) => Number((millis / 1000).toFixed(2))
 
-/** Says every half minute that `effect` still runs, so that a long command does not look stuck. */
-const saysItRuns = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
+const betweenSteps = 'preparing or cleaning up'
+
+let activity = { name: betweenSteps, from: 0 }
+
+const nowRuns = (name: string) =>
+  Effect.map(Clock.currentTimeMillis, from => {
+    activity = { name, from }
+  })
+
+/** Names `effect` in the lines of `saysItRuns` while it runs. */
+const during = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    nowRuns(name),
+    () => effect,
+    () => nowRuns(betweenSteps)
+  )
+
+/** Says every half minute what still runs, its cleanup too, so that nothing long looks stuck. */
+const saysItRuns = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.raceFirst(
     effect,
     Effect.gen(function* () {
-      const from = yield* Clock.currentTimeMillis
+      yield* nowRuns(betweenSteps)
 
       while (true) {
         yield* Effect.sleep('30 seconds')
+        const { name, from } = activity
         yield* Console.log(
           `  ${name}: still running after ${Math.round(seconds((yield* Clock.currentTimeMillis) - from))} s`
         )
@@ -111,7 +130,7 @@ const makeRecord = () => {
       beside?: (result: A) => Effect.Effect<Numbers, E2, R2>
     ) {
       const from = yield* Clock.currentTimeMillis
-      const result = yield* saysItRuns(`${where}, ${step}`, effect)
+      const result = yield* during(`${where}, ${step}`, effect)
       const took = seconds((yield* Clock.currentTimeMillis) - from)
       const load = Number((loadavg()[0] ?? 0).toFixed(1))
       const numbers = { ...(beside === undefined ? undefined : yield* beside(result)), load }
@@ -194,8 +213,9 @@ type Ran = Effect.Success<ReturnType<Runner['run']>>
 const peak = ({ peakMb }: Ran) => Effect.succeed({ peakMb })
 
 /** Changes up to 20 tracked files of the checkout it runs in, and adds two. */
-const changeFiles = `git -c core.quotePath=false ls-files -s | grep '^100644' | cut -f2- | awk 'NR % 4001 == 7' | head -20 |
-  while read -r file; do echo changed >>"$file"; done
+export const changeFiles = `git -c core.quotePath=false ls-files -s |
+  awk -F '\\t' '/^100644/ && $2 !~ /^"/ && ++files % 4001 == 7 && changed++ < 20 { print $2 }' |
+  while IFS= read -r file; do echo changed >>"$file"; done
 echo a >"$(mktemp ./kitman-new-XXXXXX)"
 echo b >"$(mktemp ./kitman-new-XXXXXX)"`
 
@@ -399,10 +419,15 @@ const ownEngine = Effect.fnUntraced(function* (
     )
 
   // The first boot of an image unpacks it, which no later one does.
-  yield* saysItRuns('unpacking the image', Effect.scoped(boot(20)))
+  const { said: gitVersion } = yield* during(
+    'unpacking the image',
+    Effect.scoped(Effect.flatMap(boot(20), ({ vm }) => run(inMachine(vm, 'git --version'))))
+  )
 
   return {
     boot,
+    /** The Git in its machines. */
+    gitVersion,
     /** Starts a machine from the snapshot in the file `from`. */
     restore: (from: string) => machine({ from }, ['true']),
     /** Saves a running machine as a snapshot in `file`, and gives how long the machine stood still. */
@@ -649,7 +674,7 @@ const measureSizes = Effect.fnUntraced(function* (
 
             // Noise, as a snapshot leaves out empty blocks and packs of Git compress no further.
             if (bytes > 0)
-              yield* saysItRuns(
+              yield* during(
                 `writing ${gib} GiB`,
                 run(
                   inMachine(
@@ -703,7 +728,7 @@ const main = Effect.gen(function* () {
 
   const repository = `${work}/repository`
   const from = flags.repository.startsWith('https:') ? flags.repository : (yield* Path.Path).resolve(flags.repository)
-  yield* saysItRuns('cloning the repository', run(['git', 'clone', '--quiet', from, repository]))
+  yield* during('cloning the repository', run(['git', 'clone', '--quiet', from, repository]))
 
   const said = (...args: readonly string[]) => Effect.map(git(repository, ...args), ran => ran.said)
   const files = (yield* said('ls-files')).split('\n').length
@@ -717,9 +742,9 @@ VMs of ${vmSize.cpus} processors, ${vmSize.memoryMb} MiB and a disk of ${diskGib
   yield* measureToday(runner, record, { work, repository, rounds })
 
   const engineFiles = yield* engineFilesWithKeptDownload(work)
-  yield* saysItRuns('fetching smolvm', installEngineVersion(engineFiles))
+  yield* during('fetching smolvm', installEngineVersion(engineFiles))
   const image = environmentImageArchive(engineFiles)
-  yield* saysItRuns(
+  yield* during(
     'building the image',
     runCommand(`${import.meta.dir}/platform-images.sh`, ['archive', image], {
       timeout: '30 minutes',
@@ -731,9 +756,10 @@ VMs of ${vmSize.cpus} processors, ${vmSize.memoryMb} MiB and a disk of ${diskGib
   yield* Effect.scoped(
     Effect.gen(function* () {
       const engine = yield* ownEngine(runner, work, image)
+      yield* Console.log(`In the VMs: ${engine.gitVersion}`)
       // A checkout with a .git of its own, as check-run copies it.
       const source = `${work}/source`
-      yield* saysItRuns('preparing the checkout', run(['git', 'clone', '--quiet', repository, source]))
+      yield* during('preparing the checkout', run(['git', 'clone', '--quiet', repository, source]))
 
       for (let round = 1; round <= rounds; round += 1) {
         yield* Console.log(`Environments, round ${round} of ${rounds}`)
@@ -759,4 +785,4 @@ VMs of ${vmSize.cpus} processors, ${vmSize.memoryMb} MiB and a disk of ${diskGib
   yield* Console.log(`\n${record.table()}`)
 }).pipe(Effect.scoped)
 
-runScript(main)
+if (import.meta.main) runScript(saysItRuns(main))
