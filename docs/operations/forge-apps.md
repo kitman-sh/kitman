@@ -106,7 +106,8 @@ GitLab's status and names the command that enters a token instead.
 
 ### Where Kitman cannot make a token
 
-A GitLab older than 19.2, or one that refuses to make a token, needs one entered for each repository and purpose:
+A GitLab older than 19.2, or one that refuses to make a token, needs one entered for each repository and purpose, under
+**Settings → Forges** or with the CLI:
 
 ```sh
 printf %s "$TOKEN" | kitman repo token set <owner/name> --purpose fetch
@@ -141,6 +142,6 @@ A connection that was in use before this rule still gives an older GitLab's Runn
 tells the Workspace's owners and admins once, in their Inbox, which repositories need tokens and by which day; for a
 private Team none of them is in, it tells the Team's members. Every connection in use at that GitLab gets the same day.
 Reconnecting one keeps it; a new connection, one that was disconnected, or one moved to another host has no such days. The API's repository answer says in `runnerAccess` what a repository's Runners get:
-`made`, `entered`, `missing`, or `connection` with the day it ends. It is absent until Kitman has read the GitLab's
+`made`, `entered`, `missing` with the `purposes` that lack a token, or `connection` with the day it ends. It is absent until Kitman has read the GitLab's
 version, a few minutes after connecting it at most when it answers. An older GitLab that is updated reads `made` within
 minutes too.

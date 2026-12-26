@@ -79,11 +79,12 @@ export interface CatchUpStore {
   ) => Effect.Effect<MissionCatchUp, Error>
   /**
    * Whether a failed or partial Run of the Mission still needs its PM, as the Run's Delivery Owner may see it: always
-   * once the leased Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, when it or a
+   * once the leased Run asked about it under `askedAs` or journaled an action named in `actedAs`; otherwise not when its Task is Done or canceled, when it or a
    * later top-level Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or when it failed
    * before the leased Run, moved to the Loop version it runs, last read Events on the version before. A Release's Task
    * does not settle it: only itself settling again after `failedAt`, or a later Release of its scope in its repository
-   * that is running or released, supersedes it.
+   * that is running or released, supersedes it. A Run whose Task moved to another Mission is not found unless that Task
+   * is closed.
    */
   readonly failureStanding: (
     lease: ProgramLease,
@@ -93,6 +94,7 @@ export interface CatchUpStore {
       readonly failedAt: string
       readonly missionId: string
       readonly askedAs?: string
+      readonly actedAs?: readonly string[]
     }
   ) => Effect.Effect<FailureStanding, Error>
 }
@@ -349,7 +351,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
         }
       })
     ),
-  failureStanding: (lease, { runId, attempt, failedAt, missionId, askedAs }) =>
+  failureStanding: (lease, { runId, attempt, failedAt, missionId, askedAs, actedAs = [] }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const { run } = yield* requireRunLease(tx, lease)
@@ -381,8 +383,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
                 .where(eq(tasks.id, failed.taskId))
                 .limit(1)
 
-        if (failed === undefined || (task !== undefined && task.missionId !== missionId))
-          return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+        if (failed === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
         if (askedAs !== undefined) {
           const [asked] = yield* tx
@@ -394,10 +395,31 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
           if (asked !== undefined) return { needed: true }
         }
 
+        if (actedAs.length > 0) {
+          const [acted] = yield* tx
+            .select({ name: runJournalActivities.name })
+            .from(runJournalActivities)
+            .where(
+              and(
+                eq(runJournalActivities.runId, run.id),
+                inArray(
+                  runJournalActivities.name,
+                  actedAs.map(step => `action/${step}`)
+                )
+              )
+            )
+            .limit(1)
+
+          if (acted !== undefined) return { needed: true }
+        }
+
         if (task?.stateCategory === 'completed') return { needed: false, why: 'task_done' } as const
 
         if (task !== undefined && canceledCategories.includes(task.stateCategory))
           return { needed: false, why: 'task_canceled' } as const
+
+        if (task !== undefined && task.missionId !== missionId)
+          return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
         const takenBy = yield* release
           ? releaseTakingOver(tx, failed, failedAt, { person: reader.person })

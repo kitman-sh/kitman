@@ -20450,6 +20450,38 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* standing(build.id)).toEqual({ needed: false, why: 'superseded', byRunId: later.id })
             expect(yield* standing(stalled.id)).toEqual({ needed: true })
 
+            const acted = `retried:${conductor.id}`
+
+            const actedOn = (actedAs: readonly string[]) =>
+              run(
+                withStore(store =>
+                  store.failureStanding(lease, { runId: conductor.id, attempt: 1, failedAt, missionId, actedAs })
+                )
+              )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: false, why: 'task_canceled' })
+
+            yield* run(
+              withDb(db =>
+                db.insert(runJournalActivities).values({
+                  runId: child.id,
+                  name: `action/${acted}`,
+                  attempt: 1,
+                  exitJson: journalSuccess({
+                    v: 1,
+                    at: failedAt,
+                    kind: 'retried',
+                    subject: { type: 'run', id: conductor.id },
+                    reason: 'Started again'
+                  })
+                })
+              )
+            )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: true })
+            expect(yield* actedOn(['finding:other'])).toEqual({ needed: false, why: 'task_canceled' })
+            expect(yield* actedOn([])).toEqual({ needed: false, why: 'task_canceled' })
+
             const movedDigest = digestSha256(`${id}:pm-mission-moved`, 'hex')
 
             yield* run(
@@ -20525,7 +20557,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       it.live(
-        'failureStanding counts no unrelated later Run as taking on a failure with no Task or ChangeRequest, and refuses a Run of another Mission',
+        'failureStanding counts no unrelated later Run as taking on a failure with no Task or ChangeRequest, and refuses a Run whose Task is open in another Mission',
         () =>
           Effect.gen(function* () {
             yield* run(seedSubjects)
@@ -20552,6 +20584,12 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             expect(yield* run(standing(taskless.id))).toEqual({ needed: true })
             expect((yield* run(Effect.flip(standing(elsewhere.id)))).message).toContain('not found')
+
+            yield* run(
+              withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, elsewhereTask)))
+            )
+
+            expect(yield* run(standing(elsewhere.id))).toEqual({ needed: false, why: 'task_done' })
           })
       )
 

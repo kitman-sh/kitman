@@ -2067,7 +2067,9 @@ export const FailureStandingRequest = Schema.Struct({
   failedAt: Schema.String,
   missionId: Schema.String,
   /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */
-  askedAs: Schema.optionalKey(Schema.String)
+  askedAs: Schema.optionalKey(Schema.String),
+  /** The `action` Steps the calling Run journals once it dealt with it: once it took one, also on the Loop version before, the failure stays needed, so a replay contradicts none. */
+  actedAs: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 /**
@@ -2546,9 +2548,11 @@ export const missionCatchUp = (name: string, missionId: string) => MissionCatchU
 
 /**
  * Whether a failed or partial Run of the Mission still needs its PM, read when the Step runs: always once the calling
- * Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, a later Run of its Loop on its
- * Task, or any on its ChangeRequest, is running or succeeded, or it failed before the calling Run moved to the Loop
- * version it runs. A Mission, or a Run the Delivery Owner may not see or of another Mission, fails with `not_found`.
+ * Run asked about it under `askedAs`, or journaled an `action` named in `actedAs`; otherwise not when its Task is Done
+ * or canceled, a later Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or it failed
+ * before the calling Run moved to the Loop version it runs. A Mission or a Run the Delivery Owner may not see, or a Run
+ * whose Task is in another Mission, fails with `not_found`; once that Task is Done or canceled, the Run is answered as
+ * `task_done` or `task_canceled` instead.
  */
 export const failureStanding = (name: string, failure: typeof FailureStandingRequest.Type) =>
   FailureStandingStep.step(name, failure)

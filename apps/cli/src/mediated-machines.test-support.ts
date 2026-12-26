@@ -54,8 +54,8 @@ export const mediatedMachines = (socket: string) => {
     ).pipe(Effect.tap(make))
 
   return {
-    /** Makes a machine that asks its binding about each TCP connection. */
-    create: (image: string) =>
+    /** Makes a machine that asks its binding about each TCP connection. With `allowedHosts`, smolvm looks up no other name. */
+    create: (image: string, options: { readonly allowedHosts?: readonly string[] } = {}) =>
       made(name =>
         ask(Machine, 'POST', '', {
           name,
@@ -65,7 +65,8 @@ export const mediatedMachines = (socket: string) => {
           network: true,
           networkBackend: 'virtio-net',
           allowedCidrs: [],
-          egressRules: [{ transport: 'tcp', action: 'redirect' }]
+          egressRules: [{ transport: 'tcp', action: 'redirect' }],
+          ...options
         })
       ),
     /** Makes a machine from the saved state in the file `checkpoint`. */

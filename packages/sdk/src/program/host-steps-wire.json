@@ -6159,6 +6159,12 @@
           },
           "askedAs": {
             "type": "string"
+          },
+          "actedAs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["runId", "failedAt", "missionId"],

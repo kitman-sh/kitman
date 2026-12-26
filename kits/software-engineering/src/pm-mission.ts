@@ -56,7 +56,7 @@ import {
   type ReleaseQuestion,
   releaseQuestionStep
 } from './pm-release-failure'
-import { settledWords, standingOf } from './pm-standing'
+import { settledWords, standingOf, taskClosed } from './pm-standing'
 import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
@@ -958,8 +958,9 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
   })
 
 /**
- * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a
- * Build's or Conductor's open ChangeRequest it starts a Conductor on once per Task; about anything else, it asks a person.
+ * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; one
+ * whose Task is Done or canceled needs nothing; a Build's or Conductor's open ChangeRequest it starts a Conductor on once
+ * per Task; about anything else, it asks a person.
  */
 const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
@@ -1020,7 +1021,25 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
         reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${partial}`)
       })
 
-    if (!isBuild && !isConductor) return yield* ask(`The PM starts nothing of its own after a partial ${what}`)
+    const standing = yield* standingOf(`standing_partial:${key}`, {
+      runId,
+      attempt,
+      failedAt: at,
+      missionId,
+      askedAs: `ask_partial:${key}`,
+      actedAs: [`asked_partial:${key}`]
+    })
+
+    const notNeeded = action(`not_needed_partial:${key}`, {
+      v: 1,
+      at,
+      kind: 'not_needed',
+      subject: { type: 'run', id: runId },
+      reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
+    })
+
+    if (!isBuild && !isConductor)
+      return yield* taskClosed(standing) ? notNeeded : ask(`The PM starts nothing of its own after a partial ${what}`)
 
     const actedBefore =
       pmConductor ||
@@ -1030,22 +1049,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 
     if (taskId !== undefined) actedOn.add(taskId)
 
-    const standing = yield* standingOf(`standing_partial:${key}`, {
-      runId,
-      attempt,
-      failedAt: at,
-      missionId,
-      askedAs: `ask_partial:${key}`
-    })
-
-    if (!standing.needed)
-      return yield* action(`not_needed_partial:${key}`, {
-        v: 1,
-        at,
-        kind: 'not_needed',
-        subject: { type: 'run', id: runId },
-        reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
-      })
+    if (!standing.needed) return yield* notNeeded
 
     if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
 
@@ -1192,6 +1196,11 @@ const readAnswerPrompt = (stalled: Stalled, answer: string) =>
     ].join('\n')
   ].join('\n\n')
 
+/** The actions the PM journals on a person's answer about stalled work, at least one for each answer it followed. */
+const answerOutcomes = ['finding', 'parked', 'conductor_started', 'retried', 'handed_on'] as const
+
+type AnswerOutcome = (typeof answerOutcomes)[number]
+
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
  * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
@@ -1218,7 +1227,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
     const subject = stalledSubject(stalled)
     const answered = `a person's answer to Question ${questionId}: "${firstSentence(answer)}"`
 
-    const journal = (kind: string, reason: string) =>
+    const journal = (kind: AnswerOutcome, reason: string) =>
       action(`${kind}:${questionId}`, { v: 1, at, kind, subject, reason: clipped(reason) })
 
     const notCarriedOut = (why: string) =>
@@ -1244,6 +1253,20 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           asked
         )
       })
+
+    const standingNow = yield* standingOf(`standing_answer:${questionId}`, {
+      runId,
+      attempt: stalled.attempt,
+      failedAt: stalled.at,
+      missionId,
+      actedAs: answerOutcomes.map(kind => `${kind}:${questionId}`)
+    })
+
+    if (taskClosed(standingNow))
+      return yield* journal(
+        'finding',
+        `Not carried out: ${settledWords(standingNow)}, so it needs nothing, on ${answered}`
+      )
 
     const reading: typeof PmAnswerReading.Type = yield* pm(`read_answer:${questionId}`, {
       prompt: readAnswerPrompt(stalled, answer),

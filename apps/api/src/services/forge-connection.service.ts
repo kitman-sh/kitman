@@ -198,6 +198,7 @@ export function toConnection(row: ConnectionRow): ForgeConnection {
     capabilities: projectedCapabilities,
     credentialConfigured: configured,
     webhookActive: value.webhookActive === true,
+    ...(row.makesRunnerTokens === null ? undefined : { makesRunnerTokens: row.makesRunnerTokens }),
     tls: value.tls?.customCaRef === undefined ? {} : { customCaRef: value.tls.customCaRef },
     supportEvidence: projectedCapabilities.map(capability => ({
       capability,
