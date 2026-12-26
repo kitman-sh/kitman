@@ -1,0 +1,427 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import * as Schedule from 'effect/Schedule'
+import { connect as open, createServer } from 'node:net'
+import { lateService, listening, portOf } from '../half-close.test-support'
+import { unixSocketsAllowed } from '../unix-sockets.test-support'
+import { egressControl, EgressPolicyRefused, EgressUnavailable } from './control'
+import { EgressNotStarted, type EgressOptions, startEgress } from './egress'
+import { egressFilesIn } from './egress-files'
+import { clientHello, engineConnection, type FakeConnection, preludeBytes } from './fake-engine.test-support'
+import { type EnvironmentPolicy, VmId } from './policy'
+import type { Refusal } from './refusal'
+
+const vm = VmId.make('ab'.repeat(16))
+
+const otherVm = VmId.make('cd'.repeat(16))
+
+const work = { kind: 'program', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' } as const
+
+const policy = (allowed: readonly string[], blocked: EnvironmentPolicy['blocked'] = []): EnvironmentPolicy => ({
+  allowed,
+  blocked,
+  work
+})
+
+const get = (host: string) => `GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n`
+
+/** A service on `address` that answers every connection with `name` and the first bytes it got. */
+const service = (name: string, port = 0, address = '127.0.0.1') =>
+  Effect.acquireRelease(
+    Effect.callback<ReturnType<typeof createServer>>(resume => {
+      const server = createServer(socket => {
+        socket.on('error', () => socket.destroy())
+        socket.once('data', bytes => socket.end(`${name} got ${bytes.toString('latin1')}`))
+      })
+
+      server.listen(port, address, () => resume(Effect.succeed(server)))
+    }),
+    server => Effect.sync(() => server.close())
+  ).pipe(Effect.flatMap(portOf))
+
+/** Reaches this machine's loopback, where the tests' services are and Egress otherwise never connects to. */
+const loopbackAllowed = { allowedDomains: ['127.0.0.1'] }
+
+const directory = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+
+const freeTcpPort = Effect.suspend(() => Effect.scoped(Effect.flatMap(listening(createServer()), portOf)))
+
+/** An Egress whose names all have the address `127.0.0.1` unless `names` says otherwise. */
+const startedEgress = (
+  given: Partial<EgressOptions> & { readonly names?: Readonly<Record<string, readonly string[]>> } = {}
+) =>
+  Effect.gen(function* () {
+    const refusals: Refusal[] = []
+    const lookups: string[] = []
+    const { names = {}, ...options } = given
+    const files = options.files ?? egressFilesIn(yield* directory)
+
+    const egress = yield* startEgress({
+      port: yield* freeTcpPort,
+      addressGuard: loopbackAllowed,
+      lookup: host =>
+        Effect.sync(() => {
+          lookups.push(host)
+
+          return names[host] ?? ['127.0.0.1']
+        }),
+      report: refusal => Effect.sync(() => void refusals.push(refusal)),
+      ...options,
+      files
+    })
+
+    return {
+      ...egress,
+      files,
+      refusals,
+      lookups,
+      control: egressControl(files.socket),
+      connect: (to: FakeConnection['to'], rest: Partial<FakeConnection> = {}) =>
+        engineConnection(egress.port, { token: egress.token, vm, to, ...rest })
+    }
+  })
+
+const elsewhere = { address: '203.0.113.7', port: 443 }
+
+describe.skipIf(!unixSocketsAllowed)('Egress', () => {
+  it.live('connects to a listed name at the address it looked up, not the one the program gave', () =>
+    Effect.gen(function* () {
+      const port = yield* service('looked-up')
+      // A service on the address the program gives, on the same port.
+      yield* service('dialled', port, '127.0.0.2')
+      const { control, connect, lookups, refusals } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy([`listed.example:${port}`]))
+      const dialled = { address: '127.0.0.2', port }
+
+      expect(yield* connect(dialled, { firstBytes: get('listed.example') })).toEqual({
+        answer: 'redirect',
+        read: `looked-up got ${get('listed.example')}`
+      })
+      expect(yield* connect(dialled, { firstBytes: clientHello('listed.example') })).toEqual({
+        answer: 'redirect',
+        read: `looked-up got ${clientHello('listed.example').toString('latin1')}`
+      })
+      expect(lookups).toEqual(['listed.example', 'listed.example'])
+      expect(refusals).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps reading a connection that names its host late, and only then lets it through or closes it', () =>
+    Effect.gen(function* () {
+      const port = yield* service('looked-up')
+      const { control, connect, refusals } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy(['listed.example']))
+      const hello = clientHello('listed.example')
+      const to = { address: '203.0.113.7', port }
+
+      expect(yield* connect(to, { later: hello })).toEqual({
+        answer: 'redirect',
+        read: `looked-up got ${hello.toString('latin1')}`
+      })
+      expect(yield* connect(to, { firstBytes: hello.subarray(0, 20), later: hello.subarray(20) })).toMatchObject({
+        read: `looked-up got ${hello.toString('latin1')}`
+      })
+      expect(yield* connect(to, { later: get('unlisted.example') })).toEqual({ answer: 'redirect', read: '' })
+      expect(refusals).toEqual([{ vm, host: 'unlisted.example', port, reason: 'not_allowed' }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses an unlisted name, no name, a wrong token and an unknown VM, each with its own reason', () =>
+    Effect.gen(function* () {
+      const { control, connect, lookups, refusals } = yield* startedEgress({ nameWithin: '200 millis' })
+      yield* control.setPolicy(vm, policy(['listed.example', 'ported.example:8443', '*.wide.example']))
+      const denied = { answer: 'deny', read: '' }
+      const listed = { firstBytes: clientHello('listed.example') }
+
+      expect(yield* connect(elsewhere, { firstBytes: clientHello('unlisted.example') })).toEqual(denied)
+      expect(yield* connect(elsewhere, { firstBytes: clientHello('ported.example') })).toEqual(denied)
+      expect(yield* connect(elsewhere, { firstBytes: clientHello('wide.example') })).toEqual(denied)
+      expect(yield* connect(elsewhere, { firstBytes: clientHello() })).toEqual(denied)
+      expect(yield* connect(elsewhere, { firstBytes: 'SSH-2.0-OpenSSH_10.0\r\n' })).toEqual(denied)
+      // Says nothing, as a program waiting for its server to speak first.
+      expect(yield* connect(elsewhere)).toEqual({ answer: 'redirect', read: '' })
+      expect(yield* connect(elsewhere, { ...listed, token: 'f'.repeat(64) })).toEqual(denied)
+      expect(yield* connect(elsewhere, { ...listed, vm: otherVm })).toEqual(denied)
+      expect(yield* connect(elsewhere, { ...listed, magic: 'SMOLMEG1' })).toEqual(denied)
+
+      const at443 = { vm, port: 443 }
+
+      expect(refusals).toEqual([
+        { ...at443, host: 'unlisted.example', reason: 'not_allowed' },
+        { ...at443, host: 'ported.example', reason: 'not_allowed' },
+        { ...at443, host: 'wide.example', reason: 'not_allowed' },
+        { ...at443, reason: 'no_name' },
+        { ...at443, reason: 'no_name' },
+        { ...at443, reason: 'no_name' },
+        { ...at443, reason: 'wrong_token' },
+        { ...at443, vm: otherVm, reason: 'unknown_vm' },
+        { reason: 'not_the_engine' }
+      ])
+      expect(lookups).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("refuses a listed name with a private, loopback, link-local, metadata or this machine's own address", () =>
+    Effect.gen(function* () {
+      const names = {
+        'loopback.example': ['127.0.0.1'],
+        localhost: ['127.0.0.1'],
+        'loopback6.example': ['::1'],
+        'mapped.example': ['::ffff:10.0.0.4'],
+        'private10.example': ['10.0.0.4'],
+        'private172.example': ['172.31.0.4'],
+        'private192.example': ['192.168.1.4'],
+        'shared.example': ['100.64.0.1'],
+        'unique-local.example': ['fd12::1'],
+        'link-local.example': ['fe80::1'],
+        'metadata.example': ['169.254.169.254'],
+        'alibaba-metadata.example': ['100.100.100.200'],
+        'azure-metadata.example': ['168.63.129.16'],
+        'unspecified.example': ['0.0.0.0'],
+        'own.example': ['198.51.100.9'],
+        'several.example': ['10.0.0.4', '127.0.0.1']
+      }
+
+      const own = {
+        address: '198.51.100.9',
+        cidr: '198.51.100.9/24',
+        family: 'IPv4',
+        internal: false,
+        mac: '',
+        netmask: ''
+      } as const
+
+      const { control, connect, lookups, refusals } = yield* startedEgress({
+        names,
+        addressGuard: {},
+        interfaces: () => ({ eth0: [own] })
+      })
+
+      const hosts = Object.keys(names)
+      yield* control.setPolicy(vm, policy([...hosts, '127.0.0.1']))
+
+      for (const host of [...hosts, '127.0.0.1'])
+        expect([host, yield* connect(elsewhere, { firstBytes: clientHello(host) })]).toEqual([
+          host,
+          { answer: 'deny', read: '' }
+        ])
+
+      expect(refusals).toEqual(
+        [...hosts, '127.0.0.1'].map(host => ({ vm, host, port: 443, reason: 'private_address' }))
+      )
+      // An address is its own answer.
+      expect(lookups).toEqual(hosts)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('passes over the addresses of a name it must not, or cannot, connect to', () =>
+    Effect.gen(function* () {
+      const port = yield* service('looked-up')
+      const names = { 'listed.example': ['10.0.0.4', '127.0.0.9', '127.0.0.1'] }
+
+      const { control, connect } = yield* startedEgress({
+        names,
+        // Nothing listens on `127.0.0.9`.
+        addressGuard: { allowedDomains: ['127.0.0.1', '127.0.0.9'] }
+      })
+
+      yield* control.setPolicy(vm, policy(['listed.example']))
+
+      expect(yield* connect({ ...elsewhere, port }, { firstBytes: get('listed.example') })).toMatchObject({
+        read: expect.stringMatching(/^looked-up got /u)
+      })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a host that is both allowed and blocked, and says which level blocks it', () =>
+    Effect.gen(function* () {
+      const { control, connect, refusals } = yield* startedEgress({ names: { 'aliased.example': ['203.0.113.9'] } })
+      yield* control.setPolicy(
+        vm,
+        policy(
+          ['both.example', '*.wide.example', 'aliased.example'],
+          [
+            { host: 'both.example', level: 'team' },
+            { host: 'inner.wide.example:443', level: 'team' },
+            { host: '*.wide.example', level: 'workspace' },
+            { host: '203.0.113.9', level: 'team' }
+          ]
+        )
+      )
+
+      for (const host of ['both.example', 'inner.wide.example', 'aliased.example'])
+        expect((yield* connect(elsewhere, { firstBytes: clientHello(host) })).answer).toBe('deny')
+
+      expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([
+        ['both.example', 'blocked_by_team'],
+        ['inner.wide.example', 'blocked_by_workspace'],
+        ['aliased.example', 'blocked_by_team']
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('says when a listed name has no address, or none that answers', () =>
+    Effect.gen(function* () {
+      const port = yield* freeTcpPort
+      const { control, connect, refusals } = yield* startedEgress({ names: { 'gone.example': [] } })
+      yield* control.setPolicy(vm, policy(['gone.example', 'silent.example']))
+
+      for (const host of ['gone.example', 'silent.example'])
+        expect((yield* connect({ ...elsewhere, port }, { firstBytes: get(host) })).answer).toBe('deny')
+
+      expect(refusals.map(({ reason }) => reason)).toEqual(['not_found', 'unreachable'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps policies and its token through a restart, in files only its user reads', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const files = egressFilesIn(`${yield* directory}/egress`)
+      const service1 = yield* service('looked-up')
+      const to = { ...elsewhere, port: service1 }
+      const listed = { firstBytes: get('listed.example') }
+
+      const token = yield* Effect.gen(function* () {
+        const egress = yield* startedEgress({ files })
+        yield* egress.control.setPolicy(vm, policy(['listed.example']))
+        yield* egress.control.setPolicy(otherVm, policy(['listed.example']))
+        yield* egress.control.removePolicy(otherVm)
+
+        return egress.token
+      }).pipe(Effect.scoped)
+
+      const modes = yield* Effect.forEach(
+        [files.directory, files.policies, files.token, `${files.policies}/${vm}.json`],
+        path => Effect.map(fs.stat(path), ({ mode }) => mode & 0o777)
+      )
+
+      expect(modes).toEqual([0o700, 0o700, 0o600, 0o600])
+
+      // One unreadable file costs its own Environment its network, and no other.
+      yield* fs.writeFileString(`${files.policies}/${'ef'.repeat(16)}.json`, '{')
+      const { connect, refusals, ...again } = yield* startedEgress({ files })
+
+      expect(again.token).toBe(token)
+      expect((yield* fs.stat(files.socket)).mode & 0o777).toBe(0o600)
+      expect((yield* connect(to, listed)).answer).toBe('redirect')
+      expect((yield* connect(to, { firstBytes: get('unlisted.example') })).answer).toBe('deny')
+      expect((yield* connect(to, { ...listed, vm: otherVm })).answer).toBe('deny')
+      expect((yield* connect(to, { ...listed, vm: 'ef'.repeat(16) })).answer).toBe('deny')
+      expect(refusals.map(({ reason }) => reason)).toEqual(['not_allowed', 'unknown_vm', 'unknown_vm'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes a new policy for the connections after it, and refuses one that makes no sense', () =>
+    Effect.gen(function* () {
+      const port = yield* service('looked-up')
+      const { control, connect } = yield* startedEgress()
+      const answer = Effect.map(connect({ ...elsewhere, port }, { firstBytes: get('listed.example') }), it => it.answer)
+
+      yield* control.setPolicy(vm, policy(['listed.example']))
+      expect(yield* answer).toBe('redirect')
+
+      expect(yield* Effect.flip(control.setPolicy(vm, policy(['*'])))).toBeInstanceOf(EgressPolicyRefused)
+      expect(yield* answer).toBe('redirect')
+
+      yield* control.setPolicy(vm, policy([]))
+      expect(yield* answer).toBe('deny')
+
+      yield* control.removePolicy(vm)
+      yield* control.removePolicy(vm)
+      expect(yield* answer).toBe('deny')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('does not start beside another that uses its files, and leaves that one alone', () =>
+    Effect.gen(function* () {
+      const { control, files } = yield* startedEgress()
+
+      expect(yield* Effect.flip(startedEgress({ files }))).toBeInstanceOf(EgressNotStarted)
+      yield* control.setPolicy(vm, policy([]))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('says that it does not answer once it has ended', () =>
+    Effect.gen(function* () {
+      const { control } = yield* Effect.scoped(startedEgress())
+
+      expect(yield* Effect.flip(control.setPolicy(vm, policy([])))).toBeInstanceOf(EgressUnavailable)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a program that has stopped sending the whole answer, however late', () =>
+    Effect.gen(function* () {
+      const port = yield* portOf(yield* lateService)
+      const { control, connect } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy(['listed.example']))
+
+      expect(yield* connect({ ...elsewhere, port }, { firstBytes: get('listed.example'), stopsSending: true })).toEqual(
+        {
+          answer: 'redirect',
+          read: `output of ${get('listed.example')}`
+        }
+      )
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('closes its connection to a host once the program is gone', () =>
+    Effect.gen(function* () {
+      const events: string[] = []
+
+      const port = yield* portOf(
+        yield* listening(
+          createServer(socket => {
+            events.push('opened')
+            socket.resume()
+            socket.on('error', () => socket.destroy())
+            socket.on('close', () => events.push('closed'))
+          })
+        )
+      )
+
+      const { control, connect } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy(['listed.example']))
+
+      const seen = (event: string) =>
+        Effect.sync(() => events.includes(event)).pipe(
+          Effect.repeat({ until: found => found, schedule: Schedule.spaced('5 millis') }),
+          Effect.timeout('5 seconds')
+        )
+
+      const program = yield* Effect.forkChild(connect({ ...elsewhere, port }, { firstBytes: get('listed.example') }))
+      yield* seen('opened')
+      yield* Fiber.interrupt(program)
+      yield* seen('closed')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes a prelude that comes in pieces', () =>
+    Effect.gen(function* () {
+      const { control, port, token, refusals } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy([]))
+      const bytes = preludeBytes({ token, vm, to: elsewhere, firstBytes: get('unlisted.example') })
+
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => open({ host: '127.0.0.1', port }).resume()),
+        opened => Effect.sync(() => opened.destroy())
+      )
+
+      const closed = yield* Effect.forkChild(
+        Effect.callback<void>(resume => void socket.on('close', () => resume(Effect.void))),
+        { startImmediately: true }
+      )
+
+      for (const piece of [bytes.subarray(0, 30), bytes.subarray(30, 90), bytes.subarray(90)]) {
+        socket.write(piece)
+        yield* Effect.sleep('20 millis')
+      }
+
+      yield* Fiber.join(closed)
+
+      expect(refusals).toEqual([{ vm, host: 'unlisted.example', port: 443, reason: 'not_allowed' }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})

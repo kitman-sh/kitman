@@ -18,7 +18,7 @@ export const egressAllowed = (hosts: readonly string[], host: string, port: numb
 const mappedAddress = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/
 
 /** `host` in the one spelling a block is compared with, however a client spells it; undefined where it has none. */
-const canonicalHost = (host: string) => {
+export const canonicalHost = (host: string) => {
   const url = `http://${isIPv6(host) ? `[${host}]` : host}/`
 
   if (!URL.canParse(url)) return undefined
