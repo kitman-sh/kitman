@@ -54,7 +54,7 @@ The tests drive the same view through `rune::Runtime`, with no GPU: they tap row
 ## Running it
 
 ```sh
-kitman login && kitman init        # the app reads ~/.config/kitman/{config,auth}.json
+kitman login --api-url <API> && kitman init   # the app reads ~/.config/kitman/{config,auth}.json
 cd apps/desktop && cargo run
 ```
 

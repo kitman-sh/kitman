@@ -76,6 +76,14 @@ describe('AppConfig', () => {
       })
   )
 
+  it.effect('fails when the secret that signs sessions is empty', () =>
+    Effect.asVoid(
+      Effect.promise(() =>
+        expect(loadConfig({ ...baseConfig, BETTER_AUTH_SECRET: ' ' })).rejects.toThrow('BETTER_AUTH_SECRET is empty')
+      )
+    )
+  )
+
   it.effect('fails when only GitHub client ID is configured', () =>
     Effect.asVoid(
       Effect.promise(() =>

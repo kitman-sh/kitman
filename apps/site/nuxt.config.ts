@@ -1,6 +1,7 @@
 import { movedGuides } from '@kitman/core/plain-guide'
 import { fileURLToPath } from 'node:url'
 import { appPages, site } from './shared/site'
+import { selfHostFolder } from './self-host'
 import { sitePages } from './site-pages'
 
 const toApp = Object.fromEntries(
@@ -59,6 +60,8 @@ export default defineNuxtConfig({
   // Every page is a file: the server answers with it, and has nothing to compute.
   nitro: {
     compressPublicAssets: true,
+    // Served as it is in the repository: `curl -fsSLO https://kitman.sh/compose.yml`.
+    publicAssets: [{ baseURL: '/', dir: fileURLToPath(selfHostFolder), maxAge: 0 }],
     prerender: {
       crawlLinks: true,
       failOnError: true,

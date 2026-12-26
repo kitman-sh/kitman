@@ -1139,13 +1139,12 @@ export const requireOpenApi = (apiUrl: string) =>
   Effect.gen(function* () {
     if (apiUrl !== DefaultApiUrl) return
 
-    const fetchImpl = yield* FetchHttpClient.Fetch
+    const unreachable = (cause: unknown) => new CliError({ message: String(cause) })
 
-    const closed = yield* Effect.tryPromise(async signal => {
-      const response = await fetchImpl(`${apiUrl}/v1/health`, { signal })
-
-      return response.status < 500 && !(response.headers.get('content-type') ?? '').includes('application/json')
-    }).pipe(
+    const closed = yield* send(HttpClientRequest.get(`${apiUrl}/v1/health`), unreachable).pipe(
+      Effect.map(
+        ({ headers, status }) => status < 500 && !(headers['content-type'] ?? '').includes('application/json')
+      ),
       Effect.timeout('30 seconds'),
       // What cannot be reached says so itself when it is asked for more.
       Effect.orElseSucceed(() => false)

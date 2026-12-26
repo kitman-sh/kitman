@@ -588,6 +588,7 @@ function buildApp<R>(
           })
         )
         .use(ProviderWebhookRoutes)
+        .use(LocalAssetRoutes)
         .use(StepAttemptRoutes)
         .use(createPairingPublicRoutes(clientOf))
         .use(createFeedbackIntakeRoutes(clientOf))
@@ -605,7 +606,6 @@ function buildApp<R>(
     .group('/v1', app =>
       app
         .use(actorPlugin(run, config.cliOauthClientId))
-        .use(LocalAssetRoutes)
         .use(KitmanApiRoutes)
         .use(A2aRoutes)
         .use(createHostedMcpRoutes())

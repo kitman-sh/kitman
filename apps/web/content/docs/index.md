@@ -8,7 +8,7 @@ description: Short guides first, then every detail.
 ## Start
 
 - [What is Kitman?](/docs/start/what-is-kitman): A place for your team's work, where agents do the Tasks you hand them.
-- [Your first fetch](/docs/start/first-fetch): Six steps to a merged pull request. Bring a repository and a Linux or macOS machine.
+- [Your first fetch](/docs/start/first-fetch): Six steps to a merged pull request. Bring Docker, a repository and a Linux or macOS machine.
 - [Connect your code](/docs/start/connect): Bring in repositories from GitHub or GitLab, and tell Kitman how to check them.
 - [Set up your machine](/docs/start/machine): One command turns your laptop, or a machine in the corner, into the place your agents work.
 
@@ -38,7 +38,7 @@ description: Short guides first, then every detail.
 
 - [Runners](/docs/run/runners): The service on your machine that does the work. Give it as much of the machine as you like.
 - [Sandbox](/docs/run/sandbox): What an agent can reach on your machine, and what it can't.
-- [Self-hosting](/docs/run/self-hosting): Run Kitman on your own server, from the same images.
+- [Self-hosting](/docs/run/self-hosting): From a try on your laptop to a server for your team.
 
 ## Look it up
 

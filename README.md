@@ -25,15 +25,27 @@ People write Tasks. Agents do them. Move a Task to **Ready for agents** and a Lo
 - **It knows its tricks.** Build, Plan, Research, Review, Firewatch and [the rest](https://kitman.sh/docs/loops).
 - **You can teach it more.** A Loop is [plain TypeScript](https://kitman.sh/docs/teach/first-loop).
 
-Sign in at [kitman.sh/app](https://kitman.sh/app), or [host it yourself](https://kitman.sh/docs/run/self-hosting).
+## Run it
 
-## Run it from source
+It runs on your own machine, for free. You need Docker, and [a GitHub OAuth app](https://github.com/settings/applications/new) to sign in with. Its homepage is `http://localhost:3010`, its callback URL `http://localhost:3002/v1/auth/callback/github`.
 
 ```bash
-docker compose up -d --build
+mkdir kitman && cd kitman
+curl -fsSLO https://kitman.sh/compose.yml
 ```
 
-starts Postgres, the API at `http://localhost:3002` and the web at `http://localhost:3010` for development. Sign-in needs a GitHub OAuth App or a GitLab OAuth application of your own: register one as [Sign-in and one-click forges](docs/operations/forge-apps.md) describes, and put its id and secret in a `.env` file, as [`.env.example`](.env.example) shows.
+Put the app's id and secret in a file called `.env` beside it:
+
+```ini
+GITHUB_CLIENT_ID=<client id>
+GITHUB_CLIENT_SECRET=<client secret>
+```
+
+```bash
+docker compose up -d
+```
+
+Open `http://localhost:3010`. [Your first fetch](https://kitman.sh/docs/start/first-fetch) goes on from there to a merged pull request, and [Self-hosting](https://kitman.sh/docs/run/self-hosting) has GitLab, servers, backups and new versions. A hosted Kitman is coming soon.
 
 ## Repository
 
@@ -54,6 +66,8 @@ starts Postgres, the API at `http://localhost:3002` and the web at `http://local
 ## Develop
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/agents/development.md).
+
+In a checkout, `docker compose up -d --build` starts Postgres, the API at `http://localhost:3002` and the web at `http://localhost:3010` from source. That is for working on Kitman, not for running it: it has no worker, its keys are public, and it gives your machines no `kitman` to install. It takes the same sign-in app and `.env` file as above. [`.env.example`](.env.example) lists every setting.
 
 Except in CI, a Kitman Step or a sandboxed check, `bun install` verifies a source checkout of Effect at `.repos/effect` against the revision pinned in `scripts/prepare-effect.sh`, for people and agents reading Effect's source. It fetches over public HTTPS once; reruns are offline. If the first fetch is interrupted, remove only the incomplete `.repos/effect` and rerun `bun install`. Local changes in that checkout are never discarded: prepare fails until you keep or remove them.
 

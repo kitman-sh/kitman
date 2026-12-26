@@ -27,6 +27,7 @@ WORKDIR /app
 COPY apps/mcp apps/mcp
 COPY apps/site apps/site
 COPY apps/web/content apps/web/content
+COPY docker/self-host docker/self-host
 COPY packages/brand packages/brand
 COPY packages/core packages/core
 

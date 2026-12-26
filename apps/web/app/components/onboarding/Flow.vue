@@ -156,7 +156,7 @@ watch(newTaskOpen, open => {
                 </div>
                 <details class="kitman-onboarding-more" :open="!setup.oneClickConnect.github && !setup.oneClickConnect.gitlab">
                   <summary>With an access token</summary>
-                  <ForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
+                  <OnboardingForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
                 </details>
               </template>
             </template>

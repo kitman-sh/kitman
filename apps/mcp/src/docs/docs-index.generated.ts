@@ -14,7 +14,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "cli#pair-a-machine",
     "level": 2,
     "link": "https://kitman.sh/docs/cli#pair-a-machine",
-    "text": "## Pair a machine\n\nThe **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:\n\n```sh\nkitman pair <pairing code>\n```\n\n`kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.\n\n`kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs)."
+    "text": "## Pair a machine\n\nThe **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:\n\n```sh\nkitman pair <pairing code> --api-url <your API's address>\n```\n\nThe CLI keeps the address, so later commands need no `--api-url`. `kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.\n\n`kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs)."
   },
   {
     "title": "Kitman CLI › Repair a machine or a checkout",
@@ -154,7 +154,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "index#start",
     "level": 2,
     "link": "https://kitman.sh/docs#start",
-    "text": "## Start\n\n- [What is Kitman?](/docs/start/what-is-kitman): A place for your team's work, where agents do the Tasks you hand them.\n- [Your first fetch](/docs/start/first-fetch): Six steps to a merged pull request. Bring a repository and a Linux or macOS machine.\n- [Connect your code](/docs/start/connect): Bring in repositories from GitHub or GitLab, and tell Kitman how to check them.\n- [Set up your machine](/docs/start/machine): One command turns your laptop, or a machine in the corner, into the place your agents work."
+    "text": "## Start\n\n- [What is Kitman?](/docs/start/what-is-kitman): A place for your team's work, where agents do the Tasks you hand them.\n- [Your first fetch](/docs/start/first-fetch): Six steps to a merged pull request. Bring Docker, a repository and a Linux or macOS machine.\n- [Connect your code](/docs/start/connect): Bring in repositories from GitHub or GitLab, and tell Kitman how to check them.\n- [Set up your machine](/docs/start/machine): One command turns your laptop, or a machine in the corner, into the place your agents work."
   },
   {
     "title": "Kitman docs › Use it",
@@ -182,7 +182,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "index#run-it",
     "level": 2,
     "link": "https://kitman.sh/docs#run-it",
-    "text": "## Run it\n\n- [Runners](/docs/run/runners): The service on your machine that does the work. Give it as much of the machine as you like.\n- [Sandbox](/docs/run/sandbox): What an agent can reach on your machine, and what it can't.\n- [Self-hosting](/docs/run/self-hosting): Run Kitman on your own server, from the same images."
+    "text": "## Run it\n\n- [Runners](/docs/run/runners): The service on your machine that does the work. Give it as much of the machine as you like.\n- [Sandbox](/docs/run/sandbox): What an agent can reach on your machine, and what it can't.\n- [Self-hosting](/docs/run/self-hosting): From a try on your laptop to a server for your team."
   },
   {
     "title": "Kitman docs › Look it up",
@@ -1750,49 +1750,49 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/self-hosting",
     "level": 1,
     "link": "https://kitman.sh/docs/run/self-hosting",
-    "text": "Run Kitman on your own server, from the same images.\n\nKitman is source-available. Run it for yourself and your company, for free. The [license](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md) has one no: don't sell it as a hosted service that competes with Kitman's own."
+    "text": "From a try on your laptop to a server for your team.\n\nKitman is source-available. Run it for yourself and your company, for free. The [license](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md) has one no: don't sell it as a hosted service that competes with Kitman's own.\n\n[Your first fetch](/docs/start/first-fetch) starts it on your own machine: one Compose file, two lines of settings. The rest is here."
   },
   {
-    "title": "Self-hosting › Try it on your machine",
-    "path": "run/self-hosting#try-it-on-your-machine",
+    "title": "Self-hosting › On a server",
+    "path": "run/self-hosting#on-a-server",
     "level": 2,
-    "link": "https://kitman.sh/docs/run/self-hosting#try-it-on-your-machine",
-    "text": "## Try it on your machine\n\nYou sign in with GitHub, through an OAuth app of yours. [Register one](https://github.com/settings/developers) with the callback URL `http://localhost:3002/v1/auth/callback/github`.\n\n```sh\ngit clone https://github.com/kitman-sh/kitman && cd kitman\n```\n\nPut the app's id and secret in a file:\n\n```ini [.env]\nGITHUB_CLIENT_ID=<client id>\nGITHUB_CLIENT_SECRET=<client secret>\n```\n\n```sh\ndocker compose up -d --build\n```\n\nKitman is at `http://localhost:3010`, its API at `http://localhost:3002`."
+    "link": "https://kitman.sh/docs/run/self-hosting#on-a-server",
+    "text": "## On a server\n\nA server gives your team one Kitman, and lets any machine be a Runner. You need a Linux server with Docker, a domain name that points at it, and a proxy that does HTTPS.\n\nGet the same file, in a folder of its own:\n\n```sh\ncurl -fsSLO https://kitman.sh/compose.yml\n```\n\nGive your sign-in app the callback URL `https://kitman.example.com/v1/auth/callback/github`. Then tell Kitman its address, twice:\n\n```ini [.env]\nBETTER_AUTH_URL=https://kitman.example.com\nKITMAN_WEB_URL=https://kitman.example.com\nGITHUB_CLIENT_ID=<client id>\nGITHUB_CLIENT_SECRET=<client secret>\n```\n\n```sh\ndocker compose up -d\n```\n\nKitman listens only on the server itself: the app on port 3010, the API on 3002. The proxy puts both on one domain. With [Caddy](https://caddyserver.com), which gets the certificate too, this is all of it:\n\n```txt [Caddyfile]\nkitman.example.com {\n\t@api path /v1/* /.well-known/*\n\treverse_proxy @api localhost:3002\n\treverse_proxy localhost:3010\n}\n```\n\nAnother proxy? Let it pass WebSockets and large files, and set `X-Forwarded-For`.\n\n> [!WARNING]\n> **Anyone who can sign in can make a Workspace.** That is anyone with a GitHub account who can open the page. If that's more than your team, keep Kitman on your private network.\n\nPick the address with care. When it changes, change the callback URL too, and [pair](/docs/start/machine) each machine again."
   },
   {
-    "title": "Self-hosting › What it's made of",
-    "path": "run/self-hosting#what-its-made-of",
+    "title": "Self-hosting › Sign in with GitLab",
+    "path": "run/self-hosting#sign-in-with-gitlab",
     "level": 2,
-    "link": "https://kitman.sh/docs/run/self-hosting#what-its-made-of",
-    "text": "## What it's made of\n\n| Image                       | What it does                                         |\n| --------------------------- | ---------------------------------------------------- |\n| `ghcr.io/kitman-sh/web`     | The app                                              |\n| `ghcr.io/kitman-sh/api`     | The API, and the CLI it gives to your machines       |\n| `ghcr.io/kitman-sh/worker`  | Background work                                      |\n| `ghcr.io/kitman-sh/migrate` | Updates the database. Run it before each new version |\n\nUse one version for all four. You also need Postgres with pgvector (Kitman runs on 18), S3-compatible storage for files, and HTTPS in front."
+    "link": "https://kitman.sh/docs/run/self-hosting#sign-in-with-gitlab",
+    "text": "## Sign in with GitLab\n\n[Add an application](https://gitlab.com/-/user_settings/applications) on GitLab with the scopes `read_user` and `api`. On your own machine, these are its two redirect URIs:\n\n```txt\nhttp://localhost:3002/v1/auth/callback/gitlab\nhttp://localhost:3010/connect/gitlab\n```\n\nOn a server, both start with your domain. Then in `.env`:\n\n```ini [.env]\nGITLAB_CLIENT_ID=<application id>\nGITLAB_CLIENT_SECRET=<secret>\n```\n\nThe same application gives you **Connect GitLab.com** in one click. A GitLab of your own? Add its address as `GITLAB_BASE_URL`: you sign in there, and connect it with an access token.\n\n[Sign-in and one-click forges](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md) has every field, also for **Connect GitHub** in one click."
   },
   {
     "title": "Self-hosting › Settings",
     "path": "run/self-hosting#settings",
     "level": 2,
     "link": "https://kitman.sh/docs/run/self-hosting#settings",
-    "text": "## Settings\n\nGive `api`, `worker` and `migrate` the same ones:\n\n| Variable                           | What it is                                                        |\n| ---------------------------------- | ----------------------------------------------------------------- |\n| `POSTGRES_URL`                     | The database                                                      |\n| `BETTER_AUTH_URL`                  | The API's public address                                          |\n| `BETTER_AUTH_SECRET`               | At least 32 random characters                                     |\n| `KITMAN_WEB_URL`                   | The app's public address                                          |\n| `CORS_ORIGINS`                     | The app's origin, such as `https://kitman.example.com`            |\n| `KITMAN_AUTH_COOKIE_DOMAIN`        | The domain the app and the API share, such as `example.com`       |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps: 32 or more random characters   |\n| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says |\n| `KITMAN_ASSET_S3_…`                | Where files go: four settings, in `.env.example`                  |\n\nAnd `web` its own:\n\n| Variable                          | What it is               |\n| --------------------------------- | ------------------------ |\n| `NUXT_PUBLIC_KITMAN_API_BASE_URL` | The API's public address |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.\n\nTo serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give `web` `NUXT_APP_BASE_URL=/app/`.\n\nAnyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.\n\nFeedback about Kitman goes to kitman.sh. `KITMAN_FEEDBACK_INTAKE_URL=none` keeps it with you."
+    "text": "## Settings\n\nThey go in `.env`. Run `docker compose up -d` after a change.\n\n| Variable                     | What it does                                                                  |\n| ---------------------------- | ----------------------------------------------------------------------------- |\n| `KITMAN_RELEASE`             | The version to run, such as `0.174.0`. Without it, the newest                 |\n| `KITMAN_STORAGE_QUOTA_BYTES` | The most each Workspace may store. Without it, there is no limit              |\n| `KITMAN_ASSET_S3_…`          | Keeps files in S3-compatible storage: four settings. Without it, in a volume  |\n| `KITMAN_FEEDBACK_INTAKE_URL` | `none` keeps feedback about Kitman with you. Without it, it goes to kitman.sh |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does."
   },
   {
-    "title": "Self-hosting › Sign-in",
-    "path": "run/self-hosting#sign-in",
+    "title": "Self-hosting › Back up",
+    "path": "run/self-hosting#back-up",
     "level": 2,
-    "link": "https://kitman.sh/docs/run/self-hosting#sign-in",
-    "text": "## Sign-in\n\nRegister an OAuth app on GitHub or GitLab and give the API its id and secret. [Sign-in and one-click forges](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md) has every field to fill in, also for **Connect GitHub**."
-  },
-  {
-    "title": "Self-hosting › Point your machine at it",
-    "path": "run/self-hosting#point-your-machine-at-it",
-    "level": 2,
-    "link": "https://kitman.sh/docs/run/self-hosting#point-your-machine-at-it",
-    "text": "## Point your machine at it\n\n**Runners → Pair a machine** shows the command, with your API's address in it. It installs the `kitman` that came with your API.\n\nThe one you built from source has none to give. There, take the CLI from npm, pair with the code the command ends in, and keep the Runner open in a terminal:\n\n```sh\nbun add --global @kitman-sh/cli\n```\n\n```sh\nkitman pair <pairing code> --api-url http://localhost:3002\n```\n\n```sh\nkitman runner start --runner <runner>\n```"
+    "link": "https://kitman.sh/docs/run/self-hosting#back-up",
+    "text": "## Back up\n\nKitman made its own secrets the first time it started. Without them, the tokens and Secrets in a backup can't be read. So keep all three, somewhere safe:\n\n```sh\ndocker compose exec -T postgres pg_dump -U kitman kitman > kitman.sql\n```\n\n```sh\ndocker compose cp api:/run/secrets ./secrets\n```\n\n```sh\ndocker compose cp api:/data/files ./files\n```\n\nTo bring it back, on this machine or another, put those three beside `compose.yml` and `.env`, with no Kitman there yet:\n\n```sh\ndocker compose create setup\ndocker compose cp ./secrets/. setup:/run/secrets\ndocker compose cp ./files/. setup:/data/files\ndocker compose up -d --wait postgres\ndocker compose exec -T postgres psql -q -U kitman kitman < kitman.sql\ndocker compose up -d\n```\n\n`docker compose down` keeps your data. `docker compose down -v` deletes it, secrets included."
   },
   {
     "title": "Self-hosting › New versions",
     "path": "run/self-hosting#new-versions",
     "level": 2,
     "link": "https://kitman.sh/docs/run/self-hosting#new-versions",
-    "text": "## New versions\n\nKitman ships often. Back up Postgres, run `migrate`, then start the new images. [Each release](https://github.com/kitman-sh/kitman/releases) says what changed."
+    "text": "## New versions\n\nKitman ships often. Back up, then:\n\n```sh\ndocker compose pull && docker compose up -d\n```\n\nThe database is updated before the rest starts. [Each release](https://github.com/kitman-sh/kitman/releases) says what changed."
+  },
+  {
+    "title": "Self-hosting › Without Compose",
+    "path": "run/self-hosting#without-compose",
+    "level": 2,
+    "link": "https://kitman.sh/docs/run/self-hosting#without-compose",
+    "text": "## Without Compose\n\nOn Kubernetes, or with a Postgres you already have, run the images yourself. Use one version for all four:\n\n| Image                       | What it does                                         |\n| --------------------------- | ---------------------------------------------------- |\n| `ghcr.io/kitman-sh/web`     | The app                                              |\n| `ghcr.io/kitman-sh/api`     | The API, and the CLI it gives to your machines       |\n| `ghcr.io/kitman-sh/worker`  | Background work                                      |\n| `ghcr.io/kitman-sh/migrate` | Updates the database. Run it before each new version |\n\nYou also need Postgres with pgvector (Kitman runs on 18), and a place for files: S3-compatible storage, or with one `api` a folder it shares with `worker`, named in `KITMAN_ASSET_LOCAL_DIR`.\n\nGive `api`, `worker` and `migrate` the same settings. Each can also be a file of that name in `/run/secrets`:\n\n| Variable                           | What it is                                                        |\n| ---------------------------------- | ----------------------------------------------------------------- |\n| `POSTGRES_URL`                     | The database                                                      |\n| `BETTER_AUTH_URL`                  | The API's public address                                          |\n| `BETTER_AUTH_SECRET`               | At least 32 random characters                                     |\n| `KITMAN_WEB_URL`                   | The app's public address                                          |\n| `CORS_ORIGINS`                     | The app's origin, such as `https://kitman.example.com`            |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps: 32 or more random characters   |\n| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says |\n\nAnd `web` its own:\n\n| Variable                          | What it is                                                       |\n| --------------------------------- | ---------------------------------------------------------------- |\n| `NUXT_PUBLIC_KITMAN_API_BASE_URL` | The API's public address                                         |\n| `NUXT_KITMAN_API_SERVER_URL`      | Where `web` itself reaches the API, if not at its public address |\n\nApp and API on two domains? Set `KITMAN_AUTH_COOKIE_DOMAIN` to the part they share, such as `example.com`. The app below a path, such as `https://example.com/app`? Put the path in `KITMAN_WEB_URL`, and give `web` `NUXT_APP_BASE_URL=/app/`."
   },
   {
     "title": "Runner Operations Guide",
@@ -1925,28 +1925,28 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/connect",
     "level": 1,
     "link": "https://kitman.sh/docs/start/connect",
-    "text": "Bring in repositories from GitHub or GitLab, and tell Kitman how to check them.\n\nIn the web, press **Connect GitHub** or **Connect GitLab**. Then tick the repositories to bring in."
+    "text": "Bring in repositories from GitHub or GitLab, and tell Kitman how to check them.\n\nKitman asks for it when you first sign in. Later it's under **Settings → Forges**."
   },
   {
     "title": "Connect your code › GitHub",
     "path": "start/connect#github",
     "level": 2,
     "link": "https://kitman.sh/docs/start/connect#github",
-    "text": "## GitHub\n\n**Connect GitHub** installs Kitman's GitHub App on your account or organization. You choose which repositories it sees. Webhooks come with it."
+    "text": "## GitHub\n\nOpen **With an access token** and choose GitHub. **Create the token on GitHub** opens a page with the name and the boxes filled in: `repo` and `workflow`. Create it, paste it, press **Connect**. Then tick the repositories to bring in.\n\nIt has to be a classic token: GitHub's fine-grained ones can't read checks. It reaches every repository you do, and your Runner gets it to fetch and push. Kitman works only in the repositories you tick.\n\nKitman looks at your open pull requests every 15 minutes, so a merge you make on GitHub shows up a little later. One you make in Kitman shows at once.\n\n> [!TIP]\n> **On a server the internet can reach?** Register [a GitHub App](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md#github-app-connect-githubcom) for your Kitman. Then **Connect GitHub** is one click, you choose the repositories on GitHub, and news arrives at once."
   },
   {
     "title": "Connect your code › GitLab",
     "path": "start/connect#gitlab",
     "level": 2,
     "link": "https://kitman.sh/docs/start/connect#gitlab",
-    "text": "## GitLab\n\n**Connect GitLab** authorizes Kitman on GitLab.com. Kitman makes the webhooks itself."
+    "text": "## GitLab\n\n**Connect GitLab.com** is one click when your Kitman has [a GitLab application](/docs/run/self-hosting#sign-in-with-gitlab). An access token works too.\n\nKitman makes the webhooks itself. If GitLab can't reach your Kitman, as on `localhost`, it looks at your open merge requests every 15 minutes instead."
   },
   {
     "title": "Connect your code › Your own server",
     "path": "start/connect#your-own-server",
     "level": 2,
     "link": "https://kitman.sh/docs/start/connect#your-own-server",
-    "text": "## Your own server\n\nGitHub Enterprise Server or self-managed GitLab? Open **Another forge or a self-managed one**. Later it's under **Settings → Forges**.\n\nOn GitLab, **Create the token on GitLab** opens your instance's token page with the name and scopes filled in. Create it, paste it, done."
+    "text": "## Your own server\n\nGitHub Enterprise Server or self-managed GitLab? Open **With an access token** and give its address. On GitLab, **Create the token on GitLab** opens your instance's token page with the name and scopes filled in."
   },
   {
     "title": "Connect your code › Checks",
@@ -1960,28 +1960,28 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/first-fetch",
     "level": 1,
     "link": "https://kitman.sh/docs/start/first-fetch",
-    "text": "Six steps to a merged pull request. Bring a repository and a Linux or macOS machine."
+    "text": "Six steps to a merged pull request. Bring Docker, a repository and a Linux or macOS machine."
   },
   {
-    "title": "Your first fetch › Sign in",
-    "path": "start/first-fetch#sign-in",
+    "title": "Your first fetch › Run Kitman",
+    "path": "start/first-fetch#run-kitman",
     "level": 2,
-    "link": "https://kitman.sh/docs/start/first-fetch#sign-in",
-    "text": "## Sign in\n\nOpen [kitman.sh/app](https://kitman.sh/app) and press **Continue with GitHub** or **Continue with GitLab**. You get a Workspace, a Team and an Inbox.\n\nInvited by a teammate? Sign in with that email and you land in their Workspace."
+    "link": "https://kitman.sh/docs/start/first-fetch#run-kitman",
+    "text": "## Run Kitman\n\nIt runs on your own machine, for free. We'll host it for you too: coming soon.\n\nYou sign in through a GitHub app of your own. [Register an OAuth app](https://github.com/settings/applications/new) with these two addresses, and make a client secret:\n\n| Field                      | Value                                           |\n| -------------------------- | ----------------------------------------------- |\n| Homepage URL               | `http://localhost:3010`                         |\n| Authorization callback URL | `http://localhost:3002/v1/auth/callback/github` |\n\nOn GitLab? [Register it there](/docs/run/self-hosting#sign-in-with-gitlab) instead.\n\nThen get Kitman, in a folder of its own:\n\n```sh\nmkdir kitman && cd kitman\n```\n\n```sh\ncurl -fsSLO https://kitman.sh/compose.yml\n```\n\nPut the app's id and secret in a file beside it:\n\n```ini [.env]\nGITHUB_CLIENT_ID=<client id>\nGITHUB_CLIENT_SECRET=<client secret>\n```\n\n```sh\ndocker compose up -d\n```"
   },
   {
     "title": "Your first fetch › Connect your code",
     "path": "start/first-fetch#connect-your-code",
     "level": 2,
     "link": "https://kitman.sh/docs/start/first-fetch#connect-your-code",
-    "text": "## Connect your code\n\nPress **Connect GitHub** or **Connect GitLab**, then tick your repositories. More in [Connect your code](/docs/start/connect)."
+    "text": "## Connect your code\n\nOpen `http://localhost:3010` and press **Continue with GitHub**. You get a Workspace, a Team and an Inbox.\n\nUnder **With an access token**, choose GitHub. **Create the token on GitHub** opens a page with the right boxes ticked. Paste the token, press **Connect**, and tick your repositories. More in [Connect your code](/docs/start/connect)."
   },
   {
     "title": "Your first fetch › Set up your machine",
     "path": "start/first-fetch#set-up-your-machine",
     "level": 2,
     "link": "https://kitman.sh/docs/start/first-fetch#set-up-your-machine",
-    "text": "## Set up your machine\n\nCopy the command Kitman shows you. Paste it into a terminal on Linux or macOS. Got the CLI already? Then this is all of it:\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. Then give it what [Linux](/docs/start/machine#on-linux) or [a Mac](/docs/start/machine#on-a-mac) needs for the sandbox."
+    "text": "## Set up your machine\n\nCopy the command Kitman shows you. Paste it into a terminal on the same machine. Got the CLI already? Then this is all of it:\n\n```sh\nkitman pair <pairing code> --api-url http://localhost:3002\n```\n\nThe code works once, for 10 minutes. Then give it what [Linux](/docs/start/machine#on-linux) or [a Mac](/docs/start/machine#on-a-mac) needs for the sandbox."
   },
   {
     "title": "Your first fetch › Throw a task",
@@ -2002,14 +2002,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/first-fetch#merge",
     "level": 2,
     "link": "https://kitman.sh/docs/start/first-fetch#merge",
-    "text": "## Merge\n\nOther agents reviewed it, and your checks are green. Now it asks you: **Merge now?** Read the pull request first. It says what was checked, and what wasn't.\n\n**On the web**\n\nPress **Merge** in your [Inbox](/docs/use/inbox).\n\n**In a terminal**\n\n```sh\nkitman run answer <run> \"Merge\"\n```\n\n**With your agent**\n\nYour agent asks you in the chat. Say merge.\n\nNo answer for an hour? Then it leaves the pull request to you. Merge it where you always do.\n\nGood throw. Now do it with something bigger:\n\n- [Plan](/docs/loops/plan) Turns a goal into Tasks, and builds them.\n- [Missions](/docs/use/missions) Work that ships together."
+    "text": "## Merge\n\nOther agents reviewed it, and your checks are green. Now it asks you: **Merge now?** Read the pull request first. It says what was checked, and what wasn't.\n\n**On the web**\n\nPress **Merge** in your [Inbox](/docs/use/inbox).\n\n**In a terminal**\n\n```sh\nkitman run answer <run> \"Merge\"\n```\n\n**With your agent**\n\nYour agent asks you in the chat. Say merge.\n\nNo answer for an hour? Then it leaves the pull request to you. Merge it where you always do. Kitman sees it within 15 minutes, and the Task is done.\n\nGood throw. Now do it with something bigger:\n\n- [Plan](/docs/loops/plan) Turns a goal into Tasks, and builds them.\n- [Missions](/docs/use/missions) Work that ships together."
   },
   {
     "title": "Set up your machine",
     "path": "start/machine",
     "level": 1,
     "link": "https://kitman.sh/docs/start/machine",
-    "text": "One command turns your laptop, or a machine in the corner, into the place your agents work.\n\nKitman shows you a command while you set up. Later it's under **Runners → Pair a machine**. Paste it into a terminal on Linux or macOS. SSH is fine too.\n\nGot the CLI already?\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. The web makes another whenever you ask."
+    "text": "One command turns your laptop, or a machine in the corner, into the place your agents work.\n\nKitman shows you a command while you set up. Later it's under **Runners → Pair a machine**. Paste it into a terminal on Linux or macOS. SSH is fine too.\n\nGot the CLI already? Name your Kitman's API:\n\n```sh\nkitman pair <pairing code> --api-url http://localhost:3002\n```\n\nThe code works once, for 10 minutes. The web makes another whenever you ask.\n\n> [!NOTE]\n> **Another machine than the one Kitman runs on?** It can't reach `localhost`. Put Kitman [on a server](/docs/run/self-hosting#on-a-server) first."
   },
   {
     "title": "Set up your machine › What it does",
@@ -2072,7 +2072,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/what-is-kitman#what-runs-where",
     "level": 2,
     "link": "https://kitman.sh/docs/start/what-is-kitman#what-runs-where",
-    "text": "## What runs where\n\nKitman keeps the Tasks, the Questions and the history. Your code is checked out on your Runner, and your agents run there, with your own logins.\n\nIt works with GitHub and GitLab, and with Linux and macOS machines. You can also [host Kitman yourself](/docs/run/self-hosting)."
+    "text": "## What runs where\n\nKitman keeps the Tasks, the Questions and the history. Your code is checked out on your Runner, and your agents run there, with your own logins.\n\nIt works with GitHub and GitLab, and with Linux and macOS machines. Kitman itself runs [where you put it](/docs/run/self-hosting): your laptop or a server."
   },
   {
     "title": "What is Kitman? › Then what?",

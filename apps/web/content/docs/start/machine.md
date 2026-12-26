@@ -7,13 +7,16 @@ description: One command turns your laptop, or a machine in the corner, into the
 
 Kitman shows you a command while you set up. Later it's under **Runners → Pair a machine**. Paste it into a terminal on Linux or macOS. SSH is fine too.
 
-Got the CLI already?
+Got the CLI already? Name your Kitman's API:
 
 ```sh
-kitman pair <pairing code>
+kitman pair <pairing code> --api-url http://localhost:3002
 ```
 
 The code works once, for 10 minutes. The web makes another whenever you ask.
+
+> [!NOTE]
+> **Another machine than the one Kitman runs on?** It can't reach `localhost`. Put Kitman [on a server](/docs/run/self-hosting#on-a-server) first.
 
 ## What it does
 
