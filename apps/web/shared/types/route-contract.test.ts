@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { settingsSection } from '../../app/utils/settings-sections'
-import { appDefaultPath, movedDestination, navigationFor, sectionTabsAt } from './route-contract'
+import { appDefaultPath, movedDestination, navigationFor, publicSitePath, sectionTabsAt } from './route-contract'
 
 const page = (path: string) => existsSync(new URL(`../../app/pages/${path}`, import.meta.url))
 
@@ -187,7 +187,8 @@ describe('destinations with one home', () => {
     ['/settings/runners', {}, { path: '/runners', query: {} }],
     ['/knowledge', { tab: 'kits' }, { path: '/settings/kits', query: {} }],
     ['/knowledge', { tab: 'kits', team: 'WEB' }, { path: '/settings/kits', query: { team: 'WEB' } }],
-    ['/loops/agents/reviewer', { team: 'WEB' }, { path: '/loops/-/agents/reviewer', query: { team: 'WEB' } }]
+    ['/loops/agents/reviewer', { team: 'WEB' }, { path: '/loops/-/agents/reviewer', query: { team: 'WEB' } }],
+    ['/decisions', { team: 'WEB' }, { path: '/knowledge', query: { team: 'WEB', tab: 'decisions' } }]
   ])('sends %s %o to its home', (path, query, home) => {
     expect(movedDestination(path, query)).toEqual(home)
   })
@@ -203,6 +204,29 @@ describe('destinations with one home', () => {
     ['/loops/build', {}]
   ])('keeps %s %o where it is', (path, query) => {
     expect(movedDestination(path, query)).toBeUndefined()
+  })
+})
+
+describe("the public site's addresses", () => {
+  test.each([
+    ['/docs', '/knowledge/docs'],
+    ['/docs/loops/build', '/knowledge/docs/loops/build'],
+    ['/app', '/'],
+    ['/app/', '/'],
+    ['/app/login', '/login'],
+    ['/app/work/tasks/PLA-1', '/work/tasks/PLA-1'],
+    ['/app//example.com', '/example.com']
+  ])('answers %s at %s while the app is at the root', (path, home) => {
+    expect(publicSitePath(path, '/')).toBe(home)
+  })
+
+  test('answers only the docs once the app is below the root', () => {
+    expect(publicSitePath('/docs/cli', '/app/')).toBe('/knowledge/docs/cli')
+    expect(publicSitePath('/app/inbox', '/app/')).toBeUndefined()
+  })
+
+  test.each(['/', '/inbox', '/approvals', '/docsets', '/knowledge/docs/cli'])('leaves %s alone', path => {
+    expect(publicSitePath(path, '/')).toBeUndefined()
   })
 })
 
@@ -244,10 +268,8 @@ describe('section tabs', () => {
   })
 
   test('sends /decisions to the Decisions tab of Knowledge, so it is no destination of its own', () => {
-    const nuxtConfig = readFileSync(new URL('../../nuxt.config.ts', import.meta.url), 'utf8')
-
     expect(page('decisions/index.vue')).toBe(false)
-    expect(nuxtConfig).toContain("'/decisions': { redirect: '/knowledge?tab=decisions' }")
+    expect(movedDestination('/decisions', {})).toEqual({ path: '/knowledge', query: { tab: 'decisions' } })
   })
 
   test.each([

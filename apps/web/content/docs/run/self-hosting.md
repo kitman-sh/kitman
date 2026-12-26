@@ -46,6 +46,10 @@ Set these first:
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
+To serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give the web `NUXT_APP_BASE_URL=/app/`.
+
+Anyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.
+
 ## Sign-in
 
 Register an OAuth app on GitHub or GitLab and give the API its id and secret. [Sign-in and one-click forges](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md) has every field to fill in, also for **Connect GitHub**.

@@ -20,6 +20,8 @@ const requestUrl = useRequestURL()
 
 const apiBaseUrl = useKitmanApiBaseUrl()
 
+const address = useAppAddress()
+
 const providerLabels: Record<SignInProvider, { readonly name: string; readonly icon: string }> = {
   github: { name: 'GitHub', icon: 'i-lucide-github' },
   gitlab: { name: 'GitLab', icon: 'i-lucide-gitlab' }
@@ -61,7 +63,6 @@ async function signIn(provider: SignInProvider) {
   failure.value = null
 
   const landing = route.query.redirect === undefined ? '/' : normalizedAuthRedirectPath(route.query.redirect)
-  const callbackUrl = new URL(landing, window.location.origin).toString()
   lastProvider.value = provider
 
   try {
@@ -72,7 +73,7 @@ async function signIn(provider: SignInProvider) {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(socialSignInBody(provider, requestUrl.search, callbackUrl))
+        body: JSON.stringify(socialSignInBody(provider, requestUrl.search, address.url('/'), landing))
       }
     )
 

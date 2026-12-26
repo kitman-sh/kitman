@@ -15,7 +15,9 @@ the token path under **Settings → Repository connections**, as in the
 [enterprise forge runbook](../runbooks/enterprise-forges.md).
 
 Below, `<api>` is the API's public URL (`BETTER_AUTH_URL`) and `<web>` the web's
-(`KITMAN_WEB_URL`). Each group of settings must be set together; the API refuses
+(`KITMAN_WEB_URL`), with its path when the app is not at the root, such as
+`https://kitman.example.com/app`. When `<web>` changes, change the `<web>`
+addresses below at GitHub and GitLab too. Each group of settings must be set together; the API refuses
 to start with only some of a group. A private key pasted into a one-line
 environment value may write its newlines as `\n`.
 

@@ -4,6 +4,7 @@ import {
   type GitlabConnectStart,
   GitlabTokenScopes
 } from '@kitman/core'
+import { webAddress } from '@kitman/core/web-address'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -43,7 +44,7 @@ export const GitlabOAuthServiceLive = Layer.effect(
     const access = yield* WorkspaceAccessService
     const connections = yield* ForgeConnectionService
     const state = connectState(Redacted.value(config.betterAuthSecret), 'gitlab')
-    const redirectUri = `${(config.webAppUrl ?? config.betterAuthUrl).replace(/\/+$/u, '')}/connect/gitlab`
+    const redirectUri = webAddress(config.webAppUrl ?? config.betterAuthUrl, '/connect/gitlab')
 
     const client = Effect.suspend(() =>
       config.gitlabClientId === undefined ||

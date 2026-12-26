@@ -51,10 +51,10 @@ The tests drive the same view through `rune::Runtime`, with no GPU: they tap row
 
 ```sh
 kitman login && kitman init        # the app reads ~/.config/kitman/{config,auth}.json
-cd apps/desktop && KITMAN_WEB_URL=https://<your Kitman web app> cargo run
+cd apps/desktop && cargo run
 ```
 
-`KITMAN_API_URL` overrides the API, as for the CLI. `KITMAN_WEB_URL` is the web app items open in. Nothing the API or the CLI config publishes names it, so it is required, except beside a local API, where it defaults to `http://localhost:3010`. `KITMAN_CLI` is the `kitman` command used to renew the session; it defaults to `kitman` on the `PATH`. When the Inbox cannot be read, for example because the session cannot be renewed, the tray icon turns grey without a count, the window and the first line of the tray menu say why (such as to run `kitman login`, or to set `KITMAN_CLI` when `kitman` is not on the app's `PATH`), and one OS notification says so. The tray menu's **Quit Kitman** item quits the app.
+`KITMAN_API_URL` overrides the API, as for the CLI. `KITMAN_WEB_URL` is the web app items open in, with its path if it has one. It defaults to `https://kitman.sh/app` with the hosted API and to `http://localhost:3010` beside a local one. Nothing the API or the CLI config publishes names the web app, so with any other API it is required. `KITMAN_CLI` is the `kitman` command used to renew the session; it defaults to `kitman` on the `PATH`. When the Inbox cannot be read, for example because the session cannot be renewed, the tray icon turns grey without a count, the window and the first line of the tray menu say why (such as to run `kitman login`, or to set `KITMAN_CLI` when `kitman` is not on the app's `PATH`), and one OS notification says so. The tray menu's **Quit Kitman** item quits the app.
 
 The app polls one Workspace: the CLI's active Workspace (`kitman init`), read when the app starts. Web push reaches your phone for every Workspace you belong to, so an item in another Workspace alerts on the phone but not on the desktop, and the badge leaves it out. After `kitman init` to another Workspace, restart the app.
 

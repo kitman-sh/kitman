@@ -1,4 +1,5 @@
 import type { PushDevice, PushDeviceChange, PushDeviceInput, PushEvent, PushSettings } from '@kitman/core'
+import { webAddress } from '@kitman/core/web-address'
 import { browserFetchJson } from './browser-request'
 
 export const pushEventChoices: readonly { readonly event: PushEvent; readonly label: string; readonly help: string }[] =
@@ -108,7 +109,43 @@ export const pushApi = (apiBaseUrl: string) => ({
 })
 
 /** The service worker that shows pushes; it is given the API so "Accept recommendation" can answer. */
-export const pushWorkerUrl = (apiBaseUrl: string) => `/sw.js?api=${encodeURIComponent(`${apiBaseUrl}/v1`)}`
+export const pushWorkerUrl = (apiBaseUrl: string, baseUrl: string) =>
+  webAddress(baseUrl, `/sw.js?api=${encodeURIComponent(`${apiBaseUrl}/v1`)}`)
+
+/**
+ * Takes over from the worker of when the app was served at the root, which would open pushes at addresses the app has
+ * left. Its device keeps what the person chose for it.
+ */
+export const replaceRootWorker = async (worker: ServiceWorkerRegistration, api: ReturnType<typeof pushApi>) => {
+  const registrations = await navigator.serviceWorker.getRegistrations()
+
+  const former = registrations.find(({ active }) => {
+    const script = active === null ? undefined : new URL(active.scriptURL)
+
+    return script?.pathname === '/sw.js' && script.searchParams.has('api')
+  })
+
+  // A push subscription needs an active worker; the next page load has one.
+  if (former === undefined || former.scope === worker.scope || worker.active === null) return
+
+  const subscription = await former.pushManager.getSubscription()
+  const device = subscription === null ? undefined : await thisDeviceOf((await api.settings()).devices, subscription)
+
+  if (subscription !== null && device !== undefined) {
+    const moved = await worker.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: subscription.options.applicationServerKey
+    })
+
+    const registered = await api.register(moved, device.label, device.events)
+
+    if (!device.enabled) await api.change(registered.id, { enabled: false })
+
+    await api.remove(device.id)
+  }
+
+  await former.unregister()
+}
 
 /** Stops this browser's pushes, so a person who signs out is not pushed here; the server drops the device then. */
 export const unsubscribeThisBrowser = async () => {
