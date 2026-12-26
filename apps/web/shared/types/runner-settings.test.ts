@@ -26,7 +26,8 @@ const settings = {
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0,
   memoryGib: 8,
-  cpuCores: 4
+  cpuCores: 4,
+  previousHarnesses: ['codex']
 } satisfies RunnerSettings
 
 const personal = { shared: false, problems: [] }

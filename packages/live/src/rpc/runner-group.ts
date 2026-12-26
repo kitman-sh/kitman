@@ -50,7 +50,8 @@ import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 /**
  * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
  * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none. `settings` names
- * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none.
+ * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none,
+ * and one from before `previousHarnesses` leaves it out.
  */
 export const RunnerHeaders = {
   runnerId: 'x-kitman-runner-id',

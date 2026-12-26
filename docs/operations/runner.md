@@ -154,6 +154,40 @@ and deletes its unit, socket, state and every version. `kitman runner remove`
 leaves the Engine and prints this command, which still works once the Runner is
 gone.
 
+#### Harnesses in Environments
+
+An Environment gets each Harness as its maker ships it, never the one installed on
+the machine. Each `kitman` release pins two versions of Claude Code, Codex, Pi,
+OpenCode and Antigravity, with the sha256 of each maker's x86_64 and arm64 archive
+([`harness-releases.ts`](../../packages/agent-runtime/src/environment/harness-releases.ts)).
+The Runner downloads a version when an Environment first needs it, checks it and
+unpacks it unchanged into `engines/<runner-id>/harnesses` of its data directory.
+Nothing starts a Step's Environment yet, so today only the test suite uses them.
+
+- **Read-only.** The Harnesses and the `kitman` program that serves a Step's MCP
+  are one mount at `/opt/kitman`, which even root in the Environment cannot change.
+  A VM of the pinned Engine starts with at most 7 mounts, so they share one: a
+  directory of hard links to the unpacked files.
+- **No updates.** Each maker's documented setting keeps the Harness from updating
+  itself: `DISABLE_UPDATES` for Claude Code, `PI_SKIP_VERSION_CHECK` for Pi,
+  `OPENCODE_DISABLE_AUTOUPDATE` for OpenCode, `AGY_CLI_DISABLE_AUTO_UPDATE` for
+  Antigravity, and the system settings `/etc/codex/config.toml`, mounted read-only,
+  for Codex.
+- **Going back.** `kitman runner settings <runner> --harness-version codex=previous`
+  gives the next Environment the older of the two versions; `codex=current` undoes it.
+  An Environment that exists keeps its own.
+- **The maker's site is down.** The version that is there is used: the one the Harness
+  is set to, or else the newest one before it, even if only an earlier `kitman` pinned
+  it. A Harness set to `previous` never gets the newer one. With none there, the
+  Harness is unavailable, and a Step for it waits as `failed_to_start`.
+- **Another hash.** Nothing of the archive is unpacked or mounted, and the error names
+  both hashes.
+
+A version that `kitman` no longer pins is deleted when the Runner next prepares an
+Environment, once a pinned version of that Harness is there, no Environment has the
+old one mounted, and none was given it in the last hour. A Runner from a checkout mounts the `kitman`
+at `harnesses/kitman-build`; without one, the error gives the command that builds it.
+
 #### Egress
 
 `kitman egress serve --runner <runner> --port <port>` is the program that decides
@@ -301,6 +335,7 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
 | `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores`   | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                             | Nothing starts by them yet; it reports what they come to in each heartbeat     |
+| `previousHarnesses`       | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                  | For the next Environment; one that exists keeps its own                        |
 
 ### Memory and processor
 

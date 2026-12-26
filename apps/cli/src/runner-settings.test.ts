@@ -6,6 +6,8 @@ import {
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
+  harnessVersionFromFlag,
+  previousHarnessesAfter,
   sandboxProblems,
   settingFromFlag,
   settingRows
@@ -371,6 +373,22 @@ describe('settingFromFlag', () => {
     for (const value of ['-1', '1.5', 'abc', ''])
       expect(() => settingFromFlag('--failed-workspace-retention-hours', value)).toThrow(
         '--failed-workspace-retention-hours takes a whole number of hours from 0 up'
+      )
+  })
+})
+
+describe('--harness-version', () => {
+  it('puts a Harness back to its previous version, or on its current one, and leaves the others', () => {
+    expect(harnessVersionFromFlag('codex=previous')).toEqual({ codex: 'previous' })
+    expect(previousHarnessesAfter(['pi'], { codex: 'previous' })).toEqual(['codex', 'pi'])
+    expect(previousHarnessesAfter(['codex', 'pi'], { codex: 'current' })).toEqual(['pi'])
+    expect(previousHarnessesAfter(['pi'], { pi: 'previous' })).toEqual(['pi'])
+  })
+
+  it('refuses a Harness Kitman does not pin and a version it does not name, saying what it takes', () => {
+    for (const value of ['cursor=previous', 'codex', 'codex=0.179.0', 'codex=previous=1', '', '=previous'])
+      expect(() => harnessVersionFromFlag(value)).toThrow(
+        '--harness-version takes <harness>=previous or <harness>=current, for claude, codex, pi, opencode, antigravity'
       )
   })
 })
