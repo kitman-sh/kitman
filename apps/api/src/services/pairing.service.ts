@@ -7,8 +7,7 @@ import {
   type PairingRedemption,
   type PairingReport,
   type PairingStatus,
-  type PairingTarget,
-  type RunnerCredentialProvisionInput
+  type PairingTarget
 } from '@kitman/core'
 import { digestSha256, randomBase64Url } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -206,15 +205,15 @@ export const PairingServiceLive = Layer.effect(
 
     const registered = (runnerId: string) =>
       Effect.map(
-        db.select({ id: runners.id }).from(runners).where(eq(runners.id, runnerId)).limit(1),
-        rows => rows.length > 0
+        db.select({ name: runners.name, role: runners.role }).from(runners).where(eq(runners.id, runnerId)).limit(1),
+        rows => rows[0]
       )
 
     /** Registers or re-keys the code's Runner as the person who minted it, with the machine's new key. */
     const pairRunner = (
       spent: { readonly id: string; readonly userId: string; readonly workspaceId: string },
       target: PairingTarget,
-      publicKey: RunnerCredentialProvisionInput['publicKey'] | undefined
+      { publicKey, role: asked }: Pick<PairingRedeem, 'publicKey' | 'role'>
     ) =>
       Effect.gen(function* () {
         if (publicKey === undefined)
@@ -225,7 +224,15 @@ export const PairingServiceLive = Layer.effect(
         // A shared Runner takes its code's id, so a retry re-keys the Runner an earlier attempt registered.
         const runnerId = target.kind === 'runner' ? target.runnerId : spent.id
 
-        if (target.kind === 'shared' && !(yield* registered(runnerId)))
+        const existing = yield* registered(runnerId)
+        const role = existing === undefined && target.kind === 'shared' ? (target.role ?? asked) : existing?.role
+
+        if (existing !== undefined && asked !== undefined && role !== asked)
+          return yield* new BadRequestError(
+            `${existing.name} does not have the role ${asked}; pair this machine with a code for a new Runner instead`
+          )
+
+        if (target.kind === 'shared' && existing === undefined)
           yield* runnerService.register(
             minter,
             spent.workspaceId,
@@ -234,7 +241,7 @@ export const PairingServiceLive = Layer.effect(
               ownership: target.ownership ?? { kind: 'workspace', teamAccess: 'selected' },
               ...(target.labels === undefined ? undefined : { labels: target.labels }),
               ...(target.teamId === undefined ? undefined : { teamId: target.teamId }),
-              ...(target.role === undefined ? undefined : { role: target.role })
+              ...(role ? { role } : undefined)
             },
             runnerId
           )
@@ -258,7 +265,8 @@ export const PairingServiceLive = Layer.effect(
           runnerId,
           workspaceId: spent.workspaceId,
           agentIdentityId: provisioned.agentIdentityId,
-          credentialHostId: provisioned.credentialHostId
+          credentialHostId: provisioned.credentialHostId,
+          ...(role ? { role } : undefined)
         }
       })
 
@@ -290,7 +298,7 @@ export const PairingServiceLive = Layer.effect(
 
         if (spent.target !== null)
           // A pairing that fails here leaves its code unspent, so the same command can be run again.
-          return yield* pairRunner(spent, spent.target, input.publicKey).pipe(
+          return yield* pairRunner(spent, spent.target, input).pipe(
             Effect.onError(() =>
               Effect.ignore(db.update(pairingCodes).set({ redeemedAt: null }).where(eq(pairingCodes.codeHash, hash)))
             ),
