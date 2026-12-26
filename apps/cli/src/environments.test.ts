@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
+import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
@@ -15,6 +16,7 @@ import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
+import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
 import {
   EngineUnderTest,
   engineSuite,
@@ -24,19 +26,22 @@ import { pinnedHarnesses } from '@kitman/agent-runtime/environment/harness-relea
 import { makeHarnesses } from '@kitman/agent-runtime/environment/harnesses'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
+import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
-import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds } from '@kitman/core'
+import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
@@ -53,6 +58,7 @@ import {
   removePlugin
 } from './docker-build.test-support'
 import { checkOutInside, copyIn } from './checkout.test-support'
+import { killDocker, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
 import { engineService, systemctl } from './engine-service.test-support'
@@ -1604,6 +1610,209 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
           }).pipe(Effect.provide(BunServices.layer)),
         { timeout: 180_000 }
       )
+
+    /** Runs Verifications on the Engine under test, and gives the sizes it reports and the Environments it has left. */
+    const verifications = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sizes-' })
+      const runnerId = `runner-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+      const sizes: ReportedSize[] = []
+
+      const engine = Context.get(
+        yield* Layer.build(
+          measuredEngine({ runnerId, file: `${directory}/sizes.json` }).pipe(
+            Layer.provide(
+              Layer.succeed(SizeReports, {
+                report: size =>
+                  Effect.sync(() => {
+                    const reported = reportedSize(size)
+
+                    if (reported !== undefined) sizes.push(reported)
+                  })
+              })
+            )
+          )
+        ),
+        Engine
+      )
+
+      const verify = yield* verifyingOn(engine, {
+        files: yield* EngineFilesUnderTest,
+        image: yield* kitmanImage,
+        runnerId
+      })
+
+      return { verify, sizes, left: engine.list({ runnerId }), engine }
+    })
+
+    it.effect(
+      "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, sizes, left } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'passes', command: 'cat app/VERSION' },
+            { name: 'fails', command: 'echo broken >&2; exit 3' }
+          ])
+
+          const inVm = yield* verify(work)
+          const inSrt = yield* verify(work, { in: 'srt' })
+
+          const untimed = (outcome: typeof inVm) =>
+            [outcome.evidence?.head, outcome.evidence?.baseline].map(tree => ({
+              ...tree,
+              checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
+            }))
+
+          expect(inVm.evidence?.head.checks).toMatchObject([
+            { name: 'passes', status: 'passed', exitCode: 0 },
+            { name: 'fails', status: 'failed', exitCode: 3, outputTail: 'broken\n' }
+          ])
+          expect(untimed(inVm)).toEqual(untimed(inSrt))
+          expect(yield* left).toEqual([])
+
+          yield* Effect.sync(() => sizes.length).pipe(
+            Effect.repeat({ until: count => count === 6, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('20 seconds')
+          )
+
+          const sized = [{ kind: 'setup' }, { kind: 'check', check: 'passes' }, { kind: 'check', check: 'fails' }]
+          expect(sizes.map(size => size.work)).toEqual([...sized, ...sized])
+
+          for (const size of sizes) expect(size).toMatchObject({ workUnitId: work.id, repoBindingId: 'repo-1' })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+          const { verify } = yield* verifications
+
+          const home = yield* fs.makeTempDirectoryScoped({
+            directory: yield* Config.String('HOME'),
+            prefix: '.kitman-test-'
+          })
+
+          yield* fs.writeFileString(`${home}/secret`, 'of this machine')
+
+          const origin = yield* checkedOrigin({
+            main: {},
+            feature: { '.tool-versions': 'jq 1.8.2\nnode 26.15.1\n' }
+          })
+
+          const outcome = yield* verify(
+            checkedWork(origin, [
+              { name: 'tools', command: 'jq --version && node --version' },
+              { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
+              { name: 'home', command: `cat ${home}/secret` },
+              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+            ])
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
+            { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
+            { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
+            { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: {},
+            feature: { ...unlinkedWorkspace(unlinkOnce), '.tool-versions': 'bun 1.5.0\n' }
+          })
+
+          const outcome = yield* verify(
+            checkedWork(origin, [
+              { name: 'removes', command: 'rm -rf "$KITMAN_RUN_FILES_DIR"' },
+              { name: 'closes', command: 'chmod 000 "$KITMAN_RUN_FILES_DIR"' },
+              resolvesKit
+            ])
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'removes', status: 'passed' },
+            { name: 'closes', status: 'passed' },
+            { name: 'resolves', status: 'passed' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      'leaves no Environment after a Verification that is cancelled, or whose check times out',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, sizes } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'slow', command: 'sleep 600' },
+            { name: 'next', command: '! grep -lzx "60[0]" /proc/[0-9]*/cmdline' }
+          ])
+
+          const timedOut = yield* verify(work, { checkTimeout: '3 seconds' })
+
+          expect(timedOut.evidence?.head.checks).toMatchObject([
+            { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+            { name: 'next', status: 'passed' }
+          ])
+          expect(yield* left).toEqual([])
+
+          const cancelled = { ...work, id: `${work.id}-cancelled` }
+          const running = yield* Effect.forkChild(verify(cancelled))
+
+          // The setup's size is finished once the check starts.
+          yield* Effect.sync(() => sizes.some(size => size.workUnitId === cancelled.id)).pipe(
+            Effect.repeat({ until: measured => measured, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('60 seconds')
+          )
+          expect(yield* left).toHaveLength(1)
+          yield* Fiber.interrupt(running)
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "runs a Verification's next check after one that ends the Environment's Docker",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+
+          const outcome = yield* verify(
+            checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+              { name: 'kills', command: killDocker },
+              { name: 'next', command: 'cat feature.txt' }
+            ])
+          )
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'kills', status: 'passed', outputTail: expect.stringMatching(/no Docker\n$/u) },
+            { name: 'next', status: 'passed', outputTail: 'new\n' }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
 
     // A machine busy with every other test can take longer, so only `test:environments` measures it.
     if (required)

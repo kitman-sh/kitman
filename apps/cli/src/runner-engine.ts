@@ -149,6 +149,19 @@ export const engineInstalled = (runnerId: string) =>
 export const runnerEngineFix = (runnerId: string) =>
   `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit ${engineServiceName(runnerId)}.service\`. Once it is fixed, restart the Runner.`
 
+/** Where Runner `runnerId`'s Engine has its files on this machine, and why it has no image to boot, if it has none. */
+export const runnerEnvironments = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { files } = yield* engineOf(runnerId)
+
+    const imageMissing = yield* defaultEnvironmentImage(files).pipe(
+      Effect.as(undefined),
+      Effect.catch(({ message }) => Effect.succeed(message))
+    )
+
+    return { files, imageMissing }
+  })
+
 /** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
 export const OpenRunnerEngine = Context.Reference<
   (runnerId: string) => Effect.Effect<EngineValue | undefined, Error, FileSystem.FileSystem | Path.Path>

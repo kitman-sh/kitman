@@ -45,6 +45,7 @@ import { processAlive, startsDetachedSleep, stopProcess } from './detached-proce
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
+import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 import {
   afterFreshService,
   afterMergeRunner,
@@ -1347,41 +1348,6 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  /**
-   * apps/web depends on utils, which needs kit, as the Release gate's checkout needed @nuxt/kit through
-   * @nuxt/test-utils: Bun's isolated linker links kit only beside utils in node_modules/.bun. The postinstall removes
-   * that link as the broken install left it.
-   */
-  const unlinkedWorkspace = (unlink: string, lockfileComment = '') => ({
-    'package.json': `{"name":"demo","workspaces":["apps/*"],"scripts":{"postinstall":"${unlink}"}}`,
-    'apps/web/package.json': '{"name":"web","dependencies":{"utils":"file:../../vendor/utils"}}',
-    'vendor/utils/package.json':
-      '{"name":"utils","version":"1.0.0","main":"index.js","dependencies":{"kit":"file:../kit"}}',
-    'vendor/utils/index.js': "require('kit')",
-    'vendor/kit/package.json': '{"name":"kit","version":"1.0.0","main":"index.js"}',
-    'vendor/kit/index.js': '',
-    'bun.lock': `{
-  ${lockfileComment}
-  "lockfileVersion": 2,
-  "configVersion": 1,
-  "workspaces": {
-    "": { "name": "demo", },
-    "apps/web": { "name": "web", "dependencies": { "utils": "file:../../vendor/utils", }, },
-  },
-  "packages": {
-    "web": ["web@workspace:apps/web"],
-    "web/utils": ["utils@file:vendor/utils", { "dependencies": { "kit": "file:../kit" } }],
-    "web/utils/kit": ["kit@file:vendor/kit", {}],
-  }
-}
-`
-  })
-
-  const unlinkOnce =
-    'test -e .unlinked-once || { touch .unlinked-once; rm node_modules/.bun/utils@*/node_modules/kit; }'
-
-  const resolvesKit = { name: 'resolves', command: `cd apps/web && bun -e "require('utils')"` }
-
   it.effect('installs again when the install left a dependency of a workspace dependency unlinked', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1421,7 +1387,7 @@ describe('verificationExecutor', () => {
   it.effect('fails the verification, naming the dependency, when installing again leaves it unresolved', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const host = yield* withManifest(unlinkedWorkspace('rm -f node_modules/.bun/utils@*/node_modules/kit'))
+      const host = yield* withManifest(unlinkedWorkspace(unlinkAlways))
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
       const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({

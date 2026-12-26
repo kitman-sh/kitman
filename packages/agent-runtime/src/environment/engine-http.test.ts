@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
@@ -7,7 +8,7 @@ import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
 import { spawnSync } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the stub serves from outside any Effect
-import { mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own on a Unix socket
 import { createServer, type Server } from 'node:http'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
@@ -24,6 +25,7 @@ type Machine = {
   readonly name: string
   readonly image: string
   readonly mounts: readonly object[]
+  readonly allowedHosts: readonly string[]
   readonly env: Record<string, string>
   labels: Record<string, string>
   state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
@@ -50,7 +52,10 @@ const stubEngine = (directory: string) => {
   let server: Server | undefined
   let cutOff: ((request: Received) => boolean) | undefined
 
-  const inMachine = (machine: Machine, text: string) => text.replaceAll('/var/tmp', () => machine.directory)
+  const inMachine = (machine: Machine, text: string) =>
+    text
+      .replaceAll('/var/tmp', () => machine.directory)
+      .replaceAll('/etc/resolv.conf', () => `${machine.directory}/resolv.conf`)
 
   const end = (machine: Machine) => {
     for (const session of machine.sessions)
@@ -81,9 +86,15 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, mounts, state }: Machine) => ({
+  const shown = ({ name, labels, mounts, allowedHosts, state }: Machine) => ({
     status: 200,
-    json: { name, labels, mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })), state }
+    json: {
+      name,
+      labels,
+      mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })),
+      allowedHosts,
+      state
+    }
   })
 
   const answer = (
@@ -108,6 +119,7 @@ const stubEngine = (directory: string) => {
         name: given.name,
         image: given.image,
         mounts: given.mounts,
+        allowedHosts: given.allowedHosts,
         env: given.env,
         labels: given.labels,
         state: 'created',
@@ -354,6 +366,32 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
           env: { UPDATES: 'off' }
         })
       })
+  )
+
+  it.live('lets an Environment reach the names it is given alone, looked up by the Engine rather than its image', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      mkdirSync(`${stub.directory}/bin`)
+      writeFileSync(`${stub.directory}/bin/ip`, '#!/bin/sh\necho default via 100.96.0.1 dev eth0\n', { mode: 0o755 })
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, hosts: ['github.com', '*.example.com'] })
+        const closed = yield* engine.create(spec)
+        yield* engine.start(id)
+        yield* engine.start(closed.id)
+
+        expect(decodeJsonStringSync(stub.received[0]?.body ?? '')).toMatchObject({
+          allowedCidrs: [],
+          allowedHosts: ['=github.com', '*.example.com'],
+          egressRules: [{ transport: 'udp', action: 'deny' }]
+        })
+        const resolverOf = (name: string) => `${stub.directory}/${name}/resolv.conf`
+
+        expect(readFileSync(resolverOf(id), 'utf8')).toBe('nameserver 100.96.0.1\n')
+        expect(existsSync(resolverOf(closed.id))).toBe(false)
+      }).pipe(Effect.provide(engineLayer(stub.socket)))
+    })
   )
 
   it.live('makes one Environment, and starts a command once, when an answer is lost', () =>

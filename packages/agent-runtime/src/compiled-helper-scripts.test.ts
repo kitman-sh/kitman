@@ -68,7 +68,8 @@ const decodeOutcome = Schema.decodeUnknownEffect(
     Schema.Struct({
       checkDocker: Schema.String,
       dockerSandbox: Schema.String,
-      halfCloseEncoder: Schema.Array(Schema.String)
+      halfCloseEncoder: Schema.Array(Schema.String),
+      linkProbe: Schema.Array(Schema.String)
     })
   )
 )
@@ -123,7 +124,9 @@ describe('a compiled Runner', () => {
 
         const mounts = helperScriptMounts(calls)
 
-        const { halfCloseEncoder, ...outcome } = yield* decodeOutcome(printed.trim().split('\n').at(-1) ?? '')
+        const { halfCloseEncoder, linkProbe, ...outcome } = yield* decodeOutcome(
+          printed.trim().split('\n').at(-1) ?? ''
+        )
 
         expect(outcome).toEqual({ checkDocker: 'started', dockerSandbox: 'started' })
         const [bun, halfCloseRelay = ''] = halfCloseEncoder
@@ -133,6 +136,11 @@ describe('a compiled Runner', () => {
         expect(yield* fs.readFileString(halfCloseRelay)).toBe(
           yield* fs.readFileString(path.join(import.meta.dirname, 'half-close-relay.ts'))
         )
+
+        for (const [index, name] of ['unresolved-dependencies.ts', 'jsonc.ts'].entries())
+          expect(yield* fs.readFileString(linkProbe[index] ?? '')).toBe(
+            yield* fs.readFileString(path.join(import.meta.dirname, name))
+          )
 
         // A pipeline check in srt runs the encoder its daemon gave, with the compiled Runner as its Bun.
         const servicePort = yield* portOf(yield* lateService)

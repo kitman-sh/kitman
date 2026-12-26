@@ -44,6 +44,7 @@ const Machine = Schema.Struct({
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
   mounts: Schema.optionalKey(Schema.Array(Mount)),
+  allowedHosts: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
@@ -84,6 +85,25 @@ export const closedNetwork = {
   allowedCidrs: [],
   allowedHosts: [],
   egressRules: [{ transport: 'udp', action: 'deny' }]
+} as const
+
+/** As smolvm lists a name: without the `=` it would allow every subdomain too. */
+const allowedHost = (host: string) => (host.startsWith('*.') ? host : `=${host}`)
+
+/**
+ * Sends name lookups to smolvm, which answers those of `allowedHosts`: Kitman's own image has a resolver that gives
+ * every name one placeholder address.
+ */
+const resolveAllowedHosts = {
+  command: [
+    'sh',
+    '-c',
+    `gateway=$(ip route show default | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')
+[ -n "$gateway" ] || { echo 'the VM has no gateway to look names up at' >&2; exit 1; }
+rm -f /etc/resolv.conf && echo "nameserver $gateway" >/etc/resolv.conf`
+  ],
+  env: {},
+  user: '0'
 } as const
 
 /** Starting an Environment pulls its image first, and a file may be large. */
@@ -215,7 +235,11 @@ const engineOver = (socket: string): EngineValue => {
   const execute = (
     environment: string,
     operation: string,
-    given: { readonly command: readonly string[]; readonly env: Readonly<Record<string, string>> }
+    given: {
+      readonly command: readonly string[]
+      readonly env: Readonly<Record<string, string>>
+      readonly user?: string
+    }
   ) =>
     Effect.gen(function* () {
       const answer = yield* ask(environment, operation, {
@@ -321,6 +345,7 @@ const engineOver = (socket: string): EngineValue => {
             // smolvm's default backend breaks Docker's own networks.
             networkBackend: 'virtio-net',
             ...closedNetwork,
+            allowedHosts: (spec.hosts ?? []).map(allowedHost),
             // Docker cannot use overlayfs on the VM's root, which is one.
             diskVolumes: ['/var/lib/docker'],
             mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
@@ -349,7 +374,7 @@ const engineOver = (socket: string): EngineValue => {
       Effect.gen(function* () {
         const operation = 'start an Environment'
 
-        const { workloadError } = yield* decoded(
+        const { workloadError, allowedHosts } = yield* decoded(
           Machine,
           operation,
           yield* ask(
@@ -364,6 +389,8 @@ const engineOver = (socket: string): EngineValue => {
           return yield* new EngineRefused({ operation, reason: `its image did not start: ${workloadError}` })
 
         yield* execute(environment, operation, awaitReady)
+
+        if ((allowedHosts ?? []).length > 0) yield* execute(environment, operation, resolveAllowedHosts)
       }),
     pause: environment =>
       Effect.gen(function* () {

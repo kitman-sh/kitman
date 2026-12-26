@@ -361,11 +361,31 @@ than these settings is not sent them.
 
 ### VMs for agents and checks
 
-`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs neither in a VM yet, so a
-Runner set to `vm` works in `srt` or `docker` instead, as one whose sandbox is missing does, and reports
-`sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm), an [Engine](#the-engine), or a
-kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, and
+agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
+missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
+an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
+
+In `vm`, the checks of one Verification, and their baseline, run in a new Environment, deleted when they end:
+
+- It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
+- Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
+  devcontainer or lockfiles install. As in the other sandboxes, a `bun install` that leaves a dependency unlinked is
+  forced once, and the Verification fails when that does not link it.
+- A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
+- It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
+- It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
+  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures.
+  The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
+  in part is closed whole. An address, or `localhost`, is not reached.
+- An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
+  is offered again, and no check fails for it.
+- A Runner deletes the Environments its checks left when it starts again after a crash.
+
+A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
+the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other
+sandbox refuses them.
 
 ### Resource classes
 

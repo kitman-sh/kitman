@@ -281,7 +281,7 @@ import {
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
-import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
+import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix, runnerEnvironments } from './runner-engine'
 import { sizeRows } from './runner-sizes'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
@@ -3506,6 +3506,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerSlicePlacement,
       makeRunnerContainers,
       makeVmHost,
+      removeLeftCheckEnvironments,
       vmSupport,
       withVm,
       probeDocker,
@@ -3700,6 +3701,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       engineFix: runnerEngineFix(input.runnerId)
     })
 
+    const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
+
     const vmTested = usesVm(settings) && runnerEngine !== undefined && vmProblemAtStart === undefined
 
     /** What this host runs `work` in, with `vm` as `configured` uses it. */
@@ -3708,6 +3711,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         host,
         vmSupport({
           work: vmWorkOf(configured),
+          imageMissing: environments?.imageMissing,
           kvm:
             vmProblem !== undefined
               ? 'broken'
@@ -3865,6 +3869,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     if (unready !== undefined) return yield* stopOn(unready)
 
+    if (runnerEngine !== undefined) yield* removeLeftCheckEnvironments(runnerEngine, input.runnerId)
+
     const teamId = input.teamId
 
     const repoBinding =
@@ -3931,9 +3937,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
 
-    /** Where the checks it starts now run. */
-    const checksNow = () => {
-      const { backends, unavailable } = hostNow('checks')
+    /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
+    const checksNow = (withoutVm = false) => {
+      const { backends, unavailable } = withoutVm ? host : hostNow('checks')
 
       return appliedCheckSandbox({
         settings: live.settings,
@@ -4487,12 +4493,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
+          /** Where commands, measures and what else does not run in `vm` run, as do checks without it. */
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
             if (deploysOnly) return undefined
 
             if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
 
-            const { sandbox: checks } = checksNow()
+            const { sandbox: checks } = checksNow(true)
 
             // With no backend a check is refused, rather than run where its settings do not say.
             if (checks === 'vm') return { runner: runnerState, backend: undefined }
@@ -4783,9 +4790,23 @@ function startCanonicalHerdrRunnerCommand(input: {
             const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
               const sandbox = checkSandbox(projectPlatform)
 
-              return sandbox === undefined
-                ? undefined
-                : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+
+              return deploysOnly ||
+                alwaysInSrt(projectPlatform) ||
+                checksNow().sandbox !== 'vm' ||
+                runnerEngine === undefined ||
+                environments === undefined
+                ? otherwise
+                : {
+                    backend: 'vm' as const,
+                    ...reach,
+                    engine: runnerEngine,
+                    files: environments.files,
+                    runnerId: input.runnerId,
+                    otherwise
+                  }
             }
 
             const execution = verificationExecutor({
@@ -4994,13 +5015,19 @@ function startCanonicalHerdrRunnerCommand(input: {
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
-                  // A stalled check is the Runner's failure: given back, the verification is offered again.
-                  Effect.catchTag('CheckStalled', stalled =>
-                    Effect.andThen(
-                      Effect.logError('runner_check_stalled', stalled.message),
-                      Effect.succeed(deferredStalledVerification(stalled))
-                    )
-                  ),
+                  // Both are the Runner's failure: given back, the verification is offered again.
+                  Effect.catchTags({
+                    CheckStalled: stalled =>
+                      Effect.andThen(
+                        Effect.logError('runner_check_stalled', stalled.message),
+                        Effect.succeed(deferredStalledVerification(stalled))
+                      ),
+                    CheckEnvironmentLost: ({ message }) =>
+                      Effect.andThen(
+                        Effect.logError('runner_check_environment_lost', message),
+                        Effect.succeed({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+                      )
+                  }),
                   failedWhenUnrun('verification'),
                   onHost
                 )
