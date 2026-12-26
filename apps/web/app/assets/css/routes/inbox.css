@@ -43,9 +43,22 @@
   white-space: nowrap;
 }
 
-.kitman-inbox-row.is-read .kitman-inbox-row-main strong {
-  font-weight: 400;
+.kitman-inbox-row-main strong,
+.kitman-inbox-row-title {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.kitman-inbox-row.has-title strong {
   color: var(--ui-text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.kitman-inbox-row.is-read :is(strong, .kitman-inbox-row-title) {
+  font-weight: 500;
 }
 
 .kitman-inbox-row-heading {

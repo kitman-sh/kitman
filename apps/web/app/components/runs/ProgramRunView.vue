@@ -778,6 +778,7 @@ const statusColor = (status: string) => {
               @confirm="stop"
               @keep="keepRunning"
             />
+            <div class="kitman-run-about">
             <ul class="kitman-run-facts" aria-label="About this Run">
               <li>
                 <RunsRunStatusPill :status="status" />
@@ -829,6 +830,8 @@ const statusColor = (status: string) => {
               </li>
               <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
             </ul>
+              <RunsRunKitman :state="state" :loop-id="run.loopId" />
+            </div>
             <p v-if="shown.closures.length" class="text-sm text-muted">
               Closed as {{ shown.closures[0]?.kind }} by {{ shown.closures[0]?.closedByUserId }} · <CommonTimestamp :at="shown.closures[0]?.closedAt" /><span v-if="shown.closures[0]?.reason">: {{ shown.closures[0]?.reason }}</span>
             </p>

@@ -8,6 +8,7 @@
   --kitman-theme-color: #eafbf4;
   --kitman-canvas: oklch(1 0 0);
   --kitman-surface: oklch(1 0 0);
+  --kitman-field: var(--mint);
   --kitman-side: oklch(0.974 0.02 169.4);
   --kitman-card: oklch(0.974 0.003 219.5);
   --kitman-elevated: oklch(1 0 0);
@@ -174,6 +175,7 @@
   --kitman-theme-color: #10182b;
   --kitman-canvas: oklch(0.276 0.049 265.3);
   --kitman-surface: oklch(0.252 0.046 265.5);
+  --kitman-field: var(--ink);
   --kitman-side: oklch(0.212 0.04 265.8);
   --kitman-card: oklch(0.31 0.053 265.5);
   --kitman-elevated: oklch(0.31 0.053 265.5);
@@ -422,6 +424,12 @@ a.kitman-nav-heading:hover {
   }
 
   .kitman-runner-chip {
+    /* The dot is read on mint, by day and by night. */
+    --ui-success: var(--leaf);
+    --ui-warning: oklch(0.5 0.11 75);
+    --ui-error: oklch(0.45 0.17 5);
+
+    position: relative;
     min-height: 5.5rem;
     flex-wrap: wrap;
     align-content: flex-end;
@@ -433,6 +441,21 @@ a.kitman-nav-heading:hover {
     color: var(--ink);
     font-weight: 700;
     padding: 0.625rem 0.75rem 1.375rem;
+  }
+
+  .kitman-runner-chip .kitman-nav-detail {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+    color: var(--ink);
+    text-align: start;
+  }
+
+  .kitman-runner-kennel {
+    position: absolute;
+    right: 0.75rem;
+    bottom: 0.625rem;
+    display: block;
+    width: 4rem;
   }
 
   .kitman-runner-chip:hover,
@@ -2422,7 +2445,9 @@ input.kitman-workflow-swatch {
     transform: none !important;
   }
 
-  .dog * {
+  .dog,
+  .dog *,
+  .scene * {
     animation: none !important;
   }
 }
@@ -3798,6 +3823,10 @@ button.kitman-file-tile:hover,
   }
 }
 
+.kitman-figure {
+  display: block;
+}
+
 /* Kitman stands in the coat for the light it is in. */
 .kitman-by-night,
 .dark .kitman-by-day {
@@ -3830,6 +3859,7 @@ button.kitman-file-tile:hover,
 .kitman-tabs {
   display: flex;
   width: fit-content;
+  align-self: flex-start;
   max-width: 100%;
   gap: 0.125rem;
   overflow-x: auto;
@@ -3864,4 +3894,78 @@ button.kitman-file-tile:hover,
 .kitman-tab:focus-visible {
   outline: 3px solid var(--kitman-focus);
   outline-offset: -3px;
+}
+
+/* A plain field of the brand's colour, with one card on it: sign-in, setup's end and a lost page. */
+.kitman-auth-layout {
+  min-height: 100svh;
+  background: var(--kitman-side);
+}
+
+.kitman-auth-shell {
+  background: var(--kitman-field);
+}
+
+.kitman-lost {
+  display: grid;
+  min-height: 100svh;
+  place-items: center;
+  padding: 1rem;
+}
+
+.kitman-lost-card {
+  position: relative;
+  display: grid;
+  gap: 1.25rem;
+  width: min(34rem, 100%);
+  margin-top: 6rem;
+  border-radius: var(--kitman-radius-paper);
+  background: var(--kitman-canvas);
+  padding: 2rem;
+}
+
+.kitman-lost-dog {
+  position: absolute;
+  right: 2rem;
+  bottom: calc(100% - 4px);
+  width: 9.5rem;
+}
+
+.kitman-empty-dog {
+  width: 7rem;
+  margin-bottom: 0.25rem;
+}
+
+/* Asleep, it only breathes. */
+.dream-breath .dog-body {
+  animation: kitman-breathe 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes kitman-breathe {
+  from {
+    transform: scale(1.02, 0.97);
+  }
+
+  to {
+    transform: scale(0.99, 1.01);
+  }
+}
+
+/* What Kitman would choose. */
+.kitman-pick {
+  border-radius: 999px;
+  background: var(--butter);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  padding-inline: 0.5rem;
+}
+
+@layer base {
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
 }

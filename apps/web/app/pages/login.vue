@@ -87,12 +87,10 @@ async function signIn(provider: SignInProvider) {
 <template>
   <main class="kitman-auth-shell grid min-h-svh place-items-center p-4">
     <section class="kitman-sign-in" aria-labelledby="sign-in-heading">
-      <div class="flex items-center gap-2">
-        <img class="size-8" src="/kitman-signal.svg" alt="">
-        <strong class="text-lg text-highlighted">Kitman</strong>
-      </div>
+      <CommonKitman class="kitman-sign-in-dog wag-slow blink" ground="var(--kitman-field)" holds />
+      <KitmanWordmark :height="30" />
       <div class="grid gap-1">
-        <h1 id="sign-in-heading" class="text-[1.375rem] font-semibold text-highlighted">Work with agents, side by side</h1>
+        <h1 id="sign-in-heading" class="text-title text-highlighted">Work with agents, side by side<BallDot /></h1>
         <p class="text-muted">Sign in with your forge account. Pending invitations are accepted for you.</p>
       </div>
       <UAlert
@@ -134,12 +132,21 @@ async function signIn(provider: SignInProvider) {
 
 <style scoped>
 .kitman-sign-in {
+  position: relative;
   display: grid;
   gap: 1rem;
-  width: min(25rem, 100%);
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.75rem;
-  background: var(--ui-bg);
-  padding: 1.75rem;
+  width: min(26rem, 100%);
+  margin-top: 5rem;
+  border-radius: var(--kitman-radius-paper);
+  background: var(--kitman-canvas);
+  padding: 2rem;
+}
+
+/* Kitman stands on the card. */
+.kitman-sign-in-dog {
+  position: absolute;
+  right: 2rem;
+  bottom: calc(100% - 3px);
+  width: 8.5rem;
 }
 </style>

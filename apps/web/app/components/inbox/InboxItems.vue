@@ -584,10 +584,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div role="status">
           <UEmpty
             v-if="rows.length === 0"
-            icon="i-lucide-inbox"
             :title="emptyTitle[filter]"
             :description="filter === 'inbox' ? 'New Questions, reviews and mentions arrive here live.' : undefined"
-          />
+          >
+            <template #leading><CommonKitman class="kitman-empty-dog dream-breath" asleep /></template>
+          </UEmpty>
         </div>
         <div v-if="openQuestions.length > 1" class="kitman-inbox-questionnaire-offer">
           <span>{{ openQuestions.length }} Questions are waiting on you.</span>

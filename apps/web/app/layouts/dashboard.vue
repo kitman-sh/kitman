@@ -501,6 +501,14 @@ onBeforeUnmount(() => {
       />
     </ClientOnly>
 
+    <ClientOnly>
+      <InboxTabIcon
+        v-if="selectedWorkspaceId && personId"
+        :workspace-id="selectedWorkspaceId"
+        :user-id="personId"
+      />
+    </ClientOnly>
+
     <nav class="kitman-sidebar" aria-label="Main">
       <div class="kitman-sidebar-brand">
         <KitmanWordmark class="kitman-sidebar-wordmark" :height="28" />

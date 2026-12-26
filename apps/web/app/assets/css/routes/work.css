@@ -263,6 +263,10 @@
   background: color-mix(in oklab, var(--kitman-live-soft) 55%, var(--kitman-surface));
 }
 
+.kitman-task-run-current:has(> :first-child .kitman-status-needs-you) {
+  background: var(--kitman-attention-soft);
+}
+
 .kitman-task-side {
   display: grid;
   gap: 1rem;
