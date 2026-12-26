@@ -19,6 +19,8 @@ const servedRoutes = new Set([
   '/change-password',
   '/revoke-other-sessions',
   '/delete-user',
+  '/profile/avatar-sources',
+  '/profile/avatar-from-source',
   // A Workspace's people.
   '/organization/list-members',
   '/organization/invite-member',

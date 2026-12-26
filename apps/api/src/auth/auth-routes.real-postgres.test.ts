@@ -3,6 +3,7 @@ import { createId } from '@kitman/core'
 import { digestSha256, randomBase64Url } from '@kitman/core/crypto'
 import { oauthClients } from '@kitman/db'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -88,7 +89,10 @@ contract("Better Auth's routes over HTTP", () => {
       expect(page.status).toBe(200)
       expect(yield* Effect.promise(() => page.text())).toContain('Authorize Kitman CLI')
 
-      const me = yield* app.call('GET', '/v1/me', { bearer, headers: { 'x-kitman-rpc-protocol': '6' } })
+      const me = yield* app.call('GET', '/v1/me', {
+        bearer,
+        headers: { [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion) }
+      })
 
       expect(me.status).toBe(200)
       expect(yield* Effect.promise(() => me.json())).toMatchObject({ userId: ada.id })

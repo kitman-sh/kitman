@@ -757,6 +757,7 @@ describe('build', () => {
           'opened/approve'
         ])
         expect(run.verifyLaunches.map(launch => [launch.step, launch.changedSince])).toEqual([
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', upToDate.base],
           ['rallied/reviewed#2/verify', upToDate.base]
         ])
@@ -3048,7 +3049,7 @@ describe('build', () => {
           expect(asked).toHaveLength(1)
           expect(run.verifyLaunches).toEqual([
             { step: 'implemented/declared', tier: 'inner', checks: [], resourceClass: 'io' },
-            { step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }
+            { step: 'rallied/reviewed/verify', tier: 'inner', changedSince: upToDate.base, suggested: added }
           ])
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
           expect(opened[0]?.body).toContain('| test (suggested by the agent) | `mise run test` | passed |')
@@ -3078,7 +3079,11 @@ describe('build', () => {
             const { run, asked } = yield* buildOn(declared, {}, { 'rallied/reviewed/verify': passing('r1') })
 
             expect(asked).toEqual([])
-            expect(run.verifyLaunches.at(-1)).toEqual({ step: 'rallied/reviewed/verify', tier: 'inner' })
+            expect(run.verifyLaunches.at(-1)).toEqual({
+              step: 'rallied/reviewed/verify',
+              tier: 'inner',
+              changedSince: upToDate.base
+            })
             expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
           }
         })
@@ -3092,7 +3097,9 @@ describe('build', () => {
           })
 
           expect(asked).toEqual([])
-          expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }])
+          expect(run.verifyLaunches).toEqual([
+            { step: 'rallied/reviewed/verify', tier: 'inner', changedSince: upToDate.base, suggested: added }
+          ])
         })
       ))
 

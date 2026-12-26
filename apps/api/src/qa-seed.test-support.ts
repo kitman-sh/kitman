@@ -120,10 +120,10 @@ export const signIn = (app: App, email: string) =>
       .join('; ')
   })
 
-/** What an SDK client needs to call `app` in this process. */
+/** What an SDK client needs to call `app` in this process: with a cookie, as Kitman's own pages do. */
 export const connectionTo = (app: App, headers: Record<string, string>) => ({
   baseUrl,
-  headers,
+  headers: { ...(headers['cookie'] === undefined ? undefined : { origin: baseUrl }), ...headers },
   fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => app.handle(new Request(input, init)), {
     preconnect: () => {}
   })

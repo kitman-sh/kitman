@@ -16,7 +16,6 @@ import { and, eq } from 'drizzle-orm'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { approveOption } from './approval-decision'
 import { isWorkspaceAdminIn } from './approval-questions'
 import type { DeployFileReader } from './deploy-file-reader'
 import { shownDeployFile, visibleText } from './deploy-file-versions'
@@ -31,6 +30,8 @@ import { workspaceAdminsOf } from './runner-people'
 type Verification = typeof runVerifications.$inferSelect
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
+
+const approveOption = 'Approve'
 
 export const refuseOption = 'Refuse'
 
