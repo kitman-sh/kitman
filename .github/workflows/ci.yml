@@ -3,11 +3,12 @@
 # Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
 # request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
 # member reads it first, then pushes its branch here.
+#
+# Nothing runs on master itself: the merge queue checks the very commit that becomes master's head, and a Release takes
+# that as its proof. A push past the queue has no checks here, and the Release runs the repository's own.
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
   merge_group:
 
@@ -19,13 +20,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  platform:
-    if: github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+  # Everything but the Vitest suite, which is most of the work and runs beside this in shards.
+  checks:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
+    timeout-minutes: 30
+    env: &platform-env
       KITMAN_API_URL: http://localhost:3002
-      SOURCE_DATE_EPOCH: "0"
+      SOURCE_DATE_EPOCH: '0'
       POSTGRES_URL: postgres://kitman:kitman@localhost:5432/kitman
       # The migration-history test compares with the target branch; a GitHub checkout has no origin/HEAD.
       MIGRATION_TARGET: origin/${{ github.base_ref || 'master' }}
@@ -35,48 +37,52 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      # Not a service container: those cannot pass postgres its flags. The suite's concurrent files exceed the default
-      # 100 connections, and a disposable server needs no crash durability.
-      - name: Start Postgres
-        run: |
-          image="$(scripts/pull-postgres.sh)"
-          docker run -d --name postgres -p 5432:5432 \
-            -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
-            -e POSTGRES_INITDB_ARGS='--locale=C --encoding=UTF8' \
-            "$image" postgres -c max_connections=400 -c fsync=off -c full_page_writes=off
-      # The Bun version the project pins.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.5.0
-      - run: bun install --frozen-lockfile
-      # The herdr-core contract tests run against a real core, and fail without one.
-      - name: Install herdr-core
-        env:
-          HERDR_CORE_VERSION: 0.1.23
-          HERDR_CORE_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
-        run: |
-          archive="$RUNNER_TEMP/herdr-core.tar.gz"
-          curl -fsSL -o "$archive" \
-            "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/herdr-core-linux-x86_64.tar.gz"
-          echo "$HERDR_CORE_SHA256  $archive" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf "$archive" -C "$HOME/.local/bin" herdr-core
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Wait for Postgres
-        run: timeout 60 sh -c 'until docker exec postgres pg_isready -U kitman -d kitman; do sleep 1; done'
-      - run: bun run db:migrate
+      - uses: ./.github/actions/platform
       - run: bun scripts/verify-container-closure.ts
       - run: bun run lint
       - run: bun run typecheck
       - run: bun --filter @kitman/web build
       - run: bun --filter @kitman/site build
       - run: bun run check:web-bundle-size
-      - run: bun run test
+      - run: bun run test:rest
       - run: bun scripts/code-mode-smoke.ts
 
-  # The desktop app is a Rust crate, outside the Bun workspace that the platform job checks.
+  tests:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      # A failing shard leaves the others running, so one round shows every failing test.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+      - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The one name the merge rules wait for. It always runs: a required check that is skipped counts as passed, and
+  # GitHub skips a job whose `needs` failed.
+  platform:
+    if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [checks, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        run: test "$CHECKS $TESTS" = 'success success'
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          TESTS: ${{ needs.tests.result }}
+
+  # The desktop app is a Rust crate, outside the Bun workspace that the jobs above check.
   desktop:
-    if: github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:

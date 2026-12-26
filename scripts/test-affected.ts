@@ -9,7 +9,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand, runScript, ScriptError } from './script'
 
 type Suite = {
-  /** One command of `test:suites`. */
+  /** One command of `test:suites`, or of the `test:rest` it runs. */
   readonly run: string
   /** Files its tests use without importing them: a change to one runs the suite whole. */
   readonly reads: readonly string[]
