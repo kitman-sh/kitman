@@ -16,10 +16,13 @@ import {
   engineSuite,
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
+import { pinnedHarnesses } from '@kitman/agent-runtime/environment/harness-releases'
+import { makeHarnesses } from '@kitman/agent-runtime/environment/harnesses'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
+import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
@@ -29,17 +32,19 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
 import { createServer as createHttpsServer } from 'node:https'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
-import { harnessArchive, type HarnessUnderTest, harnessesUnderTest } from './harnesses.test-support'
+import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
 import { engineUnit, freePort } from './runner-engine'
+import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
 /** From a mirror of Docker Hub, which refuses many pulls. */
@@ -186,6 +191,60 @@ const kitmanImage = Effect.gen(function* () {
 
   return yield* defaultEnvironmentImage(files)
 })
+
+/** The Harnesses of a Runner on the Engine under test, and its `kitman`, built here once as for any checkout. */
+const runnerHarnesses = Effect.fnUntraced(function* (
+  previous: Effect.Effect<readonly PinnedHarnessId[]> = Effect.succeed([])
+) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = (yield* EngineFilesUnderTest).harnesses
+  const kitman = `${directory}/kitman-build`
+  const root = `${import.meta.dirname}/../../..`
+
+  if (!(yield* fs.exists(kitman)))
+    yield* runCommand(
+      'bun',
+      [`${root}/scripts/compile-kitman.ts`, `${root}/apps/cli/src/index.ts`, `bun-linux-${process.arch}`, kitman],
+      { timeout: '10 minutes' }
+    )
+
+  const { forEnvironment } = yield* makeHarnesses({ directory, previous })
+  const fetch = yield* keptDownloads(`${yield* downloads}/harnesses`)
+
+  return (harnesses: readonly PinnedHarnessId[]) =>
+    forEnvironment(harnesses).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+})
+
+type EnvironmentHarnesses = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof runnerHarnesses>>>>
+
+/** What a shell script prints in a started Environment of `image` with `given` mounted, and how it exits. */
+const environmentWith = Effect.fnUntraced(function* (image: EnvironmentImage, { env, mounts }: EnvironmentHarnesses) {
+  const engine = yield* Engine
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId: 'runner-1',
+      work: { kind: 'other' },
+      image,
+      cpus: 2,
+      memory: GiB.make(2),
+      env,
+      mounts
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  return (script: string) =>
+    Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
+})
+
+/** Tries to change `file` of the mount at `target` as root, and prints each way that worked. */
+const changes = (target: string, file: string) => `[ "$(id -u)" = 0 ] || echo not root
+for attempt in 'touch ${target}/new' 'mkdir ${target}/new' 'rm -f ${file}' 'echo changed >${file}' 'chmod 777 ${file}' 'mv ${file} ${file}.old'; do
+  if sh -c "$attempt" 2>/dev/null; then echo "$attempt"; fi
+done`
 
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
@@ -385,24 +444,32 @@ echo 'echo helo' >greeting.sh
 echo 'if [ "$(sh greeting.sh)" = hello ]; then echo greeting passed; else echo greeting failed; exit 1; fi' >test.sh
 ! ${runsTheTest}`
 
-/** An Environment of Kitman's image with `harness` unpacked and set up, which reaches only a fake model server. */
+/** An Environment of Kitman's image with `harness` mounted and set up, which reaches only a fake model server. */
 const machineWithHarness = Effect.fnUntraced(function* (harness: HarnessUnderTest) {
   const machines = yield* Machines
 
   const { port, requests } = yield* fakeModelServer({
     shell: harness.shell,
-    commands: [runsTheTest, fixesTheTest],
-    archive: yield* harnessArchive(harness, `${yield* downloads}/harnesses`)
+    commands: [runsTheTest, fixesTheTest]
   })
 
   const { address } = yield* egressDeciderTo({ destination: modelAddress, port })
-  const machine = yield* machines.create(yield* kitmanImage, { allowedHosts: [], cpus: 2, memoryMb: 2048 })
+  const { env, harnesses, mounts } = yield* (yield* runnerHarnesses())([harness.id])
+
+  const machine = yield* machines.create(yield* kitmanImage, {
+    allowedHosts: [],
+    cpus: 2,
+    memoryMb: 2048,
+    env,
+    mounts: mounts.map(mount => ({ ...mount, readonly: true }))
+  })
+
   yield* machines.start(machine, { address, token: 'd'.repeat(64), mediated: true })
 
   const { path, content } = harness.settings(`http://${modelAddress}/v1`)
   yield* machines.shell(
     machine,
-    `mkdir -p ~/harness "$(dirname ~/${path})" && curl -fsS http://${modelAddress}/archive | tar -xz -C ~/harness
+    `mkdir -p "$(dirname ~/${path})"
 cat >~/${path} <<'EOF'
 ${content}
 EOF`
@@ -415,7 +482,7 @@ EOF`
     run: (args: string) =>
       machines.shell(
         machine,
-        `cd ~/repository && OPENAI_API_KEY=${modelKey} ~/harness/${harness.program} ${args} </dev/null 2>&1`
+        `cd ~/repository && OPENAI_API_KEY=${modelKey} ${harnesses[harness.id]?.program} ${args} </dev/null 2>&1`
       )
   }
 })
@@ -797,9 +864,91 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       { timeout: 180_000 }
     )
 
+    it.effect(
+      'mounts each Harness and `kitman` so that even root in the Environment cannot change them',
+      () =>
+        Effect.gen(function* () {
+          const given = yield* (yield* runnerHarnesses())(['codex', 'pi'])
+          const shell = yield* environmentWith(images.alpine, given)
+
+          for (const { source, target } of given.mounts) {
+            const [name] = (yield* runCommand('find', [source, '-type', 'f', '-printf', '%P\n'])).split('\n')
+            const file = `${target}/${name}`
+            const contents = runCommand('sh', ['-c', 'cd "$0" && find . -type f -exec sha256sum {} + | sort', source])
+            const before = yield* contents
+
+            // The file is there, so what fails is changing it.
+            expect(yield* shell(`test -s ${file} && echo there`)).toMatchObject({ output: 'there\n' })
+            expect(yield* shell(changes(target, file))).toMatchObject({ output: '', exit: { exitCode: 0 } })
+            expect(yield* shell(`mount -o remount,rw ${target} 2>/dev/null; ${changes(target, file)}`)).toMatchObject({
+              output: '',
+              exit: { exitCode: 0 }
+            })
+            expect(yield* contents).toBe(before)
+          }
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'mounts the previous version of a Harness set to it in the next Environment, and leaves the last one as it is',
+      () =>
+        Effect.gen(function* () {
+          let settings = defaultRunnerSettings(true)
+          const forEnvironment = yield* runnerHarnesses(Effect.sync(() => settings.previousHarnesses))
+
+          const codexIn = Effect.gen(function* () {
+            const given = yield* forEnvironment(['codex'])
+            const shell = yield* environmentWith(images.alpine, given)
+
+            return { version: Effect.map(shell(`${given.harnesses.codex?.program} --version`), ({ output }) => output) }
+          })
+
+          const { current, previous } = pinnedHarnesses.codex
+          const before = yield* codexIn
+          expect(yield* before.version).toContain(current.version)
+
+          settings = {
+            ...settings,
+            previousHarnesses: previousHarnessesAfter(
+              settings.previousHarnesses,
+              harnessVersionFromFlag('codex=previous')
+            )
+          }
+
+          const after = yield* codexIn
+          expect(yield* after.version).toContain(previous.version)
+          expect(yield* before.version).toContain(current.version)
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      "runs every Harness at its pinned version, and `kitman`, from their mounts as the image's own user",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(PinnedHarnessIds)
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+
+          for (const harness of PinnedHarnessIds)
+            expect(yield* shell(`${given.harnesses[harness]?.program} --version </dev/null`)).toMatchObject({
+              output: expect.stringContaining(pinnedHarnesses[harness].current.version),
+              exit: { exitCode: 0 }
+            })
+
+          expect(yield* shell(`${given.kitman} --version`)).toMatchObject({
+            output: 'dev\n',
+            exit: { exitCode: 0 }
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     for (const harness of harnessesUnderTest)
       it.effect(
-        `has ${harness.name} ${harness.version} fix a failing test in an Environment with an API key and a fake model`,
+        `has ${pinnedHarnesses[harness.id].name} ${pinnedHarnesses[harness.id].current.version} fix a failing test in an Environment with an API key and a fake model`,
         ({ skip }) =>
           Effect.gen(function* () {
             skip(dockerObstacle !== undefined, dockerObstacle)
@@ -807,7 +956,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
             const { requests, run, shell } = yield* machineWithHarness(harness)
             yield* shell(failingRepository)
 
-            expect(yield* run('--version')).toContain(harness.version)
+            expect(yield* run('--version')).toContain(pinnedHarnesses[harness.id].current.version)
             yield* run(`${harness.args} 'Fix the failing test'`)
 
             const last = requests.findLast(({ toolOutputs }) => toolOutputs.length > 0)

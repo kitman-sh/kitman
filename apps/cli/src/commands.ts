@@ -210,7 +210,10 @@ import {
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
+  type HarnessVersionChoices,
+  harnessVersionFromFlag,
   isRunnerSettingFlag,
+  previousHarnessesAfter,
   roomRow,
   roomStartsNothing,
   sandboxProblems,
@@ -459,6 +462,7 @@ type CommandFlags = {
   to?: string
   /** `kitman runner settings`: the settings to change. */
   runnerSettings?: RunnerSettingsUpdate
+  harnessVersions?: HarnessVersionChoices
   since?: string
   timeUntil?: string
   withoutPrereleases?: boolean
@@ -799,6 +803,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (flags.closure !== undefined && flags.closure !== kind)
         throw new Error('run close takes one of --complete or --abandoned')
       flags.closure = kind
+    } else if (group === 'runner' && action === 'settings' && arg === '--harness-version') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error(`${arg} requires a value`)
+      flags.harnessVersions = { ...flags.harnessVersions, ...harnessVersionFromFlag(value) }
     } else if (group === 'runner' && action === 'settings' && arg !== undefined && isRunnerSettingFlag(arg)) {
       const value = args[++index]
 
@@ -2687,17 +2696,27 @@ function runnerCommand(args: readonly string[]) {
           command.flags.json
         )
 
-      const changed =
-        command.flags.runnerSettings === undefined
-          ? yield* client.getRunner(runner.id)
-          : yield* client.updateRunnerSettings(runner.id, command.flags.runnerSettings)
+      const keepsNone = new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
+      const { harnessVersions, runnerSettings } = command.flags
+      let update = runnerSettings
 
-      if (changed.settings === undefined)
-        return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
+      if (harnessVersions !== undefined) {
+        const { settings } = yield* client.getRunner(runner.id)
+
+        if (settings === undefined) return yield* keepsNone
+        update = { ...update, previousHarnesses: previousHarnessesAfter(settings.previousHarnesses, harnessVersions) }
+      }
+
+      const changed =
+        update === undefined
+          ? yield* client.getRunner(runner.id)
+          : yield* client.updateRunnerSettings(runner.id, update)
+
+      if (changed.settings === undefined) return yield* keepsNone
 
       yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
 
-      return yield* changesRoom(command.flags.runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
+      return yield* changesRoom(runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
     }
 
     if (command.action === 'sizes') {

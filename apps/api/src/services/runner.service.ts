@@ -35,6 +35,7 @@ import {
   RunnerUpdate as RunnerUpdateSchema,
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
+  runnerBeforePreviousHarnesses,
   runnerBeforeRoom,
   runnerBeforeVm,
   runnerSettingChanges,
@@ -499,13 +500,19 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<RunnerFlightDeck, Error>
   /**
    * `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work.
-   * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out; `beforeRoom`: nor `memoryGib` and `cpuCores`.
+   * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out; `beforeRoom`: nor `memoryGib` and `cpuCores`;
+   * `beforePreviousHarnesses`: nor `previousHarnesses`.
    */
   readonly heartbeat: (
     actor: ActorContext,
     runnerId: string,
     input: RunnerHeartbeatInput,
-    options?: { readonly protocolOutdated?: boolean; readonly beforeVm?: boolean; readonly beforeRoom?: boolean }
+    options?: {
+      readonly protocolOutdated?: boolean
+      readonly beforeVm?: boolean
+      readonly beforeRoom?: boolean
+      readonly beforePreviousHarnesses?: boolean
+    }
   ) => Effect.Effect<Runner, Error>
   readonly updateCapabilities: (
     actor: ActorContext,
@@ -4531,7 +4538,10 @@ export const RunnerServiceLive = Layer.effect(
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
 
-              const withRoom = options?.beforeRoom === true ? runnerBeforeRoom(current) : current
+              const withHarnesses =
+                options?.beforePreviousHarnesses === true ? runnerBeforePreviousHarnesses(current) : current
+
+              const withRoom = options?.beforeRoom === true ? runnerBeforeRoom(withHarnesses) : withHarnesses
               const view = options?.beforeVm === true ? runnerBeforeVm(withRoom) : withRoom
 
               // A Runner on an older protocol cannot read these settings, and keeps those it runs with until it updates.

@@ -23,6 +23,8 @@ const temporaryDirectory = temporaryDirectories()
 type Machine = {
   readonly name: string
   readonly image: string
+  readonly mounts: readonly object[]
+  readonly env: Record<string, string>
   labels: Record<string, string>
   state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
   /** Grows at every reading, and starts anew at every boot and resume, as smolvm's does. */
@@ -65,7 +67,7 @@ const stubEngine = (directory: string) => {
     const { status, stdout, stderr } = spawnSync(
       'sh',
       ['-c', 'PATH="$0:$PATH" exec "$@"', `${directory}/bin`, ...command],
-      { env: { ...process.env, ...given.env }, maxBuffer: 4 * 1024 * 1024 }
+      { env: { ...process.env, ...machine.env, ...given.env }, maxBuffer: 4 * 1024 * 1024 }
     )
 
     for (const name of new Bun.Glob('*/id').scanSync({ cwd: machine.directory }))
@@ -79,7 +81,10 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, state }: Machine) => ({ status: 200, json: { name, labels, state } })
+  const shown = ({ name, labels, mounts, state }: Machine) => ({
+    status: 200,
+    json: { name, labels, mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })), state }
+  })
 
   const answer = (
     { method, path }: Received,
@@ -102,6 +107,8 @@ const stubEngine = (directory: string) => {
       const made: Machine = {
         name: given.name,
         image: given.image,
+        mounts: given.mounts,
+        env: given.env,
         labels: given.labels,
         state: 'created',
         cpuMillis: 0,
@@ -321,12 +328,18 @@ describe('the Engine over its socket', () => {
 // The wrapper that commands run in reads Linux's /proc.
 describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine over its socket', () => {
   it.live(
-    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, and no network it may reach',
+    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, only read-only mounts, and no network',
     () =>
       Effect.gen(function* () {
         const stub = yield* servedStub('keng-')
         const created = Schema.decodeEffect(Schema.fromJsonString(Schema.Json))
-        yield* Effect.flatMap(Engine, engine => engine.create(spec)).pipe(Effect.provide(engineLayer(stub.socket)))
+        yield* Effect.flatMap(Engine, engine =>
+          engine.create({
+            ...spec,
+            mounts: [{ source: '/srv/harness', target: '/opt/harness' }],
+            env: { UPDATES: 'off' }
+          })
+        ).pipe(Effect.provide(engineLayer(stub.socket)))
 
         expect(yield* created(stub.received[0]?.body ?? '')).toMatchObject({
           image: spec.image,
@@ -334,7 +347,9 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
           memoryMb: 3072,
           networkBackend: 'virtio-net',
           allowedCidrs: [],
-          diskVolumes: ['/var/lib/docker']
+          diskVolumes: ['/var/lib/docker'],
+          mounts: [{ source: '/srv/harness', target: '/opt/harness', readonly: true }],
+          env: { UPDATES: 'off' }
         })
       })
   )

@@ -28,12 +28,14 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
 - **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use.
+- **Harness versions**, with the CLI: each `kitman` release pins two versions of Claude Code, Codex, Pi, OpenCode and Antigravity for work in VMs, and downloads them from their makers. `--harness-version codex=previous` gives the next VM the older one, for when a new version misbehaves; `codex=current` undoes it. Work outside a VM uses the Harness installed on your machine. No version of kitman runs agents in a VM yet, so this changes nothing until one does.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts.
 
 ```sh
 kitman runner settings <runner> --io-concurrency 4 --check-hosts github.com
 kitman runner settings <runner> --priority background
 kitman runner settings <runner> --memory 24 --cpu auto
+kitman runner settings <runner> --harness-version codex=previous
 ```
 
 The Runner's page shows where what the Runner applies differs from its settings, and why.

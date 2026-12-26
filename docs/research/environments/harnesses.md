@@ -110,13 +110,12 @@ and, for Codex and OpenCode, the helper's report.
 `bun run test:environments` has one case for each Harness, "has … fix a failing test in an Environment with an API key and
 a fake model", in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). The key is made up.
 
-Each case unpacks the pinned release in a VM of Kitman's image whose decider allows only the fake model server. The model
+Each case mounts the pinned release read-only in a VM of Kitman's image whose decider allows only the fake model server. The model
 has the Harness run the failing test, then fix it and run it again. The case checks that both outputs came back to the
 model, that each request carried the key, and that the test then passes in the VM.
 
-The machine downloads the release and checks its sha256, and the VM fetches it from there. So the case does not cover
-installing from the maker's hosts. smolvm's resolver is closed in that VM, so the case does not record the hosts above
-either.
+The machine downloads the release from its maker and checks its sha256, as a Runner does; the VM fetches nothing.
+smolvm's resolver is closed in that VM, so the case does not record the hosts above either.
 
 The cases need KVM and Docker, and are skipped without them, so Kitman's own checks may not run them: a person runs
 `bun run test:environments` before a merge.
@@ -129,7 +128,7 @@ The cases need KVM and Docker, and are skipped without them, so Kitman's own che
 - arm64. The suite pins those archives too, but none was run.
 - Resuming in another version of a Harness.
 
-Still to decide, in KIT-1369 or later: whether an Environment may reach `models.opencode.ai`, or Kitman lists OpenCode's
+Still to decide: whether an Environment may reach `models.opencode.ai`, or Kitman lists OpenCode's
 models in its settings.
 
 ## Sources

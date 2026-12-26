@@ -37,10 +37,13 @@ const label = {
   cpuMillis: 'kitman.cpu-millis'
 } as const
 
+const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
+
 const Machine = Schema.Struct({
   name: Schema.String,
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
+  mounts: Schema.optionalKey(Schema.Array(Mount)),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
@@ -98,7 +101,7 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels }: Machine): Environment | undefined => {
+const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -106,7 +109,13 @@ const environmentOf = ({ name, state, labels }: Machine): Environment | undefine
   const repoBindingId = labels[label.repoBinding]
 
   if (runnerId === undefined || !isKind(kind)) return undefined
-  const own = { id: name, runnerId, state: environmentState(state) }
+
+  const own = {
+    id: name,
+    runnerId,
+    state: environmentState(state),
+    ...(mounts.length === 0 ? undefined : { mounts })
+  }
 
   if (kind === 'other')
     return {
@@ -304,6 +313,8 @@ const engineOver = (socket: string): EngineValue => {
             allowedCidrs: [],
             // Docker cannot use overlayfs on the VM's root, which is one.
             diskVolumes: ['/var/lib/docker'],
+            mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+            env: spec.env ?? {},
             labels: present({ [label.runner]: spec.runnerId, ...workLabels(spec.work) })
           })
         },
@@ -313,7 +324,13 @@ const engineOver = (socket: string): EngineValue => {
       // The name is new, so a conflict is with this very request, made before its answer was lost.
       if (!succeeded(answer) && answer.status !== 409) return yield* refusal(operation, answer)
 
-      return { id, runnerId: spec.runnerId, work: spec.work, state: 'created' } satisfies Environment
+      return {
+        id,
+        runnerId: spec.runnerId,
+        work: spec.work,
+        state: 'created',
+        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
+      } satisfies Environment
     })
 
   return {

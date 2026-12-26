@@ -1,5 +1,7 @@
 import {
   NetworkHost,
+  PinnedHarnessId,
+  PinnedHarnessIds,
   PinnedImage,
   RunnerExecutionBackend,
   RunnerSettingNames,
@@ -270,6 +272,26 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
   return update
 }
 
+export type HarnessVersionChoices = { readonly [Harness in PinnedHarnessId]?: 'previous' | 'current' }
+
+const isPinnedHarness = Schema.is(PinnedHarnessId)
+
+/** What `--harness-version <harness>=previous|current` chooses. */
+export const harnessVersionFromFlag = (value: string): HarnessVersionChoices => {
+  const [harness, version, ...more] = value.split('=').map(part => part.trim())
+
+  if (!isPinnedHarness(harness) || (version !== 'previous' && version !== 'current') || more.length > 0)
+    throw new Error(settingFlagRefused.previousHarnesses)
+
+  return { [harness]: version }
+}
+
+/** The Harnesses at their previous version once `choices` are made; each other keeps its own. */
+export const previousHarnessesAfter = (previous: readonly PinnedHarnessId[], choices: HarnessVersionChoices) =>
+  PinnedHarnessIds.filter(harness =>
+    choices[harness] === undefined ? previous.includes(harness) : choices[harness] === 'previous'
+  )
+
 const settingFlagRefused: Record<RunnerSettingName, string> = {
   ioConcurrency: '--io-concurrency takes auto or a whole number from 1 up',
   computeConcurrency: '--compute-concurrency takes auto or a whole number from 1 up',
@@ -284,6 +306,7 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
     '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none',
   memoryGib: '--memory takes auto or a number of GiB from 1 up',
   cpuCores: '--cpu takes auto or a number of cores from 1 up',
+  previousHarnesses: `--harness-version takes <harness>=previous or <harness>=current, for ${PinnedHarnessIds.join(', ')}`,
   disabledHarnesses: 'disabledHarnesses takes harness identifiers',
   disabledModels: 'disabledModels takes model identifiers'
 }

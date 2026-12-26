@@ -3070,6 +3070,34 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner settings puts one Harness back to its previous version, and keeps the others where they are', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings()
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const set = (...flags: string[]) =>
+          run(['runner', 'settings', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* set('--harness-version', 'pi=previous', '--harness-version', 'codex=previous')
+        yield* set('--harness-version', 'pi=current', '--memory', '24')
+        yield* set()
+
+        const [first, second, shown] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        const row = (value: string) => ({
+          items: expect.arrayContaining([{ setting: 'previousHarnesses', value }])
+        })
+
+        expect(first).toMatchObject(row('codex,pi'))
+        expect(second).toMatchObject(row('codex'))
+        expect(shown).toMatchObject(row('codex'))
+      })
+    )
+  )
+
   it.live('runner settings sets the checks alone to vm, and reads it back with its change', () =>
     cliTest(() =>
       Effect.gen(function* () {
