@@ -1334,6 +1334,47 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       { timeout: 900_000 }
     )
 
+    it.effect(
+      `starts Antigravity ${pinnedHarnesses.antigravity.current.version} in an Environment without a login, where it refuses a broken settings file and asks to sign in with a valid one`,
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['antigravity'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const agy = given.harnesses.antigravity?.program
+
+          const promptWith = (settings: string) =>
+            shell(`echo '${settings}' >/tmp/settings.json
+timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
+
+          expect(yield* shell(`${agy} --version`)).toMatchObject({
+            output: `${pinnedHarnesses.antigravity.current.version}\n`,
+            exit: { exitCode: 0 }
+          })
+          expect(yield* shell(`${agy} login --status 2>&1`)).toMatchObject({
+            output: expect.stringContaining('not signed in'),
+            exit: { exitCode: 1 }
+          })
+
+          expect(yield* promptWith('{')).toMatchObject({
+            output: expect.stringContaining('--settings must be a JSON object'),
+            exit: { exitCode: 1 }
+          })
+          expect(yield* promptWith('{"colorScheme":"nonsense"}')).toMatchObject({
+            output: expect.stringContaining('unrecognized value "nonsense"'),
+            exit: { exitCode: 1 }
+          })
+
+          // It would wait a minute for the sign-in; `timeout` ends it with 124.
+          expect(yield* promptWith('{"colorScheme":"dark"}')).toMatchObject({
+            output: expect.stringMatching(/^Authentication required/u),
+            exit: { exitCode: 124 }
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     for (const harness of harnessesUnderTest)
       it.effect(
         `has ${pinnedHarnesses[harness.id].name} ${pinnedHarnesses[harness.id].current.version} fix a failing test in an Environment with an API key and a fake model`,
