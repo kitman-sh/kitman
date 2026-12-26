@@ -390,6 +390,13 @@ export const DetectedHarnessIds = ['pi', 'claude', 'codex', 'antigravity'] as co
 
 export type DetectedHarnessId = (typeof DetectedHarnessIds)[number]
 
+/** The Harnesses a Runner fetches itself for its Environments, at versions its `kitman` pins. */
+export const PinnedHarnessIds = ['claude', 'codex', 'pi', 'opencode', 'antigravity'] as const
+
+export const PinnedHarnessId = Schema.Literals(PinnedHarnessIds)
+
+export type PinnedHarnessId = (typeof PinnedHarnessId)['Type']
+
 /** A Harness a Runner looks for but does not offer, and what it lacks. */
 export const RunnerHarnessUnavailable = Schema.Struct({
   harness: RuntimeImplementationId,
@@ -518,6 +525,8 @@ const RoomSetting = Schema.Union([Schema.Literal('auto'), Schema.Finite.check(Sc
 
 const RoomAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
+const PreviousHarnesses = Schema.Array(PinnedHarnessId).check(Schema.isMaxLength(PinnedHarnessIds.length))
+
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
   /** How many `io` Work Units, such as agent Steps, each of its processes runs at once. */
@@ -545,6 +554,8 @@ export const RunnerSettings = Schema.Struct({
   failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(0))
   ),
+  /** Harnesses whose previous pinned version its next Environments get, instead of the current one. */
+  previousHarnesses: PreviousHarnesses.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   /** Harnesses opted out on this Runner; excluded from claim capabilities. */
   disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
   /** Models (`model` or `harness/model`) opted out on this Runner; skipped during claiming. */
@@ -580,7 +591,8 @@ export const RunnerSettingNames = [
   'checkRegistryImage',
   'failedWorkspaceRetentionHours',
   'memoryGib',
-  'cpuCores'
+  'cpuCores',
+  'previousHarnesses'
 ] as const satisfies readonly RunnerSettingName[]
 
 /** Changes some of a Runner's settings; null clears an image, or `checkSandbox`. */
@@ -597,6 +609,7 @@ export const RunnerSettingsUpdate = Schema.Struct({
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
   checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage),
   failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  previousHarnesses: Schema.optionalKey(PreviousHarnesses),
   disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
   disabledModels: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
@@ -678,6 +691,8 @@ export const RunnerAppliedSettings = Schema.Struct({
   priority: Schema.optionalKey(RunnerPriority),
   /** Hours to keep a failed Run's workspace; a Runner from before this setting reports none. */
   failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** No Runner reports it: each Environment reads the setting when it is made. */
+  previousHarnesses: Schema.optionalKey(PreviousHarnesses),
   /** Why its Priority setting is not in effect. */
   priorityNotApplied: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   /** Started outside its service, so its own process and Verifications are outside its slice and Priority. */
@@ -711,7 +726,8 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   checkHosts: [],
   checkDockerImage: null,
   checkRegistryImage: null,
-  failedWorkspaceRetentionHours: 0
+  failedWorkspaceRetentionHours: 0,
+  previousHarnesses: []
 })
 
 /** The kinds of work a Runner can run in VMs. */
@@ -843,6 +859,27 @@ export const runnerBeforeRoom = (runner: Runner): Runner => {
       ? undefined
       : { explicitSettings: explicitSettings.filter(setting => setting !== 'memoryGib' && setting !== 'cpuCores') }),
     ...(appliedSettings === undefined ? undefined : { appliedSettings: withoutMeasuredRoom(appliedSettings) })
+  }
+}
+
+/** `runner` as a Runner from before `previousHarnesses` reads it. */
+export const runnerBeforePreviousHarnesses = (runner: Runner): Runner => {
+  const { settings, explicitSettings, ...rest } = runner
+
+  const settingsBefore = () => {
+    if (settings === undefined) return undefined
+    const { previousHarnesses: _, ...kept } = settings
+
+    // SAFETY: only a Runner from before this setting reads this, and it knows no such setting to miss.
+    return { settings: kept as RunnerSettings }
+  }
+
+  return {
+    ...rest,
+    ...settingsBefore(),
+    ...(explicitSettings === undefined
+      ? undefined
+      : { explicitSettings: explicitSettings.filter(setting => setting !== 'previousHarnesses') })
   }
 }
 

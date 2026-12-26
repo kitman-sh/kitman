@@ -110,23 +110,20 @@ const apiAt = (path: string) => {
 
 /**
  * A model server on this machine that has a Harness run `commands` with `shell`, one a turn, and then ends its work.
- * It speaks OpenAI's Responses and Chat Completions APIs, and serves the file `archive` at `/archive`.
+ * It speaks OpenAI's Responses and Chat Completions APIs.
  */
 export const fakeModelServer = Effect.fnUntraced(function* ({
   shell,
-  commands,
-  archive
+  commands
 }: {
   readonly shell: ShellTool
   readonly commands: readonly string[]
-  readonly archive: string
 }) {
   const requests: ModelRequest[] = []
 
   const answer = Effect.gen(function* () {
     const { headers, url } = yield* HttpServerRequest.HttpServerRequest
 
-    if (url === '/archive') return yield* HttpServerResponse.file(archive)
     const api = apiAt(url)
 
     if (api === undefined) return HttpServerResponse.empty({ status: 404 })

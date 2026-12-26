@@ -100,6 +100,14 @@ const asRunner = (runnerId: string) =>
     [RunnerHeaders.settings]: RunnerSettingNames.join(',')
   })
 
+/** A Runner from before `previousHarnesses`, which names the settings it reads without it. */
+const asRunnerBeforePreviousHarnesses = (runnerId: string) =>
+  client({
+    ...runnerHeaders(runnerId),
+    [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(','),
+    [RunnerHeaders.settings]: RunnerSettingNames.filter(setting => setting !== 'previousHarnesses').join(',')
+  })
+
 /** A Runner from before `memoryGib` and `cpuCores`, which names no settings it reads. */
 const asRunnerBeforeRoom = (runnerId: string) =>
   client({ ...runnerHeaders(runnerId), [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(',') })
@@ -212,7 +220,8 @@ contract('Runner settings on real PostgreSQL', () => {
           checkRegistryImage: null,
           failedWorkspaceRetentionHours: 0,
           memoryGib: 'auto',
-          cpuCores: 'auto'
+          cpuCores: 'auto',
+          previousHarnesses: []
         })
 
         const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
@@ -668,6 +677,29 @@ contract('Runner settings on real PostgreSQL', () => {
       expect(answer.settings).toMatchObject({ checkSandbox: 'vm', ioConcurrency: 3 })
       expect(answer.explicitSettings).toEqual(['ioConcurrency', 'checkSandbox'])
       expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ memoryGib: 24, cpuCores: 6 })
+    })
+  )
+
+  it.effect('a Harness set to its previous version reaches the Runner, but not one from before the setting', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).updateRunnerSettings(laptop, { previousHarnesses: ['codex'], memoryGib: 24 })
+
+      const heard = yield* asRunner(laptop).heartbeatRunner(laptop, {})
+      expect(heard.settings).toMatchObject({ previousHarnesses: ['codex'], memoryGib: 24 })
+
+      const before = yield* asRunnerBeforePreviousHarnesses(laptop).heartbeatRunner(laptop, {})
+      expect(encodeUnknownJsonStringSync(before)).not.toContain('previousHarnesses')
+      expect(before.settings).toMatchObject({ memoryGib: 24 })
+      expect(before.explicitSettings).toEqual(['memoryGib'])
+
+      const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+      expect(history.items.find(({ setting }) => setting === 'previousHarnesses')).toMatchObject({
+        from: [],
+        to: ['codex'],
+        actorId: ada
+      })
     })
   )
 
