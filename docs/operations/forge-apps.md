@@ -11,7 +11,7 @@ switches on a part of onboarding:
 
 The web hides each option whose application is not configured. Without the
 GitHub App or the GitLab OAuth application, people connect a forge through
-the token path under **Settings → Repository connections**, as in the
+the token path under **Settings → Forges**, as in the
 [enterprise forge runbook](../runbooks/enterprise-forges.md).
 
 Below, `<api>` is the API's public URL (`BETTER_AUTH_URL`) and `<web>` the web's

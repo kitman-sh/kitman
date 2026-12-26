@@ -49,6 +49,12 @@ services:
       KITMAN_SECRET_KEYRING: local-dev:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
       CORS_ORIGINS: http://localhost:3010,http://localhost:8080
       KITMAN_API_PORT: "3000"
+      # Sign-in, from the shell or a .env file. Callback: http://localhost:3002/v1/auth/callback/github (or /gitlab).
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITLAB_CLIENT_ID: ${GITLAB_CLIENT_ID:-}
+      GITLAB_CLIENT_SECRET: ${GITLAB_CLIENT_SECRET:-}
+      GITLAB_BASE_URL: ${GITLAB_BASE_URL:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

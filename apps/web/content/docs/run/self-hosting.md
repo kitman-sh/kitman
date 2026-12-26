@@ -9,15 +9,24 @@ Kitman is source-available. Run it for yourself and your company, for free. The 
 
 ## Try it on your machine
 
+You sign in with GitHub, through an OAuth app of yours. [Register one](https://github.com/settings/developers) with the callback URL `http://localhost:3002/v1/auth/callback/github`.
+
 ```sh
 git clone https://github.com/kitman-sh/kitman && cd kitman
+```
+
+Put the app's id and secret in a file:
+
+```ini [.env]
+GITHUB_CLIENT_ID=<client id>
+GITHUB_CLIENT_SECRET=<client secret>
 ```
 
 ```sh
 docker compose up -d --build
 ```
 
-The web is at `http://localhost:3010`, the API at `http://localhost:3002`. To sign in, it needs an OAuth app of yours: see below.
+Kitman is at `http://localhost:3010`, its API at `http://localhost:3002`.
 
 ## What it's made of
 
@@ -32,21 +41,30 @@ Use one version for all four. You also need Postgres with pgvector (Kitman runs 
 
 ## Settings
 
-Set these first:
+Give `api`, `worker` and `migrate` the same ones:
 
-| Variable                           | What it is                        |
-| ---------------------------------- | --------------------------------- |
-| `POSTGRES_URL`                     | The database                      |
-| `BETTER_AUTH_URL`                  | The API's public address          |
-| `BETTER_AUTH_SECRET`               | At least 32 random characters     |
-| `KITMAN_WEB_URL`                   | The app's public address          |
-| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps |
-| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets                  |
-| `KITMAN_HOSTING`                   | `self_hosted`                     |
+| Variable                           | What it is                                                        |
+| ---------------------------------- | ----------------------------------------------------------------- |
+| `POSTGRES_URL`                     | The database                                                      |
+| `BETTER_AUTH_URL`                  | The API's public address                                          |
+| `BETTER_AUTH_SECRET`               | At least 32 random characters                                     |
+| `KITMAN_WEB_URL`                   | The app's public address                                          |
+| `CORS_ORIGINS`                     | The app's origin, such as `https://kitman.example.com`            |
+| `KITMAN_AUTH_COOKIE_DOMAIN`        | The domain the app and the API share, such as `example.com`       |
+| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps: 32 or more random characters   |
+| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says |
+| `KITMAN_ASSET_S3_…`                | Where files go: four settings, in `.env.example`                  |
+
+And `web` its two:
+
+| Variable                          | What it is               |
+| --------------------------------- | ------------------------ |
+| `NUXT_PUBLIC_KITMAN_API_BASE_URL` | The API's public address |
+| `NUXT_PUBLIC_KITMAN_WEB_BASE_URL` | The app's public address |
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
-To serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give the web `NUXT_APP_BASE_URL=/app/`.
+To serve the app below a path, such as `https://example.com/app`, put the path in both addresses of the app, and give `web` `NUXT_APP_BASE_URL=/app/`.
 
 Anyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.
 
@@ -58,11 +76,21 @@ Register an OAuth app on GitHub or GitLab and give the API its id and secret. [S
 
 ## Point your machine at it
 
+**Runners → Pair a machine** shows the command, with your API's address in it. It installs the `kitman` that came with your API.
+
+The one you built from source has none to give. There, take the CLI from npm, pair with the code the command ends in, and keep the Runner open in a terminal:
+
 ```sh
-kitman pair <pairing code> --api-url https://kitman-api.example.com
+bun add --global @kitman-sh/cli
 ```
 
-The command your own web shows has it already.
+```sh
+kitman pair <pairing code> --api-url http://localhost:3002
+```
+
+```sh
+kitman runner start --runner <runner>
+```
 
 ## New versions
 
