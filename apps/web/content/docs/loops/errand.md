@@ -36,7 +36,7 @@ kitman run start errand "fix the typo on the login page"
 | `repoBindingId` | The repository to work in; the Task's, else the Team's default, when left out. |
 | `branch` | The base branch; the repository's default branch when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Errand, use `kitman loop input errand`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input errand` sets one for every Run.
 
 ## What you get
 

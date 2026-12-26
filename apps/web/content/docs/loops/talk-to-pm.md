@@ -34,7 +34,7 @@ kitman pm "Single sign-on"
 | `visionId` | The Vision whose PM the person talks to. |
 | `missionId` | The Mission whose PM the person talks to. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Talk to PM, use `kitman loop input talk-to-pm`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input talk-to-pm` sets one for every Run.
 
 ## What you get
 

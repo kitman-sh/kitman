@@ -36,7 +36,7 @@ kitman run start deploy --input tag=1.4.0 --input target=staging
 | `promote` | Promotes the tag through the repository's Deploy Targets in their order up to `target`, starting after the last that runs it, asking before each but the first of the list; a target the repository does not list is deployed to alone. |
 | `rollback` | Deploys an earlier tag on purpose: the guard does not ask about what it takes away, and the Deploy is recorded as a rollback. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Deploy, use `kitman loop input deploy`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input deploy` sets one for every Run.
 
 ## What you get
 
@@ -50,7 +50,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Deploy, us
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -65,7 +65,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 

@@ -14,7 +14,7 @@ kitman runner doctor
 ```
 
 ```sh
-kitman runner logs --follow
+kitman runner logs <runner> --follow
 ```
 
 ## Keep your desktop fast
@@ -50,7 +50,7 @@ kitman runner start --credential-file /run/kitman/runner.json
 ## Take it away
 
 ```sh
-kitman runner remove
+kitman runner remove <runner>
 ```
 
 More in [every detail about Runners](/docs/runner-operations).

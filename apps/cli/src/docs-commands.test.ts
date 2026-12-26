@@ -17,7 +17,7 @@ describe('kitman docs', () => {
 
         expect(output.startsWith('Loop Operations Guide › Agents and effort\n')).toBe(true)
         expect(output).toContain(
-          '  loop-operations#agents-and-effort   https://kitman.sh/knowledge/docs/loop-operations#agents-and-effort'
+          '  loop-operations#agents-and-effort   https://kitman.sh/docs/loop-operations#agents-and-effort'
         )
         expect(output).toContain(`  ${first?.excerpt}`)
         expect(output).toContain(second?.title)
@@ -54,7 +54,7 @@ describe('kitman docs', () => {
 
         expect(
           output.startsWith(
-            'Loop Operations Guide › Agents and effort\nhttps://kitman.sh/knowledge/docs/loop-operations#agents-and-effort\n\n## Agents and effort'
+            'Loop Operations Guide › Agents and effort\nhttps://kitman.sh/docs/loop-operations#agents-and-effort\n\n## Agents and effort'
           )
         ).toBe(true)
         expect(output).toContain('fallbacks: []` clears them')

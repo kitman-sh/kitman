@@ -27,15 +27,6 @@ kitman pm on "Single sign-on"
 
 ::
 
-## What you give it
-
-| Input | What it is |
-| --- | --- |
-| `missionId` | The Mission this Child Run drives. |
-| `after` | The Event cursor its PM read up to when it started it; it reads its Mission's Events after it. |
-
-In a terminal, each is `--input <name>=<value>`. To set one for every PM Mission, use `kitman loop input pm-mission`.
-
 ## What you get
 
 | Output | What it is |
@@ -43,3 +34,16 @@ In a terminal, each is `--input <name>=<value>`. To set one for every PM Mission
 | `missionId` | The Mission it drove. |
 | `status` | It ends only once its Mission completed. |
 | `reason` | Why it ended. |
+
+## Every input
+
+Most of these are for other Loops, or set by Kitman.
+
+::more
+
+| Input | What it is |
+| --- | --- |
+| `missionId` | The Mission this Child Run drives. |
+| `after` | The Event cursor its PM read up to when it started it; it reads its Mission's Events after it. |
+
+::

@@ -33,7 +33,7 @@ kitman run start mission-update --input missionId=<mission-id>
 | --- | --- |
 | `missionId` | The Mission to draft an Update for. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Mission Update, use `kitman loop input mission-update`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input mission-update` sets one for every Run.
 
 ## What you get
 

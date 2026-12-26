@@ -38,7 +38,7 @@ kitman pm show "Single sign-on"
 | `visionId` | The Vision whose Missions the PM drives. |
 | `missionId` | The standalone Mission the PM drives, one that serves no Vision. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every PM, use `kitman loop input pm`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input pm` sets one for every Run.
 
 ## What you get
 

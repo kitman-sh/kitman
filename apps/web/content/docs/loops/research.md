@@ -46,7 +46,7 @@ kitman run start research ENG-150
 | `words` | The question, when there is no Task. |
 | `repoBindingId` | The repository to read; the Team's default repository when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Research, use `kitman loop input research`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input research` sets one for every Run.
 
 ## What you get
 

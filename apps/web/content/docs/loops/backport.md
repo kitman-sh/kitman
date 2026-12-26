@@ -36,7 +36,7 @@ kitman run start backport '!123' --input branch=release/1.x
 | `merge` | Merges the backport once it is approved, green and mergeable, without asking. |
 | `hold` | Stops once the backport is level, green and approved, and leaves it for a person to merge, as an automatic Backport does in a Team that asks before merging. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Backport, use `kitman loop input backport`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input backport` sets one for every Run.
 
 ## What you get
 

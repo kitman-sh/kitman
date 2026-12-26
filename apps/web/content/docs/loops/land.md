@@ -37,7 +37,7 @@ kitman run start land --input source=release/next
 | `title` | The ChangeRequest's title; `Land <source> into <target>` when left out. |
 | `merge` | Merges once it is level, green and approved without asking, as when a Release already asked. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Land, use `kitman loop input land`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input land` sets one for every Run.
 
 ## What you get
 
@@ -50,7 +50,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Land, use 
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -67,7 +67,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 

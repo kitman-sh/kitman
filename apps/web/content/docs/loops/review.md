@@ -38,7 +38,7 @@ kitman run start review '!123'
 | `files` | With `base` and `head`, reviews only these files of the change, such as the conflicts a catch-up merge settled; the rest was approved before. A review of a fix counts whatever changed in them since as the fix. It judges no scope and approves nothing itself. |
 | `next` | What to do after a ChangeRequest's review without asking; Done when nobody answers. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Review, use `kitman loop input review`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input review` sets one for every Run.
 
 ## What you get
 
@@ -63,7 +63,7 @@ Its Run offers these when it ends. Nothing starts until you press it.
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -100,7 +100,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 

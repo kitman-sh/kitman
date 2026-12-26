@@ -46,9 +46,9 @@ describe('a guide as plain Markdown', () => {
   })
 
   test('keeps what other blocks hold, and leaves out comments', () => {
-    expect(plainGuide('<!-- Generated. -->\n\n::cards\n- [Build](/docs/loops/build) Builds.\n::\n')).toBe(
-      '\n- [Build](/docs/loops/build) Builds.\n'
-    )
+    const guide = '<!-- Generated. -->\n\n::cards\n\n- [Build](/docs/loops/build) Builds.\n\n::\n'
+
+    expect(plainGuide(guide).trim()).toBe('- [Build](/docs/loops/build) Builds.')
   })
 
   test('leaves code as it is', () => {

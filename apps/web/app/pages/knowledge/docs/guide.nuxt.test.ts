@@ -1,6 +1,7 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, test } from 'vitest'
-import Guide from './[slug].vue'
+import Guide from './[...path].vue'
+import Guides from './index.vue'
 
 describe('a docs guide', () => {
   test('renders its Markdown, with an id on each heading that a docs search link names', async () => {
@@ -11,11 +12,36 @@ describe('a docs guide', () => {
     expect(wrapper.text()).toContain("extends: 'reviewer'")
   })
 
-  test('renders the guides that had no page, and points their links under /knowledge/docs', async () => {
+  test('points the links between guides under /knowledge/docs', async () => {
     const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/cli' })
 
     expect(wrapper.get('h1').text()).toBe('Kitman CLI')
     expect(wrapper.find('a[href^="/docs/"]').exists()).toBe(false)
     expect(wrapper.find('a[href="/knowledge/docs/kits"]').exists()).toBe(true)
+  })
+
+  test('shows a guide in a folder, with every way of doing a step under its own label', async () => {
+    const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/loops/build' })
+
+    expect(wrapper.get('h1').text()).toBe('Build')
+
+    for (const way of ['On the web', 'In a terminal', 'With your agent']) expect(wrapper.text()).toContain(way)
+
+    expect(wrapper.text()).not.toContain('::')
+  })
+
+  test('shows the page of a folder at the folder itself', async () => {
+    const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/loops' })
+
+    expect(wrapper.find('a[href="/knowledge/docs/loops/build"]').exists()).toBe(true)
+  })
+})
+
+describe('the guides', () => {
+  test('are listed by group, and found by title or description', async () => {
+    const wrapper = await mountSuspended(Guides, { route: '/knowledge/docs?q=sandbox' })
+
+    expect(wrapper.find('a[href="/knowledge/docs/run/sandbox"]').exists()).toBe(true)
+    expect(wrapper.find('a[href="/knowledge/docs/use/inbox"]').exists()).toBe(false)
   })
 })

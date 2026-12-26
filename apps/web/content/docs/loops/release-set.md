@@ -36,7 +36,7 @@ kitman loop input release-set --mission 'Single sign-on' together=true
 | `together` | Set as a Mission's Input Default: Kitman then records one release.due for all its repositories, which starts this Loop, in place of one each, which starts Release. |
 | `releaseScope` | The Milestone or Mission whose completion started this release, and every Task it ships. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Release set, use `kitman loop input release-set`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input release-set` sets one for every Run.
 
 ## What you get
 

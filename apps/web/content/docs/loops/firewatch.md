@@ -72,7 +72,7 @@ kitman loop input firewatch --team OPS autoFix=true
 | `windowHours` | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. |
 | `autoFix` | Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Firewatch, use `kitman loop input firewatch`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input firewatch` sets one for every Run.
 
 ## What you get
 

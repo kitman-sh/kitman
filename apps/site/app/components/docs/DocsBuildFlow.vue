@@ -56,11 +56,12 @@ const steps = [
   vector-effect: non-scaling-stroke;
 }
 
-ol {
+.flow ol {
   position: relative;
   z-index: 1;
   display: flex;
   gap: clamp(8px, 2.6vw, 30px);
+  padding: 0;
 }
 
 li {

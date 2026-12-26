@@ -36,7 +36,7 @@ kitman run start file-tasks --input '<json>'
 | `repoBindingId` | The repository the tickets are checked against, and filed for unless a ticket names its own. |
 | `afterMerge` | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every File Tasks, use `kitman loop input file-tasks`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input file-tasks` sets one for every Run.
 
 ## What you get
 

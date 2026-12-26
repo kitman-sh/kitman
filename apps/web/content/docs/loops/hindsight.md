@@ -38,7 +38,7 @@ kitman run start hindsight
 | `fileIntoMissionId` | The Mission its Tasks are filed into once accepted; the Mission read, else none, when left out. |
 | `improvements` | How many findings to start fixing as Errands or Builds; none when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Hindsight, use `kitman loop input hindsight`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input hindsight` sets one for every Run.
 
 ## What you get
 

@@ -35,7 +35,7 @@ kitman run start revert '!123' "it locks people out of sign-in"
 | `changeRequestId` | The merged ChangeRequest whose change to take back out; the Run starts from the branch it merged into. |
 | `reason` | Why it comes out, for the revert ChangeRequest and the note on each Task moved back. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Revert, use `kitman loop input revert`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input revert` sets one for every Run.
 
 ## What you get
 
@@ -51,7 +51,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Revert, us
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 

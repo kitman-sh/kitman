@@ -46,7 +46,7 @@ kitman run start plan "single sign-on for the admin app"
 | `branch` | The branch the plan is delivered to; each repository's default branch when left out. |
 | `implement` | Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Plan, use `kitman loop input plan`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run.
 
 ## What you get
 
@@ -61,7 +61,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Plan, use 
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -78,7 +78,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 

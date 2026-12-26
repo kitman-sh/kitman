@@ -12,6 +12,25 @@
   list-style: none;
 }
 
+/* No card is left alone on a row: four go two by two, five go three and two. */
+@media (min-width: 900px) {
+  .cards :deep(ul:has(> li:nth-child(4):last-child)) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .cards :deep(ul:has(> li:nth-child(5):last-child)) {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .cards :deep(ul:has(> li:nth-child(5):last-child) > li) {
+    grid-column: span 2;
+  }
+
+  .cards :deep(ul:has(> li:nth-child(5):last-child) > li:nth-child(n + 4)) {
+    grid-column: span 3;
+  }
+}
+
 .cards :deep(li) {
   position: relative;
   padding: 16px 20px 18px;

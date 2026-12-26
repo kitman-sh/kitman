@@ -88,7 +88,7 @@ const inputsSection = (loop: ShippedLoop, fields: readonly SaidField[]) =>
         '',
         ...table('Input', fields),
         '',
-        `In a terminal, each is \`--input <name>=<value>\`. To set one for every ${loop.title}, use \`kitman loop input ${loop.id}\`.`
+        `In a terminal, each is \`--input <name>=<value>\`. \`kitman loop input ${loop.id}\` sets one for every Run.`
       ]
 
 const outputsSection = (fields: readonly SaidField[]) =>
@@ -153,9 +153,9 @@ const loopPage = Effect.fnUntraced(function* (loop: ShippedLoop) {
     [
       'more',
       [
-        ...everySection('Input', input.rest, 'The rest. Most are for other Loops, or set by Kitman.'),
+        ...everySection('Input', input.rest, 'Most of these are for other Loops, or set by Kitman.'),
         '',
-        ...everySection('Output', output.rest, 'The rest.')
+        ...everySection('Output', output.rest, 'Mostly for the Loops that start this one.')
       ]
     ]
   ])

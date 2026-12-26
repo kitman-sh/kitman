@@ -37,7 +37,7 @@ kitman run start sweep
 | `repoBindingId` | The repository to sweep; the Team's default repository when left out. |
 | `maxFixRounds` | Rounds of fixing what the batch breaks before an update is dropped instead; 2 when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Sweep, use `kitman loop input sweep`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input sweep` sets one for every Run.
 
 ## What you get
 

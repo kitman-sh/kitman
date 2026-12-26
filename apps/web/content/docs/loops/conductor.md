@@ -39,7 +39,7 @@ kitman run start conductor '!123'
 | `releaseTrigger` | This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases this merge, as for a hotfix. |
 | `backportTo` | Live branches each merge is backported to without asking, as a Team sets with an Input Default; every other live branch is only offered a Backport. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Conductor, use `kitman loop input conductor`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input conductor` sets one for every Run.
 
 ## What you get
 
@@ -64,7 +64,7 @@ Its Run offers these when it ends. Nothing starts until you press it.
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -87,7 +87,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 

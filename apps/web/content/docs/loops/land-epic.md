@@ -34,7 +34,7 @@ kitman run start land-epic ENG-100
 | `taskId` | The epic: a Task with sub-tasks. |
 | `merge` | Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Land epic, use `kitman loop input land-epic`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input land-epic` sets one for every Run.
 
 ## What you get
 
@@ -48,7 +48,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Land epic,
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 

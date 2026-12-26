@@ -36,7 +36,7 @@ kitman run start tidy "the API package"
 | `branch` | The branch the ChangeRequest targets; the repository's default branch when left out. |
 | `repoBindingId` | The repository to tidy; the Team's default repository when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Tidy, use `kitman loop input tidy`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input tidy` sets one for every Run.
 
 ## What you get
 
@@ -51,7 +51,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Tidy, use 
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 

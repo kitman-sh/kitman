@@ -37,7 +37,7 @@ kitman run start hillclimb "the first load of the dashboard"
 | `threshold` | The smallest gain that counts, as a fraction of the base; 0.05 when left out. |
 | `tolerance` | How much worse a guardrail may get, as a fraction of the base; 0.02 when left out. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Hillclimb, use `kitman loop input hillclimb`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input hillclimb` sets one for every Run.
 
 ## What you get
 
@@ -64,7 +64,7 @@ Its Run offers these when it ends. Nothing starts until you press it.
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 

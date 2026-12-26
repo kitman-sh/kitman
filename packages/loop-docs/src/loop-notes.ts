@@ -196,7 +196,8 @@ export const loopNotes: { readonly [loop in LoopKey]: LoopNotes } = {
     says: 'One Mission, driven for its PM. The PM starts it, so you never do.',
     web: 'You don’t. The [PM](/docs/loops/pm) starts one for each Mission it drives.',
     terminal: ['kitman pm on "Single sign-on"'],
-    agent: 'What is the Single sign-on Mission’s PM doing?'
+    agent: 'What is the Single sign-on Mission’s PM doing?',
+    inputs: []
   },
   'talk-to-pm': {
     says: 'Talk to a Mission’s PM. It writes down what you decide.',

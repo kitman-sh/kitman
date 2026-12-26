@@ -40,7 +40,7 @@ kitman run start release
 | `bump` | How far the version moves, over what the Bump Policy says. |
 | `prerelease` | Makes the version a prerelease with this identifier, such as `rc`, `beta` or `next`. |
 
-In a terminal, each is `--input <name>=<value>`. To set one for every Release, use `kitman loop input release`.
+In a terminal, each is `--input <name>=<value>`. `kitman loop input release` sets one for every Run.
 
 ## What you get
 
@@ -54,7 +54,7 @@ In a terminal, each is `--input <name>=<value>`. To set one for every Release, u
 
 ## Every input
 
-The rest. Most are for other Loops, or set by Kitman.
+Most of these are for other Loops, or set by Kitman.
 
 ::more
 
@@ -92,7 +92,7 @@ The rest. Most are for other Loops, or set by Kitman.
 
 ## Every output
 
-The rest.
+Mostly for the Loops that start this one.
 
 ::more
 
