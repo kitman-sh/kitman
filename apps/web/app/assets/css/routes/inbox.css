@@ -1,7 +1,6 @@
 .kitman-inbox-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--ui-border);
   border-radius: var(--kitman-radius-surface);
 }
 
@@ -128,8 +127,8 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.75rem;
-  border: 1px solid var(--ui-border);
   border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-my-teams-card-heading,
@@ -181,8 +180,8 @@
 }
 
 .kitman-inbox-row.is-open {
-  background: var(--ui-bg-elevated);
-  box-shadow: inset 3px 0 0 var(--ui-primary);
+  border-radius: var(--kitman-radius-control);
+  background: var(--kitman-primary-soft);
 }
 
 .kitman-inbox-row.is-open .kitman-inbox-row-main strong {
@@ -322,9 +321,8 @@
 
 .kitman-inbox-action {
   padding: 0.75rem;
-  border: 1px solid var(--ui-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--ui-bg-elevated);
+  background: var(--kitman-card);
 }
 
 .kitman-inbox-diff {
@@ -353,7 +351,6 @@
   justify-content: space-between;
   margin-bottom: 0.75rem;
   padding: 0.625rem 0.875rem;
-  border: 1px solid color-mix(in oklch, var(--kitman-attention) 30%, transparent);
   border-radius: var(--kitman-radius-surface);
   background: var(--kitman-attention-soft);
   color: var(--kitman-ink);

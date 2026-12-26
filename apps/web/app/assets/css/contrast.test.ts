@@ -40,7 +40,7 @@ function contrast(foreground: Oklch, background: Oklch) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
 }
 
-const surfaces = ['canvas', 'surface', 'side']
+const surfaces = ['canvas', 'surface', 'card', 'side']
 
 const statusRoles = ['live', 'attention', 'warning', 'error', 'success', 'stopped']
 

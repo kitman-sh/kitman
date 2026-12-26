@@ -58,6 +58,7 @@ useSeoMeta({
 
 <template>
   <UApp>
+    <KitmanSprite />
     <NuxtLoadingIndicator />
 
     <NuxtLayout>

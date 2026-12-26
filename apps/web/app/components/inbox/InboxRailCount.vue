@@ -12,5 +12,5 @@ const unread = computed(() => readValue(readView(counts.value))?.unread ?? 0)
 </script>
 
 <template>
-  <NavCount :count="unread" noun="unread" />
+  <NavCount :count="unread" noun="unread" ball />
 </template>

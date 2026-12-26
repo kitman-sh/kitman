@@ -184,7 +184,7 @@ watch(newTaskOpen, open => {
                 <summary>A server or CI instead?</summary>
                 <p class="mt-2 text-sm text-muted">
                   Shared Runners aren't signed in as a person and run every job in a sandbox.
-                  <ULink to="/runners" class="text-primary">Register a shared Runner</ULink>
+                  <ULink to="/runners" class="text-link">Register a shared Runner</ULink>
                 </p>
               </details>
             </template>

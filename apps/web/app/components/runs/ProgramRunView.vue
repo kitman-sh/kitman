@@ -792,7 +792,7 @@ const statusColor = (status: string) => {
               <li v-if="run.purpose"><UIcon name="i-lucide-target" /><span>Purpose: <span class="font-mono">{{ run.purpose }}</span></span></li>
               <li v-if="run.retriedBy">
                 <UIcon name="i-lucide-rotate-ccw" />
-                <span>Retried by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.retriedBy.runId}`">Run {{ run.retriedBy.runId }}</NuxtLink>: {{ run.retriedBy.reason }}</span>
+                <span>Retried by <NuxtLink class="text-link hover:underline" :to="`/runs/${run.retriedBy.runId}`">Run {{ run.retriedBy.runId }}</NuxtLink>: {{ run.retriedBy.reason }}</span>
               </li>
               <li v-if="facts.branch">
                 <UIcon name="i-lucide-git-branch" />
@@ -808,8 +808,8 @@ const statusColor = (status: string) => {
               </li>
               <li v-if="facts.changeRequest">
                 <UIcon name="i-lucide-git-pull-request" />
-                <ULink class="text-primary hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
-                <NuxtLink class="text-primary hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
+                <ULink class="text-link hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
+                <NuxtLink class="text-link hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
               </li>
               <li v-if="facts.releaseWhen"><UIcon name="i-lucide-rocket" /><span>{{ facts.releaseWhen }}</span></li>
               <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
@@ -821,11 +821,11 @@ const statusColor = (status: string) => {
               <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
               <li v-if="run.parentRunId">
                 <UIcon name="i-lucide-corner-left-up" />
-                <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
+                <NuxtLink class="text-link hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
               </li>
               <li v-if="run.startedByRunId">
                 <UIcon name="i-lucide-corner-left-up" />
-                <span>Started by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.startedByRunId}`">Run {{ run.startedByRunId }}</NuxtLink></span>
+                <span>Started by <NuxtLink class="text-link hover:underline" :to="`/runs/${run.startedByRunId}`">Run {{ run.startedByRunId }}</NuxtLink></span>
               </li>
               <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
             </ul>
@@ -1133,7 +1133,7 @@ const statusColor = (status: string) => {
                         </template>
                         <template v-else-if="entry.kind === 'child'">
                           <h3 class="kitman-resource-title">Child Run {{ entry.name }}</h3>
-                          <NuxtLink class="text-sm text-primary hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
+                          <NuxtLink class="text-sm text-link hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
                         </template>
                         <template v-else-if="entry.kind === 'artifact'">
                           <h3 class="kitman-resource-title">{{ entry.title }}</h3>
