@@ -17,7 +17,7 @@ import {
   users
 } from '@kitman/db'
 import { admissionsCommand } from '@kitman/db/admissions'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { missionCutoverCheck } from '@kitman/db/mission-cutover'
 import {
   preCutoverWorkspace,
@@ -122,6 +122,11 @@ const verifyRequestMigration = '20261209164702_verify_request'
 const resourceClassesMigration = '20261224093630_resource_classes'
 
 const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
+
+const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
+
+/** Adds the repository columns an admission reads. */
+const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -243,7 +248,13 @@ contract('the Mission rename migration', () => {
       yield* run(
         Effect.flatMap(Migrations, migrations =>
           Effect.forEach(
-            [runPurposeMigration, idleReportedMigration, runStartedByMigration, runRetriesMigration],
+            [
+              runPurposeMigration,
+              idleReportedMigration,
+              runStartedByMigration,
+              runRetriesMigration,
+              projectPlatformMigration
+            ],
             name => migrations.apply(name)
           )
         )
@@ -316,7 +327,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes and host causes. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes and project platforms. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -328,7 +339,9 @@ contract('the Mission rename runbook', () => {
     runnerReplicaClaimTurnMigration,
     verifyRequestMigration,
     resourceClassesMigration,
-    workUnitHostCauseMigration
+    workUnitHostCauseMigration,
+    projectPlatformMigration,
+    repoTokensMigration
   ]
 
   const check = run(missionCutoverCheck([]))

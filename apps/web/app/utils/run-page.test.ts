@@ -121,6 +121,12 @@ describe('runHeaderFacts', () => {
     })
   })
 
+  test('carries what to know of how the work is isolated', () => {
+    const shown = shownAs('running', { header: { loopTitle: 'Build', isolationNotice: 'Weaker than a VM.' } })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ isolationNotice: 'Weaker than a VM.' })
+  })
+
   test('falls back to the Loop title for a Run with no Task, and names the event that started it', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, taskId: undefined, status: 'completed', completedAt: at(36) },

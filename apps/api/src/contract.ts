@@ -41,6 +41,7 @@ import { MonitoringConnectionRoutes } from './routes/monitoring-connections'
 import { DeliveryOperationRoutes } from './routes/delivery-operations'
 import { SecretRoutes } from './routes/secrets'
 import { NetworkHostRoutes } from './routes/network-hosts'
+import { PolicyRoutes } from './routes/policies'
 import { RegistryConnectionRoutes } from './routes/registry-connections'
 import { ClaimRoutes } from './routes/claims'
 import { OwnerRoutes } from './routes/owners'
@@ -60,6 +61,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(MonitoringConnectionRoutes)
   .use(SecretRoutes)
   .use(NetworkHostRoutes)
+  .use(PolicyRoutes)
   .use(RegistryConnectionRoutes)
   .use(ClaimRoutes)
   .use(OwnerRoutes)

@@ -44,7 +44,7 @@ export * from './program-run.store'
 
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
-export type { PmAction, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
+export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
 
 export * from './host-effect'
 
@@ -125,9 +125,13 @@ export type { TeamResourceActor } from './team-resource'
 
 export * from './network-host.store'
 
+export * from './policy.store'
+
 export * from './registry-connection.store'
 
 export * from './repository-profile-checks'
+
+export { recordProjectPlatform } from './project-platform'
 
 export * from './owner'
 
@@ -182,6 +186,12 @@ export * from './push'
 export * from './retention'
 
 export * from './feedback-forwarding'
+
+export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
+
+export { agentMaySendBugIn, feedbackFingerprint } from './feedback-bugs'
 
 export * from './feedback-fixes'
 

@@ -212,14 +212,11 @@ export type RunFailureReader<R = never, E = never> = {
   readonly canSee: (run: RunFailureRecord['run']) => Effect.Effect<boolean, E, R>
 }
 
-export const buildBugEvidence = <R, E>(
-  input: {
-    readonly kitmanVersion: typeof KitmanVersion.Type
-    readonly workspaceId: string
-    readonly runIds: readonly string[]
-  },
+/** Each Run's failure, the earliest first. */
+export const bugFailures = <R, E>(
+  input: { readonly workspaceId: string; readonly runIds: readonly string[] },
   reader: RunFailureReader<R, E>
-): Effect.Effect<BugEvidence, BugEvidenceRefused | E, R> =>
+): Effect.Effect<readonly BugFailure[], BugEvidenceRefused | E, R> =>
   Effect.gen(function* () {
     if (input.runIds.length === 0) return yield* new BugEvidenceRefused({ reason: 'no_runs' })
     const failures: { readonly failure: BugFailure; readonly failedAt: number }[] = []
@@ -240,10 +237,17 @@ export const buildBugEvidence = <R, E>(
     }
 
     // A stable sort: Runs failed at one time keep the order of runIds.
-    return {
-      kitmanVersion: input.kitmanVersion,
-      failures: failures
-        .toSorted((a, b) => (a.failedAt === b.failedAt ? 0 : a.failedAt - b.failedAt))
-        .map(({ failure }) => failure)
-    }
+    return failures
+      .toSorted((a, b) => (a.failedAt === b.failedAt ? 0 : a.failedAt - b.failedAt))
+      .map(({ failure }) => failure)
   })
+
+export const buildBugEvidence = <R, E>(
+  input: {
+    readonly kitmanVersion: typeof KitmanVersion.Type
+    readonly workspaceId: string
+    readonly runIds: readonly string[]
+  },
+  reader: RunFailureReader<R, E>
+): Effect.Effect<BugEvidence, BugEvidenceRefused | E, R> =>
+  Effect.map(bugFailures(input, reader), failures => ({ kitmanVersion: input.kitmanVersion, failures }))

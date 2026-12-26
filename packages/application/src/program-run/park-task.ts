@@ -1,26 +1,30 @@
-import { missions, tasks, visions, workflowStates } from '@kitman/db'
-import { TaskId, WorkflowStateId } from '@kitman/tasks/domain'
-import { and, asc, eq } from 'drizzle-orm'
+import { labels, missions, taskLabels, tasks, visions, workflowStates } from '@kitman/db'
+import { parkedByPmLabel, TaskId, WorkflowStateId } from '@kitman/tasks/domain'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { postRunNoteOnce } from './artifacts'
 import { readerOf, visibleMissions } from './missions'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
-const closedCategories: readonly string[] = ['completed', 'canceled', 'duplicate']
+export const closedCategories = ['completed', 'canceled', 'duplicate'] as const
+
+export const isClosedTask = (task: { readonly stateCategory: string }) =>
+  closedCategories.some(category => category === task.stateCategory)
 
 export type TaskParked = { readonly taskId: string; readonly stateId: string }
 
 export interface ParkTaskStore {
   /**
    * Moves a Task of the Mission to its Team's first Backlog state as an agent of the leased Run, which is the Mission's
-   * PM Run or pm-mission Child Run: refused with not_the_pm from any other. A Task outside the Mission, or a Mission its
-   * Delivery Owner cannot read, is not found; a closed Task is refused with task_closed, and a Team with no Backlog state
-   * with no_backlog_state.
+   * PM Run or pm-mission Child Run, with the "Parked by PM" Label and, once per Step, `note` on its thread: refused with
+   * not_the_pm from any other. A Task outside the Mission, or a Mission its Delivery Owner cannot read, is not found; a
+   * closed Task is refused with task_closed, and a Team with no Backlog state with no_backlog_state.
    */
   readonly parkTask: (
     lease: ProgramLease,
-    request: { readonly taskId: string; readonly missionId: string }
+    request: { readonly step: string; readonly taskId: string; readonly missionId: string; readonly note?: string }
   ) => Effect.Effect<TaskParked, Error>
 }
 
@@ -38,54 +42,90 @@ export const requireMissionPm = (tx: Transaction, runId: string, missionId: stri
       return yield* new ApplicationError('not_the_pm', `Only the Mission's PM ${what}`)
   })
 
-export const parkTaskStore = ({ db, taskCommands }: StoreContext): ParkTaskStore => ({
-  parkTask: (lease, { taskId, missionId }) =>
+/**
+ * The leased Run, its reader, the Mission and the Task of it, locked, that `what` is done to: refused with not_the_pm
+ * unless the Run is the Mission's PM Run or pm-mission Child Run; a Task outside the Mission, or a Mission the Run's
+ * Delivery Owner cannot read, is not found.
+ */
+export const requirePmTask = (
+  tx: Transaction,
+  lease: ProgramLease,
+  of: { readonly taskId: string; readonly missionId: string },
+  what: string
+) =>
+  Effect.gen(function* () {
+    const { run } = yield* requireRunLease(tx, lease)
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, of.missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${of.missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, of.missionId, what)
+
+    const [task] = yield* tx
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.id, of.taskId), eq(tasks.workspaceId, run.workspaceId), eq(tasks.missionId, of.missionId)))
+      .for('no key update')
+      .limit(1)
+
+    if (task === undefined)
+      return yield* new ApplicationNotFoundError(`Task ${of.taskId} not found in Mission ${of.missionId}`)
+
+    return { run, reader, mission, task }
+  })
+
+/** The Team's first Backlog state, refused with no_backlog_state when it has none. */
+export const backlogStateOf = (tx: Transaction, teamId: string) =>
+  Effect.gen(function* () {
+    const [backlog] = yield* tx
+      .select({ id: workflowStates.id })
+      .from(workflowStates)
+      .where(and(eq(workflowStates.teamId, teamId), eq(workflowStates.category, 'backlog')))
+      .orderBy(asc(workflowStates.position))
+      .limit(1)
+
+    return backlog ?? (yield* new ApplicationError('no_backlog_state', "The Task's Team has no Backlog state"))
+  })
+
+/** The "Parked by PM" Label on a Task an outer query reads. */
+export const parkedByPmLabelIn = (tx: Transaction) =>
+  tx
+    .select({ id: labels.id })
+    .from(taskLabels)
+    .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+    .where(and(eq(taskLabels.taskId, tasks.id), sql`lower(${labels.name}) = ${parkedByPmLabel.toLowerCase()}`))
+
+export const parkTaskStore = ({ db, taskCommands, redactorFor }: StoreContext): ParkTaskStore => ({
+  parkTask: (lease, { step, taskId, missionId, note }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run } = yield* requireRunLease(tx, lease)
+        const { run, task } = yield* requirePmTask(tx, lease, { taskId, missionId }, 'parks one of its Tasks')
 
-        const reader = yield* readerOf(tx, run)
-
-        const [mission] = reader.member
-          ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
-          : []
-
-        if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
-
-        yield* requireMissionPm(tx, run.id, missionId, 'parks one of its Tasks')
-
-        const [task] = yield* tx
-          .select({ id: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })
-          .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, run.workspaceId), eq(tasks.missionId, missionId)))
-          .limit(1)
-
-        if (task === undefined)
-          return yield* new ApplicationNotFoundError(`Task ${taskId} not found in Mission ${missionId}`)
-
-        if (closedCategories.includes(task.stateCategory))
+        if (isClosedTask(task))
           return yield* new ApplicationError(
             'task_closed',
             `Task ${taskId} is ${task.stateCategory}, so it is not parked`
           )
 
-        const [backlog] = yield* tx
-          .select({ id: workflowStates.id })
-          .from(workflowStates)
-          .where(and(eq(workflowStates.teamId, task.teamId), eq(workflowStates.category, 'backlog')))
-          .orderBy(asc(workflowStates.position))
-          .limit(1)
+        const backlog = yield* backlogStateOf(tx, task.teamId)
 
-        if (backlog === undefined)
-          return yield* new ApplicationError('no_backlog_state', "The Task's Team has no Backlog state")
-
-        yield* taskCommands.changeState({
+        yield* taskCommands.park({
           workspaceId: run.workspaceId,
           taskId: TaskId.make(task.id),
           stateId: WorkflowStateId.make(backlog.id),
           actor: { type: 'agent', id: `run:${run.id}` },
           cause: { kind: 'run', runId: run.id }
         })
+
+        if (note !== undefined) {
+          const redact = yield* redactorFor(run.id)
+
+          yield* postRunNoteOnce(tx, { run, task, content: redact(note), metadata: { runId: run.id, step } })
+        }
 
         return { taskId: task.id, stateId: backlog.id }
       })

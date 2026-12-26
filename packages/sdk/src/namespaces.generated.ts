@@ -282,6 +282,7 @@ export interface KitmanSdkNamespaces {
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
+  readonly questions: { readonly rate: ClientMethod<'rateQuestion'> }
   readonly inbox: {
     readonly list: ClientMethod<'listInbox'>
     readonly counts: ClientMethod<'inboxCounts'>
@@ -385,7 +386,7 @@ export interface KitmanSdkNamespaces {
   readonly marketplace: { readonly list: ClientMethod<'listMarketplace'>; readonly add: ClientMethod<'addToMarketplace'> }
   readonly sessions: { readonly create: ClientMethod<'createSession'>; readonly listForTask: ClientMethod<'listSessions'>; readonly recordUpdate: ClientMethod<'recordSessionUpdate'>; readonly listUpdates: ClientMethod<'listSessionUpdates'>; readonly end: ClientMethod<'endSession'> }
   readonly contextPacks: { readonly generate: ClientMethod<'createContextPack'>; readonly getSnapshot: ClientMethod<'getContextPack'>; readonly getLatest: ClientMethod<'getLatestContextPack'>; readonly getRetrievalRef: ClientMethod<'getContextPackRetrievalRef'> }
-  readonly feedback: { readonly preview: ClientMethod<'previewFeedback'>; readonly send: ClientMethod<'sendFeedback'>; readonly sendBug: ClientMethod<'sendFeedbackBug'>; readonly list: ClientMethod<'listFeedback'>; readonly draftIdea: ClientMethod<'draftFeedbackIdea'>; readonly drafts: ClientMethod<'listFeedbackDrafts'>; readonly editDraft: ClientMethod<'editFeedbackDraft'>; readonly discardDraft: ClientMethod<'discardFeedbackDraft'>; readonly get: ClientMethod<'getFeedback'>; readonly resolve: ClientMethod<'resolveFeedback'>; readonly block: ClientMethod<'blockOnFeedback'> }
+  readonly feedback: { readonly preview: ClientMethod<'previewFeedback'>; readonly send: ClientMethod<'sendFeedback'>; readonly sendBug: ClientMethod<'sendFeedbackBug'>; readonly list: ClientMethod<'listFeedback'>; readonly draftIdea: ClientMethod<'draftFeedbackIdea'>; readonly prepareBug: ClientMethod<'prepareFeedbackBug'>; readonly confirmQuestion: ClientMethod<'confirmFeedbackQuestion'>; readonly drafts: ClientMethod<'listFeedbackDrafts'>; readonly editDraft: ClientMethod<'editFeedbackDraft'>; readonly discardDraft: ClientMethod<'discardFeedbackDraft'>; readonly get: ClientMethod<'getFeedback'>; readonly resolve: ClientMethod<'resolveFeedback'>; readonly block: ClientMethod<'blockOnFeedback'> }
 }
 
 function assertCompleteNamespaces(node: NamespaceNode): asserts node is NamespaceNode & KitmanSdkNamespaces {
