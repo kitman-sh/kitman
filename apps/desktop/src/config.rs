@@ -35,6 +35,10 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigError::NoWorkspace => write!(f, "No Workspace chosen. Run `kitman init` first."),
+            ConfigError::NotSignedIn { api_url } if api_url == DEFAULT_API_URL => write!(
+                f,
+                "Not signed in. The hosted Kitman isn't open yet: run your own, then `kitman login --api-url <its API's address>`."
+            ),
             ConfigError::NotSignedIn { api_url } => {
                 write!(f, "Not signed in to {api_url}. Run `kitman login` first.")
             }
@@ -108,9 +112,9 @@ pub fn load_connection(dir: &Path, api_url_from_env: Option<String>) -> Result<C
             .or(config.api_url)
             .unwrap_or_else(|| DEFAULT_API_URL.to_string()),
     );
-    let workspace_id = config.active_workspace_id.ok_or(ConfigError::NoWorkspace)?;
     let auth_path = dir.join("auth.json");
     read_access_token(&auth_path, &api_url)?;
+    let workspace_id = config.active_workspace_id.ok_or(ConfigError::NoWorkspace)?;
 
     Ok(Connection {
         api_url,
@@ -207,6 +211,15 @@ mod tests {
                 api_url: DEFAULT_API_URL.into()
             })
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn says_how_to_name_your_own_kitman_until_the_hosted_one_opens() {
+        let dir = dir_with("{}", "{}");
+        let error = load_connection(&dir, None).unwrap_err().to_string();
+        assert!(error.contains("isn't open yet"), "{error}");
+        assert!(error.contains("--api-url"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 

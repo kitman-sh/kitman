@@ -258,6 +258,13 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       }
     })
 
+    // Better Auth signs with a public default when it gets no secret.
+    if (Redacted.value(betterAuthSecret).trim() === '') {
+      return yield* new InternalError({
+        message: 'BETTER_AUTH_SECRET is empty. Make one with: openssl rand -base64 32'
+      })
+    }
+
     if (hasGithubClientId !== hasGithubClientSecret) {
       return yield* new InternalError({
         message: 'GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be configured together'

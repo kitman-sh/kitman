@@ -75,6 +75,8 @@ docker run -d --name "${network}-site" --network "$network" "$site" >/dev/null
 wait_for "site GET /, a guide, its Markdown and its share image" docker exec "${network}-site" bun -e '
   for (const path of ["/", "/docs/loops/build", "/docs/loops/build.md", "/og/docs/loops/build.png"])
     if ((await fetch(`http://127.0.0.1:3000${path}`)).status !== 200) process.exit(1)'
+docker exec "${network}-site" bun -e 'await Bun.write(Bun.stdout, await fetch("http://127.0.0.1:3000/compose.yml"))' \
+  | cmp - docker/self-host/compose.yml || fail "the site serves another compose.yml than the repository's"
 
 # A container, not the microVM it is for, which not every CI machine can start.
 docker run -d --init --privileged --name "${network}-environment" -v /var/lib/docker "$environment" >/dev/null

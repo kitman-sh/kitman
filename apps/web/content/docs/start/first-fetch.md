@@ -1,27 +1,57 @@
 ---
 title: Your first fetch
-description: Six steps to a merged pull request. Bring a repository and a Linux or macOS machine.
+description: Six steps to a merged pull request. Bring Docker, a repository and a Linux or macOS machine.
 steps: true
 ---
 
 # Your first fetch
 
-## Sign in
+## Run Kitman
 
-Open [kitman.sh/app](https://kitman.sh/app) and press **Continue with GitHub** or **Continue with GitLab**. You get a Workspace, a Team and an Inbox.
+It runs on your own machine, for free. We'll host it for you too: coming soon.
 
-Invited by a teammate? Sign in with that email and you land in their Workspace.
+You sign in through a GitHub app of your own. [Register an OAuth app](https://github.com/settings/applications/new) with these two addresses, and make a client secret:
+
+| Field                      | Value                                           |
+| -------------------------- | ----------------------------------------------- |
+| Homepage URL               | `http://localhost:3010`                         |
+| Authorization callback URL | `http://localhost:3002/v1/auth/callback/github` |
+
+On GitLab? [Register it there](/docs/run/self-hosting#sign-in-with-gitlab) instead.
+
+Then get Kitman, in a folder of its own:
+
+```sh
+mkdir kitman && cd kitman
+```
+
+```sh
+curl -fsSLO https://kitman.sh/compose.yml
+```
+
+Put the app's id and secret in a file beside it:
+
+```ini [.env]
+GITHUB_CLIENT_ID=<client id>
+GITHUB_CLIENT_SECRET=<client secret>
+```
+
+```sh
+docker compose up -d
+```
 
 ## Connect your code
 
-Press **Connect GitHub** or **Connect GitLab**, then tick your repositories. More in [Connect your code](/docs/start/connect).
+Open `http://localhost:3010` and press **Continue with GitHub**. You get a Workspace, a Team and an Inbox.
+
+Under **With an access token**, choose GitHub. **Create the token on GitHub** opens a page with the right boxes ticked. Paste the token, press **Connect**, and tick your repositories. More in [Connect your code](/docs/start/connect).
 
 ## Set up your machine
 
-Copy the command Kitman shows you. Paste it into a terminal on Linux or macOS. Got the CLI already? Then this is all of it:
+Copy the command Kitman shows you. Paste it into a terminal on the same machine. Got the CLI already? Then this is all of it:
 
 ```sh
-kitman pair <pairing code>
+kitman pair <pairing code> --api-url http://localhost:3002
 ```
 
 The code works once, for 10 minutes. Then give it what [Linux](/docs/start/machine#on-linux) or [a Mac](/docs/start/machine#on-a-mac) needs for the sandbox.
@@ -107,7 +137,7 @@ Your agent asks you in the chat. Say merge.
 
 ::
 
-No answer for an hour? Then it leaves the pull request to you. Merge it where you always do.
+No answer for an hour? Then it leaves the pull request to you. Merge it where you always do. Kitman sees it within 15 minutes, and the Task is done.
 
 Good throw. Now do it with something bigger:
 

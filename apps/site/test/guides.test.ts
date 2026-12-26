@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, test } from 'vitest'
 import { parseGuide } from '../server/docs/parse-guide'
 import { docsIndex } from '../../mcp/src/docs/docs-index.generated'
 import { docsAddress, docsGroupOf, docsOrder, type DocsPage, ways } from '../shared/docs'
+import { selfHostFolder } from '../self-host'
 import { appPages, site } from '../shared/site'
 import { sitePages } from '../site-pages'
 
@@ -32,6 +33,8 @@ const filesIn = (folder: URL, ending: string) =>
   )
 
 const guideFiles = filesIn(new URL('../../web/content/docs/', import.meta.url), '.md')
+
+const publicFolder = new URL('../public/', import.meta.url)
 
 /** Files the server writes. */
 const written = ['/changelog.xml', '/llms-full.txt', '/llms.txt', '/robots.txt', '/sitemap.xml']
@@ -116,6 +119,27 @@ describe('the guides', () => {
   })
 })
 
+describe('the Compose file', () => {
+  const file = 'compose.yml'
+
+  test("is the repository's own, with no other in its place", () => {
+    expect(readdirSync(selfHostFolder)).toEqual([file])
+    expect(existsSync(new URL(file, publicFolder))).toBe(false)
+  })
+
+  test('is the one the guides tell people to get and to start', () => {
+    const told = [...guides.values()].flatMap(({ markdown }) => [
+      ...markdown.matchAll(/curl \S+ (https:\/\/\S+\.ya?ml)$/gmu)
+    ])
+
+    expect(told.length).toBeGreaterThan(0)
+    expect(new Set(told.map(([, address]) => address))).toEqual(new Set([`${site.url}/${file}`]))
+    expect(
+      problems(({ markdown }) => markdown.match(/docker compose .*--build|git clone \S*kitman-sh\/kitman/gu) ?? [])
+    ).toEqual([])
+  })
+})
+
 describe('links', () => {
   /** Why a link leads nowhere, if it does. */
   const broken = (link: string) => {
@@ -132,7 +156,8 @@ describe('links', () => {
       return guides.has(path.replace(/^\/docs\/?/u, '').replace(/\.md$/u, '')) ? [] : [`${link} is not a guide`]
 
     if (/\.[a-z0-9]+$/u.test(path))
-      return written.includes(path) || existsSync(new URL(`../public${path}`, import.meta.url))
+      return written.includes(path) ||
+        [publicFolder, selfHostFolder].some(folder => existsSync(new URL(`.${path}`, folder)))
         ? []
         : [`${link} is not there`]
 

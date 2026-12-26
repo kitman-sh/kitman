@@ -4,7 +4,7 @@
 
 Throw a task from your terminal. `kitman` sets up your machine, starts work, answers questions and merges what comes back.
 
-Sign in at [kitman.sh/app](https://kitman.sh/app) and press **Set up your machine**. It gives you one command that installs everything. Then:
+First [run Kitman](https://kitman.sh/docs/start/first-fetch): one Compose file, on your own machine. Its **Set up your machine** step gives you one command that installs everything. Then:
 
 ```sh
 kitman run start build "Fix the flaky login test"

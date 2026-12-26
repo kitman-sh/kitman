@@ -1,0 +1,124 @@
+# Kitman on your own machine or server, from its released images. The guide: https://kitman.sh/docs/start/first-fetch
+#
+#   curl -fsSLO https://kitman.sh/compose.yml
+#   docker compose up -d
+#
+# Your settings go in a file called .env beside this one. It makes its own secrets the first time, and keeps them.
+name: kitman-server
+
+x-settings: &settings
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3002}
+    KITMAN_WEB_URL: ${KITMAN_WEB_URL:-http://localhost:3010}
+    CORS_ORIGINS: ${CORS_ORIGINS:-${KITMAN_WEB_URL:-http://localhost:3010}}
+    KITMAN_ASSET_LOCAL_DIR: /data/files
+  volumes:
+    - secrets:/run/secrets:ro
+    - files:/data/files
+
+services:
+  # Runs first on every `up`: makes the secrets that aren't there yet, and lets Kitman's user write its files.
+  setup:
+    image: ghcr.io/kitman-sh/migrate:${KITMAN_RELEASE:-latest}
+    user: root
+    network_mode: none
+    entrypoint: [/bin/sh, -euc]
+    command:
+      - |
+        cd /run/secrets
+        umask 077
+        random() { head -c 32 /dev/urandom | base64 -w 0; }
+        keep() { [ -s "$$1" ] || { printf %s "$$2" > "$$1.new"; mv "$$1.new" "$$1"; }; }
+        keep BETTER_AUTH_SECRET "$$(random)"
+        keep KITMAN_CREDENTIAL_ENCRYPTION_KEY "$$(random)"
+        keep KITMAN_SECRET_KEYRING "main:$$(random)"
+        keep POSTGRES_PASSWORD "$$(random | tr -d '+/=')"
+        keep POSTGRES_URL "postgres://kitman:$$(cat POSTGRES_PASSWORD)@postgres:5432/kitman"
+        chown 1000:1000 ./* /data/files
+        # Postgres reads it as a user of its own.
+        chmod 444 POSTGRES_PASSWORD
+    volumes:
+      - secrets:/run/secrets
+      - files:/data/files
+
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kitman
+      POSTGRES_DB: kitman
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+      POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+    healthcheck:
+      # Over TCP: the server it runs while it sets itself up listens only on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, kitman, -d, kitman]
+      interval: 2s
+      retries: 60
+    volumes:
+      - secrets:/run/secrets:ro
+      - postgres:/var/lib/postgresql
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # Updates the database to the release before the rest of it starts.
+  migrate:
+    <<: *settings
+    image: ghcr.io/kitman-sh/migrate:${KITMAN_RELEASE:-latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *settings
+    image: ghcr.io/kitman-sh/api:${KITMAN_RELEASE:-latest}
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:3002:3000
+    healthcheck:
+      test: [CMD, /app/kitman-api, --healthcheck]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *settings
+    image: ghcr.io/kitman-sh/worker:${KITMAN_RELEASE:-latest}
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, /app/kitman-worker, --readiness]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: ghcr.io/kitman-sh/web:${KITMAN_RELEASE:-latest}
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:3010:3000
+    environment:
+      NUXT_PUBLIC_KITMAN_API_BASE_URL: ${BETTER_AUTH_URL:-http://localhost:3002}
+      # The pages it renders itself ask the API directly.
+      NUXT_KITMAN_API_SERVER_URL: http://api:3000
+    healthcheck:
+      test: [CMD, bun, -e, "process.exit((await fetch('http://127.0.0.1:3000/healthz')).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  secrets:
+  files:
+  postgres:

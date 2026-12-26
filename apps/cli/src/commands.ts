@@ -1134,9 +1134,34 @@ function login(args: readonly string[]) {
   })
 }
 
+/** Fails when `apiUrl` is the hosted Kitman and a page of its host answers for it, as it does everyone until it opens. */
+export const requireOpenApi = (apiUrl: string) =>
+  Effect.gen(function* () {
+    if (apiUrl !== DefaultApiUrl) return
+
+    const unreachable = (cause: unknown) => new CliError({ message: String(cause) })
+
+    const closed = yield* send(HttpClientRequest.get(`${apiUrl}/v1/health`), unreachable).pipe(
+      Effect.map(
+        ({ headers, status }) => status < 500 && !(headers['content-type'] ?? '').includes('application/json')
+      ),
+      Effect.timeout('30 seconds'),
+      // What cannot be reached says so itself when it is asked for more.
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (closed)
+      return yield* new CliError({
+        message:
+          "The hosted Kitman isn't open yet. Run your own (https://kitman.sh/docs/start/first-fetch), and name its API: --api-url http://localhost:3002"
+      })
+  })
+
 /** Logs in through the browser and stores the session for `apiUrl`. */
 export function browserSession(apiUrl: string) {
   return Effect.gen(function* () {
+    yield* requireOpenApi(apiUrl)
+
     const token = yield* browserLogin({
       apiUrl,
       clientId: ClientId,

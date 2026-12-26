@@ -17,7 +17,7 @@ Under **Settings → Forges**, choose GitLab with a personal access token and en
 Nobody chooses or pastes a webhook secret.
 
 - **GitLab:** binding a repository through a connected GitLab connection creates the project webhook `<api>/v1/repo-bindings/<binding id>/gitlab-events`, where `<api>` is the API's public URL (`BETTER_AUTH_URL`). It carries merge request, pipeline and comment (note) Events, not pushes, with SSL verification on and a generated secret that Kitman stores encrypted and checks on every delivery. Unbinding the repository deletes the webhook. If GitLab refuses to create it, the binding is still made, its webhook is recorded as missing with GitLab's reason, and it receives no GitLab Events.
-- **GitHub:** Events arrive on the GitHub App's own webhook, so a binding creates none.
+- **GitHub:** Events arrive on the GitHub App's own webhook, so a binding creates none. A connection made with an access token gets no Events: Kitman reads its open ChangeRequests again every 15 minutes.
 
 Run the connection test after setup. A successful probe publishes per-capability `certified` evidence; untested scope-derived capabilities remain `detected`. Bind repositories only after the host, credentials, TLS, and required capabilities are healthy.
 

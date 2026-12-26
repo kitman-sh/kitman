@@ -155,8 +155,8 @@ watch(newTaskOpen, open => {
                   <ConnectGithub v-if="setup.oneClickConnect.github" label="Connect GitHub" />
                 </div>
                 <details class="kitman-onboarding-more" :open="!setup.oneClickConnect.github && !setup.oneClickConnect.gitlab">
-                  <summary>Another forge or a self-managed one</summary>
-                  <ForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
+                  <summary>With an access token</summary>
+                  <OnboardingForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
                 </details>
               </template>
             </template>

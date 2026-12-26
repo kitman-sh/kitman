@@ -496,7 +496,7 @@ const examples: readonly string[] = [
   'kitman kit pin @kitman-sh/software-engineering 0.11.6',
   'kitman kit unpin @kitman-sh/software-engineering',
   'kitman kit remove my-kit --yes',
-  'kitman login --api-url https://api.kitman.sh',
+  'kitman login --api-url http://localhost:3002',
   'kitman logout --all',
   'kitman whoami',
   'kitman config show',

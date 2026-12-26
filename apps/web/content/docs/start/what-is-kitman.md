@@ -38,7 +38,7 @@ Only a few words are Kitman's own.
 
 Kitman keeps the Tasks, the Questions and the history. Your code is checked out on your Runner, and your agents run there, with your own logins.
 
-It works with GitHub and GitLab, and with Linux and macOS machines. You can also [host Kitman yourself](/docs/run/self-hosting).
+It works with GitHub and GitLab, and with Linux and macOS machines. Kitman itself runs [where you put it](/docs/run/self-hosting): your laptop or a server.
 
 ## Then what?
 
