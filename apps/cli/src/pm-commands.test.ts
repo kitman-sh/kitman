@@ -53,7 +53,8 @@ const fakeApi = () => {
             unreportedAttempts: 1,
             releasedTasks: 2,
             perTask: { input: '617283', output: '1000', cached: '0', incomplete: true }
-          }
+          },
+          interruptions: { asked: 4, rated: 3, mine: 2 }
         })
     ],
     [
@@ -68,7 +69,8 @@ const fakeApi = () => {
             unreportedAttempts: 0,
             releasedTasks: 0,
             perTask: 'none yet'
-          }
+          },
+          interruptions: { asked: 0, rated: 0, mine: 0 }
         })
     ],
     [`POST ${base}/visions/vision-1/pm`, () => Response.json({ runId: 'run-pm-1', status: 'pending' })],
@@ -178,6 +180,7 @@ describe('kitman pm', () => {
           'PM of Vision Growth: running (Run run-pm-1)',
           'Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt reported no tokens',
           'Tasks released while a PM was on: 2',
+          'PM interruptions: 4 asked, 3 rated, 2 of 3 yours',
           'Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)',
           '  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement',
           '  2026-12-10T10:04:00.000Z  retried  run build-2: Retried once after ChildFailed in rallied/reviewed/review',
@@ -211,7 +214,8 @@ describe('kitman pm', () => {
           unreportedAttempts: 0,
           releasedTasks: 0,
           perTask: 'none yet'
-        }
+        },
+        interruptions: { asked: 0, rated: 0, mine: 0 }
       }
     )
 
@@ -324,7 +328,8 @@ describe('kitman pm', () => {
           unreportedAttempts: 0,
           releasedTasks: 0,
           perTask: 'none yet'
-        }
+        },
+        interruptions: { asked: 0, rated: 0, mine: 0 }
       }
     )
 
@@ -334,6 +339,26 @@ describe('kitman pm', () => {
       '  Child Run for Mission mission-1 run-child-1: pm-mission 1.0.0 (behind: 1.1.0 is released; it moves at its next turn)',
       '  Child Run for Mission mission-2 run-child-2: pm-mission 1.0.0 (behind: 1.1.0 is released; held back: this server cannot run it yet)'
     ])
+  })
+
+  it('leaves the PM interruptions out when an older server does not send them', () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: { items: [] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines).toContain('Tasks released while a PM was on: 0')
+    expect(lines.join('\n')).not.toContain('PM interruptions')
   })
 
   it('lists each Question whose PM turn lapsed unanswered with its age, and nothing when none did', () => {
@@ -352,6 +377,7 @@ describe('kitman pm', () => {
           runId: 'run-pm-1',
           actions: { items: [] },
           spend,
+          interruptions: { asked: 0, rated: 0, mine: 0 },
           ...(lapsedTurns === undefined ? undefined : { lapsedTurns })
         }
       )

@@ -15,7 +15,11 @@ import {
   WorkspaceUpdate
 } from '@kitman/core'
 import {
+  FeedbackBugPrepare,
   FeedbackBugSend,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraft,
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
@@ -274,6 +278,40 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(FeedbackDraftIdea),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(FeedbackDraft) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/bugs/prepared',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback => feedback.prepareBug(actor, params.workspaceId, body))
+      )
+    },
+    {
+      body: standard(FeedbackBugPrepare),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(PreparedBug) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/bugs/prepared/:draftId/question',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback =>
+          feedback.confirmQuestion(actor, params.workspaceId, params.draftId, body)
+        )
+      )
+    },
+    {
+      body: standard(FeedbackConfirmRequest),
+      params: standard(Schema.Struct({ workspaceId: Schema.String, draftId: Schema.String })),
+      response: { 200: standardResponse(FeedbackConfirmQuestion) }
     }
   )
   .get(

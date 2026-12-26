@@ -55,6 +55,27 @@ describe('herdr Runner capabilities', () => {
       expect(captures(profile)).toBeUndefined()
   })
 
+  test('report the platforms whose projects the Runner runs', () => {
+    expect(herdrRunnerCapabilities({ harnesses: pi, projectPlatforms: ['macos', 'linux'] }).projectPlatforms).toEqual([
+      'macos',
+      'linux'
+    ])
+  })
+
+  test('report which Harnesses start in srt beside those the Runner offers, only where it runs macOS projects', () => {
+    const profile = {
+      harnesses: { harnesses: ['pi' as const, 'claude' as const], unavailable: [] },
+      agentSandbox: 'host' as const,
+      harnessesInSrt: ['claude']
+    }
+
+    expect(herdrRunnerCapabilities({ ...profile, projectPlatforms: ['macos', 'linux'] })).toMatchObject({
+      harnesses: ['pi', 'claude'],
+      harnessesInSrt: ['claude']
+    })
+    expect(herdrRunnerCapabilities({ ...profile, projectPlatforms: ['linux'] })).not.toHaveProperty('harnessesInSrt')
+  })
+
   test('take no agent Steps with no Harness, and still start', () => {
     const capabilities = herdrRunnerCapabilities({
       harnesses: { harnesses: [], unavailable: [{ harness: 'pi', missing: ['`pi` is not installed'] }] }

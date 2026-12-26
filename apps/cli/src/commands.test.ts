@@ -1796,6 +1796,41 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('a repository named by owner/name is its active binding, or its removed one where none is active', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const removed = { id: 'repo-removed', owner: 'acme', name: 'platform', status: 'disabled' }
+        const active = { id: 'repo-active', owner: 'acme', name: 'platform', status: 'active' }
+        let items = [removed, active]
+        const read: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings')) return Response.json({ items })
+
+          const repoBindingId = /\/repo-bindings\/([^/]+)\/unreleased$/u.exec(url)?.[1]
+
+          if (repoBindingId === undefined) return Response.json({ items: [] })
+
+          read.push(repoBindingId)
+
+          return Response.json({ repoBindingId, repository: 'acme/platform', branches: [] })
+        })
+
+        const list = run(['release', 'list', 'acme/platform', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* list
+        items = [removed]
+        yield* list
+
+        expect(read).toEqual(['repo-active', 'repo-removed'])
+      })
+    )
+  )
+
   it.live("deploy-target reads and sets a repository's Deploy Targets, and lists its Deploys", () =>
     cliTest(() =>
       Effect.gen(function* () {

@@ -7,6 +7,7 @@ import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { memoriesKey } from './knowledge'
 import { scopeKey } from './live-invalidation'
+import { pmShowReactivity } from './pm'
 
 /** The invalidation keys Inbox reads carry; the person's live scope sends `inbox:<userId>`. */
 export const inboxKeys = {
@@ -177,6 +178,14 @@ export const answerRunAtom = kitmanRuntime.fn(
     withApi(api =>
       api.answerRun(input.runId, { value: input.value, question: input.question, idempotencyKey: crypto.randomUUID() })
     ).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }), Effect.asVoid)
+)
+
+/** Rates an answered PM interruption as the person's to decide or not. */
+export const rateQuestionAtom = kitmanRuntime.fn(
+  (input: { readonly runId: string; readonly questionId: string; readonly mine: boolean }) =>
+    withApi(api => api.rateQuestion(input.questionId, { mine: input.mine })).pipe(
+      Reactivity.mutation([runKey(input.runId), pmShowReactivity])
+    )
 )
 
 /** Retries a Run: resumes it, or takes the action it offers and gives what that started or reused. */

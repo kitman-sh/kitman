@@ -60,7 +60,7 @@ Docker containers your Steps and checks start, such as a Postgres, a kind cluste
 
 ### The sandbox
 
-Your Runner runs each agent Step, and the checks that test its work, in `srt`, an operating-system sandbox. Inside it your home directory is hidden, apart from toolchain installs, the directories on the Runner's `PATH` and the login files of the Step's own Harness, such as Claude Code's `~/.claude.json`, not its sessions or history. Pi and OpenCode Steps get a copy of their login, and Claude Code Steps a key or token from the Runner's environment, so neither `~/.claude/.credentials.json` nor anything of `~/.pi` or OpenCode's directories is readable. The agent and its checks get only `PATH`, `HOME`, the user, shell, locale and time zone of the Runner's environment, their own variables and, for the agent, its Harness's own provider keys; nothing else of the Runner's or herdr-core's environment. So the agent, and the code it writes, cannot read your Kitman login, SSH keys, registry tokens, GPG keys, keyrings, browser profiles, other Steps' transcripts or tokens exported in your session. It reaches only Kitman, its model provider, package registries, the repository's git host, the hosts its Agent declares and the network hosts its Workspace, Team or repository allows, less those its Workspace or Team blocks (below). The agent reaches Kitman only with the credential of its own Step, through the Step's tools. A machine without what `srt` needs (bubblewrap, socat and ripgrep on Linux, ripgrep on macOS) shows the `sandbox_missing` Runner Problem with what to install. The Runner then runs its agents in `docker` if it can, and stops if it cannot.
+Your Runner runs each agent Step, and the checks that test its work, in `srt`, an operating-system sandbox. Inside it your home directory is hidden, apart from toolchain installs, the directories on the Runner's `PATH` and the login files of the Step's own Harness, such as Claude Code's `~/.claude.json`, not its sessions or history. Pi and OpenCode Steps get a copy of their login, and Claude Code Steps a key or token from the Runner's environment, so neither `~/.claude/.credentials.json` nor anything of `~/.pi` or OpenCode's directories is readable. The agent and its checks get only `PATH`, `HOME`, the user, shell, locale and time zone of the Runner's environment, their own variables and, for the agent, its Harness's own provider keys; nothing else of the Runner's or herdr-core's environment. So the agent, and the code it writes, cannot read your Kitman login, SSH keys, registry tokens, GPG keys, keyrings, browser profiles, other Steps' transcripts or tokens exported in your session. It reaches only Kitman, its model provider, package registries, the repository's git host, the hosts its Agent declares and the network hosts allowed for its Workspace, Team, repository or Run, less those its Workspace or Team blocks (below). The agent reaches Kitman only with the credential of its own Step, through the Step's tools. A machine without what `srt` needs (bubblewrap, socat and ripgrep on Linux, ripgrep on macOS) shows the `sandbox_missing` Runner Problem with what to install. The Runner then runs its agents in `docker` if it can, and stops if it cannot.
 
 Kitman never copies, swaps or renews a Claude subscription login. To run Claude Code Steps on your subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment. Only Claude Code Steps get it, unchanged, and in `srt` their connections to Anthropic are not opened. A check or command whose Secrets include `CLAUDE_CODE_OAUTH_TOKEN` fails before it runs. The agent can read that token, so someone who steals it can spend your subscription until the token expires, a year after you made it, or is revoked. With `ANTHROPIC_API_KEY` set, a Step gets only the API key instead, which a sandboxed agent holds as a reference and cannot read. A sandboxed agent cannot read `~/.claude/.credentials.json`, so on Linux a Runner with only that login does not offer Claude Code while its agents run in `srt`. In the `host` sandbox, and on macOS, where Claude Code keeps its login in the Keychain, a Step uses your own login in place. An OpenCode Step in the `host` sandbox also reads your own OpenCode login in place, with any Claude subscription in it. If a Step loses its login while it runs, Kitman starts it again from its last checkpoint, up to 3 times, and says why in the Run.
 
@@ -74,7 +74,15 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. A repository cannot block.
+To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The Work Units handed out from then on get the host. It stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
+
+```sh
+kitman network-host add docs.example.com --run <run>
+kitman network-host list --run <run>
+kitman network-host remove docs.example.com --run <run>
+```
+
+A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>
@@ -85,7 +93,21 @@ While a host is blocked, an Agent with an open network runs behind a proxy that 
 
 A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
 
-A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's or Team's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
+A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
+
+#### Switch web search off
+
+A Workspace, a Team, a repository or a Run can switch off web search for the agents of its own Runs. One that blocks it is enough, and nothing below can switch it on again:
+
+```sh
+kitman policy block webSearch --workspace   # or --team <team>, or --run <run>
+kitman policy show --run <run>              # each level that blocks it
+kitman policy unblock webSearch --workspace # lifts the Workspace's own block only
+```
+
+The Workspace's takes an owner or admin, a Team's whoever may change its network hosts, and a Run's whoever may answer its Questions. Only a person can change them, never an agent, and each change is in the audit log. A change holds from each Run's next Step on, and a Team's or a Run's block holds for the Runs that its Runs start too, in any Team. A repository sets `sandbox: { webSearch: 'blocked' }` in its `kitman.config.ts`, which Kitman reads from the head of the Run's base branch, so a branch neither adds nor lifts the block until it merges. `kitman policy show` does not list a repository's block; `kitman validate` prints it. For a block of a Team or Run you can't see, it names only the level. An Agent declared with `webSearch: 'blocked'` has none in its own Steps.
+
+The Runner switches off the search built into Claude Code, Codex or Antigravity with that Harness's own setting. Pi and OpenCode have none, so their Steps start as before and the Run's Transcript says so. An agent can still open pages on the hosts its sandbox reaches: block those as network hosts. A Runner too old to know policies ignores them, so update your Runners first. In `kitman run attach`, your own session follows the Workspace's, Team's, Run's and Agent's blocks, but not a repository's.
 
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
@@ -121,7 +143,16 @@ export default defineRepository({
 - `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
 - `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
 
-Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox, and a Runner takes the work whatever its `platform` says. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+
+A project's Steps and checks go only to a Runner that runs its `platform`:
+
+- A Linux project runs on Linux, and on a Mac.
+- A macOS project runs only on a Mac that has `srt`. It always runs in `srt` there, whatever the Runner's sandbox setting and even when its Agent requires `docker`, which is weaker isolation than a VM; its Run says so. A Harness that does not start in `srt` is passed over, and a Mac where none starts there takes no macOS projects. A Runner that started before this release takes no macOS projects until you update it.
+- A Windows project is refused when its Run starts.
+- A Loop that checks nothing out runs on any Runner, whatever its repository's `platform`, until it verifies or runs a command there.
+
+While no online Runner runs the project's platform, the Run says so. Kitman keeps the platform its Runners last read at the head of the repository's default branch. Until one has read it, any Runner may be offered the work: one that cannot run the project fails the Step and says why, and a retry goes to a Runner that can. No Run starts in a Windows project, so none reads the file again: once it names another platform, add the repository again with `kitman repo add`.
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 

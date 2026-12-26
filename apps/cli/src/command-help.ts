@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|surface|secret|registry|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|surface|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -95,12 +95,17 @@ export const Usage = [
   '  kitman registry remove <name> [--team <team>]',
   '  kitman registry list [--team <team>]',
   '',
-  "Network hosts the Workspace's or a Team's agent Steps and checks may reach, or may not; a repository names its own in its kitman.config.ts:",
-  '  kitman network-host list [--workspace | --team <team>]',
-  '  kitman network-host add <host> --workspace | --team <team>   (example.com, example.com:8443 or *.example.com)',
-  '  kitman network-host remove <host> --workspace | --team <team>',
+  "Network hosts the Workspace's, a Team's or one Run's agent Steps and checks may reach, or may not; a repository names its own in its kitman.config.ts:",
+  '  kitman network-host list [--workspace | --team <team> | --run <run>]',
+  '  kitman network-host add <host> --workspace | --team <team> | --run <run>   (example.com, example.com:8443 or *.example.com; --run lasts until the Run settles, for who may answer its Questions)',
+  '  kitman network-host remove <host> --workspace | --team <team> | --run <run>',
   '  kitman network-host block <host> --workspace | --team <team>   (nothing below can open it; --workspace needs an owner or admin)',
   '  kitman network-host unblock <host> --workspace | --team <team>',
+  '',
+  'Policies the Workspace, a Team or a Run may block for its own Runs, such as webSearch; a repository blocks its own in its kitman.config.ts:',
+  '  kitman policy show --workspace | --team <team> | --run <run>   (each level that blocks one)',
+  '  kitman policy block <policy> --workspace | --team <team> | --run <run>   (no level below can lift it; --workspace needs an owner or admin)',
+  '  kitman policy unblock <policy> --workspace | --team <team> | --run <run>',
   '',
   'Shared resources Runs claim, such as a deploy target:',
   '  kitman claim list',
@@ -161,6 +166,9 @@ export const Usage = [
   '  kitman repo list',
   '  kitman repo add [--from-current-repo] [--team <team>]',
   '  kitman repo move <repository> --to <team>|workspace',
+  '  <command> | kitman repo token set <repository> --purpose fetch|push|agent   (reads a GitLab token from stdin and checks what it may do)',
+  '  kitman repo token list <repository> [--purpose fetch|push|agent]',
+  '  kitman repo token remove <repository> --purpose fetch|push|agent',
   '  kitman memory move <memory> --to <team>|workspace',
   '  kitman decision move <decision> --to <team>|workspace',
   '',
@@ -177,7 +185,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, validate, verify, surface, secret, registry, claim, deploy, dev and kit command takes --json.'
+  'Every docs, run, loop, agent, validate, verify, surface, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -403,8 +411,12 @@ const examples: readonly string[] = [
   'kitman network-host list --team platform',
   'kitman network-host add registry.npmjs.org --team platform',
   'kitman network-host remove registry.npmjs.org --team platform',
+  'kitman network-host add docs.example.com --run run-1',
   'kitman network-host block pastebin.com --workspace',
   'kitman network-host unblock pastebin.com --workspace',
+  'kitman policy show --run run-1',
+  'kitman policy block webSearch --team platform',
+  'kitman policy unblock webSearch --team platform',
   'kitman claim list',
   'kitman claim hold merge:repo-1:main --reason "0.14.0-rc.1 is cut; fixes only"',
   'kitman claim release staging --reason "Rolled back by hand"',
@@ -450,6 +462,9 @@ const examples: readonly string[] = [
   'kitman repo list',
   'kitman repo add --from-current-repo --team platform',
   'kitman repo move platform/api --to workspace',
+  'printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch',
+  'kitman repo token list platform/api',
+  'kitman repo token remove platform/api --purpose fetch',
   'kitman memory list --status proposed --scope-type team',
   'kitman memory propose "Run the API tests with a disposable Postgres" --scope-type repository --scope-id platform/api',
   'kitman memory add "Grow through referrals before paid ads" --vision Growth',

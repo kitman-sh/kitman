@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import type { ResourceClass, ResourcePool } from '@kitman/core'
+import type { ProjectPlatform, ResourceClass, ResourcePool } from '@kitman/core'
 import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
@@ -55,7 +55,9 @@ import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
 import { claimQueued, claimServed } from './program-run/shared'
+import { recordProjectPlatform } from './project-platform'
 import { runDisplays } from './run-displays'
+import { runHeaderOf } from './run-header'
 import { listRuns } from './run-list'
 import { runFromRow } from './run.service'
 
@@ -181,6 +183,7 @@ const openRun = (
     readonly teamId?: string
     readonly kitVersionId?: string
     readonly role?: 'release'
+    readonly projectPlatform?: ProjectPlatform
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -203,6 +206,7 @@ const openRun = (
       ...(options.taskId === undefined ? undefined : { taskId: options.taskId }),
       ...(options.input === undefined ? undefined : { inputJson: options.input }),
       ...(options.role === undefined ? undefined : { role: options.role }),
+      ...(options.projectPlatform === undefined ? undefined : { projectPlatform: options.projectPlatform }),
       triggerJson: {
         event: 'manual.requested',
         eventId: runId,
@@ -348,6 +352,9 @@ const agentStep = (
     readonly timeoutMillis?: number
     readonly applyChange?: { readonly revision: string }
     readonly repoBindingId?: string
+    /** `write` in a repository when left out, and `none` in none. */
+    readonly checkout?: 'none'
+    readonly sandbox?: 'docker'
     readonly choices?: NonNullable<ProgramStepLaunch['choices']>
     readonly cannotServe?: NonNullable<ProgramStepLaunch['cannotServe']>
   } = {}
@@ -372,12 +379,13 @@ const agentStep = (
       inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
       executionJson: { agent: { id: 'worker' }, metadata: {} },
       deferredName: options.deferredName ?? `step/${attemptId}`,
-      checkout: 'none',
+      checkout: options.checkout ?? (options.repoBindingId === undefined ? 'none' : 'write'),
       ...(options.repoBindingId === undefined ? undefined : { repoBindingId: options.repoBindingId }),
       launchJson: {
         role: 'worker',
         agentId: 'worker',
         harness: options.harness ?? 'pi',
+        ...(options.sandbox === undefined ? undefined : { sandbox: options.sandbox }),
         prompt: 'Work',
         outputSchema: { type: 'object' },
         ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis }),
@@ -416,6 +424,8 @@ const runner = (
     readonly harnesses?: readonly string[]
     readonly measures?: boolean
     readonly teamIds?: readonly string[]
+    readonly projectPlatforms?: readonly ProjectPlatform[]
+    readonly harnessesInSrt?: readonly string[]
   } = {}
 ) => {
   const slotless = {
@@ -428,7 +438,13 @@ const runner = (
     readsProfiles: true
   }
 
-  const capabilities = { harnesses: overrides.harnesses ?? ['pi'], sandboxBackends: ['host'] }
+  const capabilities = {
+    harnesses: overrides.harnesses ?? ['pi'],
+    sandboxBackends: ['host'],
+    ...(overrides.projectPlatforms === undefined ? undefined : { projectPlatforms: overrides.projectPlatforms }),
+    ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt })
+  }
+
   const measures = overrides.measures ?? true
 
   /** The claim a Runner's slot makes: the kinds in order, each until one gives a Work Unit. */
@@ -476,6 +492,9 @@ const runner = (
               idempotencyKey,
               turn,
               measures,
+              ...(overrides.projectPlatforms === undefined
+                ? undefined
+                : { projectPlatforms: overrides.projectPlatforms }),
               ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
               ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
               ...(takes.isolates === undefined ? undefined : { isolates: takes.isolates })
@@ -698,6 +717,7 @@ const verifying = (
     readonly parent?: string
     /** `io` when left out, so it competes with the other work these tests queue. */
     readonly resourceClass?: ResourceClass
+    readonly projectPlatform?: ProjectPlatform
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -784,6 +804,7 @@ const secondRunner = (
     readonly applyChange?: boolean
     readonly profile?: boolean
     readonly harnesses?: readonly string[]
+    readonly projectPlatforms?: readonly ProjectPlatform[]
   }
 ) =>
   Effect.gen(function* () {
@@ -827,6 +848,50 @@ const secondRunner = (
       lastHeartbeatAt: now
     })
   })
+
+/** Starts a Run of the Workspace's Loop as a person does, in its repository. */
+const startedRun = (space: Workspace, loopId = loop) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const store = yield* ProgramRunStore
+
+    const { id } = yield* store.admit({
+      workspaceId: space.id,
+      teamId: space.teamId,
+      loop: loopId,
+      input: {},
+      actor: { actorType: 'human', actorId: 'user-1' },
+      requestedByUserId: 'user-1'
+    })
+
+    const [started] = yield* db.select().from(runs).where(eq(runs.id, id))
+
+    return started
+  })
+
+/** Deploys a Loop that checks its repository out, as `loop` does not. */
+const readingLoop = (space: Workspace) =>
+  Effect.gen(function* () {
+    const id = 'reader'
+
+    yield* deployedLoop({
+      workspaceId: space.id,
+      digest: digestSha256(`${space.id}-${id}`, 'hex'),
+      loopSlug: id,
+      manifest: { id, capabilities: ['verify'], checkout: 'read' },
+      bundle: `${space.id}-${id}`
+    })
+
+    return id
+  })
+
+const repositoryIs = (space: Workspace, projectPlatform: ProjectPlatform) =>
+  Effect.flatMap(KitmanDb, db =>
+    db.update(repoBindings).set({ projectPlatform }).where(eq(repoBindings.id, space.repoBindingId))
+  )
+
+const headerOf = (row: typeof runs.$inferSelect | undefined) =>
+  Effect.flatMap(KitmanDb, db => (row === undefined ? Effect.die('no Run') : runHeaderOf(db, row)))
 
 contract('Claiming the oldest Run first', () => {
   afterAll(() => runtime.dispose())
@@ -3354,6 +3419,216 @@ contract('Claiming the oldest Run first', () => {
 
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
       expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
+    })
+  )
+
+  it.live("offers a macOS project's Step only to a Runner that reports `macos`, and says so where none is online", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      const runId = yield* run(openRun(space, hoursAgo(1), { projectPlatform: 'macos' }))
+      const step = yield* run(agentStep(space, runId, { repoBindingId }))
+
+      expect(yield* run(runner(space).claim())).toBeUndefined()
+      expect(yield* run(runner(space, { projectPlatforms: ['linux'] }).claim())).toBeUndefined()
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        { unrunnable: 'Runner "One-slot runner" runs no macOS projects' }
+      ])
+
+      yield* run(secondRunner(space, { projectPlatforms: ['macos', 'linux'] }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+      expect(yield* run(runner(space, { projectPlatforms: ['macos', 'linux'] }).claim())).toMatchObject({
+        kind: 'agent_step',
+        id: step
+      })
+    })
+  )
+
+  it.live("offers a macOS project's verification only to a Runner that reports `macos`", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const runId = yield* run(verifying(space, hoursAgo(1), { projectPlatform: 'macos' }))
+      const mac = { projectPlatforms: ['macos', 'linux'] } as const
+
+      expect(yield* run(runner(space).claim())).toBeUndefined()
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        { unrunnable: 'Runner "One-slot runner" runs no macOS projects' }
+      ])
+      expect(yield* run(runner(space, mac).claim())).toMatchObject({
+        kind: 'verification',
+        runId,
+        unit: { projectPlatform: 'macos' }
+      })
+    })
+  )
+
+  it.live("offers a Linux project's Step, and one of a platform not known yet, to a Runner that reports none", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      const linux = yield* run(openRun(space, hoursAgo(2), { projectPlatform: 'linux' }))
+      const unknown = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, linux, { repoBindingId }))
+      yield* run(agentStep(space, unknown, { repoBindingId }))
+
+      expect(yield* run(runner(space, { projectPlatforms: ['macos'] }).claim())).toMatchObject({ runId: unknown })
+      expect(yield* run(runner(space).claim())).toMatchObject({ runId: linux })
+    })
+  )
+
+  it.live("passes over a Harness that cannot run in srt for a macOS project's Step", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      const runId = yield* run(openRun(space, hoursAgo(1), { projectPlatform: 'macos' }))
+      const mac = { projectPlatforms: ['macos', 'linux'] } as const
+      const choices = [{ harness: 'codex' }, { harness: 'pi' }]
+      const step = yield* run(agentStep(space, runId, { repoBindingId, harness: 'codex', choices }))
+
+      expect(yield* run(runner(space, { ...mac, harnesses: ['codex'] }).claim())).toBeUndefined()
+      expect(yield* run(runner(space, { ...mac, harnesses: ['codex', 'pi'] }).claim())).toMatchObject({ id: step })
+      expect((yield* run(attemptRow(step)))?.launchJson).toMatchObject({ harness: 'pi' })
+    })
+  )
+
+  it.live(
+    'keeps the platform a Runner read at the base for the Run, and at the default branch for those after it',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { repoBindingId } = space
+        const reading = yield* run(openRun(space, hoursAgo(1), { projectPlatform: 'linux' }))
+
+        const read = (branch: string, platform: ProjectPlatform) =>
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            yield* recordProjectPlatform(db, { runId: reading, repoBindingId, branch, platform })
+            const [held] = yield* db.select().from(runs).where(eq(runs.id, reading))
+            const [stored] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId))
+
+            return { run: held?.projectPlatform, repository: stored?.projectPlatform }
+          })
+
+        expect(yield* run(read('release/next', 'macos'))).toEqual({ run: 'macos', repository: null })
+        expect(yield* run(read('main', 'macos'))).toEqual({ run: 'macos', repository: 'macos' })
+
+        const started = yield* run(startedRun(space, yield* run(readingLoop(space))))
+
+        expect(started?.projectPlatform).toBe('macos')
+        expect((yield* run(headerOf(started))).isolationNotice).toContain('weaker isolation than a VM')
+      })
+  )
+
+  it.live("refuses a Windows project's Run at its start, naming the platform", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      yield* run(repositoryIs(space, 'windows'))
+
+      const refused = yield* run(Effect.flip(startedRun(space, yield* run(readingLoop(space)))))
+
+      expect(refused).toMatchObject({
+        code: 'project_platform_unsupported',
+        message: expect.stringContaining('is a Windows project')
+      })
+      expect(
+        yield* run(Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.workspaceId, space.id))))
+      ).toEqual([])
+    })
+  )
+
+  it.live('starts a Run that checks nothing out in a Windows project, and refuses its verification there', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(repositoryIs(space, 'windows'))
+
+      const started = yield* run(startedRun(space))
+
+      expect(started).toMatchObject({ projectPlatform: null, repoBindingId: space.repoBindingId })
+      expect(yield* run(Effect.flip(verifying(space, hoursAgo(1))))).toMatchObject({
+        code: 'step_refused',
+        message: expect.stringContaining('is a Windows project')
+      })
+    })
+  )
+
+  it.live("offers any Runner a Step that checks nothing out in a macOS project, and a Mac the Run's verification", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      yield* run(repositoryIs(space, 'macos'))
+
+      const started = yield* run(startedRun(space))
+
+      if (started === undefined) return yield* Effect.die('no Run')
+      expect((yield* run(headerOf(started))).isolationNotice).toBeUndefined()
+
+      const reading = yield* run(openRun(space, hoursAgo(2)))
+      const step = yield* run(agentStep(space, reading, { repoBindingId, checkout: 'none' }))
+
+      expect((yield* run(queuedOf(reading)))[0]).not.toHaveProperty('unrunnable')
+
+      const claimed = yield* run(
+        withStep(store =>
+          store.claimAgentStep({
+            workspaceId: space.id,
+            teamIds: [space.teamId],
+            runnerId: `${space.id}-runner`,
+            runnerReplicaId: `${space.id}-replica`,
+            pool: 'io',
+            capacitySlot: 'slot-none',
+            idempotencyKey: createId(),
+            harnesses: ['pi'],
+            sandboxBackends: ['host'],
+            readsProfiles: true,
+            projectPlatforms: ['linux']
+          })
+        )
+      )
+
+      expect(claimed?.attempt.id).toBe(step)
+      expect(claimed).not.toHaveProperty('projectPlatform')
+
+      const verified = yield* run(verifying(space, hoursAgo(1)))
+      const [row] = yield* run(Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.id, verified))))
+
+      expect((yield* run(headerOf(row))).isolationNotice).toContain('weaker isolation than a VM')
+      expect(yield* run(queuedOf(verified))).toMatchObject([
+        { unrunnable: 'Runner "One-slot runner" runs no macOS projects' }
+      ])
+    })
+  )
+
+  it.live("offers a macOS project's Step that requires docker to a Mac without it, as it runs in srt", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      const docker = { repoBindingId, sandbox: 'docker' } as const
+      const linux = yield* run(openRun(space, hoursAgo(2), { projectPlatform: 'linux' }))
+      const macos = yield* run(openRun(space, hoursAgo(1), { projectPlatform: 'macos' }))
+      yield* run(agentStep(space, linux, docker))
+      const step = yield* run(agentStep(space, macos, docker))
+
+      const { claim } = runner(space, { projectPlatforms: ['macos', 'linux'] })
+
+      expect(yield* run(claim())).toMatchObject({ id: step })
+      expect(yield* run(claim())).toBeUndefined()
+    })
+  )
+
+  it.live("launches a macOS project's Step only on a Harness the Mac reports starts in srt", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { repoBindingId } = space
+      const runId = yield* run(openRun(space, hoursAgo(1), { projectPlatform: 'macos' }))
+      const mac = { projectPlatforms: ['macos', 'linux'], harnesses: ['pi', 'claude'] } as const
+      const choices = [{ harness: 'pi' }, { harness: 'claude' }]
+      const step = yield* run(agentStep(space, runId, { repoBindingId, choices }))
+
+      expect(yield* run(runner(space, { ...mac, harnessesInSrt: [] }).claim())).toBeUndefined()
+      expect(yield* run(runner(space, { ...mac, harnessesInSrt: ['claude'] }).claim())).toMatchObject({ id: step })
+      expect((yield* run(attemptRow(step)))?.launchJson).toMatchObject({ harness: 'claude' })
     })
   )
 

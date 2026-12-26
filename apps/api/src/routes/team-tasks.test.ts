@@ -276,6 +276,7 @@ function testApp(
         setRepository: unused,
         addLabels: unused,
         removeLabels: unused,
+        park: unused,
         setType: unused,
         setTypes: unused,
         plan: unused,

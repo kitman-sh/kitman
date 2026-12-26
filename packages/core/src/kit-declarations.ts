@@ -9,6 +9,7 @@ import { LoopOutline } from './loop-outline'
 import { LoopDisplayStep, LoopStepsSource } from './display-step'
 import { ReadProjectCapability } from './mission-persisted-values'
 import { RoutingRole, WorkDomain } from './model-routing'
+import { PolicyValue } from './policy'
 import { TaskOutcome } from './task-outcome'
 import type { JsonObject, JsonValue } from './runtime-type'
 import {
@@ -340,7 +341,8 @@ export const AgentDeclaration = Schema.Struct({
   network: Schema.optionalKey(
     Schema.Union([Schema.Struct({ hosts: Schema.Array(Schema.String) }), Schema.Literal('open')])
   ),
-  sandbox: Schema.optionalKey(Schema.Literal('docker'))
+  sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  webSearch: Schema.optionalKey(PolicyValue)
 })
 
 export type AgentDeclaration = typeof AgentDeclaration.Type

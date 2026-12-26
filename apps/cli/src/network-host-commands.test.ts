@@ -26,6 +26,15 @@ const blocked = {
   addedAt: '2026-12-24T00:00:00.000Z'
 }
 
+const ofRun = {
+  host: 'docs.example',
+  effect: 'allow',
+  runId: 'run-1',
+  addedByActorType: 'human',
+  addedByActorId: 'user-1',
+  addedAt: '2026-12-25T00:00:00.000Z'
+}
+
 const fakeApi = () => {
   const requests: Recorded[] = []
 
@@ -35,7 +44,9 @@ const fakeApi = () => {
       () =>
         Response.json({ items: [{ id: 'team-1', key: 'PLATFORM', name: 'Platform', memberCount: 1, isMember: true }] })
     ],
-    ['GET /v1/workspaces/workspace-1/network-hosts', () => Response.json({ items: [allowed, blocked] })],
+    ['GET /v1/workspaces/workspace-1/network-hosts', () => Response.json({ items: [allowed, blocked, ofRun] })],
+    ['PUT /v1/workspaces/workspace-1/network-hosts/docs.example', () => Response.json(ofRun)],
+    ['DELETE /v1/workspaces/workspace-1/network-hosts/docs.example', () => Response.json({ removed: 'docs.example' })],
     ['PUT /v1/workspaces/workspace-1/network-hosts/evil.example', () => Response.json(blocked)],
     ['DELETE /v1/workspaces/workspace-1/network-hosts/evil.example', () => Response.json({ removed: 'evil.example' })],
     ['PUT /v1/workspaces/workspace-1/network-hosts/github.com', () => Response.json(allowed)],
@@ -120,6 +131,46 @@ describe('kitman network-host', () => {
     )
   )
 
+  it.live("adds a Run's host, lists it and removes it, and blocks none for a Run", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+        const hosts = `${apiUrl}/v1/workspaces/workspace-1/network-hosts`
+
+        yield* kitman(['network-host', 'add', 'docs.example', '--run', 'run-1'], api.fetch)
+        yield* kitman(['network-host', 'list', '--run', 'run-1'], api.fetch)
+        yield* kitman(['network-host', 'remove', 'docs.example', '--run', 'run-1'], api.fetch)
+
+        const requests = [
+          { method: 'PUT', url: `${hosts}/docs.example`, body: { runId: 'run-1' } },
+          { method: 'GET', url: `${hosts}?runId=run-1` },
+          { method: 'DELETE', url: `${hosts}/docs.example?runId=run-1` }
+        ]
+
+        expect(api.requests).toEqual(requests)
+
+        const output = yield* logged
+
+        expect(output).toContain(
+          "Run run-1's agent Steps and checks may now reach docs.example, and those of its Child Runs, until it settles"
+        )
+        expect(output).toContain('docs.example  run run-1  added by user-1 at 2026-12-25T00:00:00.000Z')
+        expect(output).toContain('Removed docs.example from Run run-1')
+
+        expect(
+          yield* failureMessage(kitman(['network-host', 'block', 'docs.example', '--run', 'run-1'], api.fetch))
+        ).toBe('A Run cannot block a network host; block it with --workspace or --team <team>')
+        expect(
+          yield* failureMessage(
+            kitman(['network-host', 'add', 'docs.example', '--run', 'run-1', '--team', 'platform'], api.fetch)
+          )
+        ).toBe('Name one of --workspace, --team or --run')
+        expect(api.requests).toEqual(requests)
+      })
+    )
+  )
+
   it.live('blocks for a Workspace or Team only, and takes no value after --workspace', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -144,13 +195,13 @@ describe('kitman network-host', () => {
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['network-host', 'add', 'github.com'], api.fetch))).toBe(
-          'network-host add needs --workspace or --team <team>; a repository names its hosts in its kitman.config.ts and cannot block one'
+          'network-host add needs --workspace, --team <team> or --run <run>; a repository names its hosts in its kitman.config.ts and cannot block one'
         )
         expect(
           yield* failureMessage(
             kitman(['network-host', 'add', 'github.com', '--team', 'platform', '--workspace'], api.fetch)
           )
-        ).toBe('Name one of --workspace or --team')
+        ).toBe('Name one of --workspace, --team or --run')
         expect(api.requests).toEqual([])
       })
     )
