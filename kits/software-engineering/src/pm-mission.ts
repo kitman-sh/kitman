@@ -54,7 +54,7 @@ import {
   type ReleaseQuestion,
   releaseQuestionStep
 } from './pm-release-failure'
-import { settledWords, standingOf } from './pm-standing'
+import { settledWords, standingOf, taskClosed } from './pm-standing'
 import conductor from './conductor'
 import {
   conductorLoop,
@@ -954,8 +954,9 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
   })
 
 /**
- * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a
- * Build's or Conductor's open ChangeRequest it starts a Conductor on once per Task; about anything else, it asks a person.
+ * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; one
+ * whose Task is Done or canceled needs nothing; a Build's or Conductor's open ChangeRequest it starts a Conductor on once
+ * per Task; about anything else, it asks a person.
  */
 const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
@@ -1016,7 +1017,24 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
         reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${partial}`)
       })
 
-    if (!isBuild && !isConductor) return yield* ask(`The PM starts nothing of its own after a partial ${what}`)
+    const standing = yield* standingOf(`standing_partial:${key}`, {
+      runId,
+      attempt,
+      failedAt: at,
+      missionId,
+      askedAs: `ask_partial:${key}`
+    })
+
+    const notNeeded = action(`not_needed_partial:${key}`, {
+      v: 1,
+      at,
+      kind: 'not_needed',
+      subject: { type: 'run', id: runId },
+      reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
+    })
+
+    if (!isBuild && !isConductor)
+      return yield* taskClosed(standing) ? notNeeded : ask(`The PM starts nothing of its own after a partial ${what}`)
 
     const actedBefore =
       pmConductor ||
@@ -1026,22 +1044,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 
     if (taskId !== undefined) actedOn.add(taskId)
 
-    const standing = yield* standingOf(`standing_partial:${key}`, {
-      runId,
-      attempt,
-      failedAt: at,
-      missionId,
-      askedAs: `ask_partial:${key}`
-    })
-
-    if (!standing.needed)
-      return yield* action(`not_needed_partial:${key}`, {
-        v: 1,
-        at,
-        kind: 'not_needed',
-        subject: { type: 'run', id: runId },
-        reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
-      })
+    if (!standing.needed) return yield* notNeeded
 
     if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
 

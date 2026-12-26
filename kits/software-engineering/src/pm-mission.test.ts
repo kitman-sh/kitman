@@ -988,6 +988,49 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
   })
 
+  describe('of a Review', () => {
+    const reviewPartial = () =>
+      buildPartial({ runId: 'review-1', loop: 'review', reason: 'Its Judge Steps failed on their harness' })
+
+    it.each([
+      ['Done', 'task_done', 'its Task is Done'],
+      ['canceled', 'task_canceled', 'its Task is canceled']
+    ])('asks nothing and never moves its Task once that is %s, and records why', async (_state, why, words) => {
+      const ran = await run({
+        recordedEvents: [reviewPartial(), completed()],
+        hostSteps: { 'standing_partial:review-1:1': { needed: false, why } }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(ran.openedQuestions).toEqual([])
+      expect(pmActions(ran)).toEqual([])
+      expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
+      expect(actions(ran.journal.activities)).toEqual([
+        {
+          kind: 'not_needed',
+          subject: { type: 'run', id: 'review-1' },
+          reason: `Nothing to do: ${words}: Its Judge Steps failed on their harness`
+        }
+      ])
+    })
+
+    it.each([
+      [{ needed: true }],
+      [{ needed: false, why: 'superseded', byRunId: 'review-2' }],
+      [{ needed: false, why: 'before_version' }]
+    ])('asks a person while its Task is open, standing as %j', async standing => {
+      const ran = await run({
+        recordedEvents: [reviewPartial(), completed()],
+        hostSteps: { 'standing_partial:review-1:1': standing }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(pmActions(ran)).toEqual(['open_question'])
+      expect(ran.openedQuestions.map(({ step }) => step)).toEqual(['ask_partial:review-1:1'])
+      expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+    })
+  })
+
   it('acts on a top-level Conductor a person started with a purpose of their own', async () => {
     const ran = await run({
       recordedEvents: [buildPartial({ runId: 'conductor-1', loop: 'conductor', purpose: 'land' }), completed()]
