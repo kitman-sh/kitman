@@ -1037,6 +1037,8 @@ export const AgentToolServiceLive = Layer.effect(
           ...source
         })
 
+        if (memory.status === 'already_proposed') return { status: memory.status }
+
         return { memoryId: memory.id, status: 'proposed' as const }
       })
 

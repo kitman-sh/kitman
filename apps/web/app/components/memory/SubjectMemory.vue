@@ -123,7 +123,12 @@ async function addMemory() {
 
   if (!added) return
   draft.value = ''
-  announcement.value = reviewer.value ? 'Memory added.' : 'Memory proposed. A reviewer accepts or rejects it.'
+  announcement.value =
+    add.value.value?.status === 'already_proposed'
+      ? 'Already proposed. A reviewer accepts or rejects it.'
+      : reviewer.value
+        ? 'Memory added.'
+        : 'Memory proposed. A reviewer accepts or rejects it.'
 }
 
 async function decide(memoryId: string, accept: boolean) {

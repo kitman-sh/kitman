@@ -1636,6 +1636,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     diagnosis_grounds: ['diagnosisGrounds'],
     narrow_task: ['narrowTask'],
     stop_idle_run: ['stopIdleRun'],
+    propose_lesson: ['proposeLesson'],
     file_kitman_bug: ['fileKitmanBug'],
     send_kitman_bug: ['sendKitmanBug'],
     confirm_kitman_bug: ['confirmKitmanBug'],

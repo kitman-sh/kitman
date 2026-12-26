@@ -38,7 +38,7 @@ import {
   WithdrawMissionProposalStep
 } from './pm-proposals'
 import { PmConversationGroundsStep } from './pm-conversation'
-import { DiagnosisGroundsStep, NarrowTaskStep, StopIdleRunStep } from './pm-nonconvergence'
+import { DiagnosisGroundsStep, NarrowTaskStep, ProposeLessonStep, StopIdleRunStep } from './pm-nonconvergence'
 import {
   BlockOnFeedbackStep,
   ConfirmKitmanBugStep,
@@ -89,9 +89,14 @@ export {
   DiagnosisGrounds,
   DiagnosisGroundsStep,
   IdleRunStop,
+  Lesson,
+  LessonProposed,
   narrowTask,
   NarrowTaskRequest,
   NarrowTaskStep,
+  proposeLesson,
+  ProposeLessonRequest,
+  ProposeLessonStep,
   PurposedRun,
   stopIdleRun,
   StopIdleRunStep,
@@ -2155,6 +2160,7 @@ export const hostSteps = [
   DiagnosisGroundsStep,
   NarrowTaskStep,
   StopIdleRunStep,
+  ProposeLessonStep,
   FileKitmanBugStep,
   SendKitmanBugStep,
   ConfirmKitmanBugStep,

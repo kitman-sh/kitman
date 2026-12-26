@@ -7,7 +7,7 @@ import { Notifications } from '@kitman/tasks/application'
 import { silentNotifications } from '../notifications.test-support'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
-import { describe, expect, test, it } from '@effect/vitest'
+import { assert, describe, expect, test, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
 import { ForbiddenError } from '../http-error'
 import { Db } from '../infra/db'
@@ -278,6 +278,7 @@ describe('MemoryServiceLive', () => {
         content: 'Use the team vocabulary.'
       })
 
+      assert(memory.status !== 'already_proposed')
       expect(memory.status).toBe('proposed')
       expect(memory.confidence).toBe('medium')
       expect(insertedMemories[0]).toMatchObject({
@@ -415,6 +416,7 @@ describe('MemoryServiceLive', () => {
         content: 'Start Postgres before the tests.'
       })
 
+      assert(memory.status !== 'already_proposed')
       expect(notified).toEqual([
         expect.objectContaining({
           subject: { kind: 'memory', id: memory.id },

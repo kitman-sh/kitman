@@ -9,7 +9,8 @@ import {
   MemoryListQuery,
   MemoryPropose,
   MemoryTransitionResult,
-  MemoryWithdrawal
+  MemoryWithdrawal,
+  MemoryWritten
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
@@ -75,10 +76,10 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),
           body: standard(MemoryPropose),
-          response: { 200: standardResponse(Memory) },
+          response: { 200: standardResponse(MemoryWritten) },
           detail: {
             description:
-              'Writes Memory about a scope, a Vision or a Mission: accepted at once for one of its reviewers, otherwise proposed for them to review.'
+              'Writes Memory about a scope, a Vision or a Mission: accepted at once for one of its reviewers, otherwise proposed for them to review. A proposal about a Vision or Mission with the words of one still open stores nothing and answers `already_proposed`.'
           }
         }
       )
@@ -99,7 +100,7 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),
           body: standard(MemoryPropose),
-          response: { 200: standardResponse(Memory) }
+          response: { 200: standardResponse(MemoryWritten) }
         }
       )
   )

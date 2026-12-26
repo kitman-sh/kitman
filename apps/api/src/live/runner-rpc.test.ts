@@ -1191,6 +1191,15 @@ describe('Runner RPC group', () => {
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
           },
+          proposeLesson: {
+            request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
+            reaches: [
+              'proposeLesson',
+              { step: 's', missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' }
+            ],
+            answer: { status: 'proposed', memoryId: 'memory-1' },
+            result: { status: 'proposed', memoryId: 'memory-1' }
+          },
           fileKitmanBug: {
             request: {
               missionId: 'mission-1',
@@ -1406,6 +1415,7 @@ describe('Runner RPC group', () => {
           readTranscripts: answering('readTranscripts', 3),
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
+          proposeLesson: answering('proposeLesson', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
           // SAFETY: test double; each method records what it was given and answers the case's answer.
