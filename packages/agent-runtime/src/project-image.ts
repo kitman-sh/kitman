@@ -199,9 +199,6 @@ const digestOf = (image: EnvironmentImage) =>
 
 const shortHash = (text: string) => digestSha256(text, 'hex').slice(0, 12)
 
-/** The base images of most Dockerfiles, which no check may reach. */
-const dockerHubHosts = ['registry-1.docker.io', 'auth.docker.io', 'production.cloudfront.docker.com']
-
 /** Builds the Dockerfile $2 with the files in $1/context. */
 const buildImage = `cd "$1/context" &&
 exec docker buildx build --progress=plain --load --provenance=false --tag kitman-project --file "./$2" .`
@@ -230,13 +227,14 @@ export type ProjectImageSpec = {
   readonly project: ProjectImage
   /** Whether the checkouts have Git LFS objects, which only then need `git-lfs`. */
   readonly needsGitLfs: boolean
-  /** The Environment a Dockerfile is built in, which has Docker; `hosts` adds what its base image comes from. */
+  /** The Environment a Dockerfile is built in, which has Docker. */
   readonly builder: Effect.Effect<
     Omit<EnvironmentSpec, 'work' | 'hosts'>,
     CheckEnvironmentLost,
     FileSystem.FileSystem | Path.Path
   >
-  readonly hosts: (imageHosts: readonly string[]) => readonly string[]
+  /** What a build may connect to. */
+  readonly hosts: readonly string[]
   readonly work: { readonly id: string; readonly runId: string; readonly repoBindingId: string }
 }
 
@@ -309,7 +307,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
             engine.create({
               ...(yield* spec.builder),
               work: { kind: 'preparation', workUnitId, ...rest },
-              hosts: spec.hosts(dockerHubHosts)
+              hosts: spec.hosts
             })
           ),
           environment =>
@@ -423,14 +421,19 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done`
 
+/** A check, and whether Kitman gives it something of the Environment's Docker whatever its command says. */
+export type DockerNeed = { readonly name: string; readonly command: string; readonly givenDocker: boolean }
+
 /** Refuses those of `checks` that need Docker, by name, where `answers` says the project's image has none. */
 export const refuseWithoutDocker = <E, R>(
   project: ProjectImage,
-  checks: readonly { readonly name: string; readonly command: string }[],
+  checks: readonly DockerNeed[],
   answers: Effect.Effect<boolean, E, R>
 ) =>
   Effect.gen(function* () {
-    const needing = checks.flatMap(({ name, command }) => (needsDocker(command) ? [name] : []))
+    const needing = checks.flatMap(({ name, command, givenDocker }) =>
+      givenDocker || needsDocker(command) ? [name] : []
+    )
 
     if (needing.length === 0 || (yield* answers)) return
 

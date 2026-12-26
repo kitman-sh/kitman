@@ -54,17 +54,19 @@ const imagePrograms =
     ' '
   )
 
-/** Docker of the image that builds: an image is its Dockerfile's text, and a line `RUN fail` fails. */
-const buildingDocker = (directory: string) => `#!/bin/sh
-case "$1" in
-  buildx)
+/** How `docker` builds: an image is its Dockerfile's text, and a line `RUN fail` fails. */
+const buildingDocker = (directory: string) => `case "$*" in
+  'buildx '*)
     while [ "$1" != --file ]; do shift; done
     echo "#1 [internal] load build definition from $2"
     if grep -q '^RUN fail' "$2"; then echo 'ERROR: process "/bin/sh -c fail" did not complete'; exit 1; fi
     cat "$2" >"${directory}/built"
-    ls -A >>"${directory}/contexts" ;;
-  save) cat "${directory}/built" ;;
-  image) echo "sha256:$(sha256sum "${directory}/built" | cut -d' ' -f1)" ;;
+    ls -A >>"${directory}/contexts"
+    exit ;;
+  'save '*) exec cat "${directory}/built" ;;
+  'image inspect --format '*)
+    echo "sha256:$(sha256sum "${directory}/built" | cut -d' ' -f1)"
+    exit ;;
 esac
 `
 
@@ -75,6 +77,7 @@ const inEnvironment = '/var/tmp/kitman-checks'
  * An in-memory Engine whose commands really run, on this machine, with each Environment's checks in a directory of its
  * own. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records what it installs.
  * `projectImage` says what an image has that is not the default one.
+ * `docker` stands in too: it keeps the names of what `create` makes, and does not answer once `docker stop` ran.
  */
 export const engineRunningHere = (
   options: {
@@ -99,14 +102,42 @@ esac
 `
     )
     yield* fs.chmod(`${directory}/bin/mise`, 0o755)
+    yield* fs.makeDirectory(`${directory}/docker`)
+    yield* fs.writeFileString(
+      `${directory}/bin/docker`,
+      `#!/bin/sh
+${buildingDocker(directory)}cd "${directory}/docker" || exit 1
+echo "$*" >>calls
+[ ! -e stopped ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+last() { for last in "$@"; do :; done; echo "$last"; }
+held() { cat "$1" 2>/dev/null || :; }
+drop() { kind=$1; shift; for name in "$@"; do held "$kind" | grep -vxF -- "$name" >next; mv next "$kind"; done; }
+case "$1 $2" in
+  'stop '*) touch stopped ;;
+  'create '*) echo "$3" >>"$2" ;;
+  'ps '*) held container ;;
+  'network ls' | 'volume ls' | 'image ls') held "$1" ;;
+  'network rm' | 'volume rm' | 'image rm') kind=$1; shift 2; drop "$kind" "$@" ;;
+  'image inspect') held pulled | grep -qxF -- "$3" ;;
+  'pull '*)
+    [ ! -e refuses ] || { cat refuses >&2; exit 1; }
+    last "$@" >>pulled ;;
+  'run --detach')
+    while [ "$1" != --name ]; do shift; done
+    echo "$2" | tee -a container ;;
+  'rm --force') shift 3; drop container "$@" ;;
+  'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
+  'inspect '*) last "$@" ;;
+esac
+`
+    )
+    yield* fs.chmod(`${directory}/bin/docker`, 0o755)
     yield* fs.symlink(process.execPath, `${directory}/bin/bun`)
     yield* fs.writeFileString(`${directory}/bin/git-lfs`, '#!/bin/sh\n')
     yield* fs.chmod(`${directory}/bin/git-lfs`, 0o755)
 
     const executable = (path: string, script: string) =>
       Effect.andThen(fs.writeFileString(path, script), fs.chmod(path, 0o755))
-
-    yield* executable(`${directory}/bin/docker`, buildingDocker(directory))
 
     const imageRoot = `${directory}/image`
 
@@ -204,6 +235,13 @@ esac
       removed,
       /** The files each build had, one build after another. */
       contexts: fs.readFileString(`${directory}/contexts`).pipe(Effect.orElseSucceed(() => '')),
+      /** What was asked of the Environments' Docker, a command each. */
+      dockerCalls: fs.readFileString(`${directory}/docker/calls`).pipe(
+        Effect.map(calls => calls.trim().split('\n')),
+        Effect.orElseSucceed((): readonly string[] => [])
+      ),
+      /** Has Docker print `output` and fail whenever it pulls an image. */
+      refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
       /** What `mise install` was run for. */
       installed: fs.readFileString(`${directory}/installed`).pipe(Effect.orElseSucceed(() => ''))
     }

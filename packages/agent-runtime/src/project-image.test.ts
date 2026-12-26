@@ -303,6 +303,20 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('without Docker fails a check that is given a Postgres and a pipeline check by name, before any starts', () =>
+    Effect.gen(function* () {
+      const services = `{ image: '${image}', services: [{ kind: 'postgres', checks: ['database'] }] }`
+      const { here, verify } = yield* project({ main: { 'kitman.config.ts': config(services) }, feature: {} }, {})
+      const pipeline = { name: 'pipeline', command: './pipeline.sh', pipeline: true }
+
+      expect(yield* verify([tool, { name: 'database', command: 'true' }, pipeline])).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/The checks database and pipeline need Docker/u)
+      })
+      expect(here.memory.ran.flatMap(({ name }) => name ?? [])).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('with Docker runs a check that needs it', () =>
     Effect.gen(function* () {
       const { verify } = yield* project({ main: named, feature: {} }, { docker: true })
