@@ -88,6 +88,31 @@ export const RepositoryCommand = Schema.Union([
 
 export type RepositoryCommand = typeof RepositoryCommand.Type
 
+/** As many as Kitman reads from the forge when a deploy starts. */
+const deployFilesMax = 100
+
+/**
+ * The `deploy` command. `files` are what decides what it does besides its script and the config, such as a chart: each a
+ * file or a directory, from the config's directory. A Deploy Target that names Runners deploys a change to one only once
+ * a person approved it.
+ */
+export const RepositoryDeployCommand = Schema.Union([
+  NonEmptyString,
+  Schema.Struct({
+    command: NonEmptyString,
+    directory: Schema.optionalKey(Directory),
+    files: Schema.optionalKey(
+      Schema.Array(
+        NonEmptyString.check(
+          Schema.makeFilter(file => !file.startsWith('/') || "Expected a path from the config's directory")
+        )
+      ).check(Schema.isMaxLength(deployFilesMax))
+    )
+  })
+])
+
+export type RepositoryDeployCommand = typeof RepositoryDeployCommand.Type
+
 /** The command that starts the software for someone to use, and the URL that answers once it is ready. */
 export const RepositoryStartCommand = Schema.Struct({
   command: NonEmptyString,
@@ -138,7 +163,7 @@ export const RepositoryCommands = Schema.StructWithRest(
     setup: Schema.optionalKey(RepositoryCommand),
     start: Schema.optionalKey(RepositoryStartCommand),
     'after-merge': Schema.optionalKey(RepositoryCommand),
-    deploy: Schema.optionalKey(RepositoryCommand),
+    deploy: Schema.optionalKey(RepositoryDeployCommand),
     build: Schema.optionalKey(RepositoryBuildCommand)
   }),
   [Schema.Record(CommandName, RepositoryCommand)]
@@ -277,9 +302,14 @@ export interface RepositoryCommandsConfig {
   readonly setup?: RepositoryCommand
   readonly start?: RepositoryStartCommand
   readonly 'after-merge'?: RepositoryCommand
-  readonly deploy?: RepositoryCommand
+  readonly deploy?: RepositoryDeployCommand
   readonly build?: RepositoryCommand | RepositoryImageBuild
-  readonly [name: string]: RepositoryCommand | RepositoryStartCommand | RepositoryImageBuild | undefined
+  readonly [name: string]:
+    | RepositoryCommand
+    | RepositoryDeployCommand
+    | RepositoryStartCommand
+    | RepositoryImageBuild
+    | undefined
 }
 
 export type RepositoryConfig = Omit<RepositoryConfigFile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }

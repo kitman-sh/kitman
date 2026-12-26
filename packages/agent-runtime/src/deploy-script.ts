@@ -52,7 +52,7 @@ const statusOfExit = (exitCode: number | undefined, output: string): DeployOutco
   }
 }
 
-/** What a deploy command's further repositories add to its environment, and how their credentials leave its output. */
+/** What a deploy command is given in its environment, and how what is secret of it leaves its output. */
 type Reached = {
   readonly env: Readonly<Record<string, string>>
   readonly redact: (output: string) => string
@@ -107,7 +107,7 @@ const commandAtRelease = (
 
 /**
  * Runs the base branch's Repository Profile's `deploy` command, or for a `released` deploy the one of the tag that
- * supplies its script, with the tag and previous tag as its arguments, with the Runner's own environment and `env`. A
+ * supplies its script, with the tag and previous tag as its arguments, with the Runner's own environment and what is `given`. A
  * Runner that may not run it (`mayRun` false) hands the deploy back when it finds one; a repository without one deploys
  * none. One whose Profile lists further repositories for it runs in a clean checkout, and only for a revision and tags
  * merged to the default branch, whose command it runs unless `released`. `reach` gives it the repositories; the deploy
@@ -118,7 +118,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
   deploy: DeployWork,
   checkouts: ReturnType<typeof runCheckouts>,
   mayRun: boolean,
-  env: Readonly<Record<string, string>>,
+  given: Reached,
   reach: (listed: readonly FurtherRepository[]) => Effect.Effect<Reached, E, R>,
   timeout: Duration.Input = deployTimeout
 ) =>
@@ -177,7 +177,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
       ['sh', '-c', `${command.command} "$@"`, 'sh', ...tags],
       path.join(checkout, command.workingDirectory ?? '.'),
       checkout,
-      { env: { ...env, ...reached.env }, redact: reached.redact },
+      { env: { ...given.env, ...reached.env }, redact: output => reached.redact(given.redact(output)) },
       timeout,
       deployCommandRan
     )

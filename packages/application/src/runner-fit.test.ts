@@ -270,7 +270,7 @@ describe('why no online Runner can run a Work Unit', () => {
       namedDeploy: { target: 'fleet', runners: [{ id: 'bob-laptop', name: 'bob-laptop', serves: true }] }
     })
 
-    const able = { deploy: true, deployBesideSlots: true, deployFromRelease: true, profile: true }
+    const able = { deploy: true, deployBesideSlots: true, deployFromRelease: true, deploySecrets: true, profile: true }
 
     expect(unrunnable([personal('ada', able)], teamless, named)?.why).toBe(
       'only the Runners Deploy Target "fleet" names deploy to it, and none is online: "bob-laptop"'
@@ -281,6 +281,9 @@ describe('why no online Runner can run a Work Unit', () => {
     )
     expect(unrunnable([personal('bob', { ...able, deployFromRelease: false })], teamless, named)?.why).toContain(
       'does not run deploys from a released tag'
+    )
+    expect(unrunnable([personal('bob', { ...able, deploySecrets: false })], teamless, named)?.why).toContain(
+      'does not run deploys with the Secrets of their target'
     )
   })
 

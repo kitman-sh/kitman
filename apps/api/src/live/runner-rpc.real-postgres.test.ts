@@ -11,6 +11,7 @@ import {
   KitStore,
   KitStoreLive,
   ApplicationError,
+  DeployFileReader,
   NetworkHostStoreLive,
   PolicyStoreLive,
   ProgramRunStore,
@@ -31,6 +32,7 @@ import {
   LiveEventTypes,
   mintProgramCredential,
   mintStepCredential,
+  type DeployFile,
   type ReportedSize,
   type RunnerCapabilities
 } from '@kitman/core'
@@ -46,6 +48,7 @@ import {
   agents,
   auditEvents,
   controlCommands,
+  deployApprovals,
   forgeTokens as forgeTokenRows,
   repoTokens as repoTokenRows,
   integrations,
@@ -456,7 +459,15 @@ contract('Runner RPC group against Postgres', () => {
   const kitmanDb = KitmanDbLive.pipe(Layer.provide(client))
   const db = DbLive.pipe(Layer.provide(client))
   const notifyingDb = Layer.merge(kitmanDb, TasksLive.pipe(Layer.provide(client)))
-  const programs = ProgramRunStoreLive.pipe(Layer.provide(notifyingDb))
+
+  const deployFiles: readonly DeployFile[] = [
+    { path: '.kitman/deploy', status: 'read', kind: 'file', hash: 'd'.repeat(40) }
+  ]
+
+  const programs = ProgramRunStoreLive.pipe(
+    Layer.provide(Layer.merge(notifyingDb, Layer.succeed(DeployFileReader, { at: () => Effect.succeed(deployFiles) })))
+  )
+
   const runService = RunServiceLive.pipe(Layer.provide(notifyingDb))
 
   const workspaceAccess = Layer.succeed(
@@ -512,11 +523,12 @@ contract('Runner RPC group against Postgres', () => {
               })
         )
 
-  // SAFETY: test double; a Transcript asks only for the Run's redactor, and a Step here only for Secrets.
+  // SAFETY: test double; a Transcript asks only for the Run's redactor, and a Step or deploy here only for Secrets.
   const secrets = Layer.succeed(SecretStore, {
     redactor: () => Effect.succeed(<A>(value: A) => value),
     deliver: refusedDelivery,
-    deliverToStep: refusedDelivery
+    deliverToStep: refusedDelivery,
+    deliverToDeploy: () => Effect.succeed(new Map([['NPM_TOKEN', Redacted.make('the-target-value')]]))
   } as never)
 
   /** What each forge token was asked for, and undefined for one that reaches all its connection does. */
@@ -3236,7 +3248,7 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
-      'gives a deploy to a target that names Runners its released tags, on a Runner that deploys from them',
+      "gives an approved deploy to a target that names Runners its released tags and its target's Secrets, on a Runner that deploys from them",
       () =>
         Effect.gen(function* () {
           const mine = yield* claimedRun(`${id}-released-deploy`, true)
@@ -3246,12 +3258,12 @@ contract('Runner RPC group against Postgres', () => {
           const change = <E>(write: (db: Db['Service']) => Effect.Effect<unknown, E>) =>
             inRuntime(Effect.flatMap(Db, write))
 
-          const reporting = (deployFromRelease: boolean) =>
+          const reporting = (reported: { readonly deployFromRelease: boolean; readonly deploySecrets: boolean }) =>
             change(db =>
               db
                 .update(runners)
                 .set({
-                  capabilitiesJson: { ...capabilities, deploy: true, deployBesideSlots: true, deployFromRelease }
+                  capabilitiesJson: { ...capabilities, deploy: true, deployBesideSlots: true, ...reported }
                 })
                 .where(eq(runners.id, runnerId))
             )
@@ -3307,12 +3319,41 @@ contract('Runner RPC group against Postgres', () => {
             })
           )
 
-          yield* reporting(false)
-          expect((yield* claim('older')).workUnit).toBeUndefined()
+          const current = { deployFromRelease: true, deploySecrets: true }
 
-          yield* reporting(true)
+          yield* reporting(current)
+          expect((yield* claim('unapproved')).workUnit).toBeUndefined()
+
+          const [binding] = yield* inRuntime(
+            Db.use(db => db.select().from(repoBindings).where(eq(repoBindings.workspaceId, workspaceId)))
+          )
+
+          yield* change(db =>
+            db.insert(deployApprovals).values({
+              workspaceId,
+              repoBindingId: binding?.id ?? '',
+              target: 'production',
+              ...released,
+              filesJson: deployFiles,
+              verificationId: 'an-earlier-deploy',
+              questionId: 'an-earlier-question',
+              approvedByUserId: 'user-1',
+              approvedAt: toDate(wallClockMillis())
+            })
+          )
+
+          for (const lacked of ['deployFromRelease', 'deploySecrets'] as const) {
+            yield* reporting({ ...current, [lacked]: false })
+            expect((yield* claim(`without-${lacked}`)).workUnit).toBeUndefined()
+          }
+
+          yield* reporting(current)
           expect((yield* claim('newer')).workUnit).toMatchObject({
-            deploy: { tag: released.tag, released: { deployed: released, script: released } }
+            deploy: {
+              tag: released.tag,
+              released: { deployed: released, script: released },
+              deploySecrets: { NPM_TOKEN: 'the-target-value' }
+            }
           })
         }).pipe(Effect.scoped),
       30_000
