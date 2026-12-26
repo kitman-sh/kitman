@@ -30,6 +30,7 @@ import { pmConversationStore, type PmConversationStore } from './program-run/pm-
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { missionActivationStore, type MissionActivationStore } from './program-run/mission-activation'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
+import { targetDateStore, type TargetDateStore } from './program-run/target-date'
 import { missionStandingStore, type MissionStandingStore } from './program-run/mission-standing'
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
 import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
@@ -146,6 +147,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   PmConversationStore &
   GateStartStore &
   MissionActivationStore &
+  TargetDateStore &
   ParkTaskStore &
   MissionStandingStore &
   PmNonconvergenceStore &
@@ -189,6 +191,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmConversationStore(context),
       ...gateStartStore(context),
       ...missionActivationStore(context),
+      ...targetDateStore(context),
       ...parkTaskStore(context),
       ...missionStandingStore(context),
       ...pmNonconvergenceStore(context),

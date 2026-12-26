@@ -2697,6 +2697,8 @@ export const questions = pgTable(
     confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
     confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
     pmMissionId: text('pm_mission_id'),
+    /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
+    pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
@@ -2717,6 +2719,9 @@ export const questions = pgTable(
     index('questions_open_pm_turn_idx')
       .on(table.pmTurnRunId)
       .where(sql`${table.pmTurn} = 'open'`),
+    index('questions_pm_target_date_idx')
+      .on(table.pmMissionId, table.pmTargetDate)
+      .where(sql`${table.pmTargetDate} IS NOT NULL`),
     uniqueIndex('questions_wait_uidx').on(table.waitId),
     index('questions_open_approvals_idx')
       .on(table.approvesChangeRequestId)

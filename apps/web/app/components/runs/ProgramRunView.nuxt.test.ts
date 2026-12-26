@@ -730,6 +730,30 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
     wrapper.unmount()
   })
 
+  test('says in the Timeline why an answer was not applied', async () => {
+    const refused: RunShow = {
+      ...shown,
+      run: { ...shown.run, id: 'run-refused' },
+      questions: [
+        {
+          ...childQuestion,
+          runId: 'run-refused',
+          status: 'answered',
+          answer: { value: '8,000', answeredAt: timelineAt, idempotencyKey: 'key' },
+          resolutionOutcome: 'Not applied: Bob leads the Mission now'
+        }
+      ]
+    }
+
+    const { wrapper } = await mountParent(refused, '/runs/run-refused?tab=timeline')
+    const timeline = wrapper.get('[aria-labelledby="run-timeline-heading"]')
+
+    expect(timeline.text()).toContain('Answered: 8,000')
+    expect(timeline.get('[data-question-not-applied]').text()).toBe('Not applied: Bob leads the Mission now')
+
+    wrapper.unmount()
+  })
+
   test('answers it from the Timeline while the Run is paused', async () => {
     const paused: RunShow = {
       ...parent,

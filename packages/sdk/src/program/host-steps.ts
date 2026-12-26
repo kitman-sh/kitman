@@ -12,6 +12,7 @@ export {
   LiveBranchesStep,
   MergedChangeRequestStep,
   MissionPmHeldBy,
+  TargetDateNotMoved,
   nextEventsDeferredName,
   ProposalStep,
   ReadEventsStep,

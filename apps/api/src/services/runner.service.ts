@@ -761,6 +761,13 @@ export interface RunnerServiceValue {
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
     }
   ) => Effect.Effect<{ readonly id: string }, Error>
+  /** Sets the Mission's target date to the one its PM's deadline Question was answered with, as the Delivery Owner. */
+  readonly moveTargetDate?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly missionId: string; readonly questionId: string }
+  ) => ReturnType<ProgramRunStoreValue['moveTargetDate']>
   /**
    * Records a value of a Vision's measure as the Run's agent, once per Step, seeing the Vision as the person the Run acts
    * for sees it.
@@ -5517,6 +5524,30 @@ export const RunnerServiceLive = Layer.effect(
               }),
               draft => ({ id: draft.id })
             )
+          )
+        }),
+      moveTargetDate: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (projectCommands === undefined) return yield* new BadRequestError('Mission changes are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.moveTargetDate(lease, request, change =>
+            projectCommands
+              .update({
+                workspaceId: change.workspaceId,
+                projectId: MissionId.make(change.missionId),
+                targetDate: change.targetDate,
+                actor: { type: 'agent', id: `run:${change.runId}`, onBehalfOf: change.actsFor }
+              })
+              .pipe(
+                Effect.retry({ while: Predicate.isTagged('ProjectChanged'), times: 3 }),
+                Effect.as(undefined),
+                // Another edit in between says nothing of the change, so the Step is tried again.
+                Effect.catchIf(Predicate.not(Predicate.isTagged('ProjectChanged')), refused =>
+                  Effect.succeed(refused.message)
+                ),
+                Effect.provideService(TeamReader, { person: change.actsFor })
+              )
           )
         }),
       recordMeasure: (caller, runnerId, lease, request) =>

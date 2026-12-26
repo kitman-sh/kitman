@@ -34,6 +34,8 @@ export type PmAsk = {
   readonly humanOnly?: true
   /** The Mission a Question about its Task or Run is in, so its lead is asked first. */
   readonly missionId?: string
+  /** The Mission's target date it is about; with `mayMove` a later date answers it too, besides its options. */
+  readonly deadline?: { readonly targetDate: string; readonly mayMove: boolean }
 }
 
 /**
@@ -56,7 +58,8 @@ export const pmAsk = (name: string, question: PmAsk) =>
       kind: question.kind,
       recommendation: question.recommendation,
       reason: question.reason,
-      ...(missionId === undefined ? undefined : { missionId })
+      ...(missionId === undefined ? undefined : { missionId }),
+      ...(question.deadline === undefined ? undefined : { deadline: question.deadline })
     }
 
     const advice = {

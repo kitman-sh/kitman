@@ -1,0 +1,99 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "15bec633-9267-4824-b828-3bfc12bccfc0",
+  "prevIds": [
+    "51b348a4-2569-4cb7-9f2d-3c2351bfe2c9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "pm_target_date"
+      ],
+      "writes": [
+        "s|col|public.questions.pm_target_date",
+        "n|col|public.questions.pm_target_date",
+        "e|col|public.questions.pm_target_date"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "questions",
+        "questions_pm_target_date_idx"
+      ],
+      "writes": [
+        "s|idx|public.questions_pm_target_date_idx",
+        "n|idx|public.questions_pm_target_date_idx",
+        "e|idx|public.questions_pm_target_date_idx",
+        "n|rel|public.questions_pm_target_date_idx"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.pm_mission_id",
+        "n|col|public.questions.pm_target_date"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "pm_target_date",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_pm_target_date_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "pm_mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "pm_target_date",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"pm_target_date\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

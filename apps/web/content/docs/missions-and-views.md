@@ -117,7 +117,15 @@ Kitman computes the health; no agent chooses it:
 - **at risk** while a Task carries the `Parked by PM` Label, or when the forecast reaches past the target date;
 - **on track** otherwise.
 
-The forecast gives each open Task the median time the Mission's completed Tasks took from their latest move into a pickup state to done. While none of them has, it goes by the Tasks completed in the open Tasks' Teams since the Mission became active; with none there either, or with no target date, there is no forecast. The PM also wakes when time alone would change the health, so a target date that passes in a quiet week is still reported. A target date you move is taken in at the Mission's next Event, or the next time the PM wakes.
+The forecast gives each open Task the median time the Mission's completed Tasks took from their latest move into a pickup state to done. While none of them has, it goes by the Tasks completed in the open Tasks' Teams since the Mission became active; with none there either, or with no target date, there is no forecast. The PM also wakes when time alone would change the health, so a target date that passes in a quiet week is still reported. Setting, moving or clearing the target date wakes it too.
+
+When the forecast first passes a target date, the PM asks the Mission's lead how to go on, once for that date, and recommends an answer:
+
+- **Cut scope**: you cut Tasks from the Mission, and the forecast follows. The PM cuts none itself.
+- **Keep going**: nothing changes.
+- **Move the target date**: the PM sets the date in the option, or the later date you answer with instead, such as `2027-01-10`. It is offered only when the person who turned the PM on leads the Mission or administers the Workspace, since the PM acts as them. Otherwise the Question says so, and the lead can move the date on the Mission page.
+
+If Kitman refuses to move the date, because that person no longer may or the date changed since the PM asked, the Run page and the Inbox item show **Not applied** with the reason. The PM does not ask about the same target date again, also after it restarts; a new target date it can ask about once.
 
 The Update for a completed Mission ends with every Task of it: released, with its Release's tag; done, not released; done, release unknown, when Kitman cannot tell whether a Release has it; or not done, and why, such as canceled, duplicate or parked with the PM's note. A Task in a private Team that not everyone who may read the PM's Run can see is named by its id only, and a Release of such a Team by no tag. A long report drops titles, then lists the Tasks' keys by reason, and then shortens the notes; only with too many Tasks to name, around a thousand, does it count them instead. A note you send the PM's Run while it writes an Update waits for the PM.
 

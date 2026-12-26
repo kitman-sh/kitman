@@ -40,6 +40,7 @@ import {
 import { PmConversationGroundsStep } from './pm-conversation'
 import { DiagnosisGroundsStep, NarrowTaskStep, ProposeLessonStep, StopIdleRunStep } from './pm-nonconvergence'
 import { MissionHealth, MissionStandingStep, MissionWorkStep } from './mission-standing'
+import { MoveTargetDateStep } from './target-date'
 import {
   BlockOnFeedbackStep,
   ConfirmKitmanBugStep,
@@ -95,6 +96,16 @@ export {
   MissionWorkStep,
   MissionWorkTask
 } from './mission-standing'
+
+export {
+  moveTargetDate,
+  moveTargetDateOption,
+  MoveTargetDateRequest,
+  MoveTargetDateStep,
+  TargetDateMove,
+  TargetDateMoved,
+  TargetDateNotMoved
+} from './target-date'
 
 export {
   diagnosisGrounds,
@@ -2151,6 +2162,7 @@ export const hostSteps = [
   GetMissionStep,
   MissionStandingStep,
   MissionWorkStep,
+  MoveTargetDateStep,
   RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,

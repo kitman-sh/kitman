@@ -380,6 +380,7 @@ export const MissionEvents = Context.Reference<{
   readonly gateReady: (event: MissionGateReady) => Effect.Effect<void>
   readonly statusChanged: (event: MissionFieldChanged) => Effect.Effect<void>
   readonly leadChanged: (event: MissionFieldChanged) => Effect.Effect<void>
+  readonly targetDateChanged: (event: MissionFieldChanged) => Effect.Effect<void>
   /** The Vision it serves changed, from and to a Vision's id. */
   readonly visionChanged: (event: MissionFieldChanged) => Effect.Effect<void>
 }>('@kitman/tasks/MissionEvents', {
@@ -388,6 +389,7 @@ export const MissionEvents = Context.Reference<{
     gateReady: () => Effect.void,
     statusChanged: () => Effect.void,
     leadChanged: () => Effect.void,
+    targetDateChanged: () => Effect.void,
     visionChanged: () => Effect.void
   })
 })

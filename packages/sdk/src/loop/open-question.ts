@@ -20,7 +20,9 @@ const PmQuestionRequest = Schema.Struct({
   recommendation: Schema.String,
   reason: Schema.String,
   /** The Mission it is about, whose lead it goes to first; the asking Run's Mission when left out. */
-  missionId: Schema.optionalKey(Schema.String)
+  missionId: Schema.optionalKey(Schema.String),
+  /** The target date of that Mission it is about; with `mayMove` a later date answers it too, besides its options. */
+  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String, mayMove: Schema.Boolean }))
 })
 
 export const OpenQuestionRequest = Schema.Struct({

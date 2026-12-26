@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Question } from '@kitman/core'
+import { notAppliedReason } from '@kitman/core/target-date-answer'
 import { rateQuestionAtom } from '~/utils/inbox-atoms'
 import { ratablePmQuestions } from '~/utils/inbox-view'
 
@@ -31,6 +32,9 @@ async function rateAs(question: Question, mine: boolean) {
   <section v-if="ratable.length > 0" class="space-y-2" aria-label="Rate the PM's interruptions">
     <div v-for="question in ratable" :key="question.id" class="flex flex-wrap items-center gap-2 text-sm">
       <span class="text-muted">{{ question.prompt }}</span>
+      <span v-if="notAppliedReason(question.resolutionOutcome)" data-question-not-applied class="w-full text-warning wrap-anywhere">
+        Not applied: {{ notAppliedReason(question.resolutionOutcome) }}
+      </span>
       <span :id="`rate-${question.id}`">Was this yours to decide?</span>
       <div role="group" class="flex gap-1" :aria-labelledby="`rate-${question.id}`">
         <UButton

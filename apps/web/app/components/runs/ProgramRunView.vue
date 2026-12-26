@@ -1118,6 +1118,7 @@ const statusColor = (status: string) => {
                           <template v-else>
                             <QuestionsPromptMarkdown :text="entry.prompt" class="kitman-resource-description" />
                             <p v-if="!entry.open" class="kitman-resource-description">{{ entry.answer === undefined ? 'Closed without an answer' : `Answered: ${entry.answer}` }}</p>
+                            <p v-if="entry.notApplied" data-question-not-applied class="text-sm text-warning wrap-anywhere">Not applied: {{ entry.notApplied }}</p>
                             <UButton
                               v-else
                               label="Answer it above"

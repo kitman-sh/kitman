@@ -17,6 +17,7 @@ import {
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
@@ -217,6 +218,8 @@ export type PmQuestionInput = {
   readonly recommendation: string
   readonly reason: string
   readonly missionId?: string
+  /** The target date of that Mission it is about; with `mayMove` a later date answers it too, besides its options. */
+  readonly deadline?: { readonly targetDate: string; readonly mayMove: boolean }
 }
 
 /** Refuses a Mission the Run's Delivery Owner cannot see, or that the Run is not the PM of. */
@@ -727,7 +730,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
               prompt: question.prompt,
               deferredName: question.deferredName,
               options: question.options === undefined ? null : [...question.options],
-              freeText: question.options === undefined && answerSchema === undefined,
+              freeText:
+                (question.options === undefined && answerSchema === undefined) ||
+                question.pm?.deadline?.mayMove === true,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
               humanOnly: classed.humanOnly,
@@ -746,7 +751,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                     pmRecommendation: question.pm.recommendation,
                     pmReason: question.pm.reason,
                     askedByRunId: run.id,
-                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId })
+                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId }),
+                    ...(question.pm.deadline === undefined
+                      ? undefined
+                      : { pmTargetDate: question.pm.deadline.targetDate })
                   })
             })
             .onConflictDoNothing()
@@ -1264,6 +1272,20 @@ const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
     yield* notify(tx, { run, kind: 'question_rating', cause: question.waitId, shown: question.stepKey, addressee })
   })
 
+const takesTargetDate = (question: QuestionRow) => question.pmTargetDate !== null && question.freeText
+
+/** Whether an answer beside a deadline Question's options names a later target date, which it takes too. */
+const movesTargetDate = (question: QuestionRow, answer: string) => {
+  const targetDate = targetDateAnswered(answer)
+
+  return (
+    takesTargetDate(question) &&
+    targetDate !== undefined &&
+    question.pmTargetDate !== null &&
+    targetDate > question.pmTargetDate
+  )
+}
+
 /** Answers the Question, resolving its deferred and offering its Run again. */
 const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
   Effect.gen(function* () {
@@ -1340,8 +1362,17 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         "Only the Mission's PM may answer this Question as an agent: once its turn ends, a person answers it"
       )
 
-    if (question.options !== null && !question.options.includes(answer.value))
-      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+    if (
+      question.options !== null &&
+      !question.options.includes(answer.value) &&
+      !movesTargetDate(question, answer.value)
+    )
+      return yield* new ApplicationError(
+        'answer_not_offered',
+        `Answer must be one of: ${question.options.join(', ')}${
+          takesTargetDate(question) ? `; or a new target date after ${question.pmTargetDate}, as YYYY-MM-DD` : ''
+        }`
+      )
 
     const undecoded =
       question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)

@@ -110,6 +110,16 @@ describe('runTimeline', () => {
     ])
   })
 
+  test('says why Kitman could not carry an answer out, and nothing of any other outcome', () => {
+    const outcome = (resolutionOutcome: string) =>
+      runTimeline({ ...shown, questions: [{ ...question, resolutionOutcome }] }).find(
+        entry => entry.kind === 'question'
+      )
+
+    expect(outcome('Not applied: Bob leads the Mission now')).toMatchObject({ notApplied: 'Bob leads the Mission now' })
+    expect(outcome('answered_elsewhere')).not.toHaveProperty('notApplied')
+  })
+
   test('says the PM answered a Question with its reason, or handed it on with its recommendation and reason', () => {
     const answered = {
       ...question,

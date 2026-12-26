@@ -49,6 +49,7 @@ const row: typeof questions.$inferSelect = {
   pmMissionId: null,
   status: 'open',
   answerJson: null,
+  pmTargetDate: null,
   resolutionOutcome: null,
   resolvedAt: null,
   createdAt: at,

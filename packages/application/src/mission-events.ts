@@ -37,6 +37,8 @@ export const missionStatusChangedEvent = 'mission.status_changed'
 
 export const missionLeadChangedEvent = 'mission.lead_changed'
 
+export const missionTargetDateChangedEvent = 'mission.target_date_changed'
+
 export const missionVisionChangedEvent = 'mission.vision_changed'
 
 export { missionCompletedEvent, missionGateReadyEvent } from './mission-event-names'
@@ -170,6 +172,10 @@ const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service
     leadChanged: (changed: MissionFieldChanged) =>
       Effect.flatMap(visionOf(tx, changed.missionId), visionId =>
         record(changedEvent(missionLeadChangedEvent, changed, visionId))
+      ),
+    targetDateChanged: (changed: MissionFieldChanged) =>
+      Effect.flatMap(visionOf(tx, changed.missionId), visionId =>
+        record(changedEvent(missionTargetDateChangedEvent, changed, visionId))
       ),
     visionChanged: (changed: MissionFieldChanged) => record(visionChangedEvent(changed)),
     gateReady: (ready: MissionGateReady) =>

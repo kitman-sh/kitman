@@ -60,6 +60,44 @@ export const healthOf = (standing: MissionStanding): ComputedHealth => {
   }
 }
 
+/** Days past the forecast a new target date leaves for work that takes longer than its median. */
+const slackDays = 7
+
+export type DeadlineRisk = {
+  readonly targetDate: string
+  readonly reason: string
+  readonly passed: boolean
+  readonly openTasks: number
+  /** How many of its open Tasks finish by the target date, one median lead time each. */
+  readonly fitting: number
+  /** The day the forecast leaves room by. */
+  readonly moveTo: string
+}
+
+/** How an active Mission's forecast passes its target date; none while it does not, whatever the PM parked. */
+export const deadlineRiskOf = (standing: MissionStanding): DeadlineRisk | undefined => {
+  const { targetDate, openTasks, status } = standing
+  const deadline = deadlineOf(standing)
+
+  if (status !== 'active' || targetDate === undefined || deadline === undefined) return undefined
+
+  const at = timeOf(standing.at)
+  const left = workLeft(standing) ?? 0
+
+  if (at + left < deadline) return undefined
+
+  const passed = at >= deadline
+
+  return {
+    targetDate,
+    reason: healthOf({ ...standing, parked: [] }).reason,
+    passed,
+    openTasks,
+    fitting: passed ? 0 : Math.ceil(((deadline - at) * openTasks) / left) - 1,
+    moveTo: dayOf(at + left + slackDays * dayMs)
+  }
+}
+
 /** The next moment its health would change with nothing else happening, as `nextEvents` takes `until`; none when it would not. */
 export const nextHealthChange = (standing: MissionStanding) => {
   const deadline = deadlineOf(standing)

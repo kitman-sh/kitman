@@ -19,6 +19,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
+import { deadlineDue } from './pm-deadline'
 import { clipped } from './pm-reason'
 
 /** The longest note Kitman keeps. */
@@ -46,14 +47,15 @@ const lastReported = ({ reported }: MissionStanding, { drafted }: Reporting) =>
   drafted === undefined || drafted.updateId === reported?.updateId ? reported?.health : drafted.health
 
 /**
- * Reads the Mission's standing as its Child Run starts. A health that already differs from the reported one, or from on
- * track when none was, is due at once: its target date may have passed while no PM ran.
+ * What the Child Run knows as it starts. A health that already differs from the reported one, or from on track when none
+ * was, is due at once, as is a deadline Question: its target date may have passed while no PM ran.
  */
-export const startReporting = (missionId: string) =>
-  Effect.map(missionStanding('standing:start', missionId), (standing): Reporting => ({
-    until:
-      healthOf(standing).health === (standing.reported?.health ?? 'on_track') ? nextHealthChange(standing) : standing.at
-  }))
+export const startReporting = (standing: MissionStanding): Reporting => ({
+  until:
+    healthOf(standing).health === (standing.reported?.health ?? 'on_track') && !deadlineDue(standing)
+      ? nextHealthChange(standing)
+      : standing.at
+})
 
 type Outcome = {
   readonly heading: string
@@ -253,15 +255,20 @@ export const reported = step('reported', {
 })
 
 /**
- * Computes the Mission's health and drafts an Update with it when it differs from the last the PM reported, when a
- * Milestone closed, and when the Mission completed, journaling `update_drafted`, or `update_not_drafted` with
- * Kitman's refusal when it differs from the last one. The draft is keyed by its cause, so a PM Run that handles the same
- * Event again finds the draft it made; a health that changed since is then due at once. It leaves in `reporting` when
- * time alone changes the health next.
+ * Computes the Mission's health from the standing just read and drafts an Update with it when it differs from the last
+ * the PM reported, when a Milestone closed, and when the Mission completed, journaling `update_drafted`, or
+ * `update_not_drafted` with Kitman's refusal when it differs from the last one. The draft is keyed by its cause, so a PM
+ * Run that handles the same Event again finds the draft it made; a health that changed since is then due at once. It
+ * leaves in `reporting` when time alone changes the health next.
  */
-export const reportHealth = (key: string, missionId: string, cause: ReportCause, reporting: Reporting) =>
+export const reportHealth = (
+  key: string,
+  missionId: string,
+  standing: MissionStanding,
+  cause: ReportCause,
+  reporting: Reporting
+) =>
   Effect.gen(function* () {
-    const standing = yield* missionStanding(`standing:${key}`, missionId)
     const computed = healthOf(standing)
     const { health, reason } = computed
     const last = lastReported(standing, reporting)

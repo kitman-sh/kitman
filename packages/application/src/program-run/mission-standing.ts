@@ -27,6 +27,7 @@ import { readUntilBeforeMove } from './catch-up'
 import { readerOf, visibleMissions } from './missions'
 import { isClosedTask } from './park-task'
 import { type ProgramLease, type StoreContext, requireGranted } from './shared'
+import { deadlineAskedIn, unappliedMoveIn } from './target-date'
 
 export type MissionStanding = {
   readonly at: string
@@ -39,6 +40,10 @@ export type MissionStanding = {
   readonly reported?: { readonly updateId: string; readonly health: (typeof missionUpdates.$inferSelect)['health'] }
   /** When the Loop version the Run was moved from last read Events. */
   readonly handledUntil?: string
+  /** A PM asked about its present target date. */
+  readonly deadlineAsked?: true
+  /** The Question answered with a new target date that no PM Run carried out yet. */
+  readonly unappliedMove?: string
 }
 
 export type MissionWork = {
@@ -201,6 +206,9 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
 
         const reported = yield* reportedOf(tx, missionId)
         const readUntil = yield* readUntilBeforeMove(tx, run)
+        const { targetDate } = mission
+        const deadlineAsked = targetDate !== null && (yield* deadlineAskedIn(tx, missionId, targetDate))
+        const unappliedMove = yield* unappliedMoveIn(tx, missionId)
 
         return {
           at: at.toISOString(),
@@ -213,7 +221,9 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
             ...(teamsLeadTime === undefined ? undefined : { teams: Math.round(teamsLeadTime) })
           },
           ...(reported === undefined ? undefined : { reported }),
-          ...(readUntil === undefined ? undefined : { handledUntil: toDate(readUntil).toISOString() })
+          ...(readUntil === undefined ? undefined : { handledUntil: toDate(readUntil).toISOString() }),
+          ...(deadlineAsked ? { deadlineAsked } : undefined),
+          ...(unappliedMove === undefined ? undefined : { unappliedMove })
         }
       })
     ),
