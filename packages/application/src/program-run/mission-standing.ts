@@ -7,6 +7,7 @@ import {
   missions,
   missionUpdates,
   pmRuns,
+  releases,
   runs,
   taskLabels,
   tasks,
@@ -15,7 +16,7 @@ import {
 import { TeamReader, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { parkedByPmLabel, TaskId, type TaskDeliveryStatus } from '@kitman/tasks/domain'
 import { makeTaskDeliveryRepository, medianLeadTimeOf } from '@kitman/tasks/infrastructure'
-import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gte, inArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
 import { inTasksDb } from '../gate-standing'
@@ -61,7 +62,10 @@ export interface MissionStandingStore {
    * Update a PM Run drafted for it. A Mission the Run's Delivery Owner may not see is not found.
    */
   readonly missionStanding: (lease: ProgramLease, missionId: string) => Effect.Effect<MissionStanding, Error>
-  /** Checks as `missionStanding`, and reads every Task of the Mission with how it was delivered, and its Milestones. */
+  /**
+   * Checks as `missionStanding`, and reads every Task of the Mission with how it was delivered, whoever may see its
+   * changes, and its Milestones. A Release of a Team not every reader of the Run may read gives no tag.
+   */
   readonly missionWork: (lease: ProgramLease, missionId: string) => Effect.Effect<MissionWork, Error>
 }
 
@@ -134,7 +138,7 @@ const reportedOf = (tx: Transaction, missionId: string) =>
     ([latest]) => latest
   )
 
-/** The note each Task was last parked with. */
+/** The note a PM Run, or a Child Run of one, last parked each Task with; any agent may mark a comment of its own so. */
 const parkedNotes = (tx: Transaction, taskIds: readonly string[]) =>
   Effect.gen(function* () {
     if (taskIds.length === 0) return new Map<string, string>()
@@ -149,6 +153,13 @@ const parkedNotes = (tx: Transaction, taskIds: readonly string[]) =>
         and(
           inArray(taskThreadEntries.taskId, [...taskIds]),
           eq(taskThreadEntries.actorType, 'agent'),
+          exists(
+            tx
+              .select({ id: runs.id })
+              .from(runs)
+              .innerJoin(pmRuns, or(eq(pmRuns.runId, runs.id), eq(pmRuns.runId, runs.parentRunId)))
+              .where(sql`'run:' || ${runs.id} = ${taskThreadEntries.actorId}`)
+          ),
           sql`${taskThreadEntries.metadataJson} ->> 'parked' = 'true'`
         )
       )
@@ -156,6 +167,18 @@ const parkedNotes = (tx: Transaction, taskIds: readonly string[]) =>
 
     return new Map(notes.map(({ taskId, note }) => [taskId, note]))
   })
+
+/** The tags among these Releases' that everyone who may read the Run may read, by Release. */
+const sharedTags = (tx: Transaction, runId: string, releaseIds: readonly string[]) =>
+  releaseIds.length === 0
+    ? Effect.succeed(new Map<string, string>())
+    : Effect.map(
+        tx
+          .select({ id: releases.id, tag: releases.tag })
+          .from(releases)
+          .where(and(inArray(releases.id, [...releaseIds]), teamReadByEveryReaderOfRun(releases.teamId, runId))),
+        rows => new Map(rows.map(({ id, tag }) => [id, tag]))
+      )
 
 export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore => ({
   missionStanding: (lease, missionId) =>
@@ -197,12 +220,22 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
   missionWork: (lease, missionId) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run, reader } = yield* missionFor(tx, lease, missionId)
+        const { run } = yield* missionFor(tx, lease, missionId)
         const found = yield* tasksOf(tx, run.id, missionId)
 
+        // Read for every Team: a change its Delivery Owner may not see would else read as unreleased, or as none.
         const deliveries = yield* Effect.flatMap(makeTaskDeliveryRepository, repository =>
           repository.of(found.map(task => TaskId.make(task.id)))
-        ).pipe(Effect.provideService(TeamReader, { person: reader.person }), inTasksDb(tx))
+        ).pipe(Effect.provideService(TeamReader, undefined), inTasksDb(tx))
+
+        const releasesOf = (taskId: string) =>
+          (deliveries.get(TaskId.make(taskId))?.changeRequests ?? []).flatMap(change => change.release?.id ?? [])
+
+        const tags = yield* sharedTags(
+          tx,
+          run.id,
+          found.flatMap(task => (task.shared ? releasesOf(task.id) : []))
+        )
 
         const notes = yield* parkedNotes(
           tx,
@@ -219,9 +252,7 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
               ...(shared ? { key, title } : { key: id, title: id, withheld: true as const }),
               stateCategory,
               ...(delivery === undefined ? undefined : { delivery: delivery.status }),
-              releaseTags: shared
-                ? [...new Set((delivery?.changeRequests ?? []).flatMap(change => change.release?.tag ?? []))]
-                : [],
+              releaseTags: shared ? [...new Set(releasesOf(id).flatMap(releaseId => tags.get(releaseId) ?? []))] : [],
               ...(parked ? { parked: note === undefined ? {} : { note } } : undefined)
             }
           }),

@@ -161,6 +161,7 @@ export type ProgramCapabilities = {
     readonly mergeTarget?: string
     readonly applyChange?: ChangeToApply
     readonly questions?: 'refuse'
+    readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
@@ -674,6 +675,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+        ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
       })

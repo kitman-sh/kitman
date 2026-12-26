@@ -136,7 +136,10 @@ describe('a Mission Update on a change of health', () => {
       'update_drafted',
       'Health moved from on track to at risk: the PM parked KIT-1.'
     ])
-    expect(ran.agentLaunches.filter(launch => launch.agent === 'writer')).toHaveLength(2)
+    expect(ran.agentLaunches.filter(launch => launch.agent === 'writer').map(launch => launch.steers)).toEqual([
+      'leave',
+      'leave'
+    ])
 
     const replayed = await run(host, { ...script, journal: ran.journal })
 
@@ -146,14 +149,17 @@ describe('a Mission Update on a change of health', () => {
 
   it('is not drafted again by this Run once a person discards it', async () => {
     const host = missionHost({ reported: onTrack, parked })
-    const { draftUpdate } = host.activities
+    const { missionStanding } = host.activities
 
     await run(host, {
       recordedEvents: [leadChanged(101), leadChanged(102), completed],
       activities: {
         ...host.activities,
-        draftUpdate: {
-          run: (request, step) => draftUpdate.run(request, step).pipe(Effect.tap(() => Effect.sync(host.discard)))
+        missionStanding: {
+          run: (_request, step) =>
+            missionStanding
+              .run()
+              .pipe(Effect.tap(() => Effect.sync(() => (step.endsWith(':drafted') ? host.discard() : undefined))))
         }
       }
     })
@@ -224,6 +230,42 @@ describe('a Mission Update on an occasion', () => {
     await run(host, script)
 
     expect(host.drafts.size).toBe(2)
+  })
+
+  it('leaves a change of health to a draft of its own when an earlier PM Run already drafted on that Event', async () => {
+    const host = missionHost({ reported: onTrack })
+
+    const events = {
+      recordedEvents: [milestoneClosed, leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        nextEvents: {
+          run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+            Effect.succeed(
+              after === 0
+                ? { events: [milestoneClosed], cursor: 101 }
+                : until === undefined
+                  ? { events: [completed], cursor: 900 }
+                  : { events: [], cursor: after }
+            )
+        }
+      }
+    }
+
+    await run(host, events)
+    Object.assign(host.facts, { parked, at: '2026-12-11T10:00:00.000Z' })
+
+    const again = await run(host, events)
+
+    expect(drafted(host)).toEqual([
+      ['101:milestone.closed', 'on_track'],
+      ['900:mission.completed', 'on_track'],
+      ['time:2026-12-11T10:00:00.000Z', 'at_risk']
+    ])
+    expect(updates(again.journal.activities)).toEqual([
+      ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.'],
+      ['update_drafted', 'Its Mission completed.']
+    ])
   })
 
   it('is one draft when the health changed on that Event too', async () => {
@@ -374,6 +416,8 @@ describe('the done report', () => {
           task('KIT-1', { delivery: 'released', releaseTags: ['1.2.0', '1.3.0'] }),
           task('KIT-2', { delivery: 'unreleased' }),
           task('KIT-3'),
+          task('KIT-10', { delivery: 'unknown' }),
+          task('KIT-11', { delivery: 'released' }),
           task('KIT-4', { stateCategory: 'canceled' }),
           task('KIT-5', { stateCategory: 'duplicate' }),
           task('KIT-6', { stateCategory: 'backlog', parked: { note: 'It waits\non a licence.' } }),
@@ -386,10 +430,14 @@ describe('the done report', () => {
       [
         'Released:',
         '- KIT-1 Title of KIT-1: released in 1.2.0, 1.3.0',
+        '- KIT-11 Title of KIT-11: released',
         '',
         'Done, not released:',
         '- KIT-2 Title of KIT-2: landed, unreleased',
         '- KIT-3 Title of KIT-3: completed with no change to release',
+        '',
+        'Done, release unknown:',
+        '- KIT-10 Title of KIT-10: landed; Kitman cannot tell whether a Release has it',
         '',
         'Not done:',
         '- KIT-4 Title of KIT-4: canceled',
@@ -409,6 +457,49 @@ describe('the done report', () => {
 
     expect(note.length).toBeLessThanOrEqual(10_000)
 
-    for (const { key } of tasks) expect(note).toContain(`- ${key}: `)
+    expect(note.endsWith(`\n\n${report}`)).toBe(true)
+
+    for (const { key } of tasks) expect(report).toMatch(new RegExp(`\\b${key}\\b`, 'u'))
+  })
+
+  it('names every Task by its reason when a line each would not fit, with the notes whole', () => {
+    const why = `It waits on a licence${' and a signature'.repeat(20)}.`
+    const landed = Array.from({ length: 700 }, (_, at) => task(`KIT-${at}`, { delivery: 'unreleased' }))
+    const stuck = task('KIT-9001', { stateCategory: 'backlog', parked: { note: why } })
+    const report = doneReport({ tasks: [...landed, stuck], milestones: [] })
+
+    expect(report).toBe(
+      [
+        'Done, not released:',
+        `- ${landed.map(({ key }) => key).join(', ')}: landed, unreleased`,
+        '',
+        'Not done:',
+        `- KIT-9001: parked by the PM: ${why}`
+      ].join('\n')
+    )
+    expect(withReport('Prose. '.repeat(2000), report).endsWith(report)).toBe(true)
+  })
+
+  it('cuts the notes, marked, before it leaves out a Task', () => {
+    const tasks = Array.from({ length: 60 }, (_, at) =>
+      task(`KIT-${at}`, { stateCategory: 'backlog', parked: { note: `Reason ${at} ${'x'.repeat(2000)}` } })
+    )
+
+    const report = doneReport({ tasks, milestones: [] })
+
+    expect(report.length).toBeLessThanOrEqual(9_000)
+
+    for (const [at, { key }] of tasks.entries()) expect(report).toContain(`${key}: parked by the PM: Reason ${at} x`)
+    expect(report.match(/…$/gmu)).toHaveLength(60)
+  })
+
+  it('says so, and counts them, when a Mission has too many Tasks to name', () => {
+    const tasks = Array.from({ length: 3000 }, (_, at) =>
+      task(`KIT-${at}`, at < 2000 ? { delivery: 'released' } : { stateCategory: 'canceled' })
+    )
+
+    expect(doneReport({ tasks, milestones: [] })).toBe(
+      'Its 3000 Tasks are too many to name here.\nReleased: 2000\nNot done: 1000'
+    )
   })
 })

@@ -1,6 +1,7 @@
 import {
   action,
   DraftUpdateRequest,
+  leavingSteers,
   MissionHealth,
   type MissionStanding,
   missionStanding,
@@ -11,6 +12,7 @@ import {
   type RecordedEvent,
   step
 } from '@kitman-sh/sdk/loop'
+import * as Arr from 'effect/Array'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
@@ -21,6 +23,9 @@ import { clipped } from './pm-reason'
 
 /** The longest note Kitman keeps. */
 const noteChars = 10_000
+
+/** The longest done report, which leaves room for the note it goes after. */
+const reportChars = 9_000
 
 /** What had the PM look at its Mission's health: an Event it handled, or the time health was due to change. */
 export type ReportCause =
@@ -50,28 +55,37 @@ export const startReporting = (missionId: string) =>
       healthOf(standing).health === (standing.reported?.health ?? 'on_track') ? nextHealthChange(standing) : standing.at
   }))
 
-type Outcome = { readonly heading: string; readonly line: string }
+type Outcome = {
+  readonly heading: string
+  readonly line: string
+  /** Why the PM parked it, after the line. */
+  readonly note?: string
+}
 
 const released = 'Released'
 
 const landed = 'Done, not released'
 
+const unknown = 'Done, release unknown'
+
 const notDone = 'Not done'
 
-const headings = [released, landed, notDone]
-
-const parkedReason = ({ note }: NonNullable<MissionWorkTask['parked']>) =>
-  note === undefined ? 'parked by the PM' : `parked by the PM: ${note.replace(/\s+/gu, ' ').trim()}`
+const headings = [released, landed, unknown, notDone]
 
 const outcomeOf = (task: MissionWorkTask): Outcome => {
   if (task.stateCategory === 'canceled' || task.stateCategory === 'duplicate')
     return { heading: notDone, line: task.stateCategory }
 
   if (task.stateCategory !== 'completed')
-    return {
-      heading: notDone,
-      line: task.parked === undefined ? `still in ${task.stateCategory}` : parkedReason(task.parked)
-    }
+    return task.parked === undefined
+      ? { heading: notDone, line: `still in ${task.stateCategory}` }
+      : {
+          heading: notDone,
+          line: 'parked by the PM',
+          ...(task.parked.note === undefined ? undefined : { note: task.parked.note.replace(/\s+/gu, ' ').trim() })
+        }
+
+  if (task.delivery === undefined) return { heading: landed, line: 'completed with no change to release' }
 
   switch (task.delivery) {
     case 'released':
@@ -81,46 +95,74 @@ const outcomeOf = (task: MissionWorkTask): Outcome => {
       }
     case 'reverted':
       return { heading: notDone, line: 'its change was reverted' }
-    case undefined:
-      return { heading: landed, line: 'completed with no change to release' }
-    default:
+    case 'unreleased':
       return { heading: landed, line: 'landed, unreleased' }
+    case 'unknown':
+      return { heading: unknown, line: 'landed; Kitman cannot tell whether a Release has it' }
   }
 }
 
-const reportWith = (tasks: MissionWork['tasks'], lineOf: (task: MissionWorkTask, outcome: Outcome) => string) => {
-  const outcomes = tasks.map(task => ({ task, outcome: outcomeOf(task) }))
+type Reported = { readonly task: MissionWorkTask; readonly outcome: Outcome }
 
-  return headings
-    .flatMap(heading => {
-      const under = outcomes.filter(({ outcome }) => outcome.heading === heading)
+const cut = (note: string, longest: number) =>
+  note.length <= longest ? note : `${note.slice(0, longest - 1).trimEnd()}…`
 
-      return under.length === 0
-        ? []
-        : [`${heading}:\n${under.map(({ task, outcome }) => `- ${lineOf(task, outcome)}`).join('\n')}`]
-    })
-    .join('\n\n')
-}
+const reasonOf = ({ line, note }: Outcome, longestNote: number) =>
+  note === undefined ? line : `${line}: ${cut(note, longestNote)}`
 
 const nameOf = ({ key, title, withheld }: MissionWorkTask) =>
   withheld === true ? `${key} (in a private Team)` : `${key} ${title}`
 
-/** Every Task of a done Mission as released, done but not released, or not done, each with its Release or its reason. */
-export const doneReport = ({ tasks }: MissionWork) => {
-  const full = reportWith(tasks, (task, { line }) => `${nameOf(task)}: ${line}`)
+type Lines = (tasks: readonly Reported[], longestNote: number) => readonly string[]
 
-  return full.length <= noteChars ? full : reportWith(tasks, (task, { line }) => `${task.key}: ${line.slice(0, 40)}`)
+const byName: Lines = (tasks, longestNote) =>
+  tasks.map(({ task, outcome }) => `${nameOf(task)}: ${reasonOf(outcome, longestNote)}`)
+
+const byKey: Lines = (tasks, longestNote) =>
+  tasks.map(({ task, outcome }) => `${task.key}: ${reasonOf(outcome, longestNote)}`)
+
+const byReason: Lines = (tasks, longestNote) =>
+  Object.entries(Arr.groupBy(tasks, ({ outcome }) => reasonOf(outcome, longestNote))).map(
+    ([reason, alike]) => `${alike.map(({ task }) => task.key).join(', ')}: ${reason}`
+  )
+
+const underHeadings = (
+  tasks: readonly Reported[],
+  sectionOf: (heading: string, under: readonly Reported[]) => string
+) =>
+  headings.flatMap(heading => {
+    const under = tasks.filter(({ outcome }) => outcome.heading === heading)
+
+    return under.length === 0 ? [] : [sectionOf(heading, under)]
+  })
+
+/**
+ * Every Task of a done Mission as released, done but not released, or not done, each with its Release or its reason.
+ * Where that is too long it gives up titles, then a line per Task, then the ends of the PM's notes, but no Task; a
+ * Mission with too many to name at all says so and counts them.
+ */
+export const doneReport = ({ tasks }: MissionWork) => {
+  const reported = tasks.map((task): Reported => ({ task, outcome: outcomeOf(task) }))
+
+  for (const longestNote of [Number.POSITIVE_INFINITY, 1000, 300, 80])
+    for (const linesOf of [byName, byKey, byReason]) {
+      const report = underHeadings(
+        reported,
+        (heading, under) => `${heading}:\n- ${linesOf(under, longestNote).join('\n- ')}`
+      ).join('\n\n')
+
+      if (report.length <= reportChars) return report
+    }
+
+  return [
+    `Its ${tasks.length} Tasks are too many to name here.`,
+    ...underHeadings(reported, (heading, under) => `${heading}: ${under.length}`)
+  ].join('\n')
 }
 
 /** The note with the report whole after it, the note cut where both do not fit. */
-export const withReport = (note: string, report: string) => {
-  if (report === '') return note
-  const room = noteChars - report.length - 2
-
-  if (note.length <= room) return `${note}\n\n${report}`
-
-  return room <= 1 ? report.slice(0, noteChars) : `${note.slice(0, room - 1).trimEnd()}…\n\n${report}`
-}
+export const withReport = (note: string, report: string) =>
+  report === '' ? note : `${cut(note, noteChars - report.length - 2)}\n\n${report}`
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
@@ -161,7 +203,8 @@ const writtenUpdate = (missionId: string, { health, reason }: ComputedHealth, oc
     Effect.flatMap(read => {
       const writtenFrom = writtenFromOf(read)
 
-      return written({ read, health, healthReason: reason, occasion }).pipe(
+      // A steer is for the PM, whose next read of Events finds it still queued.
+      return leavingSteers(written({ read, health, healthReason: reason, occasion })).pipe(
         Effect.map(update => ({ note: update.note, writtenFrom })),
         Effect.catchTags({
           StepFailed: () => Effect.succeed({ note: own, writtenFrom }),
@@ -213,7 +256,8 @@ export const reported = step('reported', {
  * Computes the Mission's health and drafts an Update with it when it differs from the last the PM reported, when a
  * Milestone closed, and when the Mission completed, journaling `update_drafted`, or `update_not_drafted` with
  * Kitman's refusal when it differs from the last one. The draft is keyed by its cause, so a PM Run that handles the same
- * Event again finds the draft it made. It leaves in `reporting` when time alone changes the health next.
+ * Event again finds the draft it made; a health that changed since is then due at once. It leaves in `reporting` when
+ * time alone changes the health next.
  */
 export const reportHealth = (key: string, missionId: string, cause: ReportCause, reporting: Reporting) =>
   Effect.gen(function* () {
@@ -268,6 +312,18 @@ export const reportHealth = (key: string, missionId: string, cause: ReportCause,
     }
 
     delete reporting.refused
+
+    if (health !== last) {
+      const now = yield* missionStanding(`standing:${key}:drafted`, missionId)
+
+      // An earlier PM Run's draft for this Event stands; the change of health since is due at once, under its own key.
+      if (now.reported?.updateId !== draft.draftId) {
+        reporting.until = now.at
+
+        return
+      }
+    }
+
     reporting.drafted = { updateId: draft.draftId, health }
 
     yield* action(`update_drafted:${key}`, {

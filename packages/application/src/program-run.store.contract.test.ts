@@ -1579,7 +1579,12 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  const launchStep = (lease: ProgramLease, step: string, deferredName = `agent_work/${step}`) =>
+  const launchStep = (
+    lease: ProgramLease,
+    step: string,
+    deferredName = `agent_work/${step}`,
+    options: { readonly steers?: 'leave' } = {}
+  ) =>
     withStore(store =>
       store.startAgentStep(lease, {
         step,
@@ -1587,7 +1592,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         role: 'implementer',
         agentId: 'agent-implementer',
         prompt: `Do ${step}`,
-        outputSchema: { type: 'object' }
+        outputSchema: { type: 'object' },
+        ...options
       })
     )
 
@@ -11612,6 +11618,32 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live(
+    'keeps steers from a Step launched to leave them, queued before it or sent while it is live, for the next',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* run(steer(admitted.id, 'Park nothing this week'))
+        yield* run(launchStep(lease, 'write', undefined, { steers: 'leave' }))
+        yield* run(withStore(store => store.suspend(lease)))
+        const writing = yield* run(claimStepOf(admitted.id))
+
+        expect(writing.steering).toEqual([])
+        expect(yield* run(steer(admitted.id, 'Ask me first'))).toMatchObject({ target: 'next_step' })
+        expect(yield* run(withStore(store => store.pendingSteers(writing.attempt.id)))).toEqual([])
+
+        yield* run(withStore(store => store.completeAgentStep(stepLease(writing), { status: 'completed' })))
+        const resumed = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* run(launchStep(resumed, 'steered'))
+        yield* run(withStore(store => store.suspend(resumed)))
+
+        expect((yield* run(claimStepOf(admitted.id))).steering).toEqual(['Park nothing this week', 'Ask me first'])
+      })
+  )
+
   it.live('draws a base sync as an agent Step, ended when its agent is', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
@@ -19052,13 +19084,18 @@ contract('ProgramRunStore journal against Postgres', () => {
                   const landed = yield* run(doneTask(missionId, hours))
                   const parked = yield* run(stuckTask(missionId))
                   const hidden = yield* run(doneTask(missionId, hours, hiddenTeam, 'PMW'))
+                  const privately = yield* run(doneTask(missionId, hours))
+
+                  const revisionOf = (taskId: string) => digestSha256(taskId, 'hex').slice(0, 40)
 
                   const revision = {
-                    released: digestSha256(released, 'hex').slice(0, 40),
-                    landed: digestSha256(landed, 'hex').slice(0, 40)
+                    released: revisionOf(released),
+                    landed: revisionOf(landed),
+                    hidden: revisionOf(hidden),
+                    privately: revisionOf(privately)
                   }
 
-                  const merged = (taskId: string, mergeRevision: string) =>
+                  const merged = (taskId: string, mergeRevision: string, changeTeam = teamId) =>
                     Effect.gen(function* () {
                       const changeRequestId = `${taskId}-change`
                       const linked = { linkedByActorType: 'human' as const, linkedByActorId: 'user-1' }
@@ -19069,7 +19106,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                           yield* db.insert(changeRequests).values({
                             id: changeRequestId,
                             workspaceId,
-                            teamId,
+                            teamId: changeTeam,
                             repoBindingId: `${id}-repo`,
                             provider: 'gitlab',
                             host: 'gitlab.com',
@@ -19098,6 +19135,8 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                   yield* run(merged(released, revision.released))
                   yield* run(merged(landed, revision.landed))
+                  yield* run(merged(hidden, revision.hidden, hiddenTeam))
+                  yield* run(merged(privately, revision.privately, hiddenTeam))
                   yield* run(
                     withDb(db =>
                       Effect.gen(function* () {
@@ -19117,6 +19156,23 @@ contract('ProgramRunStore journal against Postgres', () => {
                         yield* db
                           .insert(releaseCommits)
                           .values({ releaseId: `${missionId}-release`, revision: revision.released })
+                        yield* db.insert(releases).values({
+                          id: `${missionId}-private-release`,
+                          workspaceId,
+                          teamId: hiddenTeam,
+                          repoBindingId: `${id}-repo`,
+                          tag: `${missionId}-private-tag`,
+                          version: '7.8.10',
+                          prerelease: false,
+                          revision: revision.hidden,
+                          source: 'forge',
+                          state: 'read',
+                          publishedAt: ago(hours / 2)
+                        })
+                        yield* db.insert(releaseCommits).values([
+                          { releaseId: `${missionId}-private-release`, revision: revision.hidden },
+                          { releaseId: `${missionId}-private-release`, revision: revision.privately }
+                        ])
                         yield* db
                           .insert(milestones)
                           .values({ id: `${missionId}-beta`, missionId, name: 'Beta', position: 0 })
@@ -19129,10 +19185,27 @@ contract('ProgramRunStore journal against Postgres', () => {
                     )
                   )
 
+                  // Any agent may comment on the Task, and give the comment what metadata it likes.
+                  yield* run(
+                    withDb(db =>
+                      db.insert(taskThreadEntries).values({
+                        id: createId(),
+                        workspaceId,
+                        taskId: parked,
+                        kind: 'note',
+                        content: 'The PM gave up.',
+                        metadataJson: { parked: true },
+                        actorType: 'agent',
+                        actorId: 'some-agent',
+                        createdAt: toDate(wallClockMillis() + 60_000)
+                      })
+                    )
+                  )
+
                   const work = yield* run(withStore(store => store.missionWork(lease, missionId)))
                   const read = (taskId: string) => work.tasks.find(found => found.id === taskId)
 
-                  expect(work.tasks).toHaveLength(4)
+                  expect(work.tasks).toHaveLength(5)
                   expect(read(released)).toMatchObject({ delivery: 'released', releaseTags: [`${missionId}-tag`] })
                   expect(read(landed)?.releaseTags).toEqual([])
                   expect(['unreleased', 'unknown']).toContain(read(landed)?.delivery)
@@ -19140,7 +19213,15 @@ contract('ProgramRunStore journal against Postgres', () => {
                     stateCategory: 'backlog',
                     parked: { note: 'It waits on a licence.' }
                   })
-                  expect(read(hidden)).toMatchObject({ key: hidden, title: hidden, withheld: true })
+                  // Its Delivery Owner may see neither change nor Release, which are no less released.
+                  expect(read(hidden)).toMatchObject({
+                    key: hidden,
+                    title: hidden,
+                    withheld: true,
+                    delivery: 'released',
+                    releaseTags: []
+                  })
+                  expect(read(privately)).toMatchObject({ delivery: 'released', releaseTags: [] })
                   expect(work.milestones).toEqual([{ id: `${missionId}-beta`, name: 'Beta' }])
 
                   // A PM's Update may post with no person reviewing it, so its writer reads none of the private Team's Task.

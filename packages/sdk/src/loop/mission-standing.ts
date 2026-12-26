@@ -55,9 +55,12 @@ export const MissionWorkTask = Schema.Struct({
   title: Schema.String,
   /** Its state's category, such as `completed`, `canceled` or `duplicate`. */
   stateCategory: Schema.String,
-  /** How the changes it merged stand, those the Run's Delivery Owner may see; left out when it merged none. */
+  /**
+   * How the changes it merged stand, whoever may see them; left out when it merged none. `unknown` when Kitman cannot
+   * tell whether a Release has one.
+   */
   delivery: Schema.optionalKey(Schema.Literals(['unreleased', 'unknown', 'released', 'reverted'])),
-  /** The tags of the full Releases its changes are in. */
+  /** The tags of the full Releases its changes are in, but those of a Team someone who may read the calling Run may not. */
   releaseTags: Schema.Array(Schema.String),
   /** The PM parked it, with the note it gave when Kitman has it. */
   parked: Schema.optionalKey(Schema.Struct({ note: Schema.optionalKey(Schema.String) })),
