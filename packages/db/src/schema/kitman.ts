@@ -2996,6 +2996,8 @@ export const deploys = pgTable(
     target: text('target').notNull(),
     tag: text('tag').notNull(),
     revision: text('revision'),
+    /** The released tag that supplied the deploy script, on a target that names Runners. */
+    scriptTag: text('script_tag'),
     status: text('status').$type<'deployed' | 'failed' | 'rolled_back' | 'rollback_failed'>().notNull(),
     detail: text('detail'),
     source: text('source').$type<'run' | 'event'>().notNull(),

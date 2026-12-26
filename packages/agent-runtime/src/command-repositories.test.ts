@@ -704,4 +704,55 @@ describe('the further repositories of a command', () => {
       expect((yield* deploy(listed, 'v1', 'origin/main')).evidence?.deployed).toMatchObject({ status: 'deployed' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live('runs a released deploy as its tag has it, with only what the default branch still allows it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kitman = kitmanOf({ host: 'github.com' })
+      const listed = [pushTo('acme/site', 'deploy')]
+      const origin = yield* originOf({ commands: { deploy: 'echo the script of' }, repositories: listed })
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-ahead-' })
+
+      const inClone = (...args: string[]) =>
+        runCommand('git', ['-C', clone, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+      yield* runCommand('git', ['clone', '--quiet', '--branch', 'main', origin, clone])
+      const v1 = { tag: 'v1', revision: (yield* inClone('rev-parse', 'v1^{commit}')).trim() }
+
+      const merging = (config: Config) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(
+            `${clone}/kitman.config.ts`,
+            `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync(config)})\n`
+          )
+          yield* inClone('commit', '--quiet', '--all', '-m', 'ahead')
+          yield* inClone('push', '--quiet', 'origin', 'main')
+        })
+
+      const deploy = executing(origin, {
+        source: kitman.source,
+        work: { command: { run: 'deploy', args: ['v1'], released: { deployed: v1, script: v1 } } }
+      })
+
+      yield* merging({
+        commands: { deploy: 'echo changed' },
+        repositories: [...listed, pushTo('acme/other', 'deploy')]
+      })
+
+      expect(outputOf(yield* deploy)).toBe('the script of v1\n')
+      expect(kitman.listed).toEqual([listed])
+
+      yield* merging({
+        commands: { deploy: 'echo changed' },
+        repositories: [{ repository: 'acme/site', access: 'read', command: 'deploy' }]
+      })
+
+      expect(yield* deploy).toMatchObject({
+        status: 'failed',
+        failureClass: 'DeployRefused',
+        failureSummary: expect.stringContaining('acme/site')
+      })
+      expect(kitman.listed).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

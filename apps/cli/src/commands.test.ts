@@ -1942,7 +1942,7 @@ describe('CLI commands', () => {
               waitingTruncated: false,
               history: [
                 deploy('v1.3.0', 'failed', '2026-11-21T11:00:00.000Z', 'run-9'),
-                deploy('v1.2.0', 'rolled_back', '2026-11-20T11:00:00.000Z')
+                { ...deploy('v1.2.0', 'rolled_back', '2026-11-20T11:00:00.000Z'), scriptTag: 'v1.3.0' }
               ],
               historyTruncated: true
             }
@@ -2007,7 +2007,7 @@ describe('CLI commands', () => {
           `    Deploy: kitman run start deploy --team team-1 --input '{"tag":"v1.3.0","target":"production","promote":false,"repoBindingId":"repo-1"}'`
         )
         expect(printed).toContain('  2026-11-21T11:00:00.000Z  v1.3.0  failed  by Run run-9')
-        expect(printed).toContain('  2026-11-20T11:00:00.000Z  v1.2.0  rolled back')
+        expect(printed).toContain('  2026-11-20T11:00:00.000Z  v1.2.0  rolled back  with the script of v1.3.0')
         expect(printed).toContain('  and older Deploys: kitman deploy-target history acme/platform production')
         expect(printed).toContain(
           `    Deploy: kitman run start deploy --no-team --input '{"tag":"v0.2.0-it'\\''s","target":"docs","promote":false,"repoBindingId":"repo-2"}'`

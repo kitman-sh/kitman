@@ -393,6 +393,23 @@ export const runCheckouts = (
   const clone = (repoBinding: RepoBinding) =>
     inCloneOf(repoBinding)(Effect.map(cloned(repoBinding), ({ directory }) => directory))
 
+  /** The commit origin's `tag` names now, which the clone's tag then names too; none when origin has no such tag. */
+  const tagCommit = (repoBinding: RepoBinding, tag: string) =>
+    Effect.gen(function* () {
+      const { directory, env } = yield* cloned(repoBinding)
+      const ref = `refs/tags/${tag}`
+
+      const from = (...args: string[]) =>
+        throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, ...args], env))
+
+      if ((yield* from('ls-remote', 'origin', ref)).trim() === '') return undefined
+
+      // An ordinary fetch keeps a tag the clone holds, even once origin moved it.
+      yield* from('fetch', '--no-tags', '--force', 'origin', `${ref}:${ref}`)
+
+      return (yield* runCommand('git', ['-C', directory, 'rev-parse', '--verify', `${ref}^{commit}`])).trim()
+    }).pipe(inCloneOf(repoBinding))
+
   /** The env a transfer of the binding's for `purpose` runs with, asked for just before it. */
   const transferEnv = (repoBinding: RepoBinding | undefined, purpose: ForgeAccessPurpose) =>
     repoBinding === undefined
@@ -654,6 +671,7 @@ export const runCheckouts = (
 
   return {
     clone,
+    tagCommit,
     transferEnv,
     reaches,
     checkout,

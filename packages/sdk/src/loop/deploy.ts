@@ -12,7 +12,8 @@ export const deployDeferred = (step: string) =>
 
 /**
  * Runs the repository's own `deploy` command with `<tag> [previousTag]` on a Runner with no agent, as the base branch
- * head's Repository Profile gives it. Its exit code is the outcome; `none` when the repository has no `deploy` command,
+ * head's Repository Profile gives it, or, when `production` names Runners, as the released tag's does; a tag that target
+ * refuses fails the Step with the code `DeployRefused`. Its exit code is the outcome; `none` when the repository has no `deploy` command,
  * which any deploying Runner may find. Only the Run owner's personal Runner, or one its Deploy Target names, runs it,
  * with its own environment.
  */

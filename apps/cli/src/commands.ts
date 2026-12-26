@@ -2096,6 +2096,10 @@ function releaseRecordsCommand(client: KitmanEffectClient, workspaceId: string, 
   })
 }
 
+/** Whose script deployed it, when not its own tag's. */
+const scriptWords = ({ tag, scriptTag }: Deploy) =>
+  scriptTag === undefined || scriptTag === tag ? undefined : `with the script of ${scriptTag}`
+
 const deployLine = (deploy: Deploy) =>
   [
     deploy.deployedAt,
@@ -2104,6 +2108,7 @@ const deployLine = (deploy: Deploy) =>
     deploy.status,
     deploy.repository,
     deploy.revision?.slice(0, 12),
+    scriptWords(deploy),
     deploy.runId === undefined ? undefined : `by Run ${deploy.runId}`,
     deploy.detail
   ]
@@ -2185,6 +2190,7 @@ const historyLines = (view: DeployTargetsView, target: DeployTargetView) => {
         `  ${deploy.deployedAt}`,
         deploy.tag,
         deployStatusWords(deploy.status),
+        scriptWords(deploy),
         deploy.runId === undefined ? undefined : `by Run ${deploy.runId}`,
         deploy.detail
       ]

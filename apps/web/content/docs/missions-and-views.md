@@ -294,6 +294,7 @@ A deploy runs on the personal Runner of whoever started its Run, unless its targ
 
 - The deploy goes only to those Runners, whoever started the Run. Each must be a Runner of the Workspace that serves the repository, and gets no more deploys once it stops serving it. Someone else's personal Runner can be named only if its role is `deploy`.
 - Each runs it in a slot of its own, so it does not wait for the Runner's other work. A target, and a Runner, runs one such deploy at a time.
+- It deploys only a tag Kitman has a Release of, and runs the `deploy` command and script of that tag, not the base branch's. A tag moved to another commit since its Release is refused. If an old tag's own script no longer works, start its rollback yourself with a newer released tag as `scriptTag`: `kitman run start deploy --input '{"tag":"v1.3.2","rollback":true,"scriptTag":"v1.4.0"}'` runs the script of `v1.4.0` to deploy `v1.3.2`. Kitman refuses a `scriptTag` an agent chose. The deploy records which tag's script ran.
 - While none of them is online, the deploy waits and the Workspace's owners and admins get a notification that names them. One who may not read the Run is told only the target and its Runners.
 
 A machine that should only deploy is registered with `kitman runner register <name> --backend herdr --role deploy`. It takes no agent Steps, checks or Loop programs, needs no coding agent or virtualization, and runs the deploy command on the machine itself, outside any sandbox.

@@ -385,7 +385,8 @@ still serves the repository, and offers such a deploy to no other claim. It runs
 and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
 replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
 lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
-offered none, and the Run says so while it waits. A named Runner that is later removed, or no longer serves the
+offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a
+released tag, whose commit Kitman recorded and the Runner checks, where an older one would run the base branch's. A named Runner that is later removed, or no longer serves the
 repository, stays named but is offered none; with no other online, the deploy waits, and says so, until a Workspace owner
 or admin names another.
 

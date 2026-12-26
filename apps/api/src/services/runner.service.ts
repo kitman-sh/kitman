@@ -2607,7 +2607,11 @@ export const RunnerServiceLive = Layer.effect(
         ...(verification.deployJson === null
           ? undefined
           : {
-              deploy: { ...verification.deployJson, ...(claimed.runsDeployScript ? { runsScript: true } : undefined) }
+              deploy: {
+                ...verification.deployJson,
+                ...(claimed.runsDeployScript ? { runsScript: true } : undefined),
+                ...(verification.releasedJson === null ? undefined : { released: verification.releasedJson })
+              }
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
@@ -2710,6 +2714,7 @@ export const RunnerServiceLive = Layer.effect(
 
         return {
           ...spec,
+          ...(verification.releasedJson === null ? undefined : { released: verification.releasedJson }),
           ...(delivered === undefined
             ? undefined
             : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
@@ -2903,6 +2908,7 @@ export const RunnerServiceLive = Layer.effect(
           /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
+          deploysFromRelease: runner.capabilities.deployFromRelease === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
@@ -4844,6 +4850,7 @@ export const RunnerServiceLive = Layer.effect(
             resolves: canResolve,
             slotsResolve,
             deploys,
+            deploysFromRelease,
             readsVersions,
             compares,
             runsCommands,
@@ -4852,6 +4859,10 @@ export const RunnerServiceLive = Layer.effect(
 
           const resolveOnly = input.resolveOnly === true
           const deployOnly = input.deployOnly === true
+
+          // A Runner from before released deploys would run the base branch's script.
+          if (deployOnly && !deploysFromRelease) return {}
+
           const resolves = resolveOnly ? canResolve : slotsResolve
 
           if (programs !== undefined) {

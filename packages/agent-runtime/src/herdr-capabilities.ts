@@ -169,6 +169,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,
+    deployFromRelease: true,
     versions: true,
     compare: true,
     command: true,
