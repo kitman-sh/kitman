@@ -1,6 +1,6 @@
 # Replace the Board with a personal Inbox
 
-- Status: Accepted
+- Status: Superseded by [ADR-0120](0120-replace-the-personal-inbox-with-a-decision-inbox.md)
 - Date: 2026-10-12
 - Supersedes: ADR-0049 where it makes the Board the surface for what needs a human and stores no items or acknowledgements
 - Amends: ADR-0046 (Inbox returns to the vocabulary, as a person's Notifications)

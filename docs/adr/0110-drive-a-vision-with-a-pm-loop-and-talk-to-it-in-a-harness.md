@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-06
+- Amended by: [ADR-0121](0121-route-decisions-through-the-pms-cite-precedent-and-log-every-decision.md) (a Vision's PM takes a turn after its Missions' PMs, and PMs write a person's decisions back)
 
 ## Context
 

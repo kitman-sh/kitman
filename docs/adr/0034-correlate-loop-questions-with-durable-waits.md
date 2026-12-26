@@ -6,6 +6,8 @@ Accepted
 
 Amended for Run and Question vocabulary by [ADR-0046](0046-use-events-as-the-loop-entry-point.md).
 
+Amended by [ADR-0120](0120-replace-the-personal-inbox-with-a-decision-inbox.md): a Question carries the decision schema, and a conversation with the Run that asked.
+
 ## Date
 
 2026-08-02
