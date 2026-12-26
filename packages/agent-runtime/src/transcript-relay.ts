@@ -422,21 +422,6 @@ export const antigravityWentOn = (line: JsonValue | undefined) =>
   RuntimeType.isJsonObject(line) &&
   (line.source === 'USER_EXPLICIT' || (line.source === 'MODEL' && line.type === 'PLANNER_RESPONSE'))
 
-/** The latest a Date can represent, in epoch milliseconds. */
-const latestDate = 8_640_000_000_000_000
-
-/** The reset, when the error names one, counts from `at`; one past what a date can hold is left for Kitman's default. */
-const antigravityOutOfQuota = (said: string, at: number): ProviderRefusal => {
-  const wait = antigravityWait(said)
-  const until = wait === undefined || wait <= 0 ? Number.NaN : at + wait
-
-  return {
-    summary: bounded(said),
-    kind: 'out_of_quota',
-    ...(Number.isFinite(until) && until <= latestDate ? { until: toIso(until) } : undefined)
-  }
-}
-
 /**
  * Antigravity's error step once Google would not serve it. The reset, when it names one, counts from when the step
  * was written.
@@ -447,8 +432,16 @@ export const antigravityProviderRefusal = (line: JsonValue | undefined): Provide
   if (!RuntimeType.isJsonObject(line) || said === undefined) return undefined
   const summary = bounded(said)
 
-  if (quotaError.test(said))
-    return antigravityOutOfQuota(said, RuntimeType.isString(line.created_at) ? Date.parse(line.created_at) : Number.NaN)
+  if (quotaError.test(said)) {
+    const wait = antigravityWait(said)
+    const at = RuntimeType.isString(line.created_at) ? Date.parse(line.created_at) : Number.NaN
+
+    return {
+      summary,
+      kind: 'out_of_quota',
+      ...(wait === undefined || wait <= 0 || Number.isNaN(at) ? undefined : { until: toIso(at + wait) })
+    }
+  }
 
   if (loginError.test(said)) return { summary, kind: 'login_refused' }
 
@@ -465,10 +458,19 @@ const antigravityLoggedOut = /\bnot logged in(?:to)?\b/i
  */
 export const loggedProviderRefusal = (errors: readonly string[], now: number): ProviderRefusal | undefined => {
   for (const said of errors.toReversed()) {
-    if (quotaError.test(said) && !passingLimit.test(said)) return antigravityOutOfQuota(said, now)
+    const summary = bounded(said)
 
-    if (antigravityLoggedOut.test(said) || loginError.test(said))
-      return { summary: bounded(said), kind: 'login_refused' }
+    if (quotaError.test(said) && !passingLimit.test(said)) {
+      const wait = antigravityWait(said)
+
+      return {
+        summary,
+        kind: 'out_of_quota',
+        ...(wait === undefined || wait <= 0 ? undefined : { until: toIso(now + wait) })
+      }
+    }
+
+    if (antigravityLoggedOut.test(said) || loginError.test(said)) return { summary, kind: 'login_refused' }
   }
 
   return undefined

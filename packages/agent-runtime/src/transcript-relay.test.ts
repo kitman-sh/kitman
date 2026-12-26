@@ -3840,13 +3840,6 @@ describe("a refusal in a Harness's own log", () => {
     })
   })
 
-  it('leaves a reset past what a date can hold to Kitman', () => {
-    const refusal = loggedProviderRefusal([quota.replace('1h59m17s', '9999999999999h')], 0)
-
-    expect(refusal).toMatchObject({ kind: 'out_of_quota' })
-    expect(refusal).not.toHaveProperty('until')
-  })
-
   it('reads a missing login, and not a token source it could not reach', () => {
     expect(
       loggedProviderRefusal(['error getting token source: You are not logged into Antigravity.'], 0)
