@@ -31,6 +31,7 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - `bun test ./scripts/busy-machine.test.ts` runs the tests that once failed on a busy machine, with their core shared or with their processes, file calls and Web Crypto answering late. It takes about four and a half minutes and no gate runs it, because it loads the machine. Run it after changing one of those tests or how it moves the test clock.
 - `bun scripts/benchmark-outline.ts` fails when reading the shipped Loops' outlines takes 2 seconds of CPU time or 20 seconds or more. No gate runs it, because contention on a busy Runner slows the read. Run it after changing the outline reader or a shipped Loop.
 - For documentation-only changes, check relative links, heading anchors, and `git diff --check`; application builds and tests are unnecessary unless executable examples or behavior changed.
+- `bun scripts/measure-large-repository.ts <https URL or directory>` measures how a repository behaves in an Environment, beside a worktree on the machine. No gate runs it: for a very large repository it takes hours and tens of GB. [Its results](../research/environments/large-repositories.md) are for smolvm 1.45.0, so run it again when a new version may change them.
 
 ## Raising the Engine's version
 
