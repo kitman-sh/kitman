@@ -2,7 +2,6 @@ import {
   missions,
   runs,
   scheduleVersions,
-  taskHistory,
   taskReleases,
   tasks,
   teams,
@@ -14,7 +13,7 @@ import {
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { missingPartsWhere } from '@kitman/db/runs-below'
 import { TeamReader } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -39,8 +38,7 @@ import {
   type CatalogRun,
   type CatalogTask,
   type CatalogValueSource,
-  type Measure,
-  type TaskMove
+  type Measure
 } from '../domain'
 import {
   audienceRef,
@@ -55,6 +53,7 @@ import {
 } from './catalog-audience'
 import { TasksDb } from './db'
 import { makeMeasureRepository } from './measure-repository'
+import { epoch, taskMovesOf } from './task-moves'
 
 const kitman = { type: 'system', id: 'kitman' } as const
 
@@ -71,21 +70,11 @@ type ReadVision = {
   readonly lastActivatedAt: Date | null
 }
 
-const epoch = (seconds: number | string) => new Date(Number(seconds) * 1000)
-
 const visionColumns = visionRef({ id: sql`${visions.id}`, visibility: sql`${visions.visibility}` })
 
 const missionColumns = { id: sql`${missions.id}`, visibility: sql`${missions.visibility}` }
 
 const teamColumns = { id: sql`${teams.id}`, visibility: sql`${teams.visibility}` }
-
-const historyMoves = ['TaskCreated', 'TaskStateChanged', 'TaskMovedTeam']
-
-// Moves recorded before history kept the state's category and pickup read the state as it is now.
-const stateOf = (field: string) =>
-  sql.raw(
-    `(SELECT state.${field} FROM workflow_states AS state WHERE state.id = coalesce(task_history.payload_json ->> 'toStateId', task_history.payload_json ->> 'stateId'))`
-  )
 
 /** Catalog recording over the database in context; its Events go where `VisionEventAdmission` says. */
 export const makeCatalogMeasures = Effect.gen(function* () {
@@ -385,48 +374,7 @@ export const makeCatalogMeasures = Effect.gen(function* () {
 
       const needsMoves = keys.has('task_lead_time') || keys.has('open_bugs')
 
-      // A Task's moves matter for when it was picked up, and for how it was at `at` when it moved since.
-      const moves =
-        !needsMoves || taskIds.length === 0
-          ? []
-          : yield* db
-              .select({
-                taskId: taskHistory.taskId,
-                event: taskHistory.event,
-                at: sql<number>`extract(epoch FROM ${taskHistory.occurredAt})::float8`,
-                toCategory: sql<
-                  string | null
-                >`coalesce(${taskHistory.payloadJson} ->> 'toCategory', ${stateOf('category')})`,
-                fromCategory: sql<
-                  string | null
-                >`coalesce(${taskHistory.payloadJson} ->> 'fromCategory', (SELECT state.category FROM workflow_states AS state WHERE state.id = ${taskHistory.payloadJson} ->> 'fromStateId'))`,
-                toPickup: sql<
-                  boolean | null
-                >`coalesce((${taskHistory.payloadJson} ->> 'toPickup')::boolean, ${stateOf('agent_pickup')})`
-              })
-              .from(taskHistory)
-              .where(
-                and(
-                  inArray(taskHistory.taskId, taskIds),
-                  inArray(taskHistory.event, historyMoves),
-                  sql`(EXISTS (SELECT 1 FROM tasks AS done WHERE done.id = ${taskHistory.taskId} AND done.completed_at IS NOT NULL) OR EXISTS (SELECT 1 FROM task_history AS later WHERE later.task_id = ${taskHistory.taskId} AND later.occurred_at > ${at}))`
-                )
-              )
-              .orderBy(asc(taskHistory.occurredAt), asc(taskHistory.sequence))
-
-      const movesOf = new Map<string, TaskMove[]>()
-
-      for (const move of moves) {
-        const kept: TaskMove = {
-          at: epoch(move.at),
-          created: move.event === 'TaskCreated',
-          fromCategory: move.fromCategory ?? undefined,
-          toCategory: move.toCategory ?? '',
-          toPickup: move.toPickup === true
-        }
-
-        movesOf.set(move.taskId, [...(movesOf.get(move.taskId) ?? []), kept])
-      }
+      const movesOf = yield* taskMovesOf(db, needsMoves ? taskIds : [], at)
 
       const runTeams = alias(teams, 'run_teams')
 

@@ -63,6 +63,10 @@ export { makeCatalogMeasures } from './catalog-measures'
 
 export { valueSeen } from './catalog-audience'
 
+export { medianLeadTimeOf } from './task-moves'
+
+export { makeTaskDeliveryRepository } from './task-delivery-repository'
+
 const WorkTransactionLive = Layer.effect(
   WorkTransaction,
   Effect.map(PgClient.PgClient, sql =>

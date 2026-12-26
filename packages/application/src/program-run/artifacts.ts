@@ -99,6 +99,8 @@ export const postRunNote = (
       readonly step: string
       readonly artifactId?: string
       readonly resolved?: true
+      /** It says why the PM parked the Task. */
+      readonly parked?: true
     }
   }
 ) =>

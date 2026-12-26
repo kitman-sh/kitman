@@ -468,6 +468,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       timeoutMillis: Schema.optionalKey(Schema.Int),
       /** The agent may ask nobody: its every Question is refused with NeedsDecision. */
       questions: Schema.optionalKey(Schema.Literal('refuse')),
+      /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
+      steers: Schema.optionalKey(Schema.Literal('leave')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
