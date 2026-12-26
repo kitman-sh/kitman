@@ -1079,8 +1079,8 @@ const directoriesOf = (commands: readonly { readonly workingDirectory?: string }
   commands.map(({ workingDirectory = '.' }) => workingDirectory)
 
 /**
- * Prepares `worktree` for what runs in `directories` of it: in an Environment as one named command, which first installs the tools that the
- * checkout's version files name.
+ * Prepares `worktree` for what runs in `directories` of it: in an Environment as one named command, which first
+ * installs the tools that the checkout's version files name.
  */
 const setUp = <E, R>(
   worktree: string,
@@ -2272,10 +2272,10 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
 
 /**
  * Runs a base sync's `after-merge` command in its agent Step's worktree, in the sandbox and network a check gets, after
- * preparing it with the target's `setup` command or its own devcontainer or lockfiles, as `verify` does. Tracked files the install changed are put back before the
- * command, and what else it left that git does not ignore is removed after, so the push commits only what the command
- * changed. A shared Runner without a sandbox refuses it, as it refuses checks. In an Environment all of that happens to a
- * copy of the worktree, which is given only what a command that exits 0 changed.
+ * preparing it with the target's `setup` command or its own devcontainer or lockfiles, as `verify` does. Tracked files
+ * the install changed are put back before the command, and what else it left that git does not ignore is removed after,
+ * so the push commits only what the command changed. A shared Runner without a sandbox refuses it, as it refuses checks.
+ * In an Environment all of that happens to a copy of the worktree, which gets only what a command that exits 0 changed.
  */
 export const afterMergeRunner =
   (
@@ -3151,7 +3151,8 @@ export const verificationExecutor =
                   : Effect.gen(function* () {
                       yield* opened.environment.checkOut(head)
                       yield* runSetup(head, run([]), [], directoriesOf([command]))
-                      yield* opened.environment.startChange(head)
+
+                      if (command.branch !== undefined) yield* opened.environment.startChange(head)
                     })
               )
 

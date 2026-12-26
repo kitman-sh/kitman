@@ -9,7 +9,13 @@ import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
 import { CheckEnvironmentLost, removeLeftCheckEnvironments } from './check-environment'
 import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
-import { type EngineValue, EnvironmentImage, type EnvironmentKind, GiB } from './environment/engine'
+import {
+  type EngineValue,
+  EnvironmentFileTooLarge,
+  EnvironmentImage,
+  type EnvironmentKind,
+  GiB
+} from './environment/engine'
 import { engineFiles } from './environment/engine-files'
 import { afterMergeRunner, type EnvironmentSandbox, verificationExecutor } from './verification-executor'
 
@@ -41,14 +47,14 @@ const noting = (engine: EngineValue) => {
   return { engine: noted, kinds }
 }
 
-const verifying = Effect.fnUntraced(function* (engine: EngineValue, work: VerificationWorkUnit) {
+const verifying = Effect.fnUntraced(function* (engine: EngineValue | undefined, work: VerificationWorkUnit) {
   const fs = yield* FileSystem.FileSystem
   const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-running-' })
 
   return yield* verificationExecutor({
     rootDir,
     known: () => Effect.die('it has no checks'),
-    sandbox: inVm(engine),
+    ...(engine === undefined ? undefined : { sandbox: inVm(engine) }),
     runsDeployScripts: true
   })(work)
 })
@@ -63,8 +69,10 @@ const threeChanged = ['A\tadded.txt', 'M\tapp/VERSION', 'D\tfeature.txt']
 /** `engine`, whose commands' patches are `patch` instead. */
 const patching = (engine: EngineValue, patch: string): EngineValue => ({
   ...engine,
-  readFile: (environment, path) =>
-    path.endsWith('/patch') ? Effect.succeed(new TextEncoder().encode(patch)) : engine.readFile(environment, path)
+  readFile: (environment, path, limit) =>
+    path.endsWith('/patch')
+      ? Effect.succeed(new TextEncoder().encode(patch))
+      : engine.readFile(environment, path, limit)
 })
 
 const addingFile = (path: string) =>
@@ -164,6 +172,65 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('changes submodules as it would outside an Environment', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const { repository, work } = yield* commanding(
+        [
+          'git rm --quiet removed',
+          'rmdir deleted',
+          'rmdir file; echo file >file',
+          'git rm --quiet directory; mkdir directory; echo in >directory/in',
+          'commit() { git -C "$1" -c user.name=A -c user.email=a@example.test commit --quiet --allow-empty -m on; }',
+          'git init --quiet checked-out; commit checked-out',
+          'git init --quiet added; commit added',
+          `git update-index --add --cacheinfo 160000,${'2'.repeat(40)},staged --cacheinfo 160000,${'2'.repeat(40)},added`
+        ].join('; ')
+      )
+
+      const submodules = ['kept', 'removed', 'deleted', 'file', 'directory', 'checked-out', 'staged']
+
+      for (const name of submodules) {
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.path`, name)
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.url`, `https://git.test/${name}`)
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.ignore`, 'all')
+        yield* repository.git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${name}`)
+      }
+
+      yield* repository.git('add', '.gitmodules')
+      yield* repository.git('commit', '--quiet', '-m', 'submodules')
+      const revision = yield* repository.git('rev-parse', 'HEAD')
+
+      for (const [branch, engine] of [
+        ['inside', here.engine],
+        ['outside', undefined]
+      ] as const) {
+        const outcome = yield* verifying(engine, { ...work, revision, command: { ...work.command, branch } })
+        expect(outcome.failureSummary).toBeUndefined()
+
+        expect(
+          (yield* repository.git('diff-tree', '-r', '--abbrev=4', '--ignore-submodules=none', revision, branch))
+            .split('\n')
+            .map(line => line.replace(/^:(\d+) (\d+) \S+ (\S+) \S/u, '$1 $2 $3'))
+            .filter(line => !line.endsWith('.gitmodules'))
+        ).toEqual([
+          '000000 160000 2222\tadded',
+          '160000 000000 0000\tdeleted',
+          '160000 000000 0000\tdirectory',
+          expect.stringMatching(/^000000 100644 \w+\tdirectory\/in$/u),
+          expect.stringMatching(/^160000 100644 \w+\tfile$/u),
+          '160000 000000 0000\tremoved',
+          '160000 160000 2222\tstaged'
+        ])
+      }
+
+      expect(yield* repository.git('rev-parse', 'inside^{tree}')).toBe(
+        yield* repository.git('rev-parse', 'outside^{tree}')
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('has the tools version files name before it runs', () =>
     Effect.gen(function* () {
       const here = yield* engineRunningHere()
@@ -211,6 +278,27 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
         expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
+  )
+
+  it.live('fails when its patch grew over 100 MiB after it was measured', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { repository, work } = yield* commanding(changesFiles)
+
+      const growing: EngineValue = {
+        ...here.engine,
+        readFile: (environment, path, limit) =>
+          path.endsWith('/patch')
+            ? Effect.fail(new EnvironmentFileTooLarge({ path, limit }))
+            : here.engine.readFile(environment, path, limit)
+      }
+
+      expect(yield* verifying(growing, work)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/its patch is over 100 MiB/u)
+      })
+      expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.live('is lost, not failed, when its Environment ends under it, and leaves none when its Runner stops', () =>
@@ -314,9 +402,13 @@ describe.skipIf(process.platform !== 'linux')('a measure in an Environment', () 
 
 describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an Environment", () => {
   /** Leaves a file git ignores, one it does not, and a tracked one changed. */
-  const setup = 'echo built >built.log; echo left >left.txt; echo by setup >>secret.txt'
+  const leaves = 'echo built >built.log; echo left >left.txt; echo by setup >>secret.txt'
 
-  const syncing = Effect.fnUntraced(function* (afterMerge: string, changed: (engine: EngineValue) => EngineValue) {
+  const syncing = Effect.fnUntraced(function* (
+    afterMerge: string,
+    changed: (engine: EngineValue) => EngineValue,
+    setup = leaves
+  ) {
     const fs = yield* FileSystem.FileSystem
     const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-syncing-' })
     const here = yield* engineRunningHere()
@@ -371,6 +463,15 @@ echo more >>left.txt; ${changesFiles}; true`,
       expect(yield* synced).toMatchObject({ status: 'completed' })
       expect(notes.join('\n')).toMatch(/it exited with 3.*no/su)
       expect(yield* repository.git('rev-parse', 'synced^2')).toBe(repository.other)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('does not run in a checkout its setup left locked, and tells the agent why', () =>
+    Effect.gen(function* () {
+      const { synced, notes } = yield* syncing('echo ran >ran.txt; exit 4', asItIs, 'touch .git/index.lock')
+
+      expect(yield* synced).toMatchObject({ status: 'completed' })
+      expect(notes.join('\n')).toMatch(/it could not run.*could not be put back.*index\.lock/su)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

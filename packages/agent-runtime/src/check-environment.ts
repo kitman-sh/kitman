@@ -42,9 +42,16 @@ export class ChangeNotBroughtBack extends Data.TaggedError('ChangeNotBroughtBack
   }
 }
 
-const lost = Effect.mapError(
-  ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
-)
+/** The checkout could not be made ready for a command to change, which did not run. */
+export class ChangeNotStarted extends Data.TaggedError('ChangeNotStarted')<{ readonly reason: string }> {
+  override get message() {
+    return `The checkout could not be put back as its commit has it before the command: ${this.reason}`
+  }
+}
+
+const endedBy = ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
+
+const lost = Effect.mapError(endedBy)
 
 /** What the Environments made here are for. */
 const kinds = ['check', 'measure', 'command', 'after_merge'] as const satisfies readonly EnvironmentKind[]
@@ -240,14 +247,31 @@ ${changeGit}
 ${resetHard}
 mkdir "$change"
 cp -p .git/index "$change/index"
+change_git ls-files -z --stage >"$change/entries"
 untracked >"$change/before"`
 
 /**
  * Writes what changed since as a patch to $4/patch, and prints its size. Without what was there before, what git
- * ignores, and repositories nested in the checkout, whose names end in a slash.
+ * ignores, and repositories nested in the checkout, whose names end in a slash. A submodule is at the commit the
+ * command staged for it, if any, and is gone when its directory is. `git add` would move one to the commit checked out
+ * in it.
  */
 const writeChange = `set -e
 ${changeGit}
+GIT_DIR=$checkout/.git git ls-files -z --stage >"$change/staged" 2>/dev/null || cp "$change/entries" "$change/staged"
+submodules() { LC_ALL=C grep -az '^160000 [0-9a-f]* 0' || :; }
+submodules_as_staged() {
+  {
+    change_git ls-files -z --stage | submodules | LC_ALL=C sed -z 's/^160000/0/'
+    submodules <"$change/staged" | xargs -0r sh -c '
+      for entry; do
+        path=\${entry#*"$0"}
+        if [ -d "$path" ] && [ "$(realpath -- "$path")" = "$(pwd -P)/$path" ]; then printf "%s\\0" "$entry"; fi
+      done' "$(printf '\\t')"
+  } >"$change/submodules"
+  change_git update-index -z --index-info <"$change/submodules"
+}
+submodules_as_staged
 untracked >"$change/after"
 {
   printf '.\\0'
@@ -255,8 +279,10 @@ untracked >"$change/after"
     LC_ALL=C sed -z 's|^|:(top,exclude,literal)|'
 } >"$change/paths"
 change_git add --all --pathspec-from-file="$change/paths" --pathspec-file-nul
+submodules_as_staged
 tree=$(change_git write-tree)
-change_git diff-tree -r -p --binary --full-index --no-renames --no-ext-diff --no-textconv --ignore-submodules=all \\
+change_git diff-tree -r -p --binary --full-index --no-renames --no-ext-diff --no-textconv --submodule=short \\
+  --ignore-submodules=none \\
   "$revision" "$tree" >"$change/patch"
 stat -c %s "$change/patch"`
 
@@ -382,15 +408,17 @@ export type CheckEnvironment = {
    * Puts the files git tracks in the checkout last made of `worktree` back as its commit has them. What is there now
    * and git does not track is no part of the change `bringChange` brings.
    */
-  readonly startChange: (worktree: string) => Change
+  readonly startChange: (
+    worktree: string
+  ) => Effect.Effect<void, CheckEnvironmentLost | ChangeNotStarted | HostError, HostServices>
   /**
    * Gives `worktree`, which has to be as its HEAD has it, what has changed in its checkout since `startChange`, without
    * what git ignores.
    */
-  readonly bringChange: (worktree: string) => Change
+  readonly bringChange: (
+    worktree: string
+  ) => Effect.Effect<void, CheckEnvironmentLost | ChangeNotBroughtBack | HostError, HostServices>
 }
-
-type Change = Effect.Effect<void, CheckEnvironmentLost | ChangeNotBroughtBack | HostError, HostServices>
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
@@ -410,7 +438,7 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
   )
 
 /**
- * An Environment for one Work Unit's checks or commands, made once the first checkout is asked for and deleted with the scope.
+ * An Environment for one Work Unit's checks or commands, made for its first checkout and deleted with the scope.
  * Whatever ends it before that is a `CheckEnvironmentLost`.
  */
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
@@ -456,11 +484,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           Effect.map(({ output }) => output)
         )
 
-    /** One that fails leaves the work without an Environment it can use. */
+    /** A failure loses the Environment. */
     const own = ownOr(reason => new CheckEnvironmentLost({ reason }))
-
-    /** One that fails may do so for what the command did to its checkout, as it would again. */
-    const ownOnChange = ownOr(reason => new ChangeNotBroughtBack({ reason }))
 
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
@@ -538,10 +563,20 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       return id
     }).pipe(Scope.provide(scope), Effect.cached)
 
-    const readIfThere = (environment: string, path: `/${string}`) =>
-      engine.readFile(environment, path).pipe(
-        Effect.catchTag('EnvironmentFileMissing', () => Effect.undefined),
-        lost
+    const readIfThere = <E>(
+      environment: string,
+      path: `/${string}`,
+      limit: number,
+      tooLarge: Effect.Effect<undefined, E>
+    ) =>
+      engine.readFile(environment, path, limit).pipe(
+        Effect.catchTags({
+          EngineUnavailable: endedBy,
+          EngineRefused: endedBy,
+          EnvironmentLost: endedBy,
+          EnvironmentFileMissing: () => Effect.undefined,
+          EnvironmentFileTooLarge: () => tooLarge
+        })
       )
 
     /** Copies the files a script left to `to`, on this machine; links and directories stay behind. */
@@ -550,7 +585,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const fs = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         yield* own(environment, listFiles, scratch)
-        const listed = new TextDecoder().decode(yield* readIfThere(environment, `${scratch}/listed`))
+
+        const notKept = (name: string) =>
+          Effect.as(Effect.logWarning('check_run_file_not_kept', `${name}: it is larger than 256 MiB`), undefined)
+
+        const listed = new TextDecoder().decode(
+          yield* readIfThere(environment, `${scratch}/listed`, largestFile, notKept('the list of files'))
+        )
 
         for (const entry of listed.split('\0')) {
           const [, size, name] = /^(\d+) ([^/]+)$/su.exec(entry) ?? []
@@ -558,12 +599,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           if (name === undefined || name === '.' || name === '..' || !isKeepableCheckFile(name)) continue
 
           if (Number(size) > largestFile) {
-            yield* Effect.logWarning('check_run_file_not_kept', `${name}: it is larger than 256 MiB`)
+            yield* notKept(name)
             continue
           }
 
-          // The check's processes are gone, but what else runs there may have taken the file since.
-          const bytes = yield* readIfThere(environment, `${scratch}/files/${name}`)
+          // The check's processes are gone, but what else runs there may have changed or taken the file since.
+          const bytes = yield* readIfThere(environment, `${scratch}/files/${name}`, largestFile, notKept(name))
 
           if (bytes !== undefined) yield* fs.writeFile(path.join(to, name), bytes)
         }
@@ -578,39 +619,40 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           : Effect.succeed(checkout)
       })
 
-    const onChange = (worktree: string, script: string) =>
+    const onChange = <E>(worktree: string, script: string, failed: (reason: string) => E) =>
       Effect.gen(function* () {
         const environment = yield* opened
         const { directory, revision } = yield* checkoutOf(worktree)
         const change = `${directory}.change` as const
-        const said = yield* ownOnChange(environment, script, directory, revision, `${root}/git`, change)
+        const said = yield* ownOr(failed)(environment, script, directory, revision, `${root}/git`, change)
 
         return { environment, patch: `${change}/patch` as const, said }
       })
 
-    const refuseLarge = (patchBytes: number) =>
-      patchBytes > largestPatch
-        ? Effect.fail(
-            new ChangeNotBroughtBack({
-              reason: `its patch is ${Math.ceil(patchBytes / 1024 ** 2)} MiB, and Kitman takes at most 100 MiB`
-            })
-          )
-        : Effect.void
+    const patchTooLarge = (size: string) =>
+      new ChangeNotBroughtBack({ reason: `its patch is ${size}, and Kitman takes at most 100 MiB` })
 
     const checks: CheckEnvironment = {
-      startChange: worktree => Effect.asVoid(onChange(worktree, startChange)).pipe(preparing),
+      startChange: worktree =>
+        onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(Effect.asVoid, preparing),
       bringChange: worktree =>
         Effect.gen(function* () {
-          const { environment, patch, said } = yield* onChange(worktree, writeChange)
+          const { environment, patch, said } = yield* onChange(
+            worktree,
+            writeChange,
+            reason => new ChangeNotBroughtBack({ reason })
+          )
+
           const size = Number(said.trim().split('\n').at(-1))
 
           if (size === 0) return
 
-          yield* refuseLarge(size)
-          const bytes = yield* readIfThere(environment, patch)
+          if (size > largestPatch) return yield* patchTooLarge(`${Math.ceil(size / 1024 ** 2)} MiB`)
+
+          // What the command left running may have changed the patch since.
+          const bytes = yield* readIfThere(environment, patch, largestPatch, Effect.fail(patchTooLarge('over 100 MiB')))
 
           if (bytes === undefined) return yield* new ChangeNotBroughtBack({ reason: 'its patch is gone' })
-          yield* refuseLarge(bytes.byteLength)
 
           yield* applyPatch(worktree, bytes).pipe(
             Effect.mapError(

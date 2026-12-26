@@ -17,6 +17,7 @@ import {
   type EngineValue,
   type Environment,
   EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
   EnvironmentKind,
   EnvironmentLost,
   type EnvironmentSpec,
@@ -442,11 +443,11 @@ const engineOver = (socket: string): EngineValue => {
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
-    readFile: (environment, path) =>
+    readFile: (environment, path, limit) =>
       Effect.gen(function* () {
         const operation = 'read a file'
         yield* requireRunning(environment, operation)
-        const answer = yield* send({ method: 'GET', path: filePath(environment, path) }, slow)
+        const answer = yield* send({ method: 'GET', path: filePath(environment, path), limit }, slow)
 
         if (!succeeded(answer)) {
           yield* liveMachine(environment)
@@ -459,6 +460,8 @@ const engineOver = (socket: string): EngineValue => {
         // A file's own content is always an octet-stream; JSON is a directory's listing.
         if (answer.type?.startsWith('application/json') === true)
           return yield* new EngineRefused({ operation, reason: `${path} is a directory` })
+
+        if (answer.cut) return yield* new EnvironmentFileTooLarge({ path, limit })
 
         return new Uint8Array(answer.body)
       }),

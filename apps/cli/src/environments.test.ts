@@ -1902,15 +1902,22 @@ ${changesFiles}; true`
           const inVm = yield* verify(work)
           const inSrt = yield* verify(work, { in: 'srt' })
 
-          // The image has no `time` program, so there is no peak memory, as on any Runner without one.
-          const side = (files: number) =>
-            Array.from({ length: 2 }, () => ({ files, wall_ms: expect.any(Number), cpu_ms: expect.any(Number) }))
+          const side = (files: number, peak = {}) =>
+            Array.from({ length: 2 }, () => ({
+              files,
+              wall_ms: expect.any(Number),
+              cpu_ms: expect.any(Number),
+              ...peak
+            }))
+
+          const peak = { peak_rss_kb: expect.any(Number) }
 
           expect(inVm.evidence).toEqual({
             head: { revision: origin.feature, tree: expect.any(String), checks: [] },
-            measurement: { base: side(2), head: side(3), baseAgain: side(2) }
+            measurement: { base: side(2, peak), head: side(3, peak), baseAgain: side(2, peak) }
           })
           expect(inSrt.evidence).toMatchObject(inVm.evidence === undefined ? {} : { head: inVm.evidence.head })
+          // This machine may have no `time` program.
           expect(inSrt.evidence?.measurement).toMatchObject({ base: side(2), head: side(3), baseAgain: side(2) })
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
