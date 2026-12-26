@@ -1,3 +1,4 @@
+import { closedNetwork } from '@kitman/agent-runtime/environment/engine-http'
 import { EngineConnectionFailed, requestEngine } from '@kitman/agent-runtime/environment/engine-request'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
@@ -57,7 +58,12 @@ export const mediatedMachines = (socket: string) => {
     /** Makes a machine that asks its binding about each TCP connection. With `allowedHosts`, smolvm looks up no other name. */
     create: (
       image: string,
-      options: { readonly allowedHosts?: readonly string[]; readonly cpus?: number; readonly memoryMb?: number } = {}
+      options: {
+        readonly allowedHosts?: readonly string[]
+        readonly diskVolumes?: readonly string[]
+        readonly cpus?: number
+        readonly memoryMb?: number
+      } = {}
     ) =>
       made(name =>
         ask(Machine, 'POST', '', {
@@ -68,7 +74,7 @@ export const mediatedMachines = (socket: string) => {
           network: true,
           networkBackend: 'virtio-net',
           allowedCidrs: [],
-          egressRules: [{ transport: 'tcp', action: 'redirect' }],
+          egressRules: [...closedNetwork.egressRules, { transport: 'tcp', action: 'redirect' }],
           ...options
         })
       ),

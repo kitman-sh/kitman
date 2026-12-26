@@ -80,8 +80,9 @@ entry, and [`harness-adapters.ts`](../../../packages/agent-runtime/src/harness-a
 - **Do not listen on `127.0.0.1`.** On Docker's default network a container then got `8.8.8.8` and `8.8.4.4`, where
   smolvm answers NXDOMAIN. With `198.18.0.1`, containers there and build steps got that address. On a user-defined network
   a container got Docker's own `127.0.0.11`, which worked with `198.18.0.1`; `127.0.0.1` was not tried there.
-- **Link `/etc/resolv.conf` to a file in the image.** By its source, smolvm can rewrite a plain file but leaves a link whose
-  target exists ([`storage.rs`][storage]). The link held through every step here.
+- **Link `/etc/resolv.conf` to a file in the image, once the VM has started.** By its source, smolvm can rewrite a plain file
+  but leaves a link whose target exists ([`storage.rs`][storage]). The link held through every step here. KIT-1352 found
+  that the first start replaces a link the image itself has, so the image's entrypoint makes it.
 
 The closed resolver and the one inside also held in a branched VM, after a pause and resume, and in a VM restored from a
 checkpoint. One placeholder address for every name was enough for `curl` over HTTP/2: two names on one server got a
@@ -97,12 +98,12 @@ takes wildcards too, so it would leak the same way; that was not run.
 - **It may not use the machine's resolver.** Where `/etc/resolv.conf` links into `/run`, as with systemd-resolved, lookups
   went to `1.1.1.1` and `8.8.8.8`. With smolvm's Landlock turned off they went to `127.0.0.53`.
 
-## Kitman's Engine today
+## Kitman's Engine at the time
 
-[`engine-http.ts`](../../../packages/agent-runtime/src/environment/engine-http.ts) sends `allowedCidrs: []` and no
+[`engine-http.ts`](../../../packages/agent-runtime/src/environment/engine-http.ts) then sent `allowedCidrs: []` and no
 `allowedHosts`. A VM made with those network settings reports its network as off, yet its lookup of an unlisted name went
 out to `1.1.1.1`. With `allowedHosts: []` added to those settings, a VM tried by hand got NXDOMAIN and nothing was recorded.
-That change does not have to wait for `egress-decide`.
+KIT-1352 added that, and a rule that denies UDP.
 
 ## The repeatable test
 
@@ -112,8 +113,9 @@ every address is the machine itself, and records each DNS query sent there to po
 `allowedHosts: []` asks its own resolver, its gateway, `1.1.1.1` and `8.8.8.8` for an unlisted name, over UDP: it gets
 NXDOMAIN each time, and nothing is recorded. A VM without a name list asks the same, and its lookup is recorded.
 
-The case covers smolvm's closed resolver over UDP; no query over TCP is made. The resolver inside, the decider and the five clients are not in the suite: they
-were measured by hand, and `egress-decide` builds them. The case needs KVM, Docker and unprivileged user namespaces, and is
+The case covers smolvm's closed resolver over UDP; no query over TCP is made. The five clients were measured by hand and are not in the suite. KIT-1352 added
+the case "reaches a listed name through Egress from Kitman's own image and its containers, and no other", with the resolver
+inside, Egress, `curl` and a container. The case needs KVM, Docker and unprivileged user namespaces, and is
 skipped without them, so Kitman's own checks may not run it: a person runs `bun run test:environments` before a merge.
 
 ## Not tested
@@ -125,8 +127,8 @@ skipped without them, so Kitman's own checks may not run it: a person runs `bun 
 - Clients that share a connection between names, such as browsers.
 - How often the opening bytes come late on a quiet Runner.
 
-Still to decide in KIT-1352: whether an Environment may have wildcard entries at all. The alternative is to list exact
-hosts; which ones today's wildcards stand for was not researched.
+KIT-1352 allows an Environment wildcard entries, as its Task asked for every form a `NetworkHost` has. The alternative is to
+list exact hosts; which ones today's wildcards stand for was not researched.
 
 [stack]: https://github.com/smol-machines/smolvm/blob/v1.45.0/crates/smolvm-network/src/stack.rs#L1127-L1195
 [egress]: https://github.com/smol-machines/smolvm/blob/v1.45.0/crates/smolvm-network/src/egress.rs#L1239-L1243

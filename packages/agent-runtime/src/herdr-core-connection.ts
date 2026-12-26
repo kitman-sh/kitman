@@ -11,6 +11,7 @@ import * as Schema from 'effect/Schema'
 import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { isStepHerdrCoreSession } from './step-herdr-core'
 
 export const HERDR_CORE_GENERATION = 1
 
@@ -439,7 +440,8 @@ const coreEnv = (options: {
 }) => {
   const env = Object.fromEntries(
     Object.entries(options.env ?? process.env).filter(
-      (entry): entry is [string, string] => entry[0] !== 'HC_SESSION' && entry[1] !== undefined
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined && (entry[0] !== 'HC_SESSION' || isStepHerdrCoreSession(entry[1]))
     )
   )
 
@@ -448,7 +450,7 @@ const coreEnv = (options: {
 
 /**
  * Reaches herdr-core through `herdr-core connect`. A shared Runner names its own `session`; a personal Runner names
- * none and reaches the person's default core. `env` is the whole environment `connect` gets, this process's by default.
+ * none and reaches the person's default core, or inside a Step or check the one that has. `env` is the whole environment `connect` gets, this process's by default.
  */
 export const herdrCoreLayer = (options: {
   readonly session?: string

@@ -275,10 +275,17 @@ const callsTo = (core: FakeCore, method: string) =>
 
 const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
 
-const launchedArgv = (core: FakeCore) => {
+const terminalArgv = (core: FakeCore) => {
   const argv = launched(core).argv
 
   return Array.isArray(argv) ? argv.map(String) : []
+}
+
+/** The launched argv, inside the wrapper that gives the Step a herdr-core of its own. */
+const launchedArgv = (core: FakeCore) => {
+  const argv = terminalArgv(core)
+
+  return argv[0] === 'env' && argv[1]?.startsWith('HC_SESSION=') === true ? argv.slice(3) : argv
 }
 
 const environmentWrapped = (argv: readonly string[]) =>
@@ -2064,6 +2071,35 @@ describe('herdr-core Agent Backend', () => {
       expect('summary' in outcome ? outcome.summary : '').toContain("failure of the Runner's infrastructure")
       expect(callsTo(core, 'terminal.run')).toHaveLength(2)
     })
+  )
+
+  it.live.each(['host', 'srt', 'docker'] as const)(
+    'sets the Step’s own herdr-core session in its command on %s, as the core sets its own in the terminal',
+    backend =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const { containers } = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend, policy: srtPolicy({ hosts: ['kitman.test'] }) } }
+          ),
+          containers
+        )
+
+        const [command, session, socket] = terminalArgv(core)
+
+        expect(command).toBe('env')
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
+        expect(socket).toBe('HC_SOCKET=')
+
+        if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+
+        if (backend === 'docker')
+          expect(launchedArgv(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+      })
   )
 
   it.live('starts the fresh pane in a scope of its own', () =>
