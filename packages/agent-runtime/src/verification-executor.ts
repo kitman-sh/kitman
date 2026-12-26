@@ -1367,6 +1367,21 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
 const setupKeyOf = (setup: SetupStep | undefined) =>
   setup === undefined ? 'default' : `${setup.workingDirectory ?? '.'}:${setup.command}`
 
+/** What the warm bases of a verification's repository are made from. */
+type WarmBaseSource = {
+  readonly repository: string
+  readonly repoBindingId: string
+  readonly trunk: string
+  /** Whether the setup is the default branch's own; another branch's may leave what no merge approved. */
+  readonly trunkSetup: boolean
+  readonly bases: RunCheckouts['warmBases']
+  readonly seededInfo: RunCheckouts['seededInfo']
+  /** A checkout of the default branch, set up as `setupKey` says; none where that branch is set up another way. */
+  readonly installTrunk: (
+    setupKey: string
+  ) => Effect.Effect<string | undefined, Error, Effect.Services<ReturnType<RunCheckouts['checkout']>>>
+}
+
 const runChecks = <E, R>(
   worktree: string,
   checks: VerificationWorkUnit['checks'],
@@ -1376,7 +1391,7 @@ const runChecks = <E, R>(
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
   setup: SetupStep | undefined,
-  warmBase?: { readonly repoBindingId: string; readonly trunk: string; readonly checkouts: RunCheckouts }
+  warmBase?: WarmBaseSource
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1386,16 +1401,25 @@ const runChecks = <E, R>(
     if (due.length === 0) return []
 
     const setupKey = setupKeyOf(setup)
-    const seeded = warmBase?.checkouts.seededInfo(worktree)
+    const seeded = warmBase?.seededInfo(worktree)
     const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
 
     if (!exactSeeded) {
       yield* installIn(worktree, run, setup)
 
-      if (warmBase !== undefined)
-        yield* warmBase.checkouts.warmBases
-          .saveBase({ repoBindingId: warmBase.repoBindingId, worktree, trunk: warmBase.trunk, setupKey })
-          .pipe(preparing, Effect.ignore)
+      if (warmBase !== undefined) {
+        const { bases, repository, repoBindingId, trunk } = warmBase
+
+        if (warmBase.trunkSetup)
+          yield* bases.saveBase({ repoBindingId, worktree, trunk, setupKey }).pipe(preparing, Effect.ignore)
+
+        yield* bases
+          .ensureTrunkBase({ repository, repoBindingId, trunk, setupKey, install: warmBase.installTrunk(setupKey) })
+          .pipe(
+            Effect.catch(error => Effect.logWarning('runner_warm_base_not_made', error)),
+            preparing
+          )
+      }
     }
 
     const postgres = yield* startedCheckPostgres(worktree, services, run, due)
@@ -3226,10 +3250,30 @@ export const verificationExecutor =
                   : { ...call, env: { KITMAN_BASE_REVISION: baselineRevision, ...call.env } }
               )
 
-            const warmBaseContext = {
+            const warmBaseContext: WarmBaseSource = {
+              repository: repositoryClone(input.rootDir, work.repoBinding.id),
               repoBindingId: work.repoBinding.id,
               trunk: headRef(work.repoBinding.defaultTargetBranch),
-              checkouts
+              trunkSetup: atBase.profile.branch === work.repoBinding.defaultTargetBranch,
+              bases: checkouts.warmBases,
+              seededInfo: checkouts.seededInfo,
+              installTrunk: setupKey =>
+                Effect.gen(function* () {
+                  const trunk = yield* checkouts.checkout(
+                    { runId: work.runId, id: `${work.id}-trunk` },
+                    work.repoBinding,
+                    undefined,
+                    { removeOnClose: true }
+                  )
+
+                  // Its own setup: the Run's base branch can name another, which only counts for that branch.
+                  const own = yield* setupCommand(yield* readRepositoryProfile(trunk, work.repoBinding.pathPrefix))
+
+                  if (setupKeyOf(own) !== setupKey) return undefined
+                  yield* installIn(trunk, runChecksIn(trunk), own)
+
+                  return trunk
+                })
             }
 
             const firstHead = yield* runChecks(

@@ -252,6 +252,53 @@ describe('warmBases', () => {
     ).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.effect(
+    "makes the default branch's own base where there is none, once, and does not try again where it failed",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-wb-trunk-' })
+          const repoDir = `${root}/repo`
+
+          yield* initRepo(repoDir)
+
+          const manager = warmBases({ basesDir: `${root}/bases`, runsDir: `${root}/runs` })
+
+          if (!(yield* manager.cowSupported)) return
+          let installs = 0
+
+          const ensure = (setupKey: string, installing: Effect.Effect<void, string>) =>
+            manager.ensureTrunkBase({
+              repository: repoDir,
+              repoBindingId: 'repo-1',
+              trunk: 'refs/heads/main',
+              setupKey,
+              install: Effect.gen(function* () {
+                installs += 1
+                const worktree = `${root}/runs/trunk/a${installs}`
+
+                yield* installing
+                yield* git(repoDir, ['worktree', 'add', '--detach', worktree, 'main'])
+                yield* settleCheckout(worktree)
+
+                return worktree
+              })
+            })
+
+          yield* Effect.exit(ensure('broken', Effect.fail('no install')))
+          yield* Effect.exit(ensure('broken', Effect.void))
+          expect(installs).toBe(1)
+          expect(yield* manager.listRepoBases('repo-1')).toEqual([])
+
+          yield* Effect.all([ensure('default', Effect.void), ensure('default', Effect.void)], { concurrency: 2 })
+          yield* ensure('default', Effect.void)
+          expect(installs).toBe(2)
+          expect((yield* manager.listRepoBases('repo-1')).map(({ meta }) => meta.setupKey)).toEqual(['default'])
+        })
+      ).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.effect('neither uses nor keeps a base that does not say merged code installed it', () =>
     Effect.scoped(
       Effect.gen(function* () {
