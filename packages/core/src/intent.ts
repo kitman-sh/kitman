@@ -56,7 +56,7 @@ const ConstraintText = Schema.String.check(
   Schema.isPattern(new RegExp('\\S', 'u'))
 )
 
-/** A constraint's id as an Intent holds it: `cN`, `plan:N`, or `repository:` and a standing constraint's id. */
+/** A constraint's id as an Intent holds it: `cN`, `plan:N`, or `repository:config:` and a digest of its text. */
 const ConstraintId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 
 export const RunIntentAmend = Schema.Union([
@@ -80,28 +80,6 @@ export const RunIntentAmend = Schema.Union([
 ])
 
 export type RunIntentAmend = (typeof RunIntentAmend)['Type']
-
-/** A constraint every Run on a repository starts with, as a person spelled it. */
-export const StandingConstraint = Schema.Struct({
-  id: Id,
-  repoBindingId: Id,
-  text: Schema.String,
-  addedByUserId: Schema.String,
-  createdAt: Timestamp
-})
-
-export type StandingConstraint = (typeof StandingConstraint)['Type']
-
-export const StandingConstraintList = Schema.Struct({ items: Schema.Array(StandingConstraint) })
-
-export type StandingConstraintList = (typeof StandingConstraintList)['Type']
-
-export const StandingConstraintAdd = Schema.Struct({
-  /** `rule:protected_paths:<glob>[,<glob>…]` spells a rule; any other text is semantic. */
-  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000), Schema.isPattern(new RegExp('\\S', 'u')))
-})
-
-export type StandingConstraintAdd = (typeof StandingConstraintAdd)['Type']
 
 const DriftStatus = Schema.Literals(['open', 'correction_sent', 'escalated', 'verified', 'dismissed'])
 

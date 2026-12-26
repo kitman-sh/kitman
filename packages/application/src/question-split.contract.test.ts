@@ -347,6 +347,7 @@ contract('An agent Question with a split, against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId, privateTeamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,

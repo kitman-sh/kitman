@@ -13,6 +13,7 @@ import { AgentModelSelector, AgentReference, RunActorRef, RunResourceRef } from 
 import { ProposalApprovalPolicy } from './proposal'
 import { LoopReferenceSchema } from './loop-version'
 import { AgentCapabilities, AgentEfforts, LoopLayers } from './loop-layers'
+import { BlockedPolicies, PolicyValue } from './policy'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
@@ -23,6 +24,7 @@ import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
+import { DeployFilesQuestion } from './deploy-review'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -932,27 +934,6 @@ export const RunEvidence = Schema.Struct({
 
 export type RunEvidence = (typeof RunEvidence)['Type']
 
-/** An approved verification of a repository, as Kitman holds it. */
-export const ApprovedVerification = Schema.Struct({
-  id: Id,
-  repoBindingId: Id,
-  name: Schema.String,
-  command: Schema.String,
-  workingDirectory: Schema.optionalKey(Schema.String),
-  pipeline: Schema.optionalKey(Schema.Boolean),
-  readsTarget: Schema.optionalKey(Schema.Boolean),
-  /** A command a `command` Step runs by name, and `verify` never runs; a check when left out. */
-  kind: Schema.optionalKey(Schema.Literal('command')),
-  approvedByUserId: Schema.String,
-  createdAt: Timestamp
-})
-
-export type ApprovedVerification = (typeof ApprovedVerification)['Type']
-
-export const ApprovedVerificationList = Schema.Struct({ items: Schema.Array(ApprovedVerification) })
-
-export type ApprovedVerificationList = (typeof ApprovedVerificationList)['Type']
-
 const BundleDigest = Schema.String.check(
   Schema.isMinLength(64),
   Schema.isMaxLength(64),
@@ -1339,6 +1320,8 @@ export const QuestionAnswer = Schema.Struct({
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
   evidence: Schema.optionalKey(QuestionEvidence),
+  /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+  feedbackId: Schema.optionalKey(Id),
   answeredAt: Timestamp,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
@@ -1368,7 +1351,9 @@ export const PmQuestion = Schema.Struct({
   /** The PM's own Run that asked it. */
   askedByRunId: Schema.optionalKey(Id),
   /** The PM Run that handed a work Run's Question on to a person with this recommendation. */
-  handedOnByRunId: Schema.optionalKey(Id)
+  handedOnByRunId: Schema.optionalKey(Id),
+  /** Its addressee's rating once answered: whether it was theirs to decide. */
+  mine: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The PM Run that answered a work Run's Question, and why. */
@@ -1411,6 +1396,8 @@ export const Question = Schema.Struct({
   informationOnly: Schema.optionalKey(Schema.Boolean),
   /** The split of the Run's Task that answering `Split` approves, as Kitman checked it. */
   split: Schema.optionalKey(QuestionSplit),
+  /** The deploy files answering `Approve` approves for their Deploy Target; `Refuse` ends the deploy. */
+  deployFiles: Schema.optionalKey(DeployFilesQuestion),
   /** Only a person may answer it: no agent, default or full-auto answer settles it. */
   humanOnly: Schema.optionalKey(Schema.Boolean),
   /** The operation Kitman refused its Step attempt, which made it human-only. */
@@ -1428,6 +1415,8 @@ export const Question = Schema.Struct({
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
+  feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
@@ -1623,6 +1612,8 @@ export const RunConversation = Schema.Struct({
   output: JsonDocumentObject,
   /** The writes, besides its Output, a session may make: each operation about the one subject it names. */
   grants: Schema.optionalKey(Schema.Array(ConversationGrant)),
+  /** What the Workspace, the Team, the Run or the Agent blocks for the session. */
+  policies: Schema.optionalKey(BlockedPolicies),
   attached: Schema.Boolean
 })
 
@@ -1810,11 +1801,11 @@ export const RunHeader = Schema.Struct({
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),
-  /** When Release runs for a Shepherd or Release Run, and the layer that said so. */
+  /** When Release runs for a Conductor or Release Run, and the layer that said so. */
   releaseWhen: Schema.optionalKey(ResolvedReleaseTrigger),
   /** The Milestone or Project whose completion started a Release Run, and the Tasks it ships. */
   releaseScope: Schema.optionalKey(ReleaseScope),
-  /** Where a Build, Review, Shepherd, Release or Land epic Run's delivery lands, and the layer that said so. */
+  /** Where a Build, Review, Conductor, Release or Land epic Run's delivery lands, and the layer that said so. */
   deliversTo: Schema.optionalKey(ResolvedDeliveryTarget),
   /** The epic the Run's Task delivers through under epic delivery. */
   epic: Schema.optionalKey(EpicDelivery),
@@ -1823,7 +1814,9 @@ export const RunHeader = Schema.Struct({
   /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
   integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
-  inputSources: Schema.optionalKey(Schema.Array(InputSource))
+  inputSources: Schema.optionalKey(Schema.Array(InputSource)),
+  /** What to know of how its work is isolated, as when a macOS project's runs in `srt` rather than a VM. */
+  isolationNotice: Schema.optionalKey(Schema.String)
 })
 
 export type RunHeader = (typeof RunHeader)['Type']
@@ -1989,6 +1982,8 @@ export const ProgramAgent = Schema.Struct({
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** Steps run only on Runners that run agents in docker. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** Its Steps have no web search. */
+  webSearch: Schema.optionalKey(PolicyValue),
   /** The layer each resolved field came from. */
   fieldLayers: Schema.optionalKey(
     Schema.Struct({
@@ -2000,7 +1995,8 @@ export const ProgramAgent = Schema.Struct({
       tools: Schema.optionalKey(Schema.Literals(LoopLayers)),
       skills: Schema.optionalKey(Schema.Literals(LoopLayers)),
       network: Schema.optionalKey(Schema.Literals(LoopLayers)),
-      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers))
+      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers)),
+      webSearch: Schema.optionalKey(Schema.Literals(LoopLayers))
     })
   )
 })
@@ -2069,6 +2065,11 @@ export const RunAnswer = Schema.Struct({
 })
 
 export type RunAnswer = (typeof RunAnswer)['Type']
+
+/** Whether an answered PM interruption was its addressee's to decide. */
+export const QuestionRating = Schema.Struct({ mine: Schema.Boolean })
+
+export type QuestionRating = (typeof QuestionRating)['Type']
 
 export const RunActionKinds = ['offer', 'stop', 'pause', 'resume'] as const
 

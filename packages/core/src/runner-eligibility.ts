@@ -1,6 +1,7 @@
 import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
 import { DetectedHarnessIds, servesSelectedTeams, type Runner, type RunnerCapabilities } from './runner'
+import type { ProjectPlatform } from './project-platform'
 import type { RunnerExecutionRouting } from './runner-routing'
 
 export const RunnerEligibilityReasonCodes = [
@@ -199,34 +200,54 @@ export function offeredChoice(
 /** The Harnesses that can start an agent whose only tools are Kitman's: those with a `toolless` launch in agent-runtime. */
 export const ToollessHarnessIds = ['claude', 'pi'] as const
 
+/** The Harnesses that cannot run in `srt` yet: Codex writes to ~/.codex, and Antigravity's login is in the OS keyring. */
+export const harnessesUnsupportedInSrt: readonly string[] = ['codex', 'antigravity']
+
 /** What a Step needs of the Harness it runs on. */
 export interface StepNeeds {
   readonly toolless?: boolean
+  /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
+  readonly srt?: boolean
 }
+
+/** What a Step in a project of this platform needs: a macOS project's always runs in `srt`. */
+export const projectNeeds = (platform: ProjectPlatform | null): StepNeeds => (platform === 'macos' ? { srt: true } : {})
 
 /** A Judgement's brief runs with no tools but Kitman's. */
 export const JudgementNeeds: StepNeeds = { toolless: true }
 
 export const harnessMeets = (harness: string, needs: StepNeeds) =>
-  needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)
+  (needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)) &&
+  (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness))
 
 /** The choices whose Harness meets the Step's needs; one that names no Harness is left to the claiming Runner. */
 export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly Choice[], needs: StepNeeds) =>
   choices.filter(choice => choice.harness === undefined || harnessMeets(choice.harness, needs))
+
+/** The Harnesses a Runner offers, its default, and which of them start in `srt` where it reports that. */
+export type HarnessSupply = Pick<RunnerCapabilities, 'harnesses'> & {
+  readonly defaultHarness?: string | undefined
+  readonly harnessesInSrt?: readonly string[] | undefined
+}
 
 /**
  * A Runner's Harnesses as a Step with these needs sees them: those that can run it, with its default among them, or else
  * the first of them Kitman would default to.
  */
 export function harnessesThatCanRun(
-  capabilities: Pick<RunnerCapabilities, 'harnesses'> & { readonly defaultHarness?: string | undefined },
+  capabilities: HarnessSupply,
   needs: StepNeeds
 ): Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'> {
-  if (needs.toolless !== true)
+  if (needs.toolless !== true && needs.srt !== true)
     return capabilities.defaultHarness === undefined
       ? { harnesses: capabilities.harnesses }
       : { harnesses: capabilities.harnesses, defaultHarness: capabilities.defaultHarness }
-  const harnesses = capabilities.harnesses.filter(harness => harnessMeets(harness, needs))
+  const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
+
+  const harnesses = capabilities.harnesses.filter(
+    harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
+  )
+
   const defaultHarness = runnerDefaultHarness(harnesses, capabilities.defaultHarness)
 
   return defaultHarness === undefined ? { harnesses } : { harnesses, defaultHarness }

@@ -155,8 +155,8 @@ watch(newTaskOpen, open => {
                   <ConnectGithub v-if="setup.oneClickConnect.github" label="Connect GitHub" />
                 </div>
                 <details class="kitman-onboarding-more" :open="!setup.oneClickConnect.github && !setup.oneClickConnect.gitlab">
-                  <summary>Another forge or a self-managed one</summary>
-                  <ForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
+                  <summary>With an access token</summary>
+                  <OnboardingForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
                 </details>
               </template>
             </template>
@@ -184,7 +184,7 @@ watch(newTaskOpen, open => {
                 <summary>A server or CI instead?</summary>
                 <p class="mt-2 text-sm text-muted">
                   Shared Runners aren't signed in as a person and run every job in a sandbox.
-                  <ULink to="/runners" class="text-primary">Register a shared Runner</ULink>
+                  <ULink to="/runners" class="text-link">Register a shared Runner</ULink>
                 </p>
               </details>
             </template>
@@ -277,24 +277,22 @@ watch(newTaskOpen, open => {
   place-items: center;
   width: 1.75rem;
   height: 1.75rem;
-  border: 1.5px solid var(--kitman-border-strong);
   border-radius: 999px;
-  background: var(--ui-bg);
+  background: var(--kitman-canvas);
   color: var(--ui-text-toned);
+  font-family: var(--font-display);
   font-size: 0.8rem;
   font-weight: 700;
 }
 
 .kitman-onboarding-step-number[data-state='done'] {
-  border-color: var(--ui-success);
-  background: var(--ui-success);
-  color: var(--ui-bg);
+  background: var(--mint);
+  color: var(--ink);
 }
 
 .kitman-onboarding-step-number[data-state='current'] {
-  border-color: var(--ui-primary);
-  color: var(--ui-primary);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ui-primary) 18%, transparent);
+  background: var(--butter);
+  color: var(--ink);
 }
 
 .kitman-onboarding-step {
@@ -321,15 +319,14 @@ watch(newTaskOpen, open => {
   display: grid;
   gap: 1rem;
   min-width: 0;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.75rem;
-  background: var(--ui-bg);
-  padding: 1.25rem;
+  border-radius: var(--kitman-radius-paper);
+  background: var(--kitman-canvas);
+  padding: 1.5rem;
 }
 
 .kitman-onboarding-heading {
-  font-size: 1.2rem;
-  font-weight: 650;
+  font-size: var(--text-heading);
+  font-weight: 800;
   color: var(--ui-text-highlighted);
 }
 

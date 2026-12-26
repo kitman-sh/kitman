@@ -1,0 +1,7 @@
+#!/bin/sh
+# Returns once the Environment is ready for work. The Engine runs it before anything else in one.
+deadline=$(($(date +%s) + 60))
+until refused=$(docker info 2>&1 >/dev/null); do
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "Docker did not answer within 60 seconds: $refused" >&2; exit 1; }
+  sleep 0.2
+done

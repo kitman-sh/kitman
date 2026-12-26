@@ -8,7 +8,9 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { preparing } from './checks-under-way'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
-import { EgressProxyImage } from './docker-sandbox'
+import { EgressProxyImage, internalNetworkArgs } from './docker-sandbox'
+import { egressProxyArguments } from './egress-proxy'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { helperScriptPath } from './helper-scripts'
 
@@ -52,10 +54,14 @@ export class CheckDockerUnavailable extends Data.TaggedError('CheckDockerUnavail
   }
 }
 
+export type CheckDockerNetwork =
+  | 'open'
+  | { readonly hosts: readonly string[]; readonly blockedHosts: readonly string[] }
+
 /** Starts one pipeline check's daemon, whose containers reach `hosts` alone; tests substitute one. */
 export type StartCheckDocker = (input: {
   readonly id: string
-  readonly network: 'open' | { readonly hosts: readonly string[] }
+  readonly network: CheckDockerNetwork
 }) => Effect.Effect<CheckDocker, CheckDockerUnavailable, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>
 
 const dockerName = (id: string) => id.replaceAll(/[^a-zA-Z0-9_.-]/g, '-')
@@ -99,6 +105,7 @@ export const checkDockerDaemonArgs = (input: {
   'run',
   '--detach',
   ...cgroupParentArgs(input.cgroupParent),
+  ...cpuSharesArgs('compute'),
   '--name',
   input.name,
   ...input.labels.flatMap(([key, value]) => ['--label', `${key}=${value}`]),
@@ -422,7 +429,7 @@ export const dockerCheckDaemon =
         )
 
       yield* createNetwork(['--opt', 'com.docker.network.bridge.enable_icc=false', ...labelArgs, outside])
-      yield* createNetwork([...(allowed === 'open' ? [] : ['--internal']), ...labelArgs, network])
+      yield* createNetwork([...(allowed === 'open' ? [] : internalNetworkArgs), ...labelArgs, network])
 
       // By address: the daemon, and its containers, resolve no name on the daemon's network.
       const addressOn = (container: string) =>
@@ -482,7 +489,7 @@ export const dockerCheckDaemon =
                 input.proxyImage ?? EgressProxyImage,
                 'bun',
                 '/kitman/egress-proxy.ts',
-                allowed.hosts.join(',')
+                ...egressProxyArguments({ hosts: allowed.hosts, blocked: allowed.blockedHosts })
               ])
 
               return `http://${yield* addressOn(proxyContainer)}:${egressProxyPort}`

@@ -169,7 +169,7 @@ type KitChainPerson = { readonly workspaceId: string; readonly userId: string }
 export class KitStore extends Context.Service<KitStore, KitStoreValue>()('KitStore') {}
 
 /** The Runner RPC protocol versions a bundle may be built for; protocols 2, 3 and 5 renamed no program procedure. */
-export const servedProtocolVersions: readonly number[] = [1, 2, 4, RunnerRpcProtocolVersion]
+export const servedProtocolVersions: readonly number[] = [1, 2, 4, 5, RunnerRpcProtocolVersion]
 
 const bundleRetentionMs = 7 * 24 * 60 * 60 * 1000
 
@@ -1509,6 +1509,7 @@ export const KitStoreLive = Layer.effect(
                 eq(runners.workspaceId, input.workspaceId),
                 eq(runners.scopeKind, 'personal'),
                 eq(runners.ownerUserId, author),
+                isNull(runners.role),
                 eq(runners.status, 'active')
               )
             )

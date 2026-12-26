@@ -38,6 +38,10 @@ const Input = Schema.Struct({
     description:
       'Deploys an earlier tag on purpose: the guard does not ask about what it takes away, and the Deploy is recorded as a rollback.'
   }),
+  scriptTag: Schema.optional(RecordDeployRequest.fields.tag).annotate({
+    description:
+      "For a rollback or rerun to a Deploy Target that names Runners: a newer released tag whose `deploy` command and script deploy `tag`, in place of `tag`'s own. Only a person may choose it, on a Run they start."
+  }),
   previous: Schema.optional(Schema.String).annotate({
     description:
       'What the target runs, for the deploy script and a rollback, when Kitman has recorded no Deploy to it; what it recorded wins.'
@@ -69,7 +73,10 @@ const DeployStatus = Schema.Literals([
   /** The target runs the tag, but the deploy script's export of it afterwards failed. */
   'export_failed',
   'timed_out',
-  /** The target runs ChangeRequests the tag lacks, and nobody chose to deploy over them. */
+  /**
+   * Nothing ran: the target runs ChangeRequests the tag lacks and nobody chose to deploy over them, or a person refused
+   * its deploy files.
+   */
   'not_deployed'
 ])
 
@@ -190,6 +197,9 @@ export class Ran extends Schema.TaggedClass<Ran>()('Ran', {
   detail: Schema.String
 }) {}
 
+/** A person refused the target's deploy files, so nothing ran. */
+export class Refused extends Schema.TaggedClass<Refused>()('Refused', { reason: Schema.String }) {}
+
 export class Reported extends Schema.TaggedClass<Reported>()('Reported', {
   /** What the `deploy` Event said, read as Kitman records its Deploy, or `timed_out` when none came in time. */
   status: Schema.Literals(['deployed', 'failed', 'rolled_back', 'rollback_failed', 'timed_out'])
@@ -271,15 +281,22 @@ const reported = (
     Effect.catchTag('WaitTimedOut', () => Effect.succeed(new Reported({ status: 'timed_out' })))
   )
 
+/** The code of a deploy Kitman or its Runner refused before anything ran. */
+const deployRefused = 'DeployRefused'
+
+/** The code of a deploy whose changed deploy files a person refused. */
+const deployNotApproved = 'DeployNotApproved'
+
 /**
- * Runs the repository's approved command `deploy`, `.kitman/deploy` unless the repository approves another, as
- * `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target, with no agent; its exit code is the outcome.
- * A deploy cut off because its Runner stopped runs again once a Runner is back, up to `maxDeployAttempts` attempts.
- * A repository with no such script reports its deploy with an Event instead, which it waits for.
+ * Runs the repository's `deploy` command as `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target,
+ * with no agent; its exit code is the outcome. A deploy cut off because its Runner stopped runs again once a
+ * Runner is back, up to `maxDeployAttempts` attempts. One Kitman or its Runner refused before it ran is a failed deploy,
+ * and one whose deploy files a person refused is no deploy. A repository with no such command reports its deploy with an
+ * Event instead, which it waits for.
  */
 export const ran = step('run', {
   payload: { tag: Schema.String, previous: Schema.optional(Schema.String), target: Schema.String, ...DeployWait },
-  success: Schema.Union([Ran, Reported]),
+  success: Schema.Union([Ran, Refused, Reported]),
   run: ({ tag, previous, target, ...wait }) =>
     Effect.gen(function* () {
       for (let attempt = 1; attempt <= maxDeployAttempts; attempt++) {
@@ -288,7 +305,23 @@ export const ran = step('run', {
           args: previous === undefined ? [tag] : [tag, previous],
           env: { KITMAN_DEPLOY_TARGET: target },
           timeout: '3 hours'
-        })
+        }).pipe(
+          Effect.catchTag('StepFailed', failed =>
+            failed.code === deployRefused
+              ? Effect.succeed({
+                  status: 'refused' as const,
+                  outcome: new Ran({ status: 'failed', detail: failed.reason.slice(0, detailLimit) })
+                })
+              : Effect.fail(failed)
+          ),
+          Effect.catchTag('StepFailed', failed =>
+            failed.code === deployNotApproved
+              ? Effect.succeed({ status: 'not_approved' as const, outcome: new Refused({ reason: failed.reason }) })
+              : Effect.fail(failed)
+          )
+        )
+
+        if (result.status === 'not_approved' || result.status === 'refused') return result.outcome
 
         if (result.status === 'missing') return yield* reported('event', tag, target, wait)
 
@@ -494,6 +527,9 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
     const wait = { deployEvent: one.deployEvent, timeoutMinutes: one.timeoutMinutes }
     const deployed = yield* ran({ tag, ...(previous === undefined ? undefined : { previous }), target, ...wait })
 
+    if (deployed._tag === 'Refused')
+      return { status: 'not_deployed', reason: deployed.reason, ...ended } satisfies DeployOutput
+
     if (deployed._tag === 'Ran') {
       const status = runOutcome[deployed.status]
 
@@ -664,15 +700,15 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  * Deploys a released tag to a Deploy Target, `production` by default, with no new tag. Its guard compares the tag
  * with what the target runs, and when the target runs ChangeRequests the tag lacks, as a tag cut from another branch
  * does, asks whether to deploy over them; nobody answering, or a full-auto Team, deploys nothing. A `rollback` skips
- * the guard. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's approved command `deploy`
- * (`.kitman/deploy <tag> <previous>`, with `KITMAN_DEPLOY_TARGET`) with no agent, and records the outcome. A repository
- * with no deploy script reports the deploy with an Event instead, and a failed or late one asks whether to retry, roll
+ * the guard. A target that names Runners deploys files a person has not approved for it only once one does. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's `deploy` command
+ * (`deploy <tag> <previous>`, with `KITMAN_DEPLOY_TARGET`) with no agent, and records the outcome. A repository
+ * with no deploy command reports the deploy with an Event instead, and a failed or late one asks whether to retry, roll
  * back or leave it. With `promote`, it promotes the tag along the repository's Deploy Targets up to `target` that way, one
  * target at a time, asking before each but the first; a full-auto Team goes on.
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.3.0',
+  version: '1.5.0',
   intent: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [

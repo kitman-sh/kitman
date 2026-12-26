@@ -1,0 +1,127 @@
+{
+  "title": "Python with uv",
+  "repository": "https://github.com/angelospanag/fastapi-uv-starter",
+  "commit": "0defb771bdb9274f9284dcadff0e1eba720e36da",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise install && uv sync --frozen",
+      "exitCode": 0,
+      "seconds": 9,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "uv run pytest",
+      "exitCode": 0,
+      "seconds": 3,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 178,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "pypi.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "cause: error sending request for url (https://pypi.org/simple/setuptools/)"
+    },
+    {
+      "address": "files.pythonhosted.org",
+      "class": "registries and their file hosts",
+      "countsUse": {
+        "how": "its download logs are published as a dataset, with the installer, system and country of each download",
+        "source": "https://packaging.python.org/en/latest/guides/analyzing-pypi-package-downloads/"
+      },
+      "neededBy": "install",
+      "failure": "cause: error sending request for url (https://files.pythonhosted.org/packages/39/88/4131c51ff87b7cd7f82a1194d0c0a2b7ca68c72d9da04c3b7e69ab91a79f/pydantic_settings-2.16.2-py3-none-any.whl)"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
+      "neededBy": "install",
+      "failure": "note: aqua:astral-sh/uv@0.13.7 was not checked against its version list, which could not be fetched: failed to read GitHub releases of astral-sh/uv from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it: e…"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.15.2+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz attempt 3 failed after 1.9ms (transient): error sending request; retrying in 2.794299654s"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "core:python@3.15.2: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "tuf-repo-cdn.sigstore.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install aqua:astral-sh/uv@0.13.7: GitHub artifact attestations verification failed: Verification failed: Workflow verification failed: expected 'astral-sh/uv/.github/workflows/release.yml', found certificate identity: \"https://dotcom.releases.github.com\"; Trust root error: TUF t…"
+    },
+    {
+      "address": "ghcr.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: ghcr.io/astral-sh/uv:0.13.7-python3.15-trixie-slim: failed to resolve source metadata for ghcr.io/astral-sh/uv:0.13.7-python3.15-trixie-slim: failed to do request: Head \"https://ghcr.io/v2/astral-sh/uv/manifests/0.13.7-python3.15-trixie-slim\": read tcp 100.96…"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: python:3.15.2-slim-trixie: failed to resolve source metadata for docker.io/library/python:3.15.2-slim-trixie: failed to do request: Head \"https://registry-1.docker.io/v2/library/python/manifests/3.15.2-slim-trixie\": read tcp 100.96.0.2:44352->198.18.0.2:443: …"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:56444->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "pkg-containers.githubusercontent.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: ghcr.io/astral-sh/uv:0.13.7-python3.15-trixie-slim: failed to resolve source metadata for ghcr.io/astral-sh/uv:0.13.7-python3.15-trixie-slim: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://pkg-containers.githubusercontent.com/…"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: python:3.15.2-slim-trixie: failed to resolve source metadata for docker.io/library/python:3.15.2-slim-trixie: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs…"
+    }
+  ],
+  "notes": [
+    "mise fetches every tool this project needs, so its image has to hold nothing more.",
+    "mise asks `api.github.com` for what `mise-versions.jdx.dev` does not answer. It is not needed while the latter is on the list, and it takes only 60 requests an hour from an address without a login.",
+    "`tuf-repo-cdn.sigstore.dev` holds the keys mise checks the signature of uv with. Without them it does not install uv."
+  ]
+}

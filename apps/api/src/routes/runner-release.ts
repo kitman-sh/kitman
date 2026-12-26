@@ -5,8 +5,8 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { Elysia } from 'elysia'
 import { HttpError } from '../http-error'
+import type { ClientOf } from '../infra/client-address'
 import { fixedWindowLimit } from '../infra/fixed-window-limit'
-import { clientOf } from './pairing'
 
 const RunnerPlatforms = [
   { os: 'linux', architecture: 'amd64' },
@@ -81,6 +81,7 @@ type RunnerReleaseRouteOptions = {
 export const createRunnerReleaseRoutes = (
   apiUrl: string,
   directory: string | undefined,
+  clientOf: ClientOf,
   options: RunnerReleaseRouteOptions = {}
 ) => {
   const windowMs = options.windowMs ?? DefaultReleaseWindowMs

@@ -1,9 +1,7 @@
 import type { ResolvedChange } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import type { runCommand } from './command'
-
-export type Git = (...args: readonly string[]) => ReturnType<typeof runCommand>
+import type { Git } from './checkout-git'
 
 type Commit = {
   readonly sha: string
@@ -44,7 +42,7 @@ const treeOf = (git: Git, revision: string) =>
   Effect.map(git('rev-parse', '--verify', `${revision}^{tree}`), out => out.trim())
 
 /** The full name of `commit` when git has it: a ChangeRequest's own head, or a revision off every branch, may not be. */
-const readCommit = <R>(git: Git, commit: string, fetchCommit: (commit: string) => Effect.Effect<void, never, R>) =>
+const readCommit = <E, R>(git: Git, commit: string, fetchCommit: (commit: string) => Effect.Effect<void, E, R>) =>
   Effect.gen(function* () {
     const read = Effect.map(Effect.exit(git('rev-parse', '--quiet', '--verify', `${commit}^{commit}`)), exit =>
       Exit.isSuccess(exit) ? exit.value.trim() : undefined
@@ -143,10 +141,10 @@ const isSquashOf = (
  * original, and a tip above copies of the head's commits that is not shown to be a squash, or that a head commit
  * was committed after.
  */
-export const changeSpan = <R>(
+export const changeSpan = <E, R>(
   git: Git,
   change: ResolvedChange,
-  fetchCommit: (commit: string) => Effect.Effect<void, never, R>
+  fetchCommit: (commit: string) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
     const tip = yield* readCommit(git, change.revision, fetchCommit)
@@ -390,19 +388,9 @@ const fileDiffs = (out: string) => {
   return files
 }
 
-/** A diff that names every unusual path in ASCII, whatever `core.quotePath` says. */
+/** A diff that names every unusual path in ASCII, as the Runner's git always does. */
 const diff = (git: Git, ...args: readonly string[]) =>
-  git(
-    '-c',
-    'core.quotePath=true',
-    'diff',
-    '--no-color',
-    '--no-ext-diff',
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    '-U0',
-    ...args
-  )
+  git('diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...args)
 
 /** The lines the change adds, by file, and its files with none; with `only`, the lines those of its commits add. */
 const addedLines = (git: Git, span: ChangeSpan, only?: readonly string[]) =>

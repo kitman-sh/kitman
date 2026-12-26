@@ -549,20 +549,20 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
 
   it.live("a person's start that names a Project's Release scope takes no Release Trigger from that Project", () =>
     Effect.gen(function* () {
-      const shepherd = `${id}-shepherd`
+      const conductor = `${id}-conductor`
 
       yield* run(
         deployedLoop({
           workspaceId,
-          digest: digestSha256(`${id}:shepherd`, 'hex'),
-          loopSlug: shepherd,
+          digest: digestSha256(`${id}:conductor`, 'hex'),
+          loopSlug: conductor,
           manifest: {
-            id: shepherd,
+            id: conductor,
             capabilities: [],
             checkout: 'none',
             input: { type: 'object', properties: { releaseScope: { type: 'object' } } }
           },
-          bundle: 'shepherd',
+          bundle: 'conductor',
           deployedForUserId: ownerId
         })
       )
@@ -577,7 +577,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
           store.admit({
             workspaceId,
             teamId: teamA,
-            loop: shepherd,
+            loop: conductor,
             input: { releaseScope: { kind: 'mission', missionId: projectA, tasks: [] } },
             actor: { actorType: 'human', actorId: ownerId },
             requestedByUserId: ownerId

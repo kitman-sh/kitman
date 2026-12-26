@@ -20,9 +20,8 @@ import {
   type ContextPackStandingOrders,
   type ContextPackTaskDependencySnapshot
 } from '@kitman/context'
-import { ChangeRequestTasks, ownerChainKits } from '@kitman/application'
+import { ChangeRequestTasks, ownerChainKits, repositoryProfileChecks } from '@kitman/application'
 import {
-  approvedVerifications,
   changeRequests,
   changeRequestTasks,
   contextPacks,
@@ -485,15 +484,20 @@ export const ContextPackServiceLive = Layer.effect(
         .orderBy(desc(repoBindings.createdAt), desc(repoBindings.id))
         .limit(100)
 
-    const loadVerificationCommands = (teamId: string) =>
-      Effect.map(
-        db
-          .select({ command: approvedVerifications.command })
-          .from(approvedVerifications)
-          .where(and(eq(approvedVerifications.teamId, teamId), eq(approvedVerifications.kind, 'check')))
-          .orderBy(asc(approvedVerifications.name))
-          .limit(50),
-        rows => rows.map(row => row.command)
+    /** The checks of the Team's repositories, as the Repository Profiles a Runner last read for them give them. */
+    const loadVerificationCommands = (workspaceId: string, teamId: string) =>
+      Effect.flatMap(loadRepoBindings(workspaceId, teamId), bindings =>
+        Effect.map(
+          repositoryProfileChecks(
+            db,
+            bindings.map(binding => binding.id)
+          ),
+          read =>
+            [...new Set(bindings.flatMap(binding => (read.get(binding.id) ?? []).map(check => check.command)))].slice(
+              0,
+              50
+            )
+        )
       )
 
     const loadExecutionPlanAvailable = (taskId: string) =>
@@ -908,7 +912,8 @@ export const ContextPackServiceLive = Layer.effect(
                       .where(eq(teamDeliverySettings.teamId, teamId))
                       .limit(1),
               executionPlanAvailable: loadExecutionPlanAvailable(item.id),
-              verificationCommands: teamId === undefined ? Effect.succeed([]) : loadVerificationCommands(teamId),
+              verificationCommands:
+                teamId === undefined ? Effect.succeed([]) : loadVerificationCommands(item.workspaceId, teamId),
               sessionRows: loadSessions(item.id),
               updateRows: loadSessionUpdates(item.id),
               comments: loadComments(item.id),

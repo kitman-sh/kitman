@@ -4,6 +4,7 @@ import { feedbackBlockers, feedbackDrafts, kitmanFeedback, missions, tasks } fro
 import { TaskProgress } from '@kitman/tasks/application'
 import { TaskId } from '@kitman/tasks/domain'
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
@@ -138,3 +139,13 @@ export const reconcileFeedbackFixes = (runningVersion: string | undefined, scope
 
     return recorded
   })
+
+const reconcileRetries = 2
+
+/** After its trigger committed, so a failure leaves that write standing; the next start reconciles again. */
+export const reconcileCommittedFeedback = (runningVersion: string | undefined, scope: FeedbackFixScope) =>
+  reconcileFeedbackFixes(runningVersion, scope).pipe(
+    Effect.retry({ times: reconcileRetries }),
+    Effect.catchCause(cause => Effect.logWarning('feedback_fix_reconcile_failed', Cause.pretty(cause))),
+    Effect.asVoid
+  )

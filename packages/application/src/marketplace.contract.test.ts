@@ -89,7 +89,7 @@ const fakeForge = (forge: { readonly label: string; readonly supported: boolean;
     supported: forge.supported,
     readText: ({ path }) =>
       Effect.succeed(
-        path === 'package.json'
+        path.endsWith('package.json')
           ? '{ "name": "acme-config" }\n'
           : (forge.config ??
               "import { defineKit } from '@kitman-sh/sdk/loop'\n\nexport default defineKit({\n  loops: []\n})\n")
@@ -328,6 +328,101 @@ export default defineKit({
 
         expect(additions.map(row => row.status)).toEqual(['added'])
       })
+  )
+
+  it.effect('adding goes through the active binding of the configuration repository, not a removed one', () =>
+    Effect.gen(function* () {
+      const layerTeamId = `${id}-rebound`
+      const activeBindingId = `${id}-rebound-active`
+
+      yield* db(db =>
+        Effect.gen(function* () {
+          const now = toDate(wallClockMillis())
+
+          const repository = {
+            workspaceId,
+            provider: 'gitlab' as const,
+            host: 'gitlab.com',
+            owner: 'acme',
+            name: 'rebound-config',
+            createdAt: now,
+            updatedAt: now
+          }
+
+          yield* db
+            .insert(teams)
+            .values({ id: layerTeamId, organizationId: workspaceId, name: 'Rebound', createdAt: now, updatedAt: now })
+          yield* db.insert(repoBindings).values({
+            ...repository,
+            id: `${id}-rebound-removed`,
+            status: 'disabled',
+            pathPrefix: 'old',
+            defaultTargetBranch: 'old-main'
+          })
+          yield* db
+            .insert(repoBindings)
+            .values({ ...repository, id: activeBindingId, pathPrefix: 'config', defaultTargetBranch: 'main' })
+          yield* db
+            .insert(kits)
+            .values({ id: `${id}-rebound-kit`, workspaceId, teamId: layerTeamId, name: 'rebound', layer: 'team' })
+          yield* db.insert(kitVersions).values({
+            id: `${id}-rebound-version`,
+            kitId: `${id}-rebound-kit`,
+            number: 1,
+            bundleDigest: digest,
+            declarationsJson: {},
+            protocolVersion: 1,
+            repository: 'git@gitlab.com:acme/rebound-config.git',
+            clean: true,
+            deployedByActorType: 'human',
+            deployedByActorId: owner.actorId,
+            deployedAt: now,
+            status: 'current'
+          })
+        })
+      )
+
+      const forge = fakeForge({ label: 'GitLab', supported: true })
+
+      const rebound: MarketplaceReference = {
+        ...triage,
+        id: 'rebound-triage',
+        loops: [{ id: `${id}-rebound-triage`, export: 'reboundTriage' }]
+      }
+
+      const add = addToMarketplace({
+        workspaceId,
+        teamId: layerTeamId,
+        actor: owner,
+        kind: 'kit',
+        id: rebound.id,
+        references: [rebound]
+      })
+
+      const reboundAdditions = db(db =>
+        db.select().from(marketplaceAdditions).where(eq(marketplaceAdditions.teamId, layerTeamId))
+      )
+
+      yield* withForge(forge, add)
+      expect(forge.calls.commits).toEqual([
+        {
+          branch: expect.stringMatching(/^kitman\/add-rebound-triage-/),
+          from: 'main',
+          paths: ['config/package.json', 'config/kitman.config.ts']
+        }
+      ])
+      expect((yield* reboundAdditions).map(row => row.repoBindingId)).toEqual([activeBindingId])
+
+      yield* db(db =>
+        Effect.gen(function* () {
+          yield* db.delete(marketplaceAdditions).where(eq(marketplaceAdditions.teamId, layerTeamId))
+          yield* db.update(repoBindings).set({ status: 'disabled' }).where(eq(repoBindings.id, activeBindingId))
+        })
+      )
+
+      expect((yield* withForge(forge, Effect.flip(add))).message).toContain('is not connected to this Workspace')
+      expect(yield* reboundAdditions).toEqual([])
+    })
   )
 
   it.effect('a merge request closed without merging puts the item back to Add', () =>

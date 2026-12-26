@@ -1,6 +1,8 @@
 // Runs alone inside the egress proxy container, so it imports nothing outside Node.
+import { lookup as resolve } from 'node:dns'
 import { once } from 'node:events'
-import { connect, createServer, type LookupFunction, type Server, type Socket } from 'node:net'
+import { BlockList, connect, createServer, isIP, isIPv6, type LookupFunction, type Server, type Socket } from 'node:net'
+import { networkInterfaces } from 'node:os'
 
 /** Whether the allowlist takes `host:port`: an entry `host` takes any port, `host:port` one, `*.domain` subdomains. */
 export const egressAllowed = (hosts: readonly string[], host: string, port: number) => {
@@ -14,6 +16,111 @@ export const egressAllowed = (hosts: readonly string[], host: string, port: numb
     return name.startsWith('*.') ? target.endsWith(name.slice(1)) : target === name
   })
 }
+
+const mappedAddress = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/
+
+/** `host` in the one spelling a block is compared with, however a client spells it; undefined where it has none. */
+export const canonicalHost = (host: string) => {
+  const url = `http://${isIPv6(host) ? `[${host}]` : host}/`
+
+  if (!URL.canParse(url)) return undefined
+  const { hostname } = new URL(url)
+  const bare = hostname.replace(/^\[|\]$/g, '')
+  const [, high, low] = mappedAddress.exec(bare) ?? []
+
+  return high === undefined || low === undefined
+    ? bare.replace(/\.+$/, '')
+    : [high, low]
+        .map(part => Number.parseInt(part, 16))
+        .flatMap(part => [part >> 8, part & 0xff])
+        .join('.')
+}
+
+/** Whether a block list takes `host:port`, by the rule of `egressAllowed`. A host that cannot be read is blocked. */
+export const egressBlocked = (blocked: readonly string[], host: string, port: number) => {
+  if (blocked.length === 0) return false
+  const target = canonicalHost(host)
+
+  return target === undefined || egressAllowed(blocked, target, port)
+}
+
+/** The machine a sandbox runs on, which an open network does not open. */
+export type RunnerMachine = {
+  /** Its addresses and the networks of its containers, as addresses or CIDRs. */
+  readonly addresses: readonly string[]
+  /** The hosts that may be on it all the same, by the rule of `egressAllowed`. */
+  readonly except: readonly string[]
+}
+
+/** What a sandbox may connect to: its allowlist, or anything where it is `open`, and never what is `blocked`. */
+export type Egress =
+  | { readonly hosts: readonly string[]; readonly blocked?: readonly string[] }
+  | { readonly hosts: 'open'; readonly blocked?: readonly string[]; readonly runner: RunnerMachine }
+
+/** Where a machine's cloud answers it alone. No name leads there; an allowlist has to give the address itself. */
+const cloudRanges = [
+  '169.254.0.0/16',
+  'fe80::/10',
+  // Instance metadata outside the link-local range: AWS over IPv6, Alibaba Cloud and Oracle Cloud.
+  'fd00:ec2::254/128',
+  '100.100.100.200/32',
+  '192.0.0.192/32'
+]
+
+const loopbackRanges = ['0.0.0.0/8', '127.0.0.0/8', '::/128', '::1/128']
+
+/** The names Docker Desktop gives its host. */
+const dockerDesktopNames = ['host.docker.internal', 'gateway.docker.internal']
+
+const ownNetworks = () =>
+  Object.values(networkInterfaces()).flatMap(addresses => (addresses ?? []).flatMap(({ cidr }) => cidr ?? []))
+
+const contains = (ranges: readonly string[], given: string) => {
+  // In one spelling, so an IPv4 address written as an IPv6 one is held to the IPv4 ranges.
+  const address = canonicalHost(given.replace(/%.*$/, '')) ?? given
+  const list = new BlockList()
+
+  for (const range of ranges) {
+    const [start = '', prefix] = range.split('/')
+    const version = isIP(start)
+
+    if (version !== 0)
+      list.addSubnet(start, Number(prefix ?? (version === 4 ? 32 : 128)), version === 4 ? 'ipv4' : 'ipv6')
+  }
+
+  return list.check(address, isIPv6(address) ? 'ipv6' : 'ipv4')
+}
+
+/** Resolves as `lookup` does, but never to an address `refused` takes. */
+const lookupOutside =
+  (refused: (address: string) => boolean, lookup: LookupFunction): LookupFunction =>
+  (hostname, options, callback) =>
+    lookup(hostname, { ...options, all: true }, (error, found) => {
+      if (error !== null) return callback(error, '')
+
+      const left = Array.isArray(found) ? found.filter(({ address }) => !refused(address)) : []
+      const [first] = left
+
+      if (first === undefined) return callback(new Error(`${hostname} leads to the Runner's machine`), '')
+
+      return options.all === true ? callback(null, left) : callback(null, first.address, first.family)
+    })
+
+export const egressPermitted = (egress: Pick<Egress, 'hosts' | 'blocked'>, host: string, port: number) =>
+  !egressBlocked(egress.blocked ?? [], host, port) &&
+  (egress.hosts === 'open' || egressAllowed(egress.hosts, host, port))
+
+const openEgress = '*'
+
+/** The arguments that start this script as a proxy holding a container to `egress`. */
+export const egressProxyArguments = (egress: Egress) => [
+  egress.hosts === 'open' ? openEgress : egress.hosts.join(','),
+  ...(egress.hosts !== 'open'
+    ? egress.blocked === undefined || egress.blocked.length === 0
+      ? []
+      : [egress.blocked.join(',')]
+    : [(egress.blocked ?? []).join(','), egress.runner.addresses.join(','), egress.runner.except.join(',')])
+]
 
 const connectTarget = (authority: string) => {
   const separator = authority.lastIndexOf(':')
@@ -125,7 +232,23 @@ const requestBody = (headers: readonly string[]): BodyFraming | 'malformed' => {
   return lengths.length === 1 && /^\d+$/.test(length) ? countedBody(Number(length)) : 'malformed'
 }
 
-const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) => (client: Socket) => {
+/** How the proxy finds the addresses of a host it permits; undefined where the host is an address it may not reach. */
+const reachable = (egress: Egress, lookup: LookupFunction | undefined, host: string, port: number) => {
+  if (egress.hosts !== 'open')
+    return { lookup: lookupOutside(address => contains(cloudRanges, address), lookup ?? resolve) }
+
+  const { addresses, except } = egress.runner
+
+  if (egressAllowed(except, canonicalHost(host) ?? host, port)) return { lookup }
+
+  const ranges = [...cloudRanges, ...loopbackRanges, ...addresses, ...ownNetworks()]
+  const refused = (address: string) => contains(ranges, address)
+
+  // An address is never looked up.
+  return isIP(host) !== 0 && refused(host) ? undefined : { lookup: lookupOutside(refused, lookup ?? resolve) }
+}
+
+const handle = (egress: Egress, given: LookupFunction | undefined) => (client: Socket) => {
   let head = Buffer.alloc(0)
 
   const onData = (chunk: Buffer) => {
@@ -143,8 +266,12 @@ const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) =>
 
     if (destination === undefined) return answer(client, '405 Method Not Allowed')
 
-    if (!egressAllowed(hosts, destination.host, destination.port)) return answer(client, '403 Forbidden')
+    if (!egressPermitted(egress, destination.host, destination.port)) return answer(client, '403 Forbidden')
 
+    const reached = reachable(egress, given, destination.host, destination.port)
+
+    if (reached === undefined) return answer(client, '403 Forbidden')
+    const { lookup } = reached
     const framing = 'path' in destination ? requestBody(headers) : undefined
 
     if (framing === 'malformed') return answer(client, '400 Bad Request')
@@ -202,15 +329,16 @@ const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) =>
   client.on('error', () => client.destroy())
 }
 
-/** An HTTP proxy that tunnels CONNECT and forwards plain HTTP only to the allowlist. */
-export const startEgressProxy = (input: {
-  readonly hosts: readonly string[]
-  readonly port: number
-  readonly hostname: string
-  /** How it resolves a host, if not as the system does. */
-  readonly lookup?: LookupFunction
-}): Promise<Server> => {
-  const server = createServer(handle(input.hosts, input.lookup)).listen(input.port, input.hostname)
+/** An HTTP proxy that tunnels CONNECT and forwards plain HTTP only where `Egress` lets it. */
+export const startEgressProxy = (
+  input: Egress & {
+    readonly port: number
+    readonly hostname: string
+    /** How it resolves a host, if not as the system does. */
+    readonly lookup?: LookupFunction
+  }
+): Promise<Server> => {
+  const server = createServer(handle(input, input.lookup)).listen(input.port, input.hostname)
 
   return once(server, 'listening').then(() => server)
 }
@@ -253,19 +381,28 @@ export const probeSocket = (socket: string): Promise<boolean> => {
   )
 }
 
+const listed = (hosts: string) => hosts.split(',').filter(host => host.length > 0)
+
 const main = (argv: readonly string[]) => {
-  const [mode = '', socket = ''] = argv
+  const [mode = '', second = '', addresses = '', except = ''] = argv
 
-  if (mode === '--probe') return probeSocket(socket).then(opened => process.exit(opened ? 0 : 1))
+  if (mode === '--probe') return probeSocket(second).then(opened => process.exit(opened ? 0 : 1))
 
-  if (mode === '--relay') return startEgressRelay({ socket, port: 3128, hostname: '0.0.0.0' })
+  if (mode === '--relay') return startEgressRelay({ socket: second, port: 3128, hostname: '0.0.0.0' })
 
-  return startEgressProxy({
-    hosts: mode.split(',').filter(host => host.length > 0),
-    port: 3128,
-    hostname: '0.0.0.0'
-  })
+  const listening = { blocked: listed(second), port: 3128, hostname: '0.0.0.0' }
+
+  if (mode !== openEgress) return startEgressProxy({ ...listening, hosts: listed(mode) })
+  const runner = { addresses: listed(addresses), except: listed(except) }
+
+  // Added as they are found, so a slow resolver does not keep the proxy from listening.
+  for (const name of dockerDesktopNames)
+    resolve(name, { all: true }, (error, found) => {
+      if (error === null) runner.addresses.push(...found.map(({ address }) => address))
+    })
+
+  return startEgressProxy({ ...listening, hosts: 'open', runner })
 }
 
-// `bun egress-proxy.ts <comma-separated allowlist>`, `bun egress-proxy.ts --relay <socket>` or `--probe <socket>`
+// `bun egress-proxy.ts <comma-separated allowlist, or *> [<comma-separated block list> [<the Runner's addresses> <hosts that may be on it>]]`, `bun egress-proxy.ts --relay <socket>` or `--probe <socket>`
 if (import.meta.main) void main(Bun.argv.slice(2))

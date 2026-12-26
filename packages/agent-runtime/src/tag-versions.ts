@@ -1,6 +1,6 @@
 import { calverNumbers, compareCalver, type TagVersions, type VersionsSpec } from '@kitman/core'
 import * as Effect from 'effect/Effect'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 
 type Bump = 'major' | 'minor' | 'patch'
 
@@ -186,7 +186,7 @@ const lines = (output: string) => output.split('\n').filter(line => line !== '')
 /** Reads the tags of a clone whose tags are fetched, and what `spec.revision` reaches of them. */
 export const readTagVersions = (checkout: string, spec: VersionsSpec & { readonly revision: string }) =>
   Effect.gen(function* () {
-    const git = (...args: string[]) => runCommand('git', ['-C', checkout, ...args])
+    const git = gitAt(checkout)
 
     const revision = (yield* git(
       'rev-parse',

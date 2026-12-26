@@ -818,6 +818,19 @@ describe('GitLab raw calls the forges gateway makes', () => {
     })
   )
 
+  it.effect('reads whether the project lands merge requests through merge trains', () =>
+    Effect.gen(function* () {
+      const { client: gitlab } = client(fixtures, [
+        documented('GET', api, 200, { id: 1, merge_trains_enabled: true }),
+        // A tier without merge trains leaves the field out.
+        documented('GET', api, 200, { id: 1 })
+      ])
+
+      expect(yield* gitlab.hasMergeQueue('main')).toBe(true)
+      expect(yield* gitlab.hasMergeQueue('main')).toBe(false)
+    })
+  )
+
   it.effect('adds a merge request to its target’s merge train at its head and finds it there', () =>
     Effect.gen(function* () {
       const target = { number: '36', targetBranch: 'main', sourceSha: head }

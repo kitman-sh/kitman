@@ -27,7 +27,7 @@ import {
 } from '@kitman/db'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, count, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
@@ -38,7 +38,7 @@ import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unsta
 import { attachedToWorkspace } from './runner-eligibility'
 import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
 
-/** Whether a personal Runner of `ownerUserId` that runs deploy scripts, or commands, is online for the Workspace. */
+/** Whether a personal Runner of `ownerUserId` that `offeredVerification` offers a found deploy, or command, is online. */
 export const personalDeployRunnerOnline = (
   db: KitmanDb['Service'] | Transaction,
   input: {
@@ -59,10 +59,24 @@ export const personalDeployRunnerOnline = (
           eq(runners.scopeKind, 'personal'),
           eq(runners.ownerUserId, input.ownerUserId),
           eq(runners.status, 'active'),
+          isNull(runners.role),
           sql`(${runners.capabilitiesJson}->>${input.capability ?? 'deploy'})::boolean IS TRUE`,
+          sql`(${runners.capabilitiesJson}->>'profile')::boolean IS TRUE`,
           liveReplica(input.now)
         )
       )
+      .limit(1),
+    rows => rows.length > 0
+  )
+
+/** Whether one of `runnerIds` is online. */
+export const anyRunnerOnline = (db: KitmanDb['Service'] | Transaction, runnerIds: readonly string[], now: Date) =>
+  Effect.map(
+    db
+      .select({ id: runners.id })
+      .from(runners)
+      .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
+      .where(and(inArray(runners.id, [...runnerIds]), eq(runners.status, 'active'), liveReplica(now)))
       .limit(1),
     rows => rows.length > 0
   )

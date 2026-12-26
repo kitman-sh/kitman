@@ -1,5 +1,9 @@
 import {
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  type FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  type PreparedBug,
   FeedbackResolve,
   type FeedbackDraft,
   SentFeedbackListQuery,
@@ -15,6 +19,8 @@ import {
   type RepoBindingCreate,
   type Task
 } from '@kitman/core'
+import { TeamReader } from '@kitman/db/team-reader'
+import { teamReaderOf } from '../auth/actor-context'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -35,7 +41,12 @@ import { TaskLinkService } from './task-link.service'
 import { TaskParticipationService } from './task-participation.service'
 import { TaskService } from './task.service'
 import { TaskThreadService } from './task-thread.service'
-import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
+import {
+  canManageWorkspace,
+  requireTeamContentAccessForActor,
+  WorkspaceAccessService,
+  teamContent
+} from './workspace-access.service'
 import { WorkspaceService } from './workspace.service'
 import { KitmanFeedbackService } from './kitman-feedback.service'
 
@@ -58,13 +69,21 @@ export type AgentToolDispatchOutput =
   | SentFeedback
   | FeedbackResolution
   | FeedbackDraft
+  | PreparedBug
+  | FeedbackConfirmQuestion
 
 /** Public operations hosted Code Mode reaches by name, with the arguments their SDK descriptors take. */
 const feedbackOperationArguments = {
   listFeedback: Schema.Struct({ workspaceId: Schema.String, options: Schema.optionalKey(SentFeedbackListQuery) }),
   getFeedback: Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String }),
   resolveFeedback: Schema.Struct({ taskId: Schema.String, input: FeedbackResolve }),
-  draftFeedbackIdea: Schema.Struct({ workspaceId: Schema.String, input: FeedbackDraftIdea })
+  draftFeedbackIdea: Schema.Struct({ workspaceId: Schema.String, input: FeedbackDraftIdea }),
+  prepareFeedbackBug: Schema.Struct({ workspaceId: Schema.String, input: FeedbackBugPrepare }),
+  confirmFeedbackQuestion: Schema.Struct({
+    workspaceId: Schema.String,
+    draftId: Schema.String,
+    input: FeedbackConfirmRequest
+  })
 }
 
 const feedbackOperationArgumentsOf = <Name extends keyof typeof feedbackOperationArguments, ArgsType>(
@@ -848,7 +867,9 @@ export const AgentToolServiceLive = Layer.effect(
           ...(input.credentialRefs === undefined ? undefined : { credentialRefs: input.credentialRefs })
         }
 
-        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput)
+        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput, {
+          changeSettings: canManageWorkspace(yield* workspaceAccess.requireWorkspaceMember(actor, owner.workspaceId))
+        })
 
         return { repoBinding }
       })
@@ -1025,6 +1046,8 @@ export const AgentToolServiceLive = Layer.effect(
           ...source
         })
 
+        if (memory.status === 'already_proposed') return { status: memory.status }
+
         return { memoryId: memory.id, status: 'proposed' as const }
       })
 
@@ -1070,6 +1093,18 @@ export const AgentToolServiceLive = Layer.effect(
             const input = yield* feedbackOperationArgumentsOf('draftFeedbackIdea', args)
 
             return yield* kitmanFeedback.draftIdea(actor, input.workspaceId, input.input)
+          }
+
+          if (capabilityName === 'prepareFeedbackBug') {
+            const input = yield* feedbackOperationArgumentsOf('prepareFeedbackBug', args)
+
+            return yield* kitmanFeedback.prepareBug(actor, input.workspaceId, input.input)
+          }
+
+          if (capabilityName === 'confirmFeedbackQuestion') {
+            const input = yield* feedbackOperationArgumentsOf('confirmFeedbackQuestion', args)
+
+            return yield* kitmanFeedback.confirmQuestion(actor, input.workspaceId, input.draftId, input.input)
           }
 
           if (capabilityName === 'resolveFeedback') {
@@ -1294,7 +1329,7 @@ export const AgentToolServiceLive = Layer.effect(
 
           // Every known capability returns above, so validation rejects whatever reaches this point.
           return yield* validateAgentToolArgumentsEffect(capabilityName, args)
-        })
+        }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
     })
   })
 )

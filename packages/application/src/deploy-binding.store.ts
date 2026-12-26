@@ -2,6 +2,7 @@ import { createId, type DeployBinding, type DeployBindingCreate, type RepoBindin
 import { currentDate } from '@kitman/core/time'
 import { deployBindings, teams, repoBindings } from '@kitman/db'
 import { and, asc, eq } from 'drizzle-orm'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -116,7 +117,9 @@ export const DeployBindingStoreLive = Layer.effect(DeployBindingStore)(
           return bindingFromRow(row)
         }),
       list: workspaceId =>
-        Effect.map(select(eq(deployBindings.workspaceId, workspaceId)), rows => rows.map(bindingFromRow)),
+        Effect.flatMap(TeamReader, reader =>
+          select(and(eq(deployBindings.workspaceId, workspaceId), readableTeam(repoBindings.teamId, reader)))
+        ).pipe(Effect.map(rows => rows.map(bindingFromRow))),
       remove: input =>
         Effect.gen(function* () {
           const removed = yield* db

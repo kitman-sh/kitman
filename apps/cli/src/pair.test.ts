@@ -7,6 +7,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import { agentCredentialForApi, readAuthStore, sessionForApi } from './auth'
 import { runEffect } from './commands'
+import { acceptedDeploys, isKeptToDeploys, RootDockerSocket } from './accepted-deploys'
 import { readUserConfig } from './config'
 import { ServiceManager } from './init'
 import {
@@ -23,6 +24,7 @@ import {
   readText,
   runnerRelease,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -39,6 +41,7 @@ const fakeRunner = (n: number, body: JsonObject) => ({
   ownership: { kind: 'personal', ownerUserId: 'user-1' },
   teamGrantIds: [],
   name: body.name ?? null,
+  ...(body.role === undefined ? undefined : { role: body.role }),
   status: 'active',
   state: { kind: 'offline' },
   credentialStatus: 'never_provisioned',
@@ -97,7 +100,8 @@ const fakeKitman = (codes: readonly string[], release: ReturnType<typeof runnerR
           runnerId: 'runner-7',
           workspaceId: 'ws-1',
           agentIdentityId: 'agent-7',
-          credentialHostId: 'host-7'
+          credentialHostId: 'host-7',
+          ...(body.role === undefined ? undefined : { role: body.role })
         })
       }
 
@@ -190,6 +194,9 @@ const setup = (
 
   return { api, services, kitman }
 }
+
+/** The `calls` that may change something. */
+const changes = (calls: readonly string[]) => calls.filter(call => !/^id | (show|print) /u.test(call))
 
 const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
 
@@ -289,7 +296,7 @@ describe('kitman pair', () => {
               Effect.provideService(ServiceManager, { ...services.manager, run })
             )
 
-            expect(timeline).toEqual([
+            expect(changes(timeline)).toEqual([
               'provision',
               'systemctl --user daemon-reload',
               'systemctl --user enable kitman-runner-runner-1.service',
@@ -478,26 +485,21 @@ describe('kitman pair', () => {
         'systemctl --user daemon-reload',
         'systemctl --user enable kitman-runner-runner-1.service',
         'systemctl --user restart kitman-runner-runner-1.service'
-      ],
-      check: [
-        'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
       ]
     },
     {
       platform: 'darwin',
       definition: 'Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist',
       start: (home: string) => [
-        'id -u',
         'launchctl bootout gui/501/dev.kitman.kitman-runner-runner-1',
         `launchctl bootstrap gui/501 ${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`
-      ],
-      check: ['id -u', 'launchctl print gui/501/dev.kitman.kitman-runner-runner-1']
+      ]
     }
   ] as const
 
   it.live.each(userServices)(
     'on $platform, installs and starts the Runner’s user service, leaves it running, and replaces it once it changes',
-    ({ platform, definition, start, check }) =>
+    ({ platform, definition, start }) =>
       cliTest(
         home =>
           Effect.gen(function* () {
@@ -506,14 +508,14 @@ describe('kitman pair', () => {
 
             yield* pair('kp_one')
 
-            expect(services.calls).toEqual(start(home))
+            expect(changes(services.calls)).toEqual(start(home))
             expect(yield* readText(`${home}/${definition}`)).toContain('/usr/bin')
             expect(yield* logged).toContain('Runner service: set up (started)')
 
             services.calls.length = 0
             yield* pair('kp_two')
 
-            expect(services.calls).toEqual(check)
+            expect(changes(services.calls)).toEqual([])
             expect(yield* logged).toContain('Runner service: already set up (running)')
 
             services.calls.length = 0
@@ -524,9 +526,128 @@ describe('kitman pair', () => {
               )
             )
 
-            expect(services.calls).toEqual(start(home))
+            expect(changes(services.calls)).toEqual(start(home))
             expect(yield* readText(`${home}/${definition}`)).toContain('/opt/bin')
             expect(yield* logged).toContain('Runner service: repaired (started)')
+          }),
+        env
+      )
+  )
+
+  it.live.each(userServices)(
+    'on $platform, leaves a service of the Runner’s name that runs another program, and says so',
+    ({ platform, definition }) =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/${definition}`
+
+            const other =
+              platform === 'darwin'
+                ? '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+                : '[Service]\nExecStart=/usr/bin/ssh-agent -D\n'
+
+            yield* makeDir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+            yield* writeText(file, other)
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+            expect(yield* readText(file)).toBe(other)
+            expect(services.calls).toEqual([])
+            expect(yield* logged).toContain(
+              `Runner service: skipped (${file} is not a service Kitman recognises as starting Runner runner-1`
+            )
+          }),
+        env
+      )
+  )
+
+  const loadedElsewhere = [
+    {
+      platform: 'linux',
+      service: 'a unit in another directory that runs another program',
+      name: 'kitman-runner-runner-1.service',
+      definition: '[Service]\nExecStart=/usr/bin/ssh-agent -D\n'
+    },
+    {
+      platform: 'linux',
+      service: 'a unit in another directory whose drop-in runs another program',
+      name: 'kitman-runner-runner-1.service',
+      definition: '[Service]\nExecStart=/usr/bin/kitman runner start runner-1\n',
+      dropIn: '[Service]\nExecStart=\nExecStart=/usr/bin/ssh-agent -D\n'
+    },
+    {
+      platform: 'darwin',
+      service: 'an agent in another directory that runs another program',
+      name: 'dev.kitman.kitman-runner-runner-1.plist',
+      definition: '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+    }
+  ] as const
+
+  for (const { platform, service, name, definition, ...rest } of loadedElsewhere)
+    it.live(`on ${platform}, leaves ${service}, neither shadowing nor stopping it, and says so`, () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/system/${name}`
+            const dropIn = `${home}/other/override.conf`
+
+            yield* makeDir(`${home}/system`)
+            yield* makeDir(`${home}/other`)
+            yield* writeText(file, definition)
+
+            if ('dropIn' in rest) yield* writeText(dropIn, rest.dropIn)
+
+            if (platform === 'linux') {
+              yield* services.manager.run('systemctl', ['--user', 'restart', name])
+              services.shown.set(name, `FragmentPath=${file}\nDropInPaths=${'dropIn' in rest ? dropIn : ''}\n`)
+            } else {
+              yield* services.manager.run('launchctl', ['bootstrap', 'gui/501', file])
+              services.shown.set('dev.kitman.kitman-runner-runner-1', `\tpath = ${file}\n`)
+            }
+
+            services.calls.length = 0
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+            expect(changes(services.calls)).toEqual([])
+            expect(yield* exists(`${home}/${userServices[platform === 'linux' ? 0 : 1].definition}`)).toBe(false)
+            expect(yield* logged).toContain(
+              `Runner service: skipped (${file} is not a service Kitman recognises as starting Runner runner-1`
+            )
+          }),
+        env
+      )
+    )
+
+  it.live.each([
+    { platform: 'linux', unreadable: 'its file', suffix: '' },
+    { platform: 'linux', unreadable: 'a drop-in of it', suffix: '.d/override.conf' },
+    { platform: 'darwin', unreadable: 'its file', suffix: '' }
+  ] as const)(
+    'on $platform, leaves a service of the Runner’s name when it cannot read $unreadable',
+    ({ platform, suffix }) =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/${userServices[platform === 'linux' ? 0 : 1].definition}`
+            const definition = '[Service]\nExecStart=/usr/bin/kitman runner start runner-1\n'
+
+            yield* makeDir(platform === 'linux' ? `${file}.d` : file.slice(0, file.lastIndexOf('/')), {
+              recursive: true
+            })
+            yield* writeText(file, definition)
+
+            if (suffix !== '') yield* writeText(`${file}${suffix}`, '')
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl]).pipe(withUnreadable(`${file}${suffix}`))
+
+            expect(yield* readText(file)).toBe(definition)
+            expect(changes(services.calls)).toEqual([])
+            expect(yield* logged).toContain(`Runner service: skipped (${file} is not a service Kitman recognises`)
           }),
         env
       )
@@ -615,4 +736,166 @@ describe('kitman pair', () => {
       env
     )
   )
+})
+
+describe('kitman pair --deploy', () => {
+  const app = { host: 'github.com', path: 'acme/app', target: 'production' }
+  const variableNames = (count: number) => Array.from({ length: count }, (_, index) => `V${index}`).join(',')
+  const rootDocker = Effect.provideService(RootDockerSocket, Effect.succeed('/var/run/docker.sock'))
+  const noDocker = Effect.provideService(RootDockerSocket, Effect.undefined)
+
+  it.live.each([
+    { code: 'kp_runner_deploys', runnerId: 'runner-7' },
+    { code: 'kp_one', runnerId: 'runner-1' }
+  ])('with $code, joins to deploy only, records what it accepts and says Docker makes it root', ({ code, runnerId }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { services, kitman } = setup([code])
+
+          yield* kitman(['pair', code, '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            rootDocker
+          )
+
+          expect(yield* readJsonFile(`${home}/kitman/accepted-deploys.json`)).toEqual({ version: 1, deploys: [app] })
+          expect(yield* isKeptToDeploys(runnerId)).toBe(true)
+          expect(services.calls).toContain(`systemctl --user restart kitman-runner-${runnerId}.service`)
+
+          const output = yield* logged
+
+          expect(output).toContain('Deploys: set up (accepts github.com/acme/app to production)')
+          expect(output).toContain('can reach the Docker socket /var/run/docker.sock, so it is root on this machine')
+          expect(output).not.toContain('Harness:')
+        }),
+      env
+    )
+  )
+
+  it.live('accepts the variables --allow names with the deploy', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { kitman } = setup(['kp_one'])
+          const allow = ['--allow', 'NPM_TOKEN,REGION']
+
+          yield* kitman([
+            'pair',
+            'kp_one',
+            '--deploy',
+            'github.com/acme/app',
+            'production',
+            ...allow,
+            '--api-url',
+            apiUrl
+          ]).pipe(noDocker)
+
+          expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN', 'REGION'] }])
+          expect(yield* logged).toContain('accepts github.com/acme/app to production with NPM_TOKEN, REGION')
+        }),
+      env
+    )
+  )
+
+  it.live('registers a personal Runner with the role deploy beside the one that runs agents', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one', 'kp_two'])
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+          yield* kitman(['pair', 'kp_two', '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            noDocker
+          )
+
+          expect(api.runners).toMatchObject([
+            { id: 'runner-1', name: 'laptop' },
+            { id: 'runner-2', name: 'laptop', role: 'deploy', capabilities: { harnesses: [], deploy: true } }
+          ])
+          expect(yield* isKeptToDeploys('runner-1')).toBe(false)
+          expect(yield* isKeptToDeploys('runner-2')).toBe(true)
+          expect(yield* logged).not.toContain('Docker socket')
+        }),
+      env
+    )
+  )
+
+  it.live('paired again without --deploy, a machine that only deploys gains no Runner that runs agents', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+
+          yield* kitman(['pair', 'kp_one', '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            noDocker
+          )
+          yield* kitman(['pair', '--api-url', apiUrl]).pipe(noDocker)
+
+          expect(api.runners).toHaveLength(1)
+          expect(yield* acceptedDeploys).toEqual([app])
+        }),
+      env
+    )
+  )
+
+  it.live.each([
+    { args: ['--deploy', 'acme/app', 'production'], says: 'with its forge' },
+    { args: ['--deploy', 'github.com/acme/app'], says: 'Name a repository and a Deploy Target' },
+    { args: ['--deploy', 'github.com/acme/app', 'no target'], says: 'is no Deploy Target name' },
+    { args: ['--deploy', 'github.com/acme/app', `eu/ghp_${'a1B2'.repeat(9)}`], says: 'is no Deploy Target name' },
+    {
+      args: ['--deploy', 'github.com/acme/app', 'production', '--allow', variableNames(201)],
+      says: 'at most 200 variables'
+    },
+    { args: ['--deploy', 'github.com/acme/app', 'production', '--credential-file', 'r.json'], says: 'where it runs' }
+  ])('refuses $args before it spends the code', ({ args, says }) =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl, ...args]))).toContain(says)
+          expect(api.changes).toEqual([])
+        }),
+      env
+    )
+  )
+
+  it.live('refuses names past what the deploy may set with those accepted before, and spends no code', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+          const deploy = ['github.com/acme/app', 'production', '--allow']
+
+          yield* kitman(['runner', 'deploys', 'accept', ...deploy, 'NPM_TOKEN'])
+
+          expect(
+            yield* failureMessage(
+              kitman(['pair', 'kp_one', '--api-url', apiUrl, '--deploy', ...deploy, variableNames(200)])
+            )
+          ).toContain('at most 200 variables')
+          expect(api.changes).toEqual([])
+          expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN'] }])
+        }),
+      env
+    )
+  )
+})
+
+describe('the hosted Kitman before it opens', () => {
+  const closed = fakeFetch(
+    () => new Response('<html>Sign in to continue</html>', { status: 403, headers: { 'content-type': 'text/html' } })
+  )
+
+  for (const args of [['pair', 'kp_one'], ['login']])
+    it.live(`kitman ${args[0]} says to run your own and name it`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const failure = yield* failureMessage(runEffect(args).pipe(withFetch(closed)))
+
+          expect(failure).toContain("isn't open yet")
+          expect(failure).toContain('--api-url')
+        })
+      )
+    )
 })

@@ -17,7 +17,7 @@ import { ApplicationError } from '@kitman/application'
 import { createApp, maxRequestBodySize } from './app'
 import { postOAuthConsent, type BrowserPost } from './routes/auth-pages'
 import { AgentBindings } from './auth/agent-actor'
-import { BetterAuthService, createAgentAuthOnExecute } from './auth/auth'
+import { BetterAuthService, ClientAddressHeader, createAgentAuthOnExecute } from './auth/auth'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { inProcessRpcSockets } from './live/rpc-websocket.fixture'
 import { ForbiddenError, NotFoundError } from './http-error'
@@ -185,6 +185,30 @@ describe('Kitman API app shell', () => {
           commit: 'f8f0e4cd'
         })
       )
+    })
+  )
+
+  it.effect("gives Better Auth the client's own address, whatever the client says it is", () =>
+    Effect.gen(function* () {
+      const app = yield* createTestApp({
+        auth: {
+          handler: (request: Request) =>
+            request.text().then(body => new Response(`${request.headers.get(ClientAddressHeader)} ${body}`)),
+          api: {}
+        }
+      })
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/v1/auth/sign-in/social', {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '192.0.2.1, 203.0.113.5', [ClientAddressHeader]: '192.0.2.99' },
+            body: 'the body'
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => response.text())).toBe('203.0.113.5 the body')
     })
   )
 
@@ -393,7 +417,7 @@ describe('Kitman API app shell', () => {
         app.handle(
           new Request('http://localhost/v1/live-token', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', cookie: 'session=abc' },
+            headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie: 'session=abc' },
             body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'web-client-1' })
           })
         )
@@ -549,7 +573,7 @@ describe('Kitman API app shell', () => {
             app.handle(
               new Request(`http://127.0.0.1:${port}/v1/live-token`, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json', cookie },
+                headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie },
                 body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'integration-web-1' })
               })
             )
@@ -621,7 +645,7 @@ describe('Kitman API app shell', () => {
             app.handle(
               new Request(`http://127.0.0.1:${port}/v1/live-token`, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json', cookie },
+                headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie },
                 body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'integration-web-2' })
               })
             )
@@ -696,6 +720,15 @@ describe('Kitman API app shell', () => {
       expect(response.status).toBe(200)
       yield* Effect.promise(() => expect(response.json()).resolves.toEqual({ provider: 'Kitman' }))
       expect(receivedHeaders?.get('authorization')).toBe('Bearer token')
+    })
+  )
+
+  it.effect('serves its OpenAPI document as data, with no page to read it on', () =>
+    Effect.gen(function* () {
+      const app = yield* createTestApp()
+
+      expect((yield* Effect.promise(() => app.handle(new Request('http://localhost/openapi')))).status).toBe(404)
+      expect((yield* Effect.promise(() => app.handle(new Request('http://localhost/openapi/json')))).status).toBe(200)
     })
   )
 
@@ -1288,7 +1321,7 @@ describe('Kitman API app shell', () => {
         app.handle(
           new Request('http://localhost/v1/workspaces/ws_1/use', {
             method: 'POST',
-            headers: { cookie: 'session=abc' }
+            headers: { origin: 'http://localhost:3010', cookie: 'session=abc' }
           })
         )
       )

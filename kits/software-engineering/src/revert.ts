@@ -14,8 +14,8 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { verifyHead } from './change-request-body'
-import shepherd from './shepherd'
-import { ShepherdOutput } from './shepherd-output'
+import conductor from './conductor'
+import { ConductorOutput } from './conductor-output'
 import { OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
@@ -41,7 +41,7 @@ const Dependent = Schema.Struct({
 const Output = Schema.Struct({
   status: Schema.Literals(['reverted', 'opened', 'already', 'not_merged', 'conflict', 'stopped']).annotate({
     description:
-      'reverted: the revert landed and the Tasks moved back; opened: Shepherd did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it.'
+      'reverted: the revert landed and the Tasks moved back; opened: Conductor did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it.'
   }),
   reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
   shippedIn: Schema.optional(Schema.String).annotate({
@@ -51,7 +51,7 @@ const Output = Schema.Struct({
     description: 'The later ChangeRequests into the branch that changed what the revert conflicted on.'
   }),
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The revert ChangeRequest.' }),
-  landed: Schema.optional(ShepherdOutput).annotate({ description: 'What Shepherd did with the revert.' }),
+  landed: Schema.optional(ConductorOutput).annotate({ description: 'What Conductor did with the revert.' }),
   reopened: Schema.optional(
     Schema.Array(Schema.Struct({ key: Schema.String, state: Schema.optional(Schema.String) }))
   ).annotate({ description: "The original's Tasks, with the state each moved back to." })
@@ -163,7 +163,7 @@ const revertBody = (input: {
 /**
  * Takes a merged ChangeRequest's change back out of the branch it merged into: the Runner reverts it as one commit,
  * the agent settles what later changes conflict with, and a person decides before a revert that later changes depend on
- * goes on. Verified, the revert opens as a ChangeRequest that names the original and Shepherd lands it. Once it lands,
+ * goes on. Verified, the revert opens as a ChangeRequest that names the original and Conductor lands it. Once it lands,
  * Kitman records the original reverted, so the Releases that contain it say so, and moves its Tasks back to their
  * Team's first started state with a note on why and for whom.
  */
@@ -183,7 +183,7 @@ const revert = defineLoop({
   agents: { implementer: 'implementer' },
   checkout: 'write',
   capabilities: ['agent_work', 'read_change_request', 'verify', 'change_request', 'write_back', 'ask', 'call'],
-  calls: (): readonly CalledLoop[] => [shepherd],
+  calls: (): readonly CalledLoop[] => [conductor],
   run: input =>
     Effect.gen(function* () {
       const original = yield* mergedChangeRequest('original', { changeRequestId: input.changeRequestId })
@@ -265,7 +265,7 @@ const revert = defineLoop({
           options: [
             {
               value: 'Open it anyway',
-              description: 'Opens its ChangeRequest; Shepherd fixes what its pipeline fails.'
+              description: 'Opens its ChangeRequest; Conductor fixes what its pipeline fails.'
             },
             { value: 'Stop', description: `Nothing is opened, and ${ref}'s change stays on ${original.targetBranch}.` }
           ],
@@ -295,7 +295,7 @@ const revert = defineLoop({
         })
       })
 
-      const landed = yield* call('shepherd', shepherd, {
+      const landed = yield* call('conductor', conductor, {
         changeRequestId: opened.id,
         branch: original.targetBranch,
         ...(head.notRun.length === 0 ? undefined : { notRun: head.notRun })
@@ -306,7 +306,7 @@ const revert = defineLoop({
       if (landed.status !== 'merged')
         return {
           status: 'opened',
-          reason: `${opened.url} reverts ${ref}; Shepherd ended ${landed.status}: ${landed.reason}`,
+          reason: `${opened.url} reverts ${ref}; Conductor ended ${landed.status}: ${landed.reason}`,
           changeRequest: opened,
           landed,
           ...found,

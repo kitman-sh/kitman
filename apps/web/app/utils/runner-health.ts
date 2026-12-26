@@ -42,10 +42,16 @@ export function runnerHealth(runners: readonly Runner[]): RunnerHealth {
       to: '/runners'
     }
 
-  const label =
-    attention.length > 0
-      ? `${attention.length} need${attention.length === 1 ? 's' : ''} attention`
-      : `${offline} offline`
+  if (attention.length === 0)
+    return {
+      label: `${offline} offline`,
+      detail: `${online} online`,
+      summary: `${offline} offline, ${online} online`,
+      tone: online === 0 ? 'error' : 'warning',
+      to: '/runners'
+    }
+
+  const label = `${attention.length} need${attention.length === 1 ? 's' : ''} attention`
 
   const detail = [
     `${online} online${withProblems(attentionOnline)}`,
@@ -58,7 +64,7 @@ export function runnerHealth(runners: readonly Runner[]): RunnerHealth {
     label,
     detail,
     summary: `${label}: ${detail}`,
-    tone: online === 0 || attention.length > 0 ? 'error' : 'warning',
+    tone: 'error',
     to: '/runners'
   }
 }

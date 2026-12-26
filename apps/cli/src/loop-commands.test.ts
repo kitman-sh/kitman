@@ -136,10 +136,10 @@ describe('kitman loop', () => {
 
         const shown = (on: boolean) =>
           json({
-            id: 'shepherd',
+            id: 'conductor',
             resolved: {
               ...resolved,
-              id: 'shepherd',
+              id: 'conductor',
               input: [],
               when: [
                 {
@@ -153,20 +153,20 @@ describe('kitman loop', () => {
             }
           })
 
-        const api = fakeApi({ 'PUT /v1/teams/team-1/program-loops/shepherd/when': shown(true) })
+        const api = fakeApi({ 'PUT /v1/teams/team-1/program-loops/conductor/when': shown(true) })
 
-        yield* kitman(['loop', 'when', 'shepherd', 'change_request.pipeline', 'on'], api.fetch)
+        yield* kitman(['loop', 'when', 'conductor', 'change_request.pipeline', 'on'], api.fetch)
 
         expect(api.requests[0]).toMatchObject({
           method: 'PUT',
-          url: `${apiUrl}/v1/teams/team-1/program-loops/shepherd/when`,
+          url: `${apiUrl}/v1/teams/team-1/program-loops/conductor/when`,
           body: { event: 'change_request.pipeline', on: true }
         })
         expect(yield* logged).toContain(
           '  when change-request-pipeline: change_request.pipeline (status failed, linked true), opt-in: on'
         )
 
-        const refused = yield* Effect.flip(kitman(['loop', 'when', 'shepherd', 'change_request.pipeline'], api.fetch))
+        const refused = yield* Effect.flip(kitman(['loop', 'when', 'conductor', 'change_request.pipeline'], api.fetch))
         expect(refused.message).toContain('on or off')
       })
     )
@@ -178,18 +178,18 @@ describe('kitman loop', () => {
         yield* loggedIn
 
         const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/program-loops/shepherd': json({
-            id: 'shepherd',
+          'GET /v1/workspaces/workspace-1/program-loops/conductor': json({
+            id: 'conductor',
             resolved: {
               ...resolved,
-              id: 'shepherd',
+              id: 'conductor',
               input: [],
               when: [{ event: 'release.due', input: {}, on: true, offBy: 'workspace' }]
             }
           })
         })
 
-        yield* kitman(['loop', 'show', 'shepherd'], api.fetch)
+        yield* kitman(['loop', 'show', 'conductor'], api.fetch)
 
         expect(yield* logged).toContain(
           '  when release-due: release.due: on, but off for the Workspace under Input Defaults (kitman loop input)'

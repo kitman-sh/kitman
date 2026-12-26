@@ -1,6 +1,6 @@
 import { catchUpPathLimit, type CatchUp } from '@kitman/core'
 import * as Effect from 'effect/Effect'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 
 const hunkHeader = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
 
@@ -42,7 +42,7 @@ export const catchUpReport = (
   }
 ) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
+    const git = gitAt(worktree)
     const target = `origin/${input.target}`
 
     const names = (from: string, to: string) =>

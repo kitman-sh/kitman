@@ -155,7 +155,7 @@ const seedWorkspace = Effect.gen(function* () {
         mergedAt: toDate(Date.parse(more.mergedAt ?? '2026-11-23T12:00:00.000Z')),
         lastObservedAt: toDate(Date.parse('2026-11-24T12:00:00.000Z')),
         createdByActorType: 'agent',
-        createdByActorId: 'run:shepherd',
+        createdByActorId: 'run:conductor',
         createdAt: now,
         updatedAt: now
       })

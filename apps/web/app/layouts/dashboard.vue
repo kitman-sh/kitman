@@ -366,7 +366,7 @@ async function signOut() {
   signOutError.value = "";
 
   try {
-    const response = await fetch(new URL("/v1/auth/sign-out", config.public.kitmanApiBaseUrl), {
+    const response = await fetch(kitmanApiUrl(config.public.kitmanApiBaseUrl, "/v1/auth/sign-out"), {
       method: "POST",
       credentials: "include",
     });
@@ -501,10 +501,20 @@ onBeforeUnmount(() => {
       />
     </ClientOnly>
 
+    <ClientOnly>
+      <InboxTabIcon
+        v-if="selectedWorkspaceId && personId"
+        :workspace-id="selectedWorkspaceId"
+        :user-id="personId"
+      />
+    </ClientOnly>
+
     <nav class="kitman-sidebar" aria-label="Main">
       <div class="kitman-sidebar-brand">
-        <img class="kitman-brand-mark" src="/kitman-signal.svg" alt="">
-        <span class="kitman-nav-label">Kitman</span>
+        <KitmanWordmark class="kitman-sidebar-wordmark" :height="28" />
+        <svg class="kitman-sidebar-mark" viewBox="0 0 48 60" width="30" height="36" aria-hidden="true">
+          <use href="#k-mark-small" fill="currentColor" />
+        </svg>
       </div>
 
       <div class="kitman-nav-group">
@@ -611,6 +621,7 @@ onBeforeUnmount(() => {
               </span>
             </template>
             <span v-if="health" class="kitman-nav-detail" :title="health.detail">{{ health.detail }}</span>
+            <KitmanKennel class="kitman-runner-kennel" />
           </SidebarLink>
           <SidebarLink
             v-else
@@ -675,11 +686,11 @@ onBeforeUnmount(() => {
                 <span class="kitman-workspace-avatar" aria-hidden="true">
                   {{ selectedWorkspaceLabel.slice(0, 1).toUpperCase() }}
                 </span>
-                <div class="min-w-0">
-                  <p ref="workspaceLabel" class="truncate text-sm font-semibold text-highlighted">
+                <span class="block min-w-0">
+                  <span ref="workspaceLabel" class="block truncate text-sm font-semibold text-highlighted">
                     {{ selectedWorkspaceLabel }}
-                  </p>
-                </div>
+                  </span>
+                </span>
                 <UIcon name="i-lucide-chevron-down" class="hidden size-3.5 text-muted lg:block" aria-hidden="true" />
               </button>
             </UTooltip>
@@ -781,7 +792,7 @@ onBeforeUnmount(() => {
 
       <div
         v-show="scopeCanRender"
-        class="min-h-0 min-w-0 flex-1"
+        class="kitman-paper min-h-0 min-w-0 flex-1"
         :aria-hidden="scopeCanRender ? undefined : 'true'"
         :inert="scopeCanRender ? undefined : true"
       >
