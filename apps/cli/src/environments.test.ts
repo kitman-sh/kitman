@@ -35,6 +35,7 @@ import { createServer as createHttpsServer } from 'node:https'
 import { deciderAnswer, egressDecider } from './egress-decider.test-support'
 import { CliError } from './errors'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
+import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
 import { engineUnit, freePort } from './runner-engine'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -52,19 +53,27 @@ const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--us
 
 const obstacle = await Effect.runPromise(environmentObstacle().pipe(Effect.provide(BunServices.layer)))
 
-/** Why this machine cannot build Kitman's Environment image, if it cannot. */
-const buildObstacle =
+/** Why this machine cannot build or save an image, if it cannot. */
+const dockerObstacle =
   obstacle ??
   (await Effect.runPromise(
     runCommand('docker', ['info']).pipe(
       Effect.as(undefined),
-      Effect.orElseSucceed(() => 'no Docker answers to build the image with'),
+      Effect.orElseSucceed(() => 'no Docker answers to make the image with'),
       Effect.provide(BunServices.layer)
     )
   ))
 
-/** The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. */
-const engineService = Effect.gen(function* () {
+const lookupObstacle =
+  dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
+
+/**
+ * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
+ * the command it gives for the service's directory starts the Engine.
+ */
+const engineService = Effect.fnUntraced(function* (
+  startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
+) {
   const fs = yield* FileSystem.FileSystem
 
   const cache = yield* Config.String('XDG_CACHE_HOME').pipe(
@@ -90,12 +99,16 @@ const engineService = Effect.gen(function* () {
   yield* fs.makeDirectory(files.images)
   yield* fs.makeDirectory(units, { recursive: true })
 
+  const starter = startedBy === undefined ? [] : yield* startedBy(directory)
+
   yield* Effect.acquireRelease(
     Effect.gen(function* () {
       const port = yield* freePort(runnerId)
       yield* fs.writeFileString(
         `${units}/${unit}`,
-        engineUnit({ runnerId, files, version: pinnedEngine.version, port })
+        engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
+          [prefix, ...starter.map(word => `${word} `)].join('')
+        )
       )
       yield* systemctl('daemon-reload')
       yield* systemctl('start', unit)
@@ -125,7 +138,7 @@ class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineF
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
-    const { files, unit } = yield* engineService
+    const { files, unit } = yield* engineService()
     const machines = mediatedMachines(files.socket)
 
     return Layer.mergeAll(
@@ -295,6 +308,41 @@ const udpListener = Effect.gen(function* () {
 const containerRun = `tar -chC / $(ldd /bin/sh | grep -o '/[^ ]*') bin/sh 2>/dev/null | docker import - local >/dev/null
 docker run --rm local /bin/sh -c 'echo hello'`
 
+/** An Engine whose VMs reach nothing but this machine, an image it has, and the names looked up outside its VMs. */
+const engineInOwnNetwork = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+
+  const { files } = yield* engineService(directory =>
+    Effect.gen(function* () {
+      const script = `${directory}/own-network.sh`
+      yield* fs.writeFileString(script, ownNetworkScript(`${directory}/lookups`))
+
+      return inOwnNetwork(script)
+    })
+  )
+
+  const image = `${files.images}/alpine.tar`
+  yield* runCommand('docker', ['pull', '--quiet', images.alpine])
+  yield* runCommand('docker', ['save', '--output', image, images.alpine])
+
+  return {
+    machines: mediatedMachines(files.socket),
+    image,
+    lookups: Effect.map(fs.readFileString(`${files.directory}/lookups`), names => names.split('\n').filter(Boolean))
+  }
+})
+
+/** For VMs that open no TCP connection. */
+const unusedBinding: EgressBinding = { address: '127.0.0.1:9', token: 'a'.repeat(64), mediated: true }
+
+/** Asks the VM's own resolver, its gateway and two public resolvers for `name`, and prints NXDOMAIN for each such answer. */
+const asksEachResolver = (name: string) =>
+  `gateway=$(ip route | awk '/^default/ { print $3 }')
+for server in "" "$gateway" 1.1.1.1 8.8.8.8; do
+  for type in a txt; do timeout 5 nslookup -type=$type ${name} $server 2>&1 | grep -o NXDOMAIN & done
+done
+wait`
+
 /** What mise finds a checkout to name, of tools it could not have fetched. */
 const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
 echo 26.15.1 >.nvmrc
@@ -320,7 +368,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
       ({ skip }) =>
         Effect.gen(function* () {
-          skip(buildObstacle !== undefined, buildObstacle)
+          skip(dockerObstacle !== undefined, dockerObstacle)
 
           const engine = yield* Engine
           const files = yield* EngineFilesUnderTest
@@ -595,6 +643,28 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           expect(received).toEqual([{ host: authority(otherHost), authorization: undefined }])
           expect(flows).toMatchObject([{ destination }, { destination }])
         }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "keeps a VM's lookups inside once smolvm's own resolver is closed",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(lookupObstacle !== undefined, lookupObstacle)
+
+          const { machines, image, lookups } = yield* engineInOwnNetwork
+          const closed = yield* machines.create(image, { allowedHosts: [] })
+          const open = yield* machines.create(image)
+          yield* machines.start(closed, unusedBinding)
+          yield* machines.start(open, unusedBinding)
+
+          expect(yield* machines.shell(closed, asksEachResolver('from-closed.example.org'))).toBe(
+            'NXDOMAIN\n'.repeat(8)
+          )
+          // The same queries from a VM whose resolver is open show that the record holds what leaves a VM.
+          yield* machines.shell(open, asksEachResolver('from-open.example.org'))
+          expect([...new Set(yield* lookups)]).toEqual(['from-open.example.org'])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
     )
 
     // A machine busy with every other test can take longer, so only `test:environments` measures it.
