@@ -68,7 +68,7 @@ kitman run start build ENG-143 --override-blockers
 
 ## With others
 
-Invite teammates under **Settings → Workspace membership**. Everyone in the Workspace sees every Team, and can join any of them.
+Invite teammates under **Settings → Members**. Everyone in the Workspace sees every Team and can join it, except a private one. That's for its members only.
 
 ## From the keyboard
 

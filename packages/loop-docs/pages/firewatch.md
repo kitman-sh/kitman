@@ -1,6 +1,6 @@
 ## How it runs
 
-An alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again is noted there, not investigated twice.
+An alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again within six hours is noted there, not investigated twice.
 
 An agent looks for the cause and writes it on the Task, with its sources and how sure it is. When the fix is in code, it offers a [Build](/docs/loops/build).
 

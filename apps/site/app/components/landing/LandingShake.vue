@@ -1,12 +1,16 @@
 <script setup lang="ts">
+const card = useTemplateRef<HTMLElement>('card')
+
 const merged = ref(false)
+
+useKeptFocus(card, merged)
 
 /** It holds out a paw while the button waits. */
 const paw = ref(false)
 
 let back: ReturnType<typeof setTimeout> | undefined
 
-const approve = () => {
+const merge = () => {
   merged.value = true
   clearTimeout(back)
   back = setTimeout(() => {
@@ -29,13 +33,13 @@ const checks = [
     <div class="wrap section halves">
       <div class="stack words">
         <h2 class="display shout">Shake<BallDot color="var(--white)" /></h2>
-        <p class="says">You approve, it merges. Every pull request shows what was checked, and what wasn’t.</p>
+        <p class="says">You say merge, it merges. Every pull request shows what was checked, and what wasn’t.</p>
       </div>
       <div class="desk">
         <div :class="['partner', { hop: merged, paw: paw || merged }]">
           <KitmanDog class="wag" ground="var(--ball)" />
         </div>
-        <div class="card">
+        <div ref="card" class="card" tabindex="-1">
           <p class="kind"><code>#482</code>GitHub or GitLab</p>
           <h3>Add SSO to the admin app</h3>
           <ul class="quiet-list">
@@ -47,13 +51,13 @@ const checks = [
             v-if="!merged"
             type="button"
             class="button"
-            @click="approve"
+            @click="merge"
             @pointerenter="paw = true"
             @pointerleave="paw = false"
             @focus="paw = true"
             @blur="paw = false"
           >
-            Approve
+            Merge
           </button>
           <p v-else class="landed" role="status"><span class="stamp">Merged</span></p>
         </div>

@@ -1,3 +1,4 @@
+import { guidePath } from '@kitman/core/plain-guide'
 import type { DocSection } from './docs-index-build'
 import { docsIndex } from './docs-index.generated'
 
@@ -161,7 +162,7 @@ export function searchDocs(input: { readonly query: string; readonly limit?: num
 /** A section's whole text with the sections nested under it; a guide's slug reads the whole guide. */
 export function readDoc(input: { readonly path: string }): DocsReadResult {
   const sections = docsIndex
-  const path = pathOfLink(input.path.trim())
+  const path = guidePath(pathOfLink(input.path.trim()))
 
   const exact = sections.findIndex(section => section.path === path)
 

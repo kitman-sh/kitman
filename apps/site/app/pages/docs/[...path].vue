@@ -26,15 +26,19 @@ const markdown = `/docs/${path}.md`
 
 usePage({ title: `${guide.title} · Kitman`, description: guide.description, markdown })
 
-const asMarkdown = async () => {
-  const text = await $fetch<string>(markdown, { responseType: 'text' })
-  await navigator.clipboard.writeText(text)
-}
+const asMarkdown = async () => new Blob([await $fetch<string>(markdown, { responseType: 'text' })], { type: 'text/plain' })
 
 const copied = ref(false)
 
 const copyPage = async () => {
-  await asMarkdown()
+  try {
+    // Safari copies only what a press asks for at once, so it gets the promise of the text.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': asMarkdown() })])
+  } catch {
+    // The label stays, so nobody thinks it worked.
+    return
+  }
+
   copied.value = true
   setTimeout(() => {
     copied.value = false

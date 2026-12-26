@@ -22,7 +22,7 @@ const Input = Schema.Struct({
   }),
   autoFix: Schema.optional(Schema.Boolean).annotate({
     description:
-      'Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it.'
+      'Starts a fix when nobody answers within an hour, if the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it.'
   })
 })
 

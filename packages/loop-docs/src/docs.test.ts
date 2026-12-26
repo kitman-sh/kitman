@@ -22,6 +22,7 @@ const examples = readdirSync(path.join(packageRoot, 'examples'), { recursive: tr
 /** The pages whose TypeScript examples must be regions of the typechecked examples. */
 const pages = [
   'docs/loops/authoring.md',
+  'packages/sdk/README.md',
   ...readdirSync(path.join(repositoryRoot, 'apps/web/content/docs'), { recursive: true, encoding: 'utf8' })
     .filter(file => file.endsWith('.md'))
     .map(file => `apps/web/content/docs/${file}`)

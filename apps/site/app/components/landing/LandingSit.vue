@@ -4,7 +4,11 @@ const choices = [
   { name: 'Redis', why: 'Faster, one more thing to run.', recommended: false }
 ] as const
 
+const question = useTemplateRef<HTMLElement>('question')
+
 const answer = ref('')
+
+useKeptFocus(question, answer)
 
 let back: ReturnType<typeof setTimeout> | undefined
 
@@ -28,7 +32,7 @@ onBeforeUnmount(() => clearTimeout(back))
       </div>
       <div class="seat">
         <KitmanDog :class="['wag-slow blink sitter', answer && 'hop']" ground="var(--white)" tip="var(--butter)" />
-        <div class="question">
+        <div ref="question" class="question" tabindex="-1">
           <template v-if="answer === ''">
             <h3>Where should sessions live?</h3>
             <button

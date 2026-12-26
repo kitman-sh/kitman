@@ -35,7 +35,7 @@ kitman run start plan "single sign-on for the admin app"
 ::
 
 > [!TIP]
-> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it.
+> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it. A plan its reviewer still disputes waits for you.
 
 ## What you give it
 
@@ -44,7 +44,7 @@ kitman run start plan "single sign-on for the admin app"
 | `words` | What to plan; required unless mode is file. |
 | `missionId` | The Mission the plan's Tasks land in. |
 | `branch` | The branch the plan is delivered to; each repository's default branch when left out. |
-| `implement` | Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise. |
+| `implement` | Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise. |
 
 In a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run.
 

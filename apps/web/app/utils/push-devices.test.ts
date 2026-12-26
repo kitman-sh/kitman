@@ -5,7 +5,8 @@ import {
   endpointHashOf,
   pushApi,
   pushSupportOf,
-  pushWorkerUrl
+  pushWorkerUrl,
+  replaceRootWorker
 } from './push-devices'
 
 const android =
@@ -55,7 +56,10 @@ describe('push keys', () => {
   })
 
   test('tells the worker where the API is', () => {
-    expect(pushWorkerUrl('https://api.kitman.example')).toBe('/sw.js?api=https%3A%2F%2Fapi.kitman.example%2Fv1')
+    const query = '?api=https%3A%2F%2Fapi.kitman.example%2Fv1'
+
+    expect(pushWorkerUrl('https://api.kitman.example', '/')).toBe(`/sw.js${query}`)
+    expect(pushWorkerUrl('https://api.kitman.example', '/app/')).toBe(`/app/sw.js${query}`)
   })
 })
 
@@ -91,64 +95,171 @@ describe('pushApi', () => {
   })
 })
 
-describe('service worker notificationclick origin validation', () => {
-  type SwNotificationClickEvent = {
-    readonly action: string
-    readonly notification: { readonly close: () => void; readonly data: { readonly url: string } }
+describe('replaceRootWorker', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const endpoint = 'https://push.example.com/a'
+
+  type Subscribed = { readonly endpoint: string; readonly options: { readonly applicationServerKey: string } }
+
+  const registration = (scriptURL: string, scope: string, subscription: Subscribed | null) => ({
+    active: { scriptURL },
+    scope,
+    unregister: vi.fn<() => Promise<boolean>>(async () => true),
+    pushManager: {
+      getSubscription: vi.fn<() => Promise<Subscribed | null>>(async () => subscription),
+      subscribe: vi.fn<(options: PushSubscriptionOptionsInit) => Promise<Pick<PushSubscription, 'toJSON'>>>(
+        async () => ({
+          toJSON: () => ({ endpoint: 'https://push.example.com/b', keys: { p256dh: 'k', auth: 'a' } })
+        })
+      )
+    }
+  })
+
+  const root = (subscription: Subscribed | null) =>
+    registration('https://kitman.example/sw.js?api=x', 'https://kitman.example/', subscription)
+
+  const replace = async (
+    worker: ReturnType<typeof registration>,
+    registrations: readonly ReturnType<typeof registration>[]
+  ) => {
+    const calls: string[] = []
+
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistrations: async () => registrations } })
+    vi.stubGlobal('fetch', async (input: string, init?: { readonly method: string; readonly body?: string }) => {
+      calls.push(`${init?.method} ${input} ${init?.body ?? ''}`.trim())
+
+      const answer =
+        init?.method === 'GET'
+          ? {
+              devices: [
+                {
+                  id: 'old',
+                  endpointHash: await endpointHashOf(endpoint),
+                  label: 'Phone',
+                  events: ['run_done'],
+                  enabled: false
+                }
+              ]
+            }
+          : { id: 'new' }
+
+      return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } })
+    })
+
+    // SAFETY: test double; only the members replaceRootWorker reads are provided.
+    await replaceRootWorker(worker as never, pushApi(''))
+
+    return calls
+  }
+
+  test('moves the device with its choices, then removes the worker at the root', async () => {
+    const former = root({ endpoint, options: { applicationServerKey: 'key' } })
+    const worker = registration('https://kitman.example/app/sw.js?api=x', 'https://kitman.example/app/', null)
+
+    expect(await replace(worker, [worker, former])).toEqual([
+      'GET /v1/me/push',
+      'PUT /v1/me/push/devices {"endpoint":"https://push.example.com/b","keys":{"p256dh":"k","auth":"a"},"label":"Phone","events":["run_done"]}',
+      'PATCH /v1/me/push/devices/new {"enabled":false}',
+      'DELETE /v1/me/push/devices/old'
+    ])
+    expect(worker.pushManager.subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: 'key' })
+    expect(former.unregister).toHaveBeenCalledOnce()
+  })
+
+  test('keeps the worker of an app served at the root', async () => {
+    const worker = root(null)
+
+    expect(await replace(worker, [worker])).toEqual([])
+    expect(worker.unregister).not.toHaveBeenCalled()
+  })
+})
+
+describe('the service worker', () => {
+  type SwEvent = {
+    readonly action?: string
+    readonly data?: { readonly json: () => object }
+    readonly notification?: { readonly close: () => void; readonly data: { readonly url: string } }
     readonly waitUntil: (promise: Promise<unknown>) => void
   }
 
-  test('opens same-origin URLs and ignores cross-origin URLs', async () => {
+  const workerAt = async (app: string, windows: readonly string[] = []) => {
     const { readFileSync } = await import('node:fs')
     const { runInNewContext } = await import('node:vm')
-    const source = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8')
-    const listeners = new Map<string, (event: SwNotificationClickEvent) => void>()
+    const listeners = new Map<string, (event: SwEvent) => void>()
     const opened: string[] = []
-    const navigated: string[] = []
+    const icons: string[] = []
 
-    const sandbox = {
+    const clients = windows.map(url => ({
+      url,
+      focus: async () => {},
+      navigate: async (target: string) => {
+        opened.push(`${url} -> ${target}`)
+      }
+    }))
+
+    runInNewContext(readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8'), {
       URL,
       Notification: { prototype: {} },
       fetch: vi.fn<typeof fetch>(),
       self: {
-        location: { href: 'https://app.kitman.example/sw.js', origin: 'https://app.kitman.example' },
-        skipWaiting: vi.fn<() => void>(),
+        location: { href: `${app}sw.js?api=https%3A%2F%2Fapi.kitman.example%2Fv1`, origin: new URL(app).origin },
         clients: {
-          claim: vi.fn<() => void>(),
-          matchAll: vi.fn<() => Promise<readonly []>>(async () => []),
-          openWindow: vi.fn<(url: string) => Promise<void>>(async (url: string) => {
+          matchAll: async () => clients,
+          openWindow: async (url: string) => {
             opened.push(url)
-          })
+          }
         },
-        registration: { showNotification: vi.fn<() => void>() },
-        addEventListener: (name: string, fn: (event: SwNotificationClickEvent) => void) => {
-          listeners.set(name, fn)
+        registration: {
+          showNotification: async (_title: string, options: { readonly icon: string }) => {
+            icons.push(options.icon)
+          }
+        },
+        addEventListener: (name: string, listener: (event: SwEvent) => void) => {
+          listeners.set(name, listener)
         }
       }
+    })
+
+    const send = async (name: string, event: Omit<SwEvent, 'waitUntil'>) => {
+      const pending: Promise<unknown>[] = []
+
+      listeners.get(name)?.({ ...event, waitUntil: promise => pending.push(promise) })
+      await Promise.all(pending)
     }
 
-    runInNewContext(source, sandbox)
-    const onClick = listeners.get('notificationclick')
-    expect(onClick).toBeDefined()
-
-    const click = async (url: string) => {
-      let pending: Promise<unknown> | undefined
-      onClick?.({
-        action: '',
-        notification: { close: vi.fn<() => void>(), data: { url } },
-        waitUntil: (promise: Promise<unknown>) => {
-          pending = promise
-        }
-      })
-      await pending
+    return {
+      opened,
+      icons,
+      click: (url: string) =>
+        send('notificationclick', { action: '', notification: { close: () => {}, data: { url } } }),
+      push: () => send('push', { data: { json: () => ({ title: 'A Run failed', url: '/runs/1' }) } })
     }
+  }
 
-    await click('https://evil.example/phish')
-    await click('javascript:alert(1)')
-    expect(opened).toEqual([])
-    expect(navigated).toEqual([])
+  test.each(['https://kitman.example/', 'https://kitman.example/app/'])(
+    'shows its icon and opens the pages of the app at %s, and nothing else',
+    async app => {
+      const worker = await workerAt(app)
 
-    await click('/inbox?item=1')
-    expect(opened).toEqual(['https://app.kitman.example/inbox?item=1'])
+      await worker.push()
+      expect(worker.icons).toEqual([`${app}icons/kitman-192.png`])
+
+      await worker.click('https://evil.example/phish')
+      await worker.click('//evil.example/phish')
+      await worker.click('javascript:alert(1)')
+      expect(worker.opened).toEqual([])
+
+      await worker.click('/inbox?item=1')
+      expect(worker.opened).toEqual([`${app}inbox?item=1`])
+    }
+  )
+
+  test('uses an open window of the app, not one of the site around it', async () => {
+    const app = 'https://kitman.example/app/'
+    const worker = await workerAt(app, ['https://kitman.example/docs', `${app}runs`])
+
+    await worker.click('/inbox')
+    expect(worker.opened).toEqual([`${app}runs -> ${app}inbox`])
   })
 })

@@ -7,6 +7,7 @@ import {
   type RunFileSearchLimits
 } from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
+import { webOrigin } from '@kitman/core/web-address'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
@@ -20,6 +21,7 @@ export interface AppConfigValue {
   readonly postgresUrl: Redacted.Redacted<string>
   readonly betterAuthSecret: Redacted.Redacted<string>
   readonly betterAuthUrl: string
+  /** The web app's public address, with the path it is served at when that is not the root. */
   readonly webAppUrl?: string
   readonly githubClientId?: string
   readonly githubClientSecret?: Redacted.Redacted<string>
@@ -37,6 +39,8 @@ export interface AppConfigValue {
   /** The public intake's requests per hour per source address; absent (auto), no per-address limit. */
   readonly feedbackIntakeRateLimit?: number
   readonly authCookieDomain?: string
+  /** Whether anyone may make an account with an email address and a password; off unless `true`. */
+  readonly passwordSignUp?: boolean
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
   readonly assetS3?: {
     readonly endpoint: string
@@ -172,6 +176,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     )).trim()
 
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
+    const passwordSignUp = yield* Config.String('KITMAN_ENABLE_PASSWORD_SIGN_UP').pipe(Config.withDefault(''))
 
     const githubAppKeys = [
       'GITHUB_APP_SLUG',
@@ -430,7 +435,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       cliOauthClientId: cliOauthClientId.trim() || 'kitman-cli',
       corsOrigins: corsOriginsRaw
         .split(',')
-        .map(origin => origin.trim())
+        .map(origin => webOrigin(origin.trim()))
         .filter(Boolean),
       port,
       hosting,
@@ -440,6 +445,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         ? undefined
         : { feedbackIntakeRateLimit: Number(feedbackIntakeRateLimit) }),
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
+      passwordSignUp: passwordSignUp.trim() === 'true',
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,
       assetPresignSeconds,

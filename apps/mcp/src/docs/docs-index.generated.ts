@@ -224,7 +224,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "kits#publishing-to-npm",
     "level": 2,
     "link": "https://kitman.sh/docs/kits#publishing-to-npm",
-    "text": "## Publishing to npm\n\nAdd `kitman kit build` to `prepack` in the Kit's `package.json`:\n\n```json\n{ \"scripts\": { \"prepack\": \"kitman kit build\" } }\n```\n\n`kitman kit build` writes the bundle, setup archives and declarations into `dist/kit` and names them in `package.json`'s `kitman` field, so `npm publish` ships the built Kit. There is no Kitman publish command. A package published without the build cannot be added."
+    "text": "## Publishing to npm\n\nAdd `kitman kit build` to `prepack` in the Kit's `package.json`, and a `version`. A Kit that `kitman init --kit` made also has `\"private\": true`, which npm refuses to publish: take it out.\n\n```json\n{ \"version\": \"1.0.0\", \"scripts\": { \"prepack\": \"kitman kit build\" } }\n```\n\n`kitman kit build` writes the bundle, setup archives and declarations into `dist/kit` and names them in `package.json`'s `kitman` field, so `npm publish` ships the built Kit. There is no Kitman publish command. A package published without the build cannot be added."
   },
   {
     "title": "Kits Guide › Listing, installing and removing",
@@ -259,7 +259,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loop-operations",
     "level": 1,
     "link": "https://kitman.sh/docs/loop-operations",
-    "text": "Agent guide for Loop catalog, Run inspection, and forking a Loop.\n\nA Loop is a program built of Steps: the Steps it defines and the Steps Kitman lends, such as an agent's work, a Question or a verification. Its definition declares the Input it takes, the Output it gives, the Agents it runs, the When Clauses that start it and the capabilities it needs. A Run is one execution of a Loop, and the Run page draws the Loop's outline, every Step, branch, repeat and end, with the Run's progress over it.\n\nUse the Loop catalog to inspect whether a Loop is enabled, what can trigger it, and what capabilities it can use. Use the Run inspector to review step status, attempts, waiting or blocked states, safe output, runner attribution, contracts, and package references.\n\nA Loop changes only at its Kit's source. To change a shipped Loop, fork it: the fork replaces one of its Steps and keeps the rest, as the [Kits Guide](kits.md#forking-a-shipped-loop) shows, and deploying the fork makes it the Loop its layer runs.\n\nAgents should record implementation evidence, verification, and delivery artifacts in Kitman. Human governance remains explicit for approval, Memory acceptance, and Task completion."
+    "text": "Agent guide for Loop catalog, Run inspection, and forking a Loop.\n\nA Loop is a program built of Steps: the Steps it defines and the Steps Kitman lends, such as an agent's work, a Question or a verification. Its definition declares the Input it takes, the Output it gives, the Agents it runs, the When Clauses that start it and the capabilities it needs. A Run is one execution of a Loop, and the Run page draws the Loop's outline, every Step, branch, repeat and end, with the Run's progress over it.\n\nUse the Loop catalog to inspect whether a Loop is enabled, what can trigger it, and what capabilities it can use. Use the Run inspector to review step status, attempts, waiting or blocked states, safe output, runner attribution, contracts, and package references.\n\nA Loop changes only at its Kit's source. To change a shipped Loop, fork it: the fork replaces one of its Steps and keeps the rest, as the [Kits Guide](/docs/kits#forking-a-shipped-loop) shows, and deploying the fork makes it the Loop its layer runs.\n\nAgents should record implementation evidence, verification, and delivery artifacts in Kitman. Human governance remains explicit for approval, Memory acceptance, and Task completion."
   },
   {
     "title": "Loop Operations Guide › Intent",
@@ -658,7 +658,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/firewatch#how-it-runs",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/firewatch#how-it-runs",
-    "text": "## How it runs\n\nAn alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again is noted there, not investigated twice.\n\nAn agent looks for the cause and writes it on the Task, with its sources and how sure it is. When the fix is in code, it offers a [Build](/docs/loops/build)."
+    "text": "## How it runs\n\nAn alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again within six hours is noted there, not investigated twice.\n\nAn agent looks for the cause and writes it on the Task, with its sources and how sure it is. When the fix is in code, it offers a [Build](/docs/loops/build)."
   },
   {
     "title": "Firewatch › Start it",
@@ -686,7 +686,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/firewatch#what-you-give-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/firewatch#what-you-give-it",
-    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `alert` | The alert as the monitoring Connection received it. |\n| `repoBindingId` | Where a fix is built; the Team's default repository when left out. |\n| `windowHours` | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. |\n| `autoFix` | Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input firewatch` sets one for every Run."
+    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `alert` | The alert as the monitoring Connection received it. |\n| `repoBindingId` | Where a fix is built; the Team's default repository when left out. |\n| `windowHours` | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. |\n| `autoFix` | Starts a fix when nobody answers within an hour, if the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input firewatch` sets one for every Run."
   },
   {
     "title": "Firewatch › What you get",
@@ -784,7 +784,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops#change-the-code",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#change-the-code",
-    "text": "## Change the code\n\n- [Build](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.\n- [Errand](/docs/loops/errand) A small change by one agent, with no review rally. You look it over.\n- [Tidy](/docs/loops/tidy) Finds the cleanup worth most, and opens it as one pull request.\n- [Hillclimb](/docs/loops/hillclimb) Makes a number better, one proven step at a time.\n- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and explains the rest."
+    "text": "## Change the code\n\n- [Build](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.\n- [Errand](/docs/loops/errand) A small change by one agent, with no review rally. You look it over.\n- [Tidy](/docs/loops/tidy) Finds the cleanup worth most. Say so, and it opens it as one pull request.\n- [Hillclimb](/docs/loops/hillclimb) Makes a number better, one proven step at a time.\n- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green."
   },
   {
     "title": "All 23 Loops › Think first",
@@ -805,7 +805,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops#ship-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#ship-it",
-    "text": "## Ship it\n\n- [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.\n- [Release set](/docs/loops/release-set) Releases several repositories together, or none of them.\n- [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away."
+    "text": "## Ship it\n\n- [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.\n- [Release set](/docs/loops/release-set) Releases several repositories together. None is tagged until every one is ready.\n- [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away."
   },
   {
     "title": "All 23 Loops › Keep watch",
@@ -910,7 +910,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/mission-update#start-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/mission-update#start-it",
-    "text": "## Start it\n\n**On the web**\n\nOpen **Loops**, find it, and press **Run**. The draft lands in your Inbox.\n\n**In a terminal**\n\n```sh\nkitman run start mission-update --input missionId=<mission-id>\n```\n\n**With your agent**\n\n> Draft the Single sign-on Mission’s next update."
+    "text": "## Start it\n\n**On the web**\n\nOpen **Loops**, find it, and press **Run**. The draft lands in the Inbox of the Mission’s lead.\n\n**In a terminal**\n\n```sh\nkitman run start mission-update --input missionId=<mission-id>\n```\n\n**With your agent**\n\n> Draft the Single sign-on Mission’s next update."
   },
   {
     "title": "Mission Update › What you give it",
@@ -945,14 +945,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/plan#start-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/plan#start-it",
-    "text": "## Start it\n\n**On the web**\n\nOpen **Loops**, find it, and press **Run**.\n\n**In a terminal**\n\n```sh\nkitman run start plan \"single sign-on for the admin app\"\n```\n\n**With your agent**\n\n> Start a Kitman Plan: single sign-on for the admin app.\n\n> [!TIP]\n> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it."
+    "text": "## Start it\n\n**On the web**\n\nOpen **Loops**, find it, and press **Run**.\n\n**In a terminal**\n\n```sh\nkitman run start plan \"single sign-on for the admin app\"\n```\n\n**With your agent**\n\n> Start a Kitman Plan: single sign-on for the admin app.\n\n> [!TIP]\n> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it. A plan its reviewer still disputes waits for you."
   },
   {
     "title": "Plan › What you give it",
     "path": "loops/plan#what-you-give-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/plan#what-you-give-it",
-    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `words` | What to plan; required unless mode is file. |\n| `missionId` | The Mission the plan's Tasks land in. |\n| `branch` | The branch the plan is delivered to; each repository's default branch when left out. |\n| `implement` | Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run."
+    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `words` | What to plan; required unless mode is file. |\n| `missionId` | The Mission the plan's Tasks land in. |\n| `branch` | The branch the plan is delivered to; each repository's default branch when left out. |\n| `implement` | Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run."
   },
   {
     "title": "Plan › What you get",
@@ -1036,7 +1036,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/release-set",
     "level": 1,
     "link": "https://kitman.sh/docs/loops/release-set",
-    "text": "Releases several repositories together, or none of them."
+    "text": "Releases several repositories together. None is tagged until every one is ready."
   },
   {
     "title": "Release set › Start it",
@@ -1232,7 +1232,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/sweep",
     "level": 1,
     "link": "https://kitman.sh/docs/loops/sweep",
-    "text": "Rounds up the dependency bot’s updates into one pull request, and explains the rest."
+    "text": "Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green."
   },
   {
     "title": "Sweep › Start it",
@@ -1253,7 +1253,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/sweep#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/sweep#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass. |\n| `summary` | What the sweep did, in a line. |\n| `landed` | The updates the batch took in. |\n| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |\n| `reportArtifactId` | The Artifact holding the report, when it wrote one. |\n| `changeRequest` | The batch's ChangeRequest, when it opened one. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged. |\n| `summary` | What the sweep did, in a line. |\n| `landed` | The updates the batch took in. |\n| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |\n| `reportArtifactId` | The Artifact holding the report, when it wrote one. |\n| `changeRequest` | The batch's ChangeRequest, when it opened one. |"
   },
   {
     "title": "Talk to PM",
@@ -1288,7 +1288,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/tidy",
     "level": 1,
     "link": "https://kitman.sh/docs/loops/tidy",
-    "text": "Finds the cleanup worth most, and opens it as one pull request."
+    "text": "Finds the cleanup worth most. Say so, and it opens it as one pull request."
   },
   {
     "title": "Tidy › Start it",
@@ -1673,7 +1673,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/runners#keep-your-desktop-fast",
     "level": 2,
     "link": "https://kitman.sh/docs/run/runners#keep-your-desktop-fast",
-    "text": "## Keep your desktop fast\n\nIn the background, a Runner only uses CPU nobody else wants:\n\n```sh\nkitman runner settings <runner> --priority background\n```"
+    "text": "## Keep your desktop fast\n\nOn Linux, a Runner in the background only uses CPU nobody else wants:\n\n```sh\nkitman runner settings <runner> --priority background\n```"
   },
   {
     "title": "Runners › How much at once",
@@ -1687,7 +1687,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/runners#one-for-the-team",
     "level": 2,
     "link": "https://kitman.sh/docs/run/runners#one-for-the-team",
-    "text": "## One for the team\n\nA Workspace admin can pair a shared Runner, on a server or in a cluster: **Agents → Runners → Pair a shared Runner**. In a container, keep its credential in a file:\n\n```sh\nkitman pair <code> --credential-file /run/kitman/runner.json\n```\n\n```sh\nkitman runner start --credential-file /run/kitman/runner.json\n```"
+    "text": "## One for the team\n\nA Workspace admin can pair a shared Runner, on a server or in a cluster: **Runners → Shared Runner**. In a container, keep its credential in a file:\n\n```sh\nkitman pair <code> --credential-file /run/kitman/runner.json\n```\n\n```sh\nkitman runner start --credential-file /run/kitman/runner.json\n```"
   },
   {
     "title": "Runners › Take it away",
@@ -1708,14 +1708,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/sandbox#what-it-stops",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#what-it-stops",
-    "text": "## What it stops\n\nAn agent, and the code it writes, can't read:\n\n- your SSH keys, GPG keys and keyrings\n- your Kitman login and registry tokens\n- your browser profiles\n- tokens you exported in your shell\n- what other agents said and did\n\nYour home directory is hidden, apart from the tools on its path and the agent's own login."
+    "text": "## What it stops\n\nAn agent, and the code it writes, can't read:\n\n- your SSH keys and GPG keys\n- your Kitman login and registry tokens\n- your browser profiles\n- tokens you exported in your shell\n- what other agents said and did\n\nYour home directory is hidden, apart from the tools on its path and the agent's own login."
   },
   {
     "title": "Sandbox › What it can reach",
     "path": "run/sandbox#what-it-can-reach",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#what-it-can-reach",
-    "text": "## What it can reach\n\n- Kitman, for its own Step\n- its model provider\n- package registries\n- the repository's git host\n- the hosts you allow\n\n> [!WARNING]\n> An agent can use its own login. If you give the Runner a Claude token from `claude setup-token`, the agent can read it. An `ANTHROPIC_API_KEY` it can use, but not read."
+    "text": "## What it can reach\n\n- Kitman, for its own Step\n- its model provider\n- package registries\n- the repository's git host\n- the hosts you allow\n\n> [!WARNING]\n> An agent can use its own login. If you give the Runner a Claude token from `claude setup-token`, the agent can read it. An `ANTHROPIC_API_KEY` it can use, but not read. On a Mac, Claude Code signs in from your Keychain, and the agent can reach that login."
   },
   {
     "title": "Sandbox › Allow a host",
@@ -1736,14 +1736,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/sandbox#which-sandbox",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#which-sandbox",
-    "text": "## Which sandbox\n\n| Name     | What it is                                                          |\n| -------- | ------------------------------------------------------------------- |\n| `srt`    | The default. The operating system's own sandbox, on Linux and macOS |\n| `docker` | A container for each Step                                           |\n| `host`   | None. You must say so on the machine itself                         |\n\n```sh\nkitman runner settings <runner> --sandbox docker\n```\n\nNobody can switch your sandbox off from the web. That takes a setting on your own machine."
+    "text": "## Which sandbox\n\n| Name     | What it is                                                          |\n| -------- | ------------------------------------------------------------------- |\n| `srt`    | The default. The operating system's own sandbox, on Linux and macOS |\n| `docker` | A container for each Step                                           |\n| `host`   | None. An agent can do anything you can, as you                      |\n\n```sh\nkitman runner settings <runner> --sandbox docker\n```\n\nNobody can switch your sandbox off from the web. That takes a setting on your own machine."
   },
   {
     "title": "Sandbox › What doesn't fit yet",
     "path": "run/sandbox#what-doesnt-fit-yet",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#what-doesnt-fit-yet",
-    "text": "## What doesn't fit yet\n\n- Codex and Antigravity don't run in `srt`.\n- Tests that need Docker or a database on your machine can't reach them. A Postgres is [one line of config](/docs/reference/config#a-database-for-tests).\n\nMore in [the sandbox, in full](/docs/runner-operations#the-sandbox)."
+    "text": "## What doesn't fit yet\n\n- Codex and Antigravity don't run in `srt`. Antigravity only runs on `host`.\n- Tests that need Docker or a database on your machine can't reach them. A Postgres is [one line of config](/docs/reference/config#a-database-for-tests).\n\nMore in [the sandbox, in full](/docs/runner-operations#the-sandbox)."
   },
   {
     "title": "Self-hosting",
@@ -1771,7 +1771,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/self-hosting#settings",
     "level": 2,
     "link": "https://kitman.sh/docs/run/self-hosting#settings",
-    "text": "## Settings\n\nSet these first:\n\n| Variable                           | What it is                        |\n| ---------------------------------- | --------------------------------- |\n| `POSTGRES_URL`                     | The database                      |\n| `BETTER_AUTH_URL`                  | The API's public address          |\n| `BETTER_AUTH_SECRET`               | At least 32 random characters     |\n| `KITMAN_WEB_URL`                   | The app's public address          |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps |\n| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets                  |\n| `KITMAN_HOSTING`                   | `self_hosted`                     |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does."
+    "text": "## Settings\n\nSet these first:\n\n| Variable                           | What it is                        |\n| ---------------------------------- | --------------------------------- |\n| `POSTGRES_URL`                     | The database                      |\n| `BETTER_AUTH_URL`                  | The API's public address          |\n| `BETTER_AUTH_SECRET`               | At least 32 random characters     |\n| `KITMAN_WEB_URL`                   | The app's public address          |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps |\n| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets                  |\n| `KITMAN_HOSTING`                   | `self_hosted`                     |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.\n\nTo serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give the web `NUXT_APP_BASE_URL=/app/`.\n\nAnyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.\n\nFeedback about Kitman goes to kitman.sh. `KITMAN_FEEDBACK_INTAKE_URL=none` keeps it with you."
   },
   {
     "title": "Self-hosting › Sign-in",
@@ -1946,7 +1946,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/connect#your-own-server",
     "level": 2,
     "link": "https://kitman.sh/docs/start/connect#your-own-server",
-    "text": "## Your own server\n\nFor GitHub Enterprise Server or self-managed GitLab, press **Other forges**. It opens **Settings → Repository connections**.\n\nOn GitLab, **Create the token on GitLab** opens your instance's token page with the name and scopes filled in. Create it, paste it, done."
+    "text": "## Your own server\n\nGitHub Enterprise Server or self-managed GitLab? Open **Another forge or a self-managed one**. Later it's under **Settings → Forges**.\n\nOn GitLab, **Create the token on GitLab** opens your instance's token page with the name and scopes filled in. Create it, paste it, done."
   },
   {
     "title": "Connect your code › Checks",
@@ -1981,7 +1981,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/first-fetch#set-up-your-machine",
     "level": 2,
     "link": "https://kitman.sh/docs/start/first-fetch#set-up-your-machine",
-    "text": "## Set up your machine\n\nCopy the command Kitman shows you. Paste it into a terminal on Linux or macOS. Got the CLI already? Then this is all of it:\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. More in [Set up your machine](/docs/start/machine)."
+    "text": "## Set up your machine\n\nCopy the command Kitman shows you. Paste it into a terminal on Linux or macOS. Got the CLI already? Then this is all of it:\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. Then give it what [Linux](/docs/start/machine#on-linux) or [a Mac](/docs/start/machine#on-a-mac) needs for the sandbox."
   },
   {
     "title": "Your first fetch › Throw a task",
@@ -2002,14 +2002,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/first-fetch#merge",
     "level": 2,
     "link": "https://kitman.sh/docs/start/first-fetch#merge",
-    "text": "## Merge\n\n**On the web**\n\nOpen the [Review queue](/docs/use/review), read what was checked, and press **A** to approve.\n\n**In a terminal**\n\nSee what's waiting, then approve it:\n\n```sh\nkitman inbox --unread\n```\n\n```sh\nkitman cr approve <url>\n```\n\n**With your agent**\n\nAgents can't approve for you. Read the pull request, then approve it on GitHub, GitLab or in Kitman.\n\nGood throw. Now do it with something bigger:\n\n- [Plan](/docs/loops/plan) Turns a goal into Tasks, and builds them.\n- [Missions](/docs/use/missions) Work that ships together."
+    "text": "## Merge\n\nOther agents reviewed it, and your checks are green. Now it asks you: **Merge now?** Read the pull request first. It says what was checked, and what wasn't.\n\n**On the web**\n\nPress **Merge** in your [Inbox](/docs/use/inbox).\n\n**In a terminal**\n\n```sh\nkitman run answer <run> \"Merge\"\n```\n\n**With your agent**\n\nYour agent asks you in the chat. Say merge.\n\nNo answer for an hour? Then it leaves the pull request to you. Merge it where you always do.\n\nGood throw. Now do it with something bigger:\n\n- [Plan](/docs/loops/plan) Turns a goal into Tasks, and builds them.\n- [Missions](/docs/use/missions) Work that ships together."
   },
   {
     "title": "Set up your machine",
     "path": "start/machine",
     "level": 1,
     "link": "https://kitman.sh/docs/start/machine",
-    "text": "One command turns your laptop, or a machine in the corner, into the place your agents work.\n\nIn the web, open **Set up your machine** and copy the command. Paste it into a terminal on Linux or macOS. SSH is fine too.\n\nGot the CLI already?\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. The web makes another whenever you ask."
+    "text": "One command turns your laptop, or a machine in the corner, into the place your agents work.\n\nKitman shows you a command while you set up. Later it's under **Runners → Pair a machine**. Paste it into a terminal on Linux or macOS. SSH is fine too.\n\nGot the CLI already?\n\n```sh\nkitman pair <pairing code>\n```\n\nThe code works once, for 10 minutes. The web makes another whenever you ask."
   },
   {
     "title": "Set up your machine › What it does",
@@ -2023,14 +2023,28 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/machine#your-agents",
     "level": 2,
     "link": "https://kitman.sh/docs/start/machine#your-agents",
-    "text": "## Your agents\n\nA Runner uses the agents you already have, with your own logins. Log in to one, then restart the Runner.\n\n| Agent       | Command  |\n| ----------- | -------- |\n| Claude Code | `claude` |\n| Codex       | `codex`  |\n| Pi          | `pi`     |\n| Antigravity | `agy`    |\n\nOn Linux, sandboxed Claude Code needs `ANTHROPIC_API_KEY`, or a token from `claude setup-token` in `CLAUDE_CODE_OAUTH_TOKEN`, in the Runner's environment. Codex and Antigravity don't run in the default sandbox yet. [Runners](/docs/runner-operations#harnesses) has the details."
+    "text": "## Your agents\n\nA Runner uses the agents you already have, with your own logins.\n\n| Agent       | Command  |\n| ----------- | -------- |\n| Claude Code | `claude` |\n| Codex       | `codex`  |\n| Pi          | `pi`     |\n| Antigravity | `agy`    |\n\nLogged in to a new one? Restart the Runner, and it finds it:\n\n```sh\nkitman runner restart <runner>\n```\n\nCodex and Antigravity don't run in the default [sandbox](/docs/run/sandbox) yet. [Runners](/docs/runner-operations#harnesses) has the details."
+  },
+  {
+    "title": "Set up your machine › On Linux",
+    "path": "start/machine#on-linux",
+    "level": 2,
+    "link": "https://kitman.sh/docs/start/machine#on-linux",
+    "text": "## On Linux\n\nTwo more things. The sandbox needs these packages, whatever your distribution calls them:\n\n```sh\nsudo apt install bubblewrap socat ripgrep\n```\n\nAnd it hides your Claude login, so give Claude Code a token of its own:\n\n```sh\nclaude setup-token\n```\n\n```sh\nsystemctl --user edit kitman-runner-<runner id>\n```\n\nAdd these two lines, then restart the Runner:\n\n```ini\n[Service]\nEnvironment=CLAUDE_CODE_OAUTH_TOKEN=<the token>\n```\n\nAn API key works the same way, as `ANTHROPIC_API_KEY`."
+  },
+  {
+    "title": "Set up your machine › On a Mac",
+    "path": "start/machine#on-a-mac",
+    "level": 2,
+    "link": "https://kitman.sh/docs/start/machine#on-a-mac",
+    "text": "## On a Mac\n\nThe sandbox needs one package. Your Claude login works as it is.\n\n```sh\nbrew install ripgrep\n```"
   },
   {
     "title": "Set up your machine › Something off?",
     "path": "start/machine#something-off",
     "level": 2,
     "link": "https://kitman.sh/docs/start/machine#something-off",
-    "text": "## Something off?\n\n```sh\nkitman runner doctor\n```\n\nIt names each Runner here, the agents it found, and what the others lack.\n\nTo repair a machine or a checkout, run this in a repository. It fixes only what's missing:\n\n```sh\nkitman init\n```"
+    "text": "## Something off?\n\n```sh\nkitman runner doctor\n```\n\nIt names each Runner here with its id, the agents it found, and what the others lack.\n\nTo repair a machine or a checkout, run this in a repository. It fixes only what's missing:\n\n```sh\nkitman init\n```"
   },
   {
     "title": "What is Kitman?",
@@ -2044,7 +2058,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/what-is-kitman#what-happens-to-a-task",
     "level": 2,
     "link": "https://kitman.sh/docs/start/what-is-kitman#what-happens-to-a-task",
-    "text": "## What happens to a Task\n\n1. You move it to **Ready for agents**.\n2. A **Loop** starts. For a Feature or a Bug that is [Build](/docs/loops/build).\n3. An agent writes the change on a branch, on your own machine.\n4. Your checks run. Other agents review it.\n5. If something is yours to decide, it asks you.\n6. A pull request opens, saying what was checked and what wasn't.\n7. You approve. It merges."
+    "text": "## What happens to a Task\n\n1. You move it to **Ready for agents**.\n2. A **Loop** starts. For a Feature or a Bug that is [Build](/docs/loops/build).\n3. An agent writes the change on a branch, on your own machine.\n4. Your checks run. Other agents review it.\n5. If something is yours to decide, it asks you.\n6. A pull request opens, saying what was checked and what wasn't.\n7. It asks if it should merge. You say so, and it does."
   },
   {
     "title": "What is Kitman? › The words",
@@ -2184,14 +2198,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "teach/first-loop#get-a-kit",
     "level": 2,
     "link": "https://kitman.sh/docs/teach/first-loop#get-a-kit",
-    "text": "## Get a Kit\n\n```sh\nkitman init --kit acme-kit\n```\n\nYou get a Kit with an example Loop, its test, and a pipeline that deploys it."
+    "text": "## Get a Kit\n\n```sh\nkitman init --kit acme-kit\n```\n\nYou get a Kit with an example Loop, its test, and a GitLab pipeline that deploys it."
   },
   {
     "title": "Your first Loop › Write it",
     "path": "teach/first-loop#write-it",
     "level": 2,
     "link": "https://kitman.sh/docs/teach/first-loop#write-it",
-    "text": "## Write it\n\nThis one has an agent fix a ticket, another agent review it, and you decide:\n\n```ts [loops/second-opinion.ts]\nimport * as Effect from 'effect/Effect'\nimport * as Schema from 'effect/Schema'\nimport { agent, ask, defineLoop } from '@kitman-sh/sdk/loop'\n\nconst implementer = agent('implementer')\n\nconst reviewer = agent('reviewer')\n\nexport default defineLoop({\n  id: 'second-opinion',\n  title: 'Second opinion',\n  input: Schema.Struct({ ticket: Schema.String }),\n  output: Schema.Struct({ merge: Schema.Boolean, summary: Schema.String }),\n  agents: { implementer: 'implementer', reviewer: 'reviewer' },\n  checkout: 'write',\n  capabilities: ['agent_work', 'ask'],\n  run: ({ ticket }) =>\n    Effect.gen(function* () {\n      const { summary } = yield* implementer('fix', {\n        prompt: `Fix ${ticket}.`,\n        output: Schema.Struct({ summary: Schema.String })\n      })\n\n      const verdict = yield* reviewer('review', {\n        prompt: `Review the change on this branch: ${summary}`,\n        output: Schema.Struct({ approve: Schema.Boolean, why: Schema.String })\n      })\n\n      const answer = yield* ask('approve', {\n        prompt: 'Merge it?',\n        options: ['Merge', 'Wait'],\n        recommended: verdict.approve ? 'Merge' : 'Wait',\n        recommendationReason: verdict.why\n      })\n\n      return { merge: answer === 'Merge', summary }\n    })\n})\n```\n\n- `run` is the Loop. It reads from top to bottom.\n- Each `yield*` is a Step. Kitman remembers what a Step gave, so a Run that stops goes on from there.\n- `output` is the shape an agent must answer in. Kitman checks it.\n- `agents` says who does what. The names are [Agents](/docs/teach/agents)."
+    "text": "## Write it\n\nThis one has an agent fix a ticket, another agent review it, and you decide:\n\n```ts [loops/second-opinion.ts]\nimport * as Effect from 'effect/Effect'\nimport * as Schema from 'effect/Schema'\nimport { agent, ask, defineLoop } from '@kitman-sh/sdk/loop'\n\nconst implementer = agent('implementer')\n\nconst reviewer = agent('reviewer')\n\nexport default defineLoop({\n  id: 'second-opinion',\n  title: 'Second opinion',\n  input: Schema.Struct({ ticket: Schema.String }),\n  output: Schema.Struct({ merge: Schema.Boolean, summary: Schema.String }),\n  agents: { implementer: 'implementer', reviewer: 'reviewer' },\n  checkout: 'write',\n  capabilities: ['agent_work', 'ask'],\n  run: ({ ticket }) =>\n    Effect.gen(function* () {\n      const { summary } = yield* implementer('fix', {\n        prompt: `Fix ${ticket}.`,\n        output: Schema.Struct({ summary: Schema.String })\n      })\n\n      const verdict = yield* reviewer('review', {\n        prompt: `Review the change on this branch: ${summary}`,\n        output: Schema.Struct({ approve: Schema.Boolean, why: Schema.String })\n      })\n\n      const answer = yield* ask('approve', {\n        prompt: 'Merge it?',\n        options: ['Merge', 'Wait'],\n        recommended: verdict.approve ? 'Merge' : 'Wait',\n        recommendationReason: verdict.why\n      })\n\n      return { merge: answer === 'Merge', summary }\n    })\n})\n```\n\n- `run` is the Loop. It reads from top to bottom.\n- Each `yield*` is a Step. Kitman remembers what a Step gave, so a Run that stops goes on from there.\n- `output` is the shape an agent must answer in. Kitman checks it.\n- `agents` says who does what. The names are [Agents](/docs/teach/agents).\n\nA Loop counts once its Kit lists it:\n\n```ts [kitman.config.ts]\nimport { defineKit } from '@kitman-sh/sdk/loop'\nimport secondOpinion from './loops/second-opinion'\n\nexport default defineKit({\n  loops: [secondOpinion]\n})\n```"
   },
   {
     "title": "Your first Loop › Test it",
@@ -2212,7 +2226,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "teach/first-loop#deploy-it",
     "level": 2,
     "link": "https://kitman.sh/docs/teach/first-loop#deploy-it",
-    "text": "## Deploy it\n\nSee what would change, then do it:\n\n```sh\nkitman deploy --plan\n```\n\n```sh\nkitman deploy\n```\n\nNow anyone in your Workspace can start it, on the web or with `kitman run start second-opinion`."
+    "text": "## Deploy it\n\nSee what would change, then do it:\n\n```sh\nkitman deploy --plan\n```\n\n```sh\nkitman deploy\n```\n\nNow anyone in your Workspace can start it, on the web or in a terminal:\n\n```sh\nkitman run start second-opinion \"the empty list crash\"\n```"
   },
   {
     "title": "Your first Loop › Start from one that works",
@@ -2247,14 +2261,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "teach/publish#from-ci",
     "level": 2,
     "link": "https://kitman.sh/docs/teach/publish#from-ci",
-    "text": "## From CI\n\nTrust one branch once. After that, every merge deploys, with no stored secret:\n\n```sh\nkitman deploy bind --branch main\n```\n\n`kitman init --kit` writes the pipeline for you."
+    "text": "## From CI\n\nTrust one branch once. After that, every merge deploys, with no stored secret:\n\n```sh\nkitman deploy bind --branch main\n```\n\n`kitman init --kit` writes the pipeline for GitLab. On GitHub, copy [this workflow](https://github.com/kitman-sh/kitman/blob/master/docs/loops/ci.md#github-actions)."
   },
   {
     "title": "Publish a Kit › To npm",
     "path": "teach/publish#to-npm",
     "level": 2,
     "link": "https://kitman.sh/docs/teach/publish#to-npm",
-    "text": "## To npm\n\nBuild it before it's packed:\n\n```json [package.json]\n{ \"scripts\": { \"prepack\": \"kitman kit build\" } }\n```\n\nThen publish like any package:\n\n```sh\nnpm publish\n```"
+    "text": "## To npm\n\nA new Kit is private. Take out `\"private\": true`, give it a version, and build it before it's packed:\n\n```json [package.json]\n{\n  \"version\": \"1.0.0\",\n  \"scripts\": { \"prepack\": \"kitman kit build\" }\n}\n```\n\nThen publish like any package:\n\n```sh\nnpm publish\n```"
   },
   {
     "title": "Publish a Kit › Get one",
@@ -2436,7 +2450,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "use/review#say-yes",
     "level": 2,
     "link": "https://kitman.sh/docs/use/review#say-yes",
-    "text": "## Say yes\n\n```sh\nkitman cr approve <url>\n```\n\nOnly a person can. Kitman refuses an approval from your coding agent.\n\nThen merge it where you always do. Or press **Conductor it to merge** on the Run: [Conductor](/docs/loops/conductor) catches the branch up, fixes a red pipeline, and merges."
+    "text": "## Say yes\n\n```sh\nkitman cr approve <url>\n```\n\nOnly a person can. Kitman refuses an approval from your coding agent."
+  },
+  {
+    "title": "Review queue › Merge",
+    "path": "use/review#merge",
+    "level": 2,
+    "link": "https://kitman.sh/docs/use/review#merge",
+    "text": "## Merge\n\nA Build stays with its pull request. Once that's approved and green, your Inbox asks: **Merge now?** Press **Merge**. After an hour without an answer it's yours, to merge where you always do.\n\nIs the Run over? Press **Conductor it to merge** on it. [Conductor](/docs/loops/conductor) catches the branch up, fixes a red pipeline, and asks you the same."
   },
   {
     "title": "Review queue › Let it merge without you",
@@ -2478,7 +2499,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "use/tasks#with-others",
     "level": 2,
     "link": "https://kitman.sh/docs/use/tasks#with-others",
-    "text": "## With others\n\nInvite teammates under **Settings → Workspace membership**. Everyone in the Workspace sees every Team, and can join any of them."
+    "text": "## With others\n\nInvite teammates under **Settings → Members**. Everyone in the Workspace sees every Team and can join it, except a private one. That's for its members only."
   },
   {
     "title": "Tasks › From the keyboard",

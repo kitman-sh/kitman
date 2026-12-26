@@ -8,6 +8,9 @@ use serde::Deserialize;
 
 const DEFAULT_API_URL: &str = "https://api.kitman.sh";
 
+/// The web app that goes with `DEFAULT_API_URL`.
+const DEFAULT_WEB_URL: &str = "https://kitman.sh/app";
+
 /// The API's `KITMAN_WEB_URL` default (apps/api/src/infra/config.ts).
 const LOCAL_WEB_URL: &str = "http://localhost:3010";
 
@@ -122,11 +125,12 @@ fn is_local(api_url: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1")
 }
 
-/// The web app items open in: `KITMAN_WEB_URL`, else the API's own local default beside a local API. Nothing the API
-/// or CLI config publishes names it, so a remote API needs `KITMAN_WEB_URL`.
+/// The web app items open in: `KITMAN_WEB_URL`, else the one that goes with the hosted API or a local one. Nothing the
+/// API or CLI config publishes names it, so any other API needs `KITMAN_WEB_URL`.
 pub fn web_url(api_url: &str, web_url_from_env: Option<String>) -> Result<String, ConfigError> {
     match web_url_from_env.filter(|url| !url.trim().is_empty()) {
         Some(url) => Ok(normalize_api_url(url.trim())),
+        None if api_url == DEFAULT_API_URL => Ok(DEFAULT_WEB_URL.to_string()),
         None if is_local(api_url) => Ok(LOCAL_WEB_URL.to_string()),
         None => Err(ConfigError::NoWebUrl {
             api_url: api_url.to_string(),
@@ -207,10 +211,10 @@ mod tests {
     }
 
     #[test]
-    fn the_web_url_comes_from_the_environment_or_a_local_api() {
+    fn the_web_url_comes_from_the_environment_or_a_known_api() {
         assert_eq!(
-            web_url("https://api.kitman.sh", Some("https://app.kitman.sh/".into())),
-            Ok("https://app.kitman.sh".into())
+            web_url("https://api.kitman.sh", Some("https://kitman.example/app/".into())),
+            Ok("https://kitman.example/app".into())
         );
         assert_eq!(
             web_url("http://localhost:3000", None),
@@ -218,8 +222,12 @@ mod tests {
         );
         assert_eq!(
             web_url("https://api.kitman.sh", None),
+            Ok("https://kitman.sh/app".into())
+        );
+        assert_eq!(
+            web_url("https://api.kitman.example", None),
             Err(ConfigError::NoWebUrl {
-                api_url: "https://api.kitman.sh".into()
+                api_url: "https://api.kitman.example".into()
             })
         );
     }

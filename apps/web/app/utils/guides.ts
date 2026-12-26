@@ -1,4 +1,4 @@
-import { plainGuide } from '@kitman/core/plain-guide'
+import { guidePath, plainGuide } from '@kitman/core/plain-guide'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { parseFrontmatter } from 'comark'
 import { docsGroups } from '../../content/docs-groups'
@@ -8,7 +8,8 @@ const root = '../../content/docs/'
 const files = import.meta.glob<string>('../../content/docs/**/*.md', { query: '?raw', import: 'default', eager: true })
 
 /** A guide by its path, such as `runner-operations` or `loops/build`; `loops/index.md` is the guide `loops`. */
-export const guideAt = (path: string) => {
+export const guideAt = (named: string) => {
+  const path = guidePath(named)
   const markdown = files[`${root}${path}.md`] ?? files[`${root}${path}/index.md`]
 
   if (markdown === undefined) return undefined

@@ -301,16 +301,16 @@ mod tests {
             link: "https://gitlab.com/kitman/merge_requests/5".into(),
         };
         assert_eq!(
-            url_of(&path, "https://app.kitman.sh/"),
-            "https://app.kitman.sh/tasks/task_1"
+            url_of(&path, "https://kitman.example/"),
+            "https://kitman.example/tasks/task_1"
         );
         assert_eq!(
-            url_of(&absolute, "https://app.kitman.sh"),
+            url_of(&absolute, "https://kitman.sh/app"),
             "https://gitlab.com/kitman/merge_requests/5"
         );
         assert_eq!(
-            url_of(&Target::Questions { run_id: "run_1".into() }, "https://app.kitman.sh/"),
-            "https://app.kitman.sh/runs/run_1"
+            url_of(&Target::Questions { run_id: "run_1".into() }, "https://kitman.sh/app/"),
+            "https://kitman.sh/app/runs/run_1"
         );
     }
 
@@ -321,12 +321,12 @@ mod tests {
             id: "x_1".into(),
         };
         assert_eq!(
-            url_of(&target_of_subject(&subject("run")), "https://app.kitman.sh"),
-            "https://app.kitman.sh/runs/x_1"
+            url_of(&target_of_subject(&subject("run")), "https://kitman.sh/app"),
+            "https://kitman.sh/app/runs/x_1"
         );
         assert_eq!(
-            url_of(&target_of_subject(&subject("task")), "https://app.kitman.sh"),
-            "https://app.kitman.sh/inbox"
+            url_of(&target_of_subject(&subject("task")), "https://kitman.sh/app"),
+            "https://kitman.sh/app/inbox"
         );
     }
 

@@ -3,6 +3,9 @@
 // The Kitman API with its version, which the page passes when it registers this worker.
 const api = new URL(self.location.href).searchParams.get('api')
 
+// The app's address, which this file is directly below: the root, or a path such as /app/.
+const app = new URL('.', self.location.href).href
+
 self.addEventListener('install', () => self.skipWaiting())
 
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
@@ -20,35 +23,29 @@ self.addEventListener('push', event => {
       body: message.body,
       tag: message.tag,
       renotify: !message.quiet,
-      icon: '/icons/kitman-192.png',
-      badge: '/icons/kitman-badge-96.png',
+      icon: `${app}icons/kitman-192.png`,
+      badge: `${app}icons/kitman-badge-96.png`,
       data: message,
       actions
     })
   )
 })
 
-const open = async url => {
-  let target
+/** Opens a path of the app's, such as /runs/1; nothing else. */
+const open = async path => {
+  if (!/^\/(?![\\/])/.test(path)) return
 
-  try {
-    target = new URL(url, self.location.origin)
-  } catch {
-    return
-  }
-
-  if (target.origin !== self.location.origin) return
-
+  const address = `${app}${path.slice(1)}`
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-  const shown = windows.find(client => new URL(client.url).origin === self.location.origin)
+  const shown = windows.find(client => client.url.startsWith(app))
 
   if (shown) {
     await shown.focus()
 
-    return shown.navigate(target.href)
+    return shown.navigate(address)
   }
 
-  return self.clients.openWindow(target.href)
+  return self.clients.openWindow(address)
 }
 
 const accept = async message => {

@@ -4,7 +4,7 @@ import type { DocsHit } from '~/composables/useDocsSearch'
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
 
-const { words, hits, chosen, looking, lost, move, go } = useDocsSearch(7)
+const { words, hits, chosen, looking, lost, list, box, move, go } = useDocsSearch(7)
 
 const open = () => {
   words.value = ''
@@ -12,8 +12,7 @@ const open = () => {
 }
 
 const visit = async (hit?: DocsHit) => {
-  dialog.value?.close()
-  await go(hit)
+  if (await go(hit)) dialog.value?.close()
 }
 
 /** ⌘K or Ctrl K anywhere, and `/` unless you are typing. */
@@ -41,17 +40,16 @@ const starts = docsOrder.slice(0, 5)
       <KitmanDog class="wag blink peek" night />
       <input
         v-model="words"
-        type="search"
+        v-bind="box"
         aria-label="Search the docs"
         placeholder="Sniff something out"
-        autocomplete="off"
         autofocus
         @keydown.down.prevent="move(1)"
         @keydown.up.prevent="move(-1)"
         @keydown.enter.prevent="visit()"
       />
       <div class="found">
-        <DocsHits v-if="looking" v-model:chosen="chosen" :hits="hits" :lost="lost" @go="visit" />
+        <DocsHits v-if="looking" v-model:chosen="chosen" :hits="hits" :lost="lost" :list="list" @go="visit" />
         <ul v-else class="quiet-list">
           <li v-for="page in starts" :key="page.path">
             <NuxtLink :to="`/docs/${page.path}`" @click="dialog?.close()">{{ page.text }}</NuxtLink>
@@ -120,7 +118,7 @@ input::placeholder {
 }
 
 .found {
-  max-height: min(60vh, 560px);
+  max-height: min(560px, 100dvh - 260px);
   margin-top: 10px;
   overflow-y: auto;
 }
@@ -138,5 +136,20 @@ a {
 
 a:hover {
   background: var(--mist);
+}
+
+/* A phone on its side: the list needs the room Kitman stands in. */
+@media (max-height: 560px) {
+  dialog {
+    margin-top: 12px;
+  }
+
+  .peek {
+    display: none;
+  }
+
+  .found {
+    max-height: calc(100dvh - 126px);
+  }
 }
 </style>

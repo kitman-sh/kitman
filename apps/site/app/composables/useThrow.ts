@@ -50,6 +50,9 @@ const firstTask = ideas[0].task
 /** Height of the trail's canvas, in px. */
 export const trailHeight = 420
 
+/** Up to this width, in px, the card is under the grass. */
+const narrow = 900
+
 const between = (from: number, to: number, k: number) => from + (to - from) * k
 
 const mix = (from: Point, to: Point, k: number): Point => [between(from[0], to[0], k), between(from[1], to[1], k)]
@@ -147,8 +150,13 @@ export function useThrow(elements: Elements) {
     })
   }
 
+  const stand = () => {
+    Object.assign(pose, { x: 0, y: 0, flip: 1, turn: 0, wide: 1, tall: 1, head: 0, leg: 0, tail: 0 })
+  }
+
   const rest = () => {
-    Object.assign(pose, { x: 0, y: 0, flip: 1, turn: 0, wide: 1, tall: 1, head: 0, leg: 0, tail: 0, mouth: '', dot: 1 })
+    stand()
+    Object.assign(pose, { mouth: '', dot: 1 })
     flying = undefined
     curve = undefined
   }
@@ -224,7 +232,7 @@ export function useThrow(elements: Elements) {
     }
 
     return {
-      small: box.width <= 760,
+      small: box.width <= narrow,
       home: home.offsetLeft + home.offsetWidth / 2,
       door: kennel.offsetLeft + kennel.offsetWidth / 2,
       /** Kitman's size against the size its leaps were drawn for. */
@@ -391,6 +399,7 @@ export function useThrow(elements: Elements) {
     pose.wag = 2.2
 
     for (const _ of [1, 2]) {
+      if (busy) break
       await tween(90, k => {
         pose.wide = 1 + 0.12 * k
         pose.tall = 1 - 0.16 * k
@@ -408,7 +417,10 @@ export function useThrow(elements: Elements) {
       pose.wide = 1.12 - 0.12 * k
       pose.tall = 0.86 + 0.14 * k
     })
-    rest()
+
+    // A throw that began meanwhile keeps its ball.
+    if (busy) stand()
+    else rest()
     cheering = false
     later(900, () => {
       pose.wag = 1

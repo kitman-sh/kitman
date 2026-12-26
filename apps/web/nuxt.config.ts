@@ -95,8 +95,7 @@ export default defineNuxtConfig({
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
         'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
       }
-    },
-    '/decisions': { redirect: '/knowledge?tab=decisions' }
+    }
   },
 
   compatibilityDate: '2024-07-11',

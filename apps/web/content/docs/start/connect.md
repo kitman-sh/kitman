@@ -17,7 +17,7 @@ In the web, press **Connect GitHub** or **Connect GitLab**. Then tick the reposi
 
 ## Your own server
 
-For GitHub Enterprise Server or self-managed GitLab, press **Other forges**. It opens **Settings → Repository connections**.
+GitHub Enterprise Server or self-managed GitLab? Open **Another forge or a self-managed one**. Later it's under **Settings → Forges**.
 
 On GitLab, **Create the token on GitLab** opens your instance's token page with the name and scopes filled in. Create it, paste it, done.
 

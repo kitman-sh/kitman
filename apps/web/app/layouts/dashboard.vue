@@ -366,7 +366,7 @@ async function signOut() {
   signOutError.value = "";
 
   try {
-    const response = await fetch(new URL("/v1/auth/sign-out", config.public.kitmanApiBaseUrl), {
+    const response = await fetch(kitmanApiUrl(config.public.kitmanApiBaseUrl, "/v1/auth/sign-out"), {
       method: "POST",
       credentials: "include",
     });

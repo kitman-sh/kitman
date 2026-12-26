@@ -45,14 +45,17 @@ Trust one branch once. After that, every merge deploys, with no stored secret:
 kitman deploy bind --branch main
 ```
 
-`kitman init --kit` writes the pipeline for you.
+`kitman init --kit` writes the pipeline for GitLab. On GitHub, copy [this workflow](https://github.com/kitman-sh/kitman/blob/master/docs/loops/ci.md#github-actions).
 
 ## To npm
 
-Build it before it's packed:
+A new Kit is private. Take out `"private": true`, give it a version, and build it before it's packed:
 
 ```json [package.json]
-{ "scripts": { "prepack": "kitman kit build" } }
+{
+  "version": "1.0.0",
+  "scripts": { "prepack": "kitman kit build" }
+}
 ```
 
 Then publish like any package:

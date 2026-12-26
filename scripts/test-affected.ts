@@ -36,7 +36,14 @@ export const suites: readonly Suite[] = [
   { run: 'bun run --filter @kitman/npm-release test', reads: ['packages/npm-release/**', 'kits/*/kitman.config.ts'] },
   {
     run: 'bun run --filter @kitman/loop-docs test',
-    reads: ['docs/loops/**', 'apps/web/content/docs/**', 'kits/**', 'packages/loop-docs/**', 'packages/sdk/src/loop/**']
+    reads: [
+      'docs/loops/**',
+      'apps/web/content/docs/**',
+      'kits/**',
+      'packages/loop-docs/**',
+      'packages/sdk/README.md',
+      'packages/sdk/src/loop/**'
+    ]
   },
   { run: 'bun run --filter @kitman/api test:bun', reads: [] },
   { run: 'bun run test:lint-code', reads: ['scripts/lint-*.ts', 'scripts/*thread*.ts', '.oxlintrc.json'] },

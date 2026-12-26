@@ -1,3 +1,9 @@
+/** Guides that are gone, by the path they had, with the guide that says it now. */
+export const movedGuides: ReadonlyMap<string, string> = new Map([['getting-started', 'start/first-fetch']])
+
+/** Where a guide, or a section of one, is now: old pull requests and saved commands still name guides that moved. */
+export const guidePath = (path: string) => movedGuides.get(path.split('#', 1)[0] ?? path) ?? path
+
 const wayTitles = new Map([
   ['web', 'On the web'],
   ['terminal', 'In a terminal'],

@@ -37,6 +37,20 @@ describe('AppConfig', () => {
     })
   )
 
+  it.effect('reads CORS origins without a path, and password sign-up only when asked for', () =>
+    Effect.gen(function* () {
+      const off = yield* Effect.promise(() =>
+        loadConfig({ ...baseConfig, CORS_ORIGINS: 'https://kitman.example/app, http://localhost:3010' })
+      )
+
+      expect(off.corsOrigins).toEqual(['https://kitman.example', 'http://localhost:3010'])
+      expect(off.passwordSignUp).toBe(false)
+
+      const on = yield* Effect.promise(() => loadConfig({ ...baseConfig, KITMAN_ENABLE_PASSWORD_SIGN_UP: 'true' }))
+      expect(on.passwordSignUp).toBe(true)
+    })
+  )
+
   it.effect(
     'disables OpenAPI by default in production unless KITMAN_ENABLE_OPENAPI=true, and reads optional metrics token',
     () =>

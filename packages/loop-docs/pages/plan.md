@@ -8,7 +8,7 @@
 <!-- start -->
 
 > [!TIP]
-> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it.
+> **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it. A plan its reviewer still disputes waits for you.
 
 <!-- inputs -->
 

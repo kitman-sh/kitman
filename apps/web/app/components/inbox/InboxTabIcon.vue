@@ -7,13 +7,15 @@ const unread = useUnreadCount(
   () => props.userId
 )
 
+const address = useAppAddress()
+
 useHead({
   link: [
     {
       key: 'icon',
       rel: 'icon',
       type: 'image/svg+xml',
-      href: () => (unread.value > 0 ? '/favicon-needs-you.svg' : '/favicon.svg')
+      href: () => address.href(unread.value > 0 ? '/favicon-needs-you.svg' : '/favicon.svg')
     }
   ]
 })

@@ -35,6 +35,21 @@ describe('a docs guide', () => {
 
     expect(wrapper.find('a[href="/knowledge/docs/loops/build"]').exists()).toBe(true)
   })
+
+  test('keeps the links between guides below the path the app is served at', async () => {
+    const app = useRuntimeConfig().app
+    const { baseURL } = app
+    app.baseURL = '/app/'
+
+    try {
+      const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/cli' })
+
+      expect(wrapper.find('.kitman-guide a[href="/app/knowledge/docs/kits"]').exists()).toBe(true)
+      expect(wrapper.find('.kitman-guide a[href^="/knowledge/"]').exists()).toBe(false)
+    } finally {
+      app.baseURL = baseURL
+    }
+  })
 })
 
 describe('the guides', () => {

@@ -27,7 +27,7 @@ import * as Scope from 'effect/Scope'
 import { Elysia, type AnyElysia } from 'elysia'
 import { BunAdapter } from 'elysia/adapter/bun'
 import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
-import { BetterAuthService, setAgentToolExecutor, type createAuth } from './auth/auth'
+import { BetterAuthService, ClientAddressHeader, setAgentToolExecutor, type createAuth } from './auth/auth'
 import { domainError, errorStatus, oversightError, validationMessage, validationStatus } from './error-status'
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
 import type { AppConfigValue } from './infra/config'
@@ -46,7 +46,7 @@ import { createMetricsRoutes } from './routes/metrics'
 import { createHostedMcpRoutes } from './routes/hosted-mcp'
 import { LocalAssetRoutes } from './routes/local-assets'
 import { ProviderWebhookRoutes } from './routes/provider-webhooks'
-import { PairingPublicRoutes } from './routes/pairing'
+import { clientOf, PairingPublicRoutes } from './routes/pairing'
 import { FeedbackIntakeRoutes } from './routes/feedback-intake'
 import { installScript } from './pairing/install-script'
 import { createRunnerReleaseRoutes } from './routes/runner-release'
@@ -115,6 +115,14 @@ function betterAuthOpenApiSchema<ValueType>(value: ValueType): BetterAuthOpenApi
   }
 
   return { paths, components: Object.getOwnPropertyDescriptor(value, 'components')?.value }
+}
+
+/** The request with its client's address for Better Auth, which reads none from a chain of proxies. */
+function fromClient(request: Request, server: Parameters<typeof clientOf>[1]) {
+  const headers = new Headers(request.headers)
+  headers.set(ClientAddressHeader, clientOf(request, server))
+
+  return new Request(request, { headers })
 }
 
 function getBetterAuthOpenApi(auth: KitmanAuth) {
@@ -557,8 +565,8 @@ function buildApp<R>(
         detail: { hide: true }
       }
     )
-    .all('/v1/auth', ({ request }) => auth.handler(request), { detail: { hide: true } })
-    .all('/v1/auth/*', ({ request }) => auth.handler(request), { detail: { hide: true } })
+    .all('/v1/auth', ({ request, server }) => auth.handler(fromClient(request, server)), { detail: { hide: true } })
+    .all('/v1/auth/*', ({ request, server }) => auth.handler(fromClient(request, server)), { detail: { hide: true } })
     .ws('/v1/live', liveWebSocketHandlers)
     .ws('/v1/runners/rpc', runnerWebSocketHandlers)
     .get('/.well-known/agent-configuration', ({ request }) =>

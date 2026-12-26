@@ -9,7 +9,7 @@ usePage({
   markdown: '/docs.md'
 })
 
-const { words, hits, chosen, looking, lost, move, go } = useDocsSearch(4)
+const { words, hits, chosen, looking, lost, list, box, move, go } = useDocsSearch(4)
 
 const asks = [
   { text: 'First fetch', query: 'first fetch' },
@@ -48,17 +48,16 @@ const commands = ['kitman docs search "sandbox"', 'kitman docs read loops/build'
           </div>
           <input
             v-model="words"
-            type="search"
+            v-bind="box"
             aria-label="Search the docs"
             placeholder="Search the docs"
-            autocomplete="off"
             @keydown.down.prevent="move(1)"
             @keydown.up.prevent="move(-1)"
             @keydown.enter.prevent="go()"
           />
         </div>
         <div class="under">
-          <DocsHits v-if="looking" v-model:chosen="chosen" class="hits" :hits="hits" :lost="lost" @go="go" />
+          <DocsHits v-if="looking" v-model:chosen="chosen" class="hits" :hits="hits" :lost="lost" :list="list" @go="go" />
           <div v-else class="asks">
             <button v-for="ask in asks" :key="ask.text" type="button" @click="words = ask.query">{{ ask.text }}</button>
           </div>

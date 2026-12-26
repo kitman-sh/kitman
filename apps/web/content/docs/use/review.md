@@ -42,7 +42,11 @@ kitman cr approve <url>
 
 Only a person can. Kitman refuses an approval from your coding agent.
 
-Then merge it where you always do. Or press **Conductor it to merge** on the Run: [Conductor](/docs/loops/conductor) catches the branch up, fixes a red pipeline, and merges.
+## Merge
+
+A Build stays with its pull request. Once that's approved and green, your Inbox asks: **Merge now?** Press **Merge**. After an hour without an answer it's yours, to merge where you always do.
+
+Is the Run over? Press **Conductor it to merge** on it. [Conductor](/docs/loops/conductor) catches the branch up, fixes a red pipeline, and asks you the same.
 
 ## Let it merge without you
 

@@ -2,13 +2,22 @@
 import { site } from '#shared/site'
 import { wayScript } from '~/composables/useWay'
 
-useHead({ script: [{ key: 'way', innerHTML: wayScript }] })
+// Only in the page's file, whose policy names it. Coming from another page, there is nothing to run ahead of.
+if (import.meta.server) useHead({ script: [{ key: 'way', innerHTML: wayScript }] })
 
 const search = useTemplateRef('search')
 
 provide('open-search', () => search.value?.open())
 
 const menu = ref(false)
+
+const button = useTemplateRef<HTMLButtonElement>('button')
+
+const close = () => {
+  if (!menu.value) return
+  menu.value = false
+  button.value?.focus()
+}
 
 const route = useRoute()
 
@@ -24,10 +33,10 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
 
 <template>
   <div>
-    <header class="bar">
+    <header class="bar" @keydown.esc="close">
       <NuxtLink to="/" class="home" aria-label="Kitman home"><KitmanWordmark :height="27" /></NuxtLink>
       <NuxtLink to="/docs" class="docs">Docs</NuxtLink>
-      <button type="button" class="find" @click="search?.open()">
+      <button type="button" class="find" aria-label="Search the docs" @click="search?.open()">
         <SiteIcon name="search" /><span>Search</span><kbd>⌘K</kbd>
       </button>
       <nav aria-label="Main" class="wide">
@@ -36,12 +45,12 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
         <a :href="site.repo" aria-label="Kitman on GitHub"><GithubMark /></a>
       </nav>
       <a :href="site.app" class="button open">Open app</a>
-      <button type="button" class="menu" aria-label="Pages" :aria-expanded="menu" aria-controls="pages" @click="menu = !menu">
+      <button ref="button" type="button" class="menu" aria-label="Pages" :aria-expanded="menu" aria-controls="pages" @click="menu = !menu">
         <SiteIcon :name="menu ? 'close' : 'menu'" :size="22" />
       </button>
     </header>
     <div :class="['frame', { front, menu }]">
-      <aside id="pages" class="side">
+      <aside id="pages" class="side" @keydown.esc="close">
         <DocsWay />
         <DocsNav />
       </aside>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Markdown } from '@comark/vue'
+import MarkdownLink from '~/components/MarkdownLink.vue'
 import { guideAt } from '~/utils/guides'
+
+const components = { a: MarkdownLink }
 
 const route = useRoute()
 
@@ -50,7 +53,7 @@ useSeoMeta({
         <ShellSectionTabs />
 
         <article class="kitman-guide" :aria-label="`${guide.title} guide content`">
-          <Markdown :key="path" :value="guide.body" />
+          <Markdown :key="path" :value="guide.body" :components="components" />
         </article>
       </div>
     </template>

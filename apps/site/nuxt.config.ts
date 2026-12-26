@@ -1,11 +1,17 @@
+import { movedGuides } from '@kitman/core/plain-guide'
 import { fileURLToPath } from 'node:url'
 import { appPages, site } from './shared/site'
+import { sitePages } from './site-pages'
 
 const toApp = Object.fromEntries(
   appPages.flatMap(page => [
     [`/${page}`, { redirect: `${site.app}/${page}` }],
     [`/${page}/**`, { redirect: `${site.app}/${page}/**` }]
   ])
+)
+
+const toGuides = Object.fromEntries(
+  [...movedGuides].map(([from, to]) => [`/docs/${from}`, { redirect: { to: `/docs/${to}`, statusCode: 301 } }] as const)
 )
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
@@ -25,17 +31,13 @@ export default defineNuxtConfig({
   css: ['@kitman/brand/colors.css', '~/assets/css/main.css', '@kitman/brand/dog.css'],
 
   fonts: {
+    // The typefaces are named in the brand's CSS variables. Read there, each also gets a fallback of the same size, so
+    // nothing moves when it arrives.
+    processCSSVariables: true,
     families: [
-      { name: 'Gabarito', weights: ['400 900'], styles: ['normal'], subsets: ['latin'], preload: true, global: true },
-      {
-        name: 'Public Sans',
-        weights: ['400 800'],
-        styles: ['normal'],
-        subsets: ['latin'],
-        preload: true,
-        global: true
-      },
-      { name: 'JetBrains Mono', weights: ['400 700'], styles: ['normal'], subsets: ['latin'], global: true }
+      { name: 'Gabarito', weights: ['400 900'], styles: ['normal'], subsets: ['latin'], preload: true },
+      { name: 'Public Sans', weights: ['400 800'], styles: ['normal'], subsets: ['latin'], preload: true },
+      { name: 'JetBrains Mono', weights: ['400 700'], styles: ['normal'], subsets: ['latin'], preload: false }
     ]
   },
 
@@ -59,10 +61,26 @@ export default defineNuxtConfig({
       failOnError: true,
       routes: ['/', '/404.html', '/sitemap.xml', '/robots.txt', '/llms.txt', '/llms-full.txt'],
       // The app is another service on the same domain.
-      ignore: [path => path === site.app || path.startsWith(`${site.app}/`)]
+      ignore: [path => path === site.app || path.startsWith(`${site.app}/`), path => Object.hasOwn(toApp, path)]
     },
     // The app, the CLI and MCP read the same guides.
-    serverAssets: [{ baseName: 'docs', dir: '../../web/content/docs' }]
+    serverAssets: [{ baseName: 'docs', dir: '../../web/content/docs' }],
+    virtual: {
+      '#site-build': `export const sitePages = ${JSON.stringify(sitePages)}
+export const ogFonts = ${JSON.stringify(fileURLToPath(new URL('./server/og', import.meta.url)))}`
+    }
+  },
+
+  // The first paint waits for no stylesheet.
+  features: { inlineStyles: true },
+
+  experimental: {
+    // The 404 page is a whole page in its file, for a visitor without JavaScript too.
+    prerenderErrorPages: true,
+    defaults: {
+      // A guide's sidebar links every other guide: fetching each one in view costs a phone more than the guide itself.
+      nuxtLink: { prefetchOn: { visibility: false, interaction: true } }
+    }
   },
 
   routeRules: {
@@ -72,11 +90,17 @@ export default defineNuxtConfig({
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+        // The rest of the policy is in each page, by the hashes of its scripts: server/plugins/content-security-policy.ts.
+        'Content-Security-Policy': "frame-ancestors 'none'",
+        // A page names the hashed files of its own build, so it is asked for again each time. Unchanged, it is a 304.
+        'Cache-Control': 'public, max-age=0, must-revalidate'
       }
     },
+    '/og/**': { headers: { 'Cache-Control': 'public, max-age=86400' } },
     // Where these pages were before the site: links in old messages, pull requests and the CLI still work.
     '/knowledge/docs/**': { redirect: { to: '/docs/**', statusCode: 301 } },
+    ...toGuides,
     ...toApp
   },
 

@@ -344,11 +344,10 @@ async function copy(text: string, done: string) {
   }
 }
 
+const address = useAppAddress()
+
 const fileLink = (target: ShownFile) =>
-  new URL(
-    `/runs/${encodeURIComponent(props.runId)}?tab=files&file=${encodeURIComponent(target.id)}`,
-    window.location.origin
-  ).toString()
+  address.url(`/runs/${encodeURIComponent(props.runId)}?tab=files&file=${encodeURIComponent(target.id)}`)
 
 async function download() {
   const target = file.value

@@ -2,6 +2,7 @@ import { jsonSchema } from '@kitman/core/schema'
 import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { webAddress, webOrigin } from '@kitman/core/web-address'
 import { agentAuth } from '@better-auth/agent-auth'
 import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { createId, DisplayName, ImageUrl, KitmanAgentCapabilities, TimeZone } from '@kitman/core'
@@ -117,6 +118,8 @@ type CreateAuthConfig = {
   readonly webAppUrl?: string
   /** Shares the session with the web's server rendering on a sibling host, e.g. `kitman.sh` for `api.kitman.sh`. */
   readonly cookieDomain?: string
+  /** Lets anyone make an account with an email address nobody checks; off when absent. */
+  readonly passwordSignUp?: boolean
   readonly onboarding?: SignInOnboardingSlot['Service']
   readonly erasure?: PersonErasureSlot['Service']
   readonly departure?: MemberDepartureSlot['Service']
@@ -284,7 +287,7 @@ const cliOAuthAccessTokenExpiresInSeconds = 28_800
 
 export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): OAuthOptions<Scope[]> {
   return {
-    loginPage: new URL('/login', config.webAppUrl ?? config.baseURL).toString(),
+    loginPage: webAddress(config.webAppUrl ?? config.baseURL, '/login'),
     consentPage: '/oauth/consent',
     scopes: cliOAuthScopes,
     accessTokenExpiresIn: cliOAuthAccessTokenExpiresInSeconds,
@@ -335,6 +338,9 @@ export function socialProvidersForConfig(config: CreateAuthConfig) {
   return github || gitlab ? { ...github, ...gitlab } : undefined
 }
 
+/** The API sets this on every request to Better Auth, over what the client sent, so its rate limits count each client apart. */
+export const ClientAddressHeader = 'x-kitman-client-address'
+
 export function createAuthOptions(config: CreateAuthConfig) {
   const socialProviders = socialProvidersForConfig(config)
 
@@ -352,6 +358,7 @@ export function createAuthOptions(config: CreateAuthConfig) {
         generateId: () => createId(),
         joins: true
       },
+      ipAddress: { ipAddressHeaders: [ClientAddressHeader] },
       ...(config.cookieDomain ? { crossSubDomainCookies: { enabled: true, domain: config.cookieDomain } } : undefined)
     },
     database: drizzleAdapter(config.db, {
@@ -359,9 +366,11 @@ export function createAuthOptions(config: CreateAuthConfig) {
       usePlural: true,
       schema: dbSchema
     }),
+    // An account that has a password can still sign in with it.
     emailAndPassword: {
       enabled: true
     },
+    disabledPaths: config.passwordSignUp === true ? [] : ['/sign-up/email'],
     session: {
       cookieCache: {
         enabled: true,
@@ -584,9 +593,9 @@ function trustedOriginsForConfig(config: CreateAuthConfig) {
   const origins = new Set<string>()
 
   for (const origin of config.trustedOrigins ?? []) {
-    const trimmed = origin.trim()
+    const trusted = webOrigin(origin.trim())
 
-    if (trimmed.length > 0 && trimmed !== config.baseURL) origins.add(trimmed)
+    if (trusted.length > 0 && trusted !== webOrigin(config.baseURL)) origins.add(trusted)
   }
 
   return [...origins]
@@ -648,6 +657,7 @@ const BetterAuthServiceLive = Layer.effect(
       ...(config.webAppUrl ? { webAppUrl: config.webAppUrl } : undefined),
       cliOauthClientId: config.cliOauthClientId,
       ...(config.authCookieDomain ? { cookieDomain: config.authCookieDomain } : undefined),
+      ...(config.passwordSignUp === undefined ? undefined : { passwordSignUp: config.passwordSignUp }),
       onboarding,
       erasure,
       departure
