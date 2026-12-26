@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  actionsOfJournal,
   capabilitiesOf,
   scriptedFailure,
   type StepRecord,
@@ -787,6 +788,157 @@ describe('pm and Runs that fail on a Runner host', () => {
 
     expect(prompts(ran)).toHaveLength(1)
     expect(prompts(ran)[0]).toContain('failed a Run on its host: its disk is full')
+  })
+
+  describe('whose Task is Done or canceled', () => {
+    const review = (runId: string, missionId: string) =>
+      hostPartial(runId, missionId, { loop: 'review', hostCause: 'credentials', taskId: `task-${runId}` })
+
+    const done = { needed: false, why: 'task_done' }
+
+    const asking = (runId: string, timesDue = 1) => `host_asking:${runId}:1:${timesDue}`
+
+    const notNeeded = (ran: Awaited<ReturnType<typeof run>>) =>
+      actionsOfJournal(ran.journal.activities).flatMap(({ entry }) =>
+        entry.kind === 'not_needed' ? [[entry.subject.id, entry.reason]] : []
+      )
+
+    const becauseDone =
+      'Nothing to do: its Task is Done: it ended partial on Runner mk-desktop, whose Harness login was refused'
+
+    it.each([
+      ['Done', 'task_done'],
+      ['canceled', 'task_canceled']
+    ])('asks nothing about a lone partial Review once its window passed, its Task %s', async (state, why) => {
+      const end = visionStatus('active', 'canceled')
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: { needed: false, why },
+          'events:3': { events: [end], cursor: end.sequence }
+        },
+        recordedEvents: [review('review-1', 'm-1')]
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(ran.openedQuestions).toEqual([])
+      expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
+      expect(notNeeded(ran)).toEqual([['review-1', becauseDone.replace('Done', state)]])
+    })
+
+    it('still asks about a partial Review a later Run took on while its Task is open', async () => {
+      const ran = await run({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: { needed: false, why: 'superseded', byRunId: 'review-3' },
+          ...thenRead()
+        },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(prompts(ran)[0]).toContain('review-1 (ended partial), review-2 (ended partial)')
+      expect(notNeeded(ran)).toEqual([])
+    })
+
+    it('leaves it out of the Question about the others', async () => {
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, [asking('review-1')]: done, ...thenRead() },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2'), review('review-3', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(prompts(ran)[0]).toContain('failed 2 Runs on its host')
+      expect(prompts(ran)[0]).not.toContain('review-1')
+      expect(notNeeded(ran)).toEqual([['review-1', becauseDone]])
+    })
+
+    it('has the one left wait out its window, and reads its Task again before it asks', async () => {
+      const failures = [
+        at(review('review-1', 'm-1'), '2026-12-10T10:00:00.000Z'),
+        at(review('review-2', 'm-2'), '2026-12-10T10:10:00.000Z')
+      ]
+
+      const end = visionStatus('active', 'canceled')
+
+      const script = (hostSteps: NonNullable<Parameters<typeof testLoop>[1]['hostSteps']>) => ({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: done,
+          'events:3': { events: [end], cursor: end.sequence },
+          ...hostSteps
+        },
+        recordedEvents: failures
+      })
+
+      const beforeWindow = await run(script(thenRead()))
+      const open = await run(script({}))
+      const closed = await run(script({ [asking('review-2', 2)]: done }))
+
+      expect(beforeWindow.openedQuestions).toEqual([])
+      expect(prompts(open)).toHaveLength(1)
+      expect(prompts(open)[0]).toContain('failed a Run on its host')
+      expect(closed.openedQuestions).toEqual([])
+      expect(notNeeded(closed).map(([id]) => id)).toEqual(['review-1', 'review-2'])
+    })
+
+    it('joins it to no open Question', async () => {
+      const first = review('review-1', 'm-1')
+      const later = review('review-3', 'm-1')
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, 'host_joining:review-3:1': done, ...thenRead(later) },
+        recordedEvents: [first, review('review-2', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(notNeeded(ran)).toEqual([['review-3', becauseDone]])
+      expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).not.toContain('host_joined:review-3:1')
+    })
+
+    it('records nothing more of one an earlier Loop version joined to it', async () => {
+      const later = review('review-3', 'm-1')
+
+      const script = {
+        input: { visionId },
+        hostSteps: { ...twoMissions, ...thenRead(later) },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2')]
+      }
+
+      const before = await run(script)
+      const { 'failure_standing/host_joining:review-3:1/1': added, ...activities } = before.journal.activities
+
+      expect(added).toEqual({ _tag: 'Success', value: { needed: true } })
+
+      const moved = await run({
+        ...script,
+        hostSteps: { ...script.hostSteps, 'host_joining:review-3:1': done },
+        journal: { ...before.journal, activities }
+      })
+
+      expect(moved.activities).toEqual(['failure_standing/host_joining:review-3:1'])
+      expect(notNeeded(moved)).toEqual([])
+    })
+
+    it('names no restricted one in what it records', async () => {
+      const hidden = hostFailed('hidden-1', 'm-2', { restricted: true })
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, [`host_asking:unnamed:${hidden.sequence}:1`]: done, ...thenRead() },
+        recordedEvents: [hostFailed('build-1', 'm-1'), hidden]
+      })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(notNeeded(ran).map(([id]) => id)).toEqual(['m-2'])
+      expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('hidden')
+    })
   })
 
   /** Two Missions' host failures, asked about together; `missionId` is paused before the `answer`, and resumed after. */
