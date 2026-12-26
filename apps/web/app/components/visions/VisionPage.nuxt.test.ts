@@ -448,15 +448,14 @@ describe('a Vision page', () => {
 
     expect(wrapper.find('#vision-removed-links').exists()).toBe(true)
 
-    await readAgainAnswering(wrapper, 404)
+    for (const status of [404, 503]) {
+      await readAgainAnswering(wrapper, status)
 
-    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-    expect(wrapper.text()).toContain('The Vision could not be read')
-
-    await readAgainAnswering(wrapper, 503)
-
-    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-    expect(wrapper.text()).toContain('The Vision could not be read')
+      await vi.waitFor(() => {
+        expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+        expect(wrapper.text()).toContain('The Vision could not be read')
+      })
+    }
   })
 
   test('shows no removed links from a Vision as last read, when reading it again failed', async () => {
@@ -592,9 +591,11 @@ describe('the Vision routes', () => {
       wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
       await flushPromises()
 
-      await vi.waitFor(() => expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false))
-      expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
-      expect(wrapper.text()).toContain('The measures could not be read')
+      await vi.waitFor(() => {
+        expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
+        expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
+        expect(wrapper.text()).toContain('The measures could not be read')
+      })
     }
   })
 })

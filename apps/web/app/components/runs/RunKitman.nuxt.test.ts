@@ -6,7 +6,7 @@ import RunKitman from './RunKitman.vue'
 test('holds the ball while the Run needs you', async () => {
   const wrapper = await mountSuspended(RunKitman, { props: { state: 'needs_you', loopId: 'review' } })
 
-  expect(wrapper.find('.kitman-run-dog').exists()).toBe(true)
+  expect(wrapper.find('.kitman-run-dog .dog-ball').exists()).toBe(true)
   expect(wrapper.find('.kitman-run-trick').exists()).toBe(false)
 })
 

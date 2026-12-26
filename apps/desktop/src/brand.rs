@@ -12,11 +12,6 @@ pub fn butter() -> Color {
     oklch(0.916, 0.128, 94.1)
 }
 
-/// Needs you, and nothing else.
-pub fn ball() -> Color {
-    oklch(0.685, 0.206, 32.5)
-}
-
 /// Text that says something failed.
 pub fn error(dark: bool) -> Color {
     if dark {

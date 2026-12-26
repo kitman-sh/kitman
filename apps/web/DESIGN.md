@@ -203,13 +203,16 @@ banners and the selected row. `scrim`, `shadow-sm` and `shadow` cover overlays
 and the few lifted surfaces. A group on the paper is a `card` fill with no
 outline; rows in a list have only a hairline between them.
 
-Three of the brand's colours say something, and only that:
+Three of the brand's colours say something:
 
-- **Mint** is where you are (the open sidebar item) and what is running.
-- **Butter** is Kitman's pick: _Recommended_ (`.kitman-pick`).
-- **Coral** is _needs you_: the Inbox count, the dot after the Inbox's title, a
-  waiting Question's panel, and the ball in Kitman's mouth. Nothing that can wait
-  is coral. A failure is raspberry, and a warning honey.
+- **Mint** is where you are (the open sidebar item), what is running, and what is
+  done in setup. Sign-in and a lost page stand on it.
+- **Butter** is Kitman's pick: _Recommended_ (`.kitman-pick`), and the next step in
+  setup. A Team's badge wears it too.
+- **Coral** is what waits for you, and only that: a Question's panel and _Needs
+  you_, and, while the Inbox has something unread, its count, the dot after its
+  title and the ball in Kitman's mouth. A failure is raspberry, and a warning
+  honey.
 
 Status roles keep their names; every status shows its glyph and its word, so
 colour never carries meaning alone.
@@ -224,7 +227,9 @@ colour never carries meaning alone.
 | Neutral (stopped, offline) | `stopped`   | `oklch(0.445 0.035 264.1)` | `oklch(0.8 0.028 262)`  |
 
 Every ink, status role and link reaches 4.5:1 on side, canvas, card and surface, and
-every status role on its own `-soft` background; the focus ring reaches 3:1.
+every status role on its own `-soft` background; the focus ring reaches 3:1. On a
+Question's panel (`attention-soft`) `ink`, `ink-muted`, links and errors do too;
+`ink-faint` does not, so nothing there uses it.
 `app/assets/css/contrast.test.ts` checks both sets.
 
 ### Kitman

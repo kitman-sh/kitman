@@ -8,7 +8,7 @@ Kitman is a golden mountain dog, and always "it". You throw it a task, and it fe
 
 - **By day** it is ink, with gold on its brow, cheek and socks, and white on its muzzle, toes and the tip of its tail. On a white or pale ground those white parts turn butter, or they would disappear.
 - **By night** it wears its golden coat, on `ink` and `night`.
-- **In the app, the ball in its mouth means that something needs you.** On the site it may simply be playing fetch.
+- **In the app, the ball in its mouth means that something waits for you**: a Question, or something unread in the Inbox. On the site it may simply be playing fetch.
 - It is drawn once, in flat shapes. Don't redraw it, outline it, shade it or give it a face it doesn't have.
 
 Each Loop is a trick:
@@ -38,11 +38,11 @@ Its kennel, with `localhost` over the door, is a Runner.
 | **Ink**    | `--ink`    | Words, solid buttons and the dog |
 | **White**  | `--white`  | What you read                    |
 | **Butter** | `--butter` | What Kitman would pick           |
-| **Ball**   | `--ball`   | It needs you, and nothing else   |
+| **Ball**   | `--ball`   | It waits for you, and only that  |
 
 The rest help them: `--gold` on the dog, `--ground` under its feet, `--leaf` for a live dot, `--moss` for links, `--mist` behind the app, `--blush` behind a Question, `--night` for dark surfaces, `--slate` for quiet words, `--line` and `--grey` for lines and wells.
 
-A colour keeps its job everywhere. Coral on something that can wait is a false alarm.
+A colour keeps its job everywhere. Coral where nothing waits for you is a false alarm.
 
 ## Type
 
@@ -61,7 +61,8 @@ A big headline may end in the ball instead of a full stop (`BallDot`).
 ## Logo
 
 - The wordmark is `KitmanWordmark`, or `logos/kitman-logo.svg`: at least 72px wide. The mark on its own is at least 16px.
-- A tab, an app icon or an avatar uses the icon: the dog's head in a mint square with round corners. `favicon-needs-you.svg` is the same with the ball in its mouth.
+- An app icon or an avatar uses the icon: the dog's head in a mint square with round corners. `kitman-icon-needs-you.svg` is the same with the ball in its mouth.
+- A browser tab is too small for the coat, so `favicon.svg` is the mark in one ink. When something waits for you, `favicon-needs-you.svg` takes its place: the head in its coat, with the ball.
 - Don't stretch it, dye it, tilt it, take its ball, or put a tail on the wordmark.
 
 ## Voice

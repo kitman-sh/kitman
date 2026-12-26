@@ -339,7 +339,13 @@ a.kitman-nav-heading:hover {
   font-weight: 700;
 }
 
-/* The Inbox count is the ball: only what waits on you wears it. */
+/* Mint is too light under quiet words by night, so they take the item's own ink. */
+.kitman-nav-item:is(:hover, [aria-current='page'])
+  :is(.kitman-nav-count:not(.kitman-nav-count-ball), .kitman-nav-detail) {
+  color: inherit;
+}
+
+/* The Inbox count is the ball: only what waits for you wears it. */
 .kitman-nav-count-ball {
   min-width: 1.375rem;
   border-radius: 999px;
@@ -365,7 +371,6 @@ a.kitman-nav-heading:hover {
 }
 
 .kitman-nav-sub .kitman-nav-item {
-  min-height: 1.875rem;
   font-size: 0.84375rem;
 }
 
@@ -414,10 +419,7 @@ a.kitman-nav-heading:hover {
   --ui-success: var(--leaf);
   --ui-warning: oklch(0.5 0.11 75);
   --ui-error: oklch(0.45 0.17 5);
-}
-
-.kitman-runner-chip[aria-current='page'] .kitman-nav-detail {
-  color: var(--ink);
+  --kitman-ink-faint: var(--slate);
 }
 
 .kitman-runner-kennel {
@@ -439,6 +441,7 @@ a.kitman-nav-heading:hover {
     --ui-success: var(--leaf);
     --ui-warning: oklch(0.5 0.11 75);
     --ui-error: oklch(0.45 0.17 5);
+    --kitman-ink-faint: var(--slate);
 
     position: relative;
     min-height: 5.5rem;
@@ -549,12 +552,13 @@ a.kitman-nav-heading:hover {
     height: 0.5rem;
     min-width: 0;
     border-radius: 999px;
-    background: var(--kitman-ink-faint);
+    background: currentColor;
     padding: 0;
   }
 
-  .kitman-sidebar .kitman-nav-count-ball {
-    background: var(--ball);
+  /* So small a dot needs the darker coral, and on mint only ink shows. */
+  .kitman-sidebar .kitman-nav-item:not([aria-current='page']) .kitman-nav-count-ball {
+    background: var(--kitman-attention);
   }
 
   .kitman-sidebar-brand {
@@ -2464,7 +2468,8 @@ input.kitman-workflow-swatch {
 
   .dog,
   .dog *,
-  .scene * {
+  .scene *,
+  .kitman-review-dog {
     animation: none !important;
   }
 }
@@ -3887,6 +3892,7 @@ button.kitman-file-tile:hover,
 
 .kitman-tab {
   display: inline-flex;
+  min-height: 2rem;
   flex: none;
   align-items: center;
   justify-content: center;

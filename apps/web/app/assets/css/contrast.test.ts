@@ -49,6 +49,8 @@ const textPairs = [
   ...[...statusRoles, 'link'].flatMap(role => surfaces.map(surface => [role, surface] as const)),
   ...statusRoles.map(role => [role, `${role}-soft`] as const),
   ['ink', 'primary-soft'] as const,
+  // What a Question's coral panel holds.
+  ...['ink', 'ink-muted', 'link', 'error'].map(ink => [ink, 'attention-soft'] as const),
   ['on-primary', 'primary'] as const
 ]
 

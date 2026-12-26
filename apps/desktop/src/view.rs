@@ -39,7 +39,7 @@ fn inbox_row(r: &Row, t: Theme) -> El {
     let dot = el()
         .size(8.0, 8.0)
         .radius(4.0)
-        .fill(if r.unread { brand::ball() } else { t.bg });
+        .fill(if r.unread { t.text } else { Color::TRANSPARENT });
     let heading = row()
         .gap(space::S2)
         .items_center()

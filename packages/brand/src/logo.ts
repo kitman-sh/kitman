@@ -56,7 +56,7 @@ const tile = (name: string, corner: number, scale: number, drawing: string) => {
   )
 }
 
-const needsYou = 'Kitman, something needs you'
+const needsYou = 'Kitman, with something for you'
 
 const head = dog({ on: colors.mint })
 

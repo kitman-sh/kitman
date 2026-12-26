@@ -2079,7 +2079,7 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-question-hint {
-  color: var(--kitman-ink-faint);
+  color: var(--kitman-ink-muted);
   font-size: 0.75rem;
 }
 
