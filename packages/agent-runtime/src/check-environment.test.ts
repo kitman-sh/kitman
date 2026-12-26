@@ -122,16 +122,19 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
           image,
           cpus: 3,
           memory: 5,
-          hosts: expect.arrayContaining([
-            'kitman.test',
-            'github.com',
-            'registry.npmjs.org',
-            'mirror.example.test',
-            'mise-versions.jdx.dev'
-          ])
+          network: {
+            allowed: expect.arrayContaining([
+              'kitman.test',
+              'github.com',
+              'registry.npmjs.org',
+              'mirror.example.test',
+              'mise-versions.jdx.dev'
+            ]),
+            blocked: [{ host: 'nodejs.org', level: 'team' }]
+          }
         }
       ])
-      expect(encodeUnknownJsonStringSync(specs)).not.toContain('nodejs.org')
+      expect(specs).not.toMatchObject([{ network: { allowed: expect.arrayContaining(['nodejs.org']) } }])
       expect(yield* here.engine.list({})).toEqual([])
       expect(here.removed).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

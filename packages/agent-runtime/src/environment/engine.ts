@@ -3,6 +3,8 @@ import * as Data from 'effect/Data'
 import type * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type * as Stream from 'effect/Stream'
+import type { EgressUnavailable } from '../egress/control'
+import type { EnvironmentPolicy } from '../egress/policy'
 
 /** How long an operation keeps trying to reach an Engine that does not answer, such as while its service restarts. */
 export const engineRetryTime = '60 seconds'
@@ -61,6 +63,9 @@ export type EnvironmentWork =
  */
 export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
 
+/** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
+export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'blocked'>
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -70,8 +75,8 @@ export type EnvironmentSpec = {
   readonly cpus: number
   readonly memory: GiB
   readonly mounts?: readonly EnvironmentMount[]
-  /** The names it may connect to, `*.` and a domain for that domain's subdomains; none by default. */
-  readonly hosts?: readonly string[]
+  /** It reaches nothing by default. */
+  readonly network?: EnvironmentNetwork
   /** Added to the image's environment, for every command. */
   readonly env?: Readonly<Record<string, string>>
 }
@@ -178,12 +183,17 @@ export class EnvironmentFileMissing extends Data.TaggedError('EnvironmentFileMis
   }
 }
 
-export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
+export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost | EgressUnavailable
 
-/** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
+/**
+ * Runs a Runner's Environments, with every connection out of them through its Egress. Every operation is safe to repeat,
+ * and waits out a restart of either.
+ */
 export type EngineValue = {
-  /** Makes an Environment that has yet to start. It reaches no network but its `hosts`. */
-  readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
+  /** Makes an Environment that has yet to start. It connects to nothing but what its `network` allows. */
+  readonly create: (
+    spec: EnvironmentSpec
+  ) => Effect.Effect<Environment, EngineUnavailable | EngineRefused | EgressUnavailable>
   /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */

@@ -1,4 +1,4 @@
-import { environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
+import { type BlockedNetworkHost, environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
 import * as Data from 'effect/Data'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -41,7 +41,9 @@ export type CheckEnvironmentSpec = {
   readonly files: EngineFiles
   readonly work: { readonly id: string; readonly runId: string; readonly repoBindingId: string }
   /** What the checks may connect to. */
-  readonly network: Parameters<typeof environmentNetworkHosts>[0]
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+    readonly blocked: readonly BlockedNetworkHost[]
+  }
   readonly budget?: VerificationBudget | undefined
   readonly repository: CheckRepository
 }
@@ -340,6 +342,7 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine } = spec
+    const { blocked } = spec.network
     const scope = yield* Effect.scope
     const checkouts = new Map<string, string>()
     let made = 0
@@ -434,7 +437,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             work: { kind: 'check', workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
-            hosts: environmentNetworkHosts(spec.network)
+            network: {
+              allowed: environmentNetworkHosts({ ...spec.network, blocked: blocked.map(({ host }) => host) }),
+              blocked
+            }
           })
         ),
         environment =>

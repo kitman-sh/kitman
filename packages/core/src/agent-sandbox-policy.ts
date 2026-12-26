@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema'
-import { networkHostsOverlap, withoutBlockedHosts } from './network-host'
+import { NetworkHost, withoutBlockedHosts } from './network-host'
 
 const Path = Schema.String.check(Schema.isMinLength(1))
 
@@ -177,22 +177,19 @@ export const verificationNetworkAllowlist = (input: {
   readonly blocked?: readonly string[]
 }) => agentNetworkAllowlist({ ...input, providerHosts: [], agent: { hosts: input.hosts ?? [] } })
 
-const isName = (host: string) => host !== 'localhost' && !/^[\d.]+$/u.test(host)
+const isNetworkHost = Schema.is(NetworkHost)
 
 /**
- * The names a check in an Environment may connect to: those of `verificationNetworkAllowlist` and
- * `EnvironmentSetupHosts`. The Engine lists names without ports and blocks none, so a listed name opens all its ports,
- * and one that a block covers even in part is left out.
+ * The hosts a check in an Environment may connect to: those of `verificationNetworkAllowlist` and
+ * `EnvironmentSetupHosts`, without what is no network host, such as a name without a dot, which Egress takes none of.
+ * Egress refuses the part of one that a block covers.
  */
 export const environmentNetworkHosts = (
   input: Parameters<typeof verificationNetworkAllowlist>[0]
 ): readonly string[] => {
   const allowed = verificationNetworkAllowlist({ ...input, hosts: [...EnvironmentSetupHosts, ...(input.hosts ?? [])] })
-  const names = (allowed === 'open' ? [] : allowed.hosts).map(host => host.toLowerCase().replace(/:\d+$/u, ''))
 
-  return [...new Set(names)].filter(
-    name => isName(name) && !(input.blocked ?? []).some(block => networkHostsOverlap(block, name))
-  )
+  return allowed === 'open' ? [] : allowed.hosts.filter(isNetworkHost)
 }
 
 /** The hostnames a program may call, Kitman's and its Loop's not blocked; `undefined` for a Loop that opens the network. */

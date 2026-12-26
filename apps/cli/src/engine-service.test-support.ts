@@ -1,14 +1,19 @@
 import { runCommand } from '@kitman/agent-runtime/command'
+import { egressControl } from '@kitman/agent-runtime/egress/control'
+import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schedule from 'effect/Schedule'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { engineFilesWithKeptDownload } from './engine-downloads.test-support'
 import { CliError } from './errors'
-import { engineUnit, freePort } from './runner-engine'
+import { egressUnit } from './runner-egress'
+import { engineUnit } from './runner-engine'
+import { freePort } from './user-unit'
 
 export const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
@@ -70,5 +75,41 @@ export const engineService = Effect.fnUntraced(function* ({
   if (!(yield* engineAnswers(files.socket, pinnedEngine.version, '30 seconds')))
     return yield* new CliError({ message: `${unit} does not answer on ${files.socket}` })
 
-  return { files, unit }
+  return { files, unit, runnerId }
+})
+
+/** The Egress of Runner `runnerId`, run as the service `kitman runner engine install` writes, for these tests alone. */
+export const egressService = Effect.fnUntraced(function* (runnerId: string) {
+  const fs = yield* FileSystem.FileSystem
+  const units = `${yield* Config.String('XDG_RUNTIME_DIR')}/systemd/user`
+  const files = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+  const unit = `kitman-egress-${runnerId}.service`
+  const control = egressControl(files.socket)
+  const program = [process.execPath, `${import.meta.dirname}/egress-for-tests.ts`]
+
+  const answers = control.binding.pipe(Effect.retry(Schedule.spaced('100 millis')), Effect.timeout('30 seconds'))
+
+  yield* Effect.acquireRelease(
+    Effect.gen(function* () {
+      const port = yield* freePort(`egress-${runnerId}`)
+      yield* fs.writeFileString(`${units}/${unit}`, egressUnit({ runnerId, files, program, port }))
+      yield* systemctl('daemon-reload')
+      yield* systemctl('start', unit)
+    }),
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.ignore(systemctl('stop', unit))
+        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
+        yield* Effect.ignore(systemctl('daemon-reload'))
+      })
+  )
+
+  yield* answers
+
+  return {
+    files,
+    control,
+    stop: Effect.asVoid(systemctl('stop', unit)),
+    start: Effect.andThen(systemctl('start', unit), Effect.asVoid(answers))
+  }
 })

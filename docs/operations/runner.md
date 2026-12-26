@@ -8,7 +8,7 @@
 `dev.kitman.kitman-runner-<runner-id>` on macOS. Elsewhere, start it yourself.
 `kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why.
 
-On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm`, with the Problem and its fix.
+On Linux it also tests whether this machine can start VMs for each Runner it runs: it opens `/dev/kvm` for reading and writing, starts and stops one small VM on the Runner's Engine, and opens the device again. `vms` is `ready`, `not tried: no Engine` when the device opens but the Runner has no [Engine](#the-engine) installed, `not tried:` with the error when that could not be looked up, or `no_kvm` or `egress_down`, with the Problem and its fix.
 
 Pairing reuses the machine's Runner only when Kitman accepts the Runner
 credential stored for it, asked with the Runner's own heartbeat. A missing or
@@ -86,15 +86,16 @@ On a machine:
   still exists there, then stops and deletes its service and stored credential.
 
 - `kitman runner engine install|status|remove [--runner <id>]` installs, shows
-  and removes the Runner's [Engine](#the-engine) on Linux.
+  and removes the Runner's [Engine](#the-engine) and its [Egress](#egress) on
+  Linux.
 
 `--runner` can be left out when the machine runs one Runner.
 
 ### The Engine
 
 The Engine is smolvm, the program that runs a Runner's Environments
-([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Nothing
-starts an Environment through it yet. `kitman runner engine install` downloads
+([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Checks set
+to `vm` run in them. `kitman runner engine install` downloads
 the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
@@ -150,8 +151,8 @@ checkout pins none: it boots `images/environment.tar`, which
 `scripts/platform-images.sh archive <path of that file>` builds.
 
 `kitman runner engine remove` stops it, ends any Environment it left running,
-and deletes its unit, socket, state and every version. `kitman runner remove`
-leaves the Engine and prints this command, which still works once the Runner is
+and deletes its unit, socket, state and every version, then does the same with
+the Runner's Egress. `kitman runner remove` leaves both and prints this command, which still works once the Runner is
 gone.
 
 #### Harnesses in Environments
@@ -190,11 +191,37 @@ at `harnesses/kitman-build`; without one, the error gives the command that build
 
 #### Egress
 
-`kitman egress serve --runner <runner> --port <port>` is the program that decides
-every connection out of a Runner's Environments. Nothing starts it or sends an
-Environment through it yet. It listens on `127.0.0.1` only, where the Engine asks
-it about each TCP connection, and either refuses the connection or carries it
-itself; it never lets the Engine connect directly.
+Egress decides every connection out of a Runner's Environments. It listens on
+`127.0.0.1` only, where the Engine asks it about each TCP connection, and either
+refuses the connection or carries it itself; it never lets the Engine connect
+directly.
+
+It is a service of its own, the systemd user unit
+`kitman-egress-<runner-id>.service`, in the
+[Runner's slice](#priority-and-the-runners-slice) with no dependency on the units
+of the Runner and the Engine, so connections go on while either restarts.
+`kitman runner engine install`, `status` and `remove` cover it with the Engine, and
+a Runner whose Engine was installed before there was an Egress installs one when it
+starts. The unit runs `kitman egress serve --runner <runner> --port <port>
+--directory <directory>` from its own copy of the `kitman` it was installed with,
+which an update of the Runner's `kitman` leaves as it is. A Runner from a checkout
+runs it from that checkout.
+
+- **Every start and resume of an Environment goes through it.** The Engine's rules
+  hand it all TCP and refuse all UDP. The Runner gives Egress the policy when it
+  makes the Environment, holds each VM to it as soon as that has started, before any
+  command runs there, and removes it with the Environment. Until then the VM reaches
+  nothing.
+- **While it is down, every connection is refused.** The Runner starts no new
+  Environment and reports `egress_down`, with the command that restarts it. Checks
+  set to `vm` wait rather than run in another sandbox; its other work goes on. Within
+  a heartbeat of Egress answering again, the Problem clears and the Runner takes
+  checks again, after its test VM if it could not try one when it started. systemd
+  restarts Egress when it ends on its own, so it stays down only when someone
+  stopped it or it cannot start: `journalctl --user --unit
+  kitman-egress-<runner-id>.service` shows why.
+
+What it decides:
 
 - **The name decides.** Egress reads it from the TLS server name or the HTTP
   `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
@@ -225,7 +252,9 @@ only the Runner's user can open:
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing.
 - `token`: what the Engine shows with each connection. Running VMs hold the token
-  and the port, so keep both over a restart.
+  and the port, so both stay over a restart. When install has to give Egress another
+  port, because another program took its own, it makes a new token too.
+- `versions/<version>/kitman`: the program it runs.
 
 Each refusal is one line of JSON, with no content of the connection:
 
@@ -259,7 +288,8 @@ group and mode found), access was lost after a VM, which needs a udev rule, or t
 Engine could not start the VM. Kitman never changes the machine's udev rules.
 
 A Runner makes the same check when it starts, and each heartbeat opens the device
-again, so `no_kvm` opens and clears within one heartbeat. Both do so only for a
+again, so `no_kvm` opens and clears within one heartbeat. While [Egress](#egress)
+is down it starts no test VM, and reports `egress_down` instead. Both do so only for a
 Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
 starts its test VM when it next restarts.
 

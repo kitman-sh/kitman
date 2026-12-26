@@ -3194,7 +3194,7 @@ export const verificationExecutor =
                       storageOrigin: checkedWork.storageOrigin,
                       repoBindingHost: work.repoBinding.host,
                       hosts: [...(inEnvironment.hosts ?? []), ...(checkedWork.hosts ?? [])],
-                      blocked: blockedHostNames(checkedWork)
+                      blocked: checkedWork.blockedHosts ?? []
                     },
                     budget: input.budget,
                     repository: {

@@ -30,6 +30,7 @@ import {
   type AgentStepWorkUnit,
   type CommandWork,
   type RunnerPriority,
+  type RunnerProblemReport,
   type RunnerSettings,
   type VerificationWorkUnit,
   type WorkUnit
@@ -69,6 +70,7 @@ import {
   SandboxHostProbe
 } from './commands'
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 import { RootDockerSocket } from './accepted-deploys'
@@ -2532,6 +2534,103 @@ describe('a Runner whose access to KVM changes while it runs', () => {
     )
 })
 
+describe('a Runner whose Egress stops', () => {
+  it.effect('reports egress_down and its fix, starts no Environment, and goes on once it is back', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const egressDown: RunnerProblemReport = {
+          code: 'egress_down',
+          message: 'Egress does not run.',
+          fix: 'Restart it with `systemctl --user restart kitman-egress-runner-1.service`.'
+        }
+
+        let problem: RunnerProblemReport | undefined = egressDown
+        const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+        const claimed: (string | undefined)[] = []
+        let created = 0
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ pool }) =>
+              Effect.as(
+                Effect.sync(() => claimed.push(pool)),
+                {}
+              )
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerHostPressureReader, idleHost),
+            Effect.provideService(OpenRunnerEngine, () =>
+              Effect.succeed({
+                ...here.engine,
+                create: spec =>
+                  Effect.suspend(() => {
+                    created += 1
+
+                    return here.engine.create(spec)
+                  })
+              })
+            ),
+            Effect.provideService(RunnerEgressProblem, () => Effect.sync(() => problem)),
+            Effect.provideService(EnvironmentImageRelease, environmentImage),
+            Effect.provideService(
+              RunnerKvmDevice,
+              Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+            )
+          )
+        )
+
+        const ProblemOf = Schema.Struct({ code: Schema.String, message: Schema.String, fix: Schema.String })
+
+        /** Its last heartbeat after two minutes, and the pools it claimed from and the Environments made in the last. */
+        const later = Effect.gen(function* () {
+          for (let seconds = 0; seconds < 120; seconds += 1) {
+            if (seconds === 60) {
+              claimed.length = 0
+              created = 0
+            }
+
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          const beat = kitman.calls.findLast(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat')?.body
+          const problems = heartbeatProblems(kitman.calls).at(-1) ?? []
+
+          return { beat, problems: problems.filter(Schema.is(ProblemOf)), pools: new Set(claimed), created }
+        })
+
+        const down = yield* later
+        problem = undefined
+        const back = yield* later
+        problem = egressDown
+        const downAgain = yield* later
+        yield* Fiber.interrupt(runner)
+
+        for (const { beat, problems, pools, created: environments } of [down, downAgain]) {
+          expect(problems).toEqual([egressDown])
+          expect(pools).toContain('io')
+          expect(pools).not.toContain('compute')
+          expect(environments).toBe(0)
+          // Its checks wait, rather than run in another sandbox.
+          expect(beat).toMatchObject({ appliedSettings: { checkSandbox: 'vm' } })
+        }
+
+        expect(back.problems).toEqual([])
+        expect(back.pools).toContain('compute')
+        // The Environment every start tries.
+        expect(here.removed).toHaveLength(1)
+      })
+    )
+  )
+})
+
 describe('a Runner whose checks run in vm', () => {
   it.live(
     'deletes what it left before, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
@@ -2611,6 +2710,7 @@ describe('a Runner whose checks run in vm', () => {
               onCore(makeFakeHerdrCore()),
               Effect.provideService(RunnerHostPressureReader, idleHost),
               Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+              Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
               Effect.provideService(EnvironmentImageRelease, environmentImage),
               Effect.provideService(
                 RunnerKvmDevice,

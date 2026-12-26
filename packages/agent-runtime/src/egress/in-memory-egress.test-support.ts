@@ -1,0 +1,30 @@
+import * as Effect from 'effect/Effect'
+import { type EgressControl, EgressUnavailable } from './control'
+import type { EnvironmentPolicy, VmId } from './policy'
+
+/** An Egress that only keeps the policies it is given, for tests of what tells it of VMs. */
+export const makeInMemoryEgress = () => {
+  const policies = new Map<VmId, EnvironmentPolicy>()
+  const binding = { address: '127.0.0.1:20100', token: 'a'.repeat(64) }
+  let answers = true
+
+  const answering = <A>(answer: () => A) =>
+    Effect.suspend(() =>
+      answers ? Effect.sync(answer) : Effect.fail(new EgressUnavailable({ reason: 'it is stopped' }))
+    )
+
+  const control: EgressControl = {
+    binding: answering(() => binding),
+    policy: vm => answering(() => policies.get(vm)),
+    setPolicy: (vm, policy) => answering(() => void policies.set(vm, policy)),
+    removePolicy: vm => answering(() => void policies.delete(vm))
+  }
+
+  return {
+    control,
+    binding,
+    policies,
+    stop: Effect.sync(() => void (answers = false)),
+    start: Effect.sync(() => void (answers = true))
+  }
+}

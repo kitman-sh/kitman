@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { NetworkHost } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -8,14 +9,15 @@ import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
 import { spawnSync } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the stub serves from outside any Effect
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own on a Unix socket
 import { createServer, type Server } from 'node:http'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { dirname } from 'node:path'
 import { temporaryDirectories } from '../temporary-directory.test-support'
+import { makeInMemoryEgress } from '../egress/in-memory-egress.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
-import { Engine, EngineRefused, EnvironmentImage, type EnvironmentSpec, GiB } from './engine'
+import { Engine, EngineRefused, EnvironmentImage, type EnvironmentNetwork, type EnvironmentSpec, GiB } from './engine'
 import { engineLayer } from './engine-http'
 import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
 
@@ -25,12 +27,13 @@ type Machine = {
   readonly name: string
   readonly image: string
   readonly mounts: readonly object[]
-  readonly allowedHosts: readonly string[]
   readonly env: Record<string, string>
   labels: Record<string, string>
   state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
   /** Grows at every reading, and starts anew at every boot and resume, as smolvm's does. */
   cpuMillis: number
+  /** New at each boot and resume, and shown only while it runs. */
+  mediationMachineId: string
   readonly directory: string
   readonly sessions: Set<number>
 }
@@ -50,12 +53,10 @@ const stubEngine = (directory: string) => {
   const received: Received[] = []
   const socket = `${directory}/engine.sock`
   let server: Server | undefined
+  let launched = 0
   let cutOff: ((request: Received) => boolean) | undefined
 
-  const inMachine = (machine: Machine, text: string) =>
-    text
-      .replaceAll('/var/tmp', () => machine.directory)
-      .replaceAll('/etc/resolv.conf', () => `${machine.directory}/resolv.conf`)
+  const inMachine = (machine: Machine, text: string) => text.replaceAll('/var/tmp', () => machine.directory)
 
   const end = (machine: Machine) => {
     for (const session of machine.sessions)
@@ -64,6 +65,13 @@ const stubEngine = (directory: string) => {
       } catch {}
 
     machine.sessions.clear()
+  }
+
+  const launch = (machine: Machine) => {
+    launched += 1
+    machine.state = 'running'
+    machine.cpuMillis = 0
+    machine.mediationMachineId = String(launched).padStart(32, '0')
   }
 
   const exec = (machine: Machine, given: { command: string[]; env: Record<string, string> }) => {
@@ -86,14 +94,14 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, mounts, allowedHosts, state }: Machine) => ({
+  const shown = ({ name, labels, mounts, state, mediationMachineId }: Machine) => ({
     status: 200,
     json: {
       name,
       labels,
       mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })),
-      allowedHosts,
-      state
+      state,
+      ...(state === 'running' ? { mediationMachineId } : undefined)
     }
   })
 
@@ -112,6 +120,10 @@ const stubEngine = (directory: string) => {
 
       if (machines.has(given.name)) return failure(409, 'CONFLICT', `machine '${given.name}' already exists`)
 
+      const long = Object.entries<string>(given.labels).find(([, value]) => value.length > 255)
+
+      if (long !== undefined) return failure(422, 'UNPROCESSABLE', `label "${long[0]}" value too long (max 255 chars)`)
+
       const own = `${directory}/${given.name}`
       mkdirSync(own)
 
@@ -119,11 +131,11 @@ const stubEngine = (directory: string) => {
         name: given.name,
         image: given.image,
         mounts: given.mounts,
-        allowedHosts: given.allowedHosts,
         env: given.env,
         labels: given.labels,
         state: 'created',
         cpuMillis: 0,
+        mediationMachineId: '',
         directory: own,
         sessions: new Set()
       }
@@ -171,8 +183,10 @@ const stubEngine = (directory: string) => {
     if (action === 'start') {
       if (machine.image === missingImage) return failure(404, 'NOT_FOUND', 'image not found in the registry')
 
-      if (machine.state !== 'running') machine.cpuMillis = 0
-      machine.state = 'running'
+      if (json().egressInterceptor?.mediated !== true)
+        return failure(400, 'BAD_REQUEST', 'a mediated machine needs an egressInterceptor')
+
+      if (machine.state !== 'running') launch(machine)
 
       return shown(machine)
     }
@@ -182,8 +196,10 @@ const stubEngine = (directory: string) => {
 
       if (machine.state !== 'paused')
         return failure(409, 'CONFLICT', 'machine is not paused; use start for a fresh boot')
-      machine.state = 'running'
-      machine.cpuMillis = 0
+
+      if (json().egressInterceptor?.mediated !== true)
+        return failure(400, 'BAD_REQUEST', 'a mediated machine needs an egressInterceptor')
+      launch(machine)
 
       return shown(machine)
     }
@@ -299,7 +315,7 @@ engineSuite(
   Layer.unwrap(
     Effect.map(servedStub('keng-'), stub =>
       Layer.merge(
-        engineLayer(stub.socket),
+        engineLayer(stub.socket, makeInMemoryEgress().control),
         Layer.succeed(EngineUnderTest, {
           image: testImage('image'),
           kill: environment => Effect.sync(() => stub.kill(environment)),
@@ -333,8 +349,24 @@ describe('the Engine over its socket', () => {
       // The try that finds the time used up is the first after it.
       yield* TestClock.adjust('2 seconds')
       expect((yield* Fiber.join(failing))._tag).toBe('EngineUnavailable')
-    }).pipe(Effect.provide(engineLayer(`${temporaryDirectory('keng-')}/engine.sock`)))
+    }).pipe(Effect.provide(engineLayer(`${temporaryDirectory('keng-')}/engine.sock`, makeInMemoryEgress().control)))
   )
+})
+
+describe('the Engine over its socket, without Egress', () => {
+  it.effect('fails with EgressUnavailable once Egress has been down for 60 seconds', () => {
+    const egress = makeInMemoryEgress()
+
+    return Effect.gen(function* () {
+      const engine = yield* Engine
+      yield* egress.stop
+      const failing = yield* Effect.forkChild(Effect.flip(engine.create(spec)))
+      yield* TestClock.adjust('59 seconds')
+      expect(failing.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust('2 seconds')
+      expect((yield* Fiber.join(failing))._tag).toBe('EgressUnavailable')
+    }).pipe(Effect.provide(engineLayer('/nowhere/engine.sock', egress.control)))
+  })
 })
 
 // The wrapper that commands run in reads Linux's /proc.
@@ -351,7 +383,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
             mounts: [{ source: '/srv/harness', target: '/opt/harness' }],
             env: { UPDATES: 'off' }
           })
-        ).pipe(Effect.provide(engineLayer(stub.socket)))
+        ).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
 
         expect(yield* created(stub.received[0]?.body ?? '')).toMatchObject({
           image: spec.image,
@@ -360,7 +392,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
           networkBackend: 'virtio-net',
           allowedCidrs: [],
           allowedHosts: [],
-          egressRules: [{ transport: 'udp', action: 'deny' }],
+          egressRules: expect.arrayContaining([{ transport: 'udp', action: 'deny' }]),
           diskVolumes: ['/var/lib/docker'],
           mounts: [{ source: '/srv/harness', target: '/opt/harness', readonly: true }],
           env: { UPDATES: 'off' }
@@ -368,29 +400,173 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
       })
   )
 
-  it.live('lets an Environment reach the names it is given alone, looked up by the Engine rather than its image', () =>
+  const network: EnvironmentNetwork = {
+    allowed: ['github.com', '*.example.com:443'],
+    blocked: [{ host: 'private.example.com', level: 'team' }]
+  }
+
+  /** The last body of a request whose path ends with `action`. */
+  const sent = (stub: ReturnType<typeof stubEngine>, action: string) =>
+    decodeJsonStringSync(stub.received.findLast(({ path }) => path.endsWith(action))?.body ?? '')
+
+  it.live('has Egress decide on every connection of an Environment it starts, by the network it was made with', () =>
     Effect.gen(function* () {
       const stub = yield* servedStub('keng-')
-      mkdirSync(`${stub.directory}/bin`)
-      writeFileSync(`${stub.directory}/bin/ip`, '#!/bin/sh\necho default via 100.96.0.1 dev eth0\n', { mode: 0o755 })
+      const egress = makeInMemoryEgress()
 
       yield* Effect.gen(function* () {
         const engine = yield* Engine
-        const { id } = yield* engine.create({ ...spec, hosts: ['github.com', '*.example.com'] })
+        const { id } = yield* engine.create({ ...spec, network })
         const closed = yield* engine.create(spec)
+
+        expect(sent(stub, '/machines')).toMatchObject({
+          network: true,
+          allowedCidrs: [],
+          allowedHosts: [],
+          egressRules: [
+            { transport: 'udp', action: 'deny' },
+            { transport: 'tcp', action: 'redirect' }
+          ]
+        })
+        // Before a VM has started, no VM has the policies there are.
+        expect([...egress.policies.values()]).toEqual([
+          { ...network, work: spec.work },
+          { allowed: [], blocked: [], work: spec.work }
+        ])
+
+        yield* engine.start(id)
         yield* engine.start(id)
         yield* engine.start(closed.id)
 
-        expect(decodeJsonStringSync(stub.received[0]?.body ?? '')).toMatchObject({
-          allowedCidrs: [],
-          allowedHosts: ['=github.com', '*.example.com'],
-          egressRules: [{ transport: 'udp', action: 'deny' }]
-        })
-        const resolverOf = (name: string) => `${stub.directory}/${name}/resolv.conf`
+        expect(sent(stub, '/start')).toEqual({ egressInterceptor: { ...egress.binding, mediated: true } })
+        expect([...egress.policies]).toEqual([
+          ['1'.padStart(32, '0'), { ...network, work: spec.work }],
+          ['2'.padStart(32, '0'), { allowed: [], blocked: [], work: spec.work }]
+        ])
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
 
-        expect(readFileSync(resolverOf(id), 'utf8')).toBe('nameserver 100.96.0.1\n')
-        expect(existsSync(resolverOf(closed.id))).toBe(false)
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+  it.live('takes a network of hundreds of hosts, and forgets that of an Environment it could not make', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      const allowed = Array.from({ length: 500 }, (_, nth): typeof NetworkHost.Type => `host-${nth}.example.com:443`)
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network: { allowed, blocked: [] } })
+        yield* engine.start(id)
+        expect([...egress.policies.values()]).toEqual([{ allowed, blocked: [], work: spec.work }])
+        yield* engine.remove(id)
+
+        expect(yield* Effect.flip(engine.create({ ...spec, runnerId: 'r'.repeat(256) }))).toBeInstanceOf(EngineRefused)
+        expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
+  it.live('has a policy before anything waits for the image, and so before any command runs', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      const policiesAtCommand: number[] = []
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        // Looks at every request without cutting it off.
+        stub.cutOffAfter(({ path }) => {
+          if (path.endsWith('/exec')) policiesAtCommand.push(egress.policies.size)
+
+          return false
+        })
+        yield* engine.start(id)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+
+      expect(policiesAtCommand).toEqual([1])
+    })
+  )
+
+  it.live('moves the policy to the VM a resume makes, also for a process that did not make the Environment', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      const inNewProcess = Effect.provide(engineLayer(stub.socket, egress.control))
+
+      const id = yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const made = yield* engine.create({ ...spec, network })
+        yield* engine.start(made.id)
+
+        return made.id
+      }).pipe(inNewProcess)
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        yield* engine.pause(id)
+        yield* engine.resume(id)
+
+        expect(sent(stub, '/resume')).toEqual({ egressInterceptor: { ...egress.binding, mediated: true } })
+        expect([...egress.policies]).toEqual([['2'.padStart(32, '0'), { ...network, work: spec.work }]])
+      }).pipe(inNewProcess)
+
+      const other = { kind: 'check', runId: 'run-2', workUnitId: 'unit-2', repoBindingId: 'binding-2' } as const
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        yield* engine.assign(id, other)
+        expect([...egress.policies.values()]).toEqual([{ ...network, work: other }])
+      }).pipe(inNewProcess)
+
+      yield* Effect.flatMap(Engine, engine => engine.remove(id)).pipe(inNewProcess)
+      expect(egress.policies.size).toBe(0)
+    })
+  )
+
+  it.live('removes the policy of an Environment whose VM ended by itself', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        stub.kill(id)
+        yield* engine.remove(id)
+        yield* engine.remove(id)
+
+        expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
+  it.live('makes and starts no VM while Egress is down, but deletes one, and goes on once it is back', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const made = yield* engine.create(spec)
+        yield* engine.start(made.id)
+        const waits = yield* engine.create(spec)
+        yield* egress.stop
+        const before = stub.received.length
+        const creating = yield* Effect.forkChild(engine.create(spec), { startImmediately: true })
+        const starting = yield* Effect.forkChild(engine.start(waits.id), { startImmediately: true })
+        yield* Effect.sleep('700 millis')
+
+        expect(stub.received).toHaveLength(before)
+        yield* engine.remove(made.id)
+        expect((yield* engine.list({})).map(({ id }) => id)).toEqual([waits.id])
+
+        yield* egress.start
+        yield* Fiber.join(creating)
+        yield* Fiber.join(starting)
+        expect(yield* engine.list({})).toHaveLength(2)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
     })
   )
 
@@ -411,7 +587,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(new TextDecoder().decode(yield* engine.readFile(id, '/var/tmp/ran'))).toBe('ran\n')
         expect(stub.received.filter(({ path }) => path.endsWith('/exec')).length).toBeGreaterThan(1)
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )
 
@@ -427,7 +603,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(yield* engine.list({})).toMatchObject([{ id, state: 'paused' }])
         expect(yield* engine.sample(id)).toMatchObject({ memoryMib: 0 })
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )
 
@@ -442,7 +618,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         expect(yield* Effect.flip(engine.start(id))).toEqual(
           new EngineRefused({ operation: 'start an Environment', reason: 'image not found in the registry' })
         )
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )
 
@@ -466,7 +642,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         expect(yield* Effect.flip(engine.start(id))).toEqual(
           new EngineRefused({ operation: 'start an Environment', reason: 'Docker did not answer' })
         )
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )
 
@@ -491,7 +667,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         rmSync(files, { recursive: true })
         expect(yield* readCommandOutput(command)).toMatchObject({ output: '', exit: { signal: 'SIGKILL' } })
-      }).pipe(Effect.provide(engineLayer(stub.socket)))
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )
 })

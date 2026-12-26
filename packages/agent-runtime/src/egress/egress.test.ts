@@ -439,11 +439,33 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('says where the Engine asks it, and what the Engine shows it', () =>
+    Effect.gen(function* () {
+      const { control, port, token } = yield* startedEgress()
+
+      expect(yield* control.binding).toEqual({ address: `127.0.0.1:${port}`, token })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives the policy it holds a VM to, and none for one it does not know', () =>
+    Effect.gen(function* () {
+      const { control } = yield* startedEgress()
+      const held = policy(['listed.example', '*.example.com:443'])
+
+      expect(yield* control.policy(vm)).toBeUndefined()
+      yield* control.setPolicy(vm, held)
+      expect(yield* control.policy(vm)).toEqual(held)
+      yield* control.removePolicy(vm)
+      expect(yield* control.policy(vm)).toBeUndefined()
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live('says that it does not answer once it has ended', () =>
     Effect.gen(function* () {
       const { control } = yield* Effect.scoped(startedEgress())
 
       expect(yield* Effect.flip(control.setPolicy(vm, policy([])))).toBeInstanceOf(EgressUnavailable)
+      expect(yield* Effect.flip(control.binding)).toBeInstanceOf(EgressUnavailable)
     }).pipe(Effect.provide(BunServices.layer))
   )
 
