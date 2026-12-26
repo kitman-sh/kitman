@@ -99,7 +99,7 @@ export * from './run-displays'
 
 export { runsBesideSlots } from './named-deploys'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
 
 export { servedRepository } from './step-checkpoints'
 

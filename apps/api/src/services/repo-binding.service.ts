@@ -1,5 +1,5 @@
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
-import { ForgeProviderError } from '@kitman/application'
+import { ForgeProviderError, runnerServesRepository } from '@kitman/application'
 import { currentDate } from '@kitman/core/time'
 import {
   createId,
@@ -21,7 +21,7 @@ import {
 import { randomBase64Url } from '@kitman/core/crypto'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
 import { integrations, teamDeliverySettings, repoBindings, teams, type RepoBindingWebhook } from '@kitman/db'
-import { and, asc, desc, eq, inArray, ne, notExists, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, ne, notExists, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -44,6 +44,8 @@ interface RepoBindingListValue {
 interface RepoBindingServiceValue {
   /** The Workspace's repositories, or only those `teamId` owns. */
   readonly list: (workspaceId: string, teamId?: string) => Effect.Effect<RepoBindingListValue, Error>
+  /** Those whose Runs Runner `runnerId` may take, a private Team's included, whether or not it holds work of it. */
+  readonly listServed: (workspaceId: string, runnerId: string) => Effect.Effect<RepoBindingListValue, Error>
   /** Every active binding in the Workspace, whatever its Team. */
   readonly listActive: (workspaceId: string) => Effect.Effect<RepoBinding[], Error>
   /** Adds a repository. One that is there already keeps its settings, unless `may` lets the caller change them. */
@@ -449,26 +451,30 @@ export const RepoBindingServiceLive = Layer.effect(
     const oneWithRunnerAccess = (row: typeof repoBindings.$inferSelect) =>
       Effect.map(runnerAccessOf(db, row.workspaceId, [row]), access => toRepoBinding(row, access.get(row.id)))
 
+    const listWhere = (workspaceId: string, only: SQL | undefined) =>
+      Effect.gen(function* () {
+        const rows = yield* db
+          .select()
+          .from(repoBindings)
+          .where(and(eq(repoBindings.workspaceId, workspaceId), only))
+          .orderBy(asc(repoBindings.owner), asc(repoBindings.name), asc(repoBindings.id))
+
+        return { items: yield* withRunnerAccess(workspaceId, rows) }
+      })
+
     return RepoBindingService.of({
       subscribeWebhooks,
       list: (workspaceId, teamId) =>
-        Effect.gen(function* () {
-          const reader = yield* TeamReader
-
-          const rows = yield* db
-            .select()
-            .from(repoBindings)
-            .where(
-              and(
-                eq(repoBindings.workspaceId, workspaceId),
-                readableTeam(repoBindings.teamId, reader),
-                teamId === undefined ? undefined : eq(repoBindings.teamId, teamId)
-              )
+        Effect.flatMap(TeamReader, reader =>
+          listWhere(
+            workspaceId,
+            and(
+              readableTeam(repoBindings.teamId, reader),
+              teamId === undefined ? undefined : eq(repoBindings.teamId, teamId)
             )
-            .orderBy(asc(repoBindings.owner), asc(repoBindings.name), asc(repoBindings.id))
-
-          return { items: yield* withRunnerAccess(workspaceId, rows) }
-        }),
+          )
+        ),
+      listServed: (workspaceId, runnerId) => listWhere(workspaceId, runnerServesRepository(runnerId, repoBindings)),
       listActive: workspaceId =>
         Effect.map(
           Effect.flatMap(TeamReader, reader =>
@@ -508,10 +514,22 @@ export const RepoBindingServiceLive = Layer.effect(
           const sameRepository = and(
             eq(repoBindings.workspaceId, workspaceId),
             eq(repoBindings.provider, input.provider),
-            eq(repoBindings.host, input.host),
-            eq(repoBindings.owner, input.owner),
-            eq(repoBindings.name, input.name)
+            sql`lower(${repoBindings.host}) = lower(${input.host})`,
+            // A forge finds a repository by its name in any capitals. A plain git server may hold two.
+            ...(input.provider === 'generic_git'
+              ? [eq(repoBindings.owner, input.owner), eq(repoBindings.name, input.name)]
+              : [
+                  sql`lower(${repoBindings.owner}) = lower(${input.owner})`,
+                  sql`lower(${repoBindings.name}) = lower(${input.name})`
+                ])
           )
+
+          // One that is there keeps its spelling, by which the insert below finds it.
+          const [address = { host: input.host, owner: input.owner, name: input.name }] = yield* db
+            .select({ host: repoBindings.host, owner: repoBindings.owner, name: repoBindings.name })
+            .from(repoBindings)
+            .where(and(sameRepository, eq(repoBindings.status, 'active')))
+            .limit(1)
 
           // Adding a repository, again or not, makes Kitman forget the platform it read.
           const fresh = {
@@ -571,9 +589,7 @@ export const RepoBindingServiceLive = Layer.effect(
                     id: createId(),
                     workspaceId,
                     provider: input.provider,
-                    host: input.host,
-                    owner: input.owner,
-                    name: input.name,
+                    ...address,
                     ...fresh,
                     createdAt: now
                   })

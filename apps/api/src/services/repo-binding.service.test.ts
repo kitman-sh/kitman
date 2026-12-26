@@ -136,8 +136,10 @@ function gitlabDb() {
 }
 
 /** What a bind reads of a repository that was never bound. */
-const noRemovedBinding = {
-  select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: () => sql`` }) }) }) }),
+const neverBound = {
+  select: () => ({
+    from: () => ({ where: () => ({ limit: () => Effect.succeed([]), orderBy: () => ({ limit: () => sql`` }) }) })
+  }),
   update: () => ({ set: () => ({ where: () => ({ returning: () => Effect.succeed([]) }) }) })
 }
 
@@ -200,7 +202,7 @@ describe('RepoBindingServiceLive', () => {
       let insertedValues: RepoBindingInsertValues | undefined
 
       const db = {
-        ...noRemovedBinding,
+        ...neverBound,
         insert: <TableType>(table: TableType) => {
           expect(table).toBe(repoBindings)
 

@@ -2,7 +2,18 @@ import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, repoBindings, teamDeliverySettings, teams } from '@kitman/db'
+import {
+  agentHosts,
+  agents,
+  auditEvents,
+  members,
+  organizations,
+  repoBindings,
+  runners,
+  teamDeliverySettings,
+  teams,
+  users
+} from '@kitman/db'
 import { TeamReader } from '@kitman/db/team-reader'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
@@ -149,7 +160,15 @@ contract('Team delivery on real PostgreSQL', () => {
 
             const admin = { changeSettings: true }
             const member = { changeSettings: false }
-            const elsewhere = { ...repository, teamId: other, defaultTargetBranch: 'develop' }
+
+            const elsewhere = {
+              ...repository,
+              owner: 'Acme',
+              name: 'APP',
+              teamId: other,
+              defaultTargetBranch: 'develop'
+            }
+
             const bound = yield* service.create(space, { ...repository, teamId: owning, pathPrefix: 'app' }, member)
 
             expect(
@@ -210,6 +229,87 @@ contract('Team delivery on real PostgreSQL', () => {
           })
         )
       )
+  )
+
+  it.live('lists for a Runner the repositories whose Runs it may take, before it holds any', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const service = yield* RepoBindingService
+          const space = `${id}-served`
+          const now = toDate(wallClockMillis())
+          const person = `${space}-person`
+          const secret = `${space}-secret`
+
+          yield* db.insert(organizations).values({ id: space, name: 'Served', slug: space, createdAt: now })
+          yield* db.insert(users).values({ id: person, name: person, email: `${person}@example.test` })
+          yield* db
+            .insert(members)
+            .values({ id: `${person}-member`, organizationId: space, userId: person, role: 'member', createdAt: now })
+          yield* seedTeam(db, { workspaceId: space, teamId: secret, key: 'SEC' })
+          yield* seedTeam(db, { workspaceId: space, teamId: `${space}-open`, key: 'OPN' })
+          yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, secret))
+          yield* db.insert(agentHosts).values({ id: `${space}-host`, createdAt: now, updatedAt: now })
+
+          for (const [name, teamId] of [
+            ['anyone', undefined],
+            ['open', `${space}-open`],
+            ['secret', secret]
+          ] as const)
+            yield* service.create(
+              space,
+              {
+                ...(teamId === undefined ? undefined : { teamId }),
+                provider: 'github',
+                host: 'github.com',
+                owner: 'acme',
+                name,
+                defaultTargetBranch: 'main'
+              },
+              { changeSettings: false }
+            )
+
+          const served = (name: string, owned: Partial<typeof runners.$inferInsert>) =>
+            Effect.gen(function* () {
+              const runner = `${space}-${name}`
+
+              yield* db.insert(agents).values({
+                id: runner,
+                name,
+                hostId: `${space}-host`,
+                mode: 'autonomous',
+                publicKey: '{}',
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runners).values({
+                id: runner,
+                workspaceId: space,
+                agentIdentityId: runner,
+                name,
+                capabilitiesJson: {
+                  harnesses: [],
+                  configWriters: [],
+                  sandboxBackends: [],
+                  deliveryTools: [],
+                  bun: { available: true },
+                  secretProviderTypes: []
+                },
+                ...owned
+              })
+
+              return (yield* service.listServed(space, runner)).items.map(binding => binding.name)
+            })
+
+          expect(yield* served('team', { scopeKind: 'team', scopeTeamId: secret })).toEqual(['anyone', 'secret'])
+          expect(yield* served('shared', { scopeKind: 'workspace', teamAccessMode: 'selected' })).toEqual([])
+          expect(
+            yield* served('outsider', { scopeKind: 'personal', ownerUserId: person, teamAccessMode: 'all' })
+          ).toEqual(['anyone', 'open'])
+        })
+      )
+    )
   )
 
   it.live('audits a change of delivery mode with who made it, and nothing else', () =>

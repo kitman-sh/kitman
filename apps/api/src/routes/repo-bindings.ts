@@ -121,8 +121,12 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
       return run(
         Effect.gen(function* () {
           yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          const service = yield* RepoBindingService
 
-          return yield* (yield* RepoBindingService).list(params.workspaceId)
+          // A Runner reports from this list which repositories it reaches, before it holds any work of theirs.
+          return yield* actor.actorType === 'agent' && actor.runnerId !== undefined
+            ? service.listServed(params.workspaceId, actor.runnerId)
+            : service.list(params.workspaceId)
         })
       )
     },

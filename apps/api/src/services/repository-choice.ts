@@ -9,8 +9,8 @@ import { RepoBindingService } from './repo-binding.service'
 const sameRepository = (binding: RepoBinding, repository: ForgeRepository) =>
   binding.provider === repository.provider &&
   binding.host.toLowerCase() === repository.host.toLowerCase() &&
-  binding.owner === repository.owner &&
-  binding.name === repository.name
+  binding.owner.toLowerCase() === repository.owner.toLowerCase() &&
+  binding.name.toLowerCase() === repository.name.toLowerCase()
 
 /** One page of the connection's repositories, each saying whether the Workspace has bound it. */
 export const choosableRepositories = (workspaceId: string, connectionId: string, page?: number) =>

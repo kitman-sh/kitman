@@ -1,6 +1,7 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { TestFailure } from '@kitman/core/test-failure'
 import type { TeamDeliverySettingsUpdate, TeamReference, RepoBinding } from '@kitman/core'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
@@ -77,112 +78,142 @@ function createTestApp<R>(context: Context.Context<R>) {
 }
 
 describe('RepoBinding routes', () => {
-  it.effect("lists and creates the Workspace's repositories after checking membership", () =>
-    Effect.gen(function* () {
-      const calls: Array<{
-        readonly method: string
-        readonly actor?: ActorContext
-        readonly workspaceId: string
-        readonly input?: unknown
-        readonly may?: unknown
-      }> = []
+  it.effect(
+    "lists and creates the Workspace's repositories after checking membership, and lists a Runner those it serves",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<{
+          readonly method: string
+          readonly actor?: ActorContext
+          readonly workspaceId: string
+          readonly input?: unknown
+          readonly may?: unknown
+        }> = []
 
-      const context = Context.empty().pipe(
-        Context.add(
-          RepoBindingService,
-          RepoBindingService.of({
-            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
-            list: workspaceId =>
-              Effect.sync(() => {
-                calls.push({ method: 'list', workspaceId })
+        const context = Context.empty().pipe(
+          Context.add(
+            RepoBindingService,
+            RepoBindingService.of({
+              subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
+              list: workspaceId =>
+                Effect.sync(() => {
+                  calls.push({ method: 'list', workspaceId })
 
-                return { items: [binding] }
-              }),
-            create: (workspaceId, input, may) =>
-              Effect.sync(() => {
-                calls.push({ method: 'create', workspaceId, input, may })
+                  return { items: [binding] }
+                }),
+              listServed: (workspaceId, runnerId) =>
+                Effect.sync(() => {
+                  calls.push({ method: 'listServed', workspaceId, input: runnerId })
 
-                return { ...binding, workspaceId, ...input }
-              }),
-            getTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
-          })
-        ),
-        Context.add(
-          TeamService,
-          TeamService.of({
-            listDirectory: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            get: () => Effect.succeed(team)
-          })
-        ),
-        Context.add(
-          WorkspaceAccessService,
-          WorkspaceAccessService.of({
-            requireWorkspaceMember: (actor, workspaceId) =>
-              Effect.sync(() => {
-                calls.push({ method: 'requireWorkspaceMember', actor, workspaceId })
+                  return { items: [binding] }
+                }),
+              create: (workspaceId, input, may) =>
+                Effect.sync(() => {
+                  calls.push({ method: 'create', workspaceId, input, may })
 
-                return { workspaceRole: 'member' }
-              })
-          })
-        )
-      )
-
-      const app = yield* createTestApp(context)
-
-      const listResponse = yield* Effect.promise(() =>
-        app.handle(new Request('http://localhost/v1/workspaces/ws_1/repo-bindings'))
-      )
-
-      const createResponse = yield* Effect.promise(() =>
-        app.handle(
-          new Request('http://localhost/v1/workspaces/ws_1/repo-bindings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: encodeJsonStringSync({
-              teamId: 'team-1',
-              provider: 'github',
-              host: 'github.com',
-              owner: 'acme',
-              name: 'acme',
-              repositoryUrl: 'https://github.com/acme/acme.git',
-              pathPrefix: 'platform',
-              defaultTargetBranch: 'main',
-              credentialRefs: [{ kind: 'none' }]
+                  return { ...binding, workspaceId, ...input }
+                }),
+              getTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
             })
+          ),
+          Context.add(
+            TeamService,
+            TeamService.of({
+              listDirectory: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              get: () => Effect.succeed(team)
+            })
+          ),
+          Context.add(
+            WorkspaceAccessService,
+            WorkspaceAccessService.of({
+              requireWorkspaceMember: (actor, workspaceId) =>
+                Effect.sync(() => {
+                  calls.push({ method: 'requireWorkspaceMember', actor, workspaceId })
+
+                  return { workspaceRole: 'member' }
+                })
+            })
+          ),
+          Context.add(
+            AgentBindings,
+            AgentBindings.of({
+              holdsRunner: () => Effect.succeed(true),
+              find: () => Effect.succeed({ workspaceId: 'ws_1', runnerId: 'runner-1' })
+            })
+          )
+        )
+
+        const app = yield* createTestApp(context)
+
+        const listResponse = yield* Effect.promise(() =>
+          app.handle(new Request('http://localhost/v1/workspaces/ws_1/repo-bindings'))
+        )
+
+        const createResponse = yield* Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/workspaces/ws_1/repo-bindings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({
+                teamId: 'team-1',
+                provider: 'github',
+                host: 'github.com',
+                owner: 'acme',
+                name: 'acme',
+                repositoryUrl: 'https://github.com/acme/acme.git',
+                pathPrefix: 'platform',
+                defaultTargetBranch: 'main',
+                credentialRefs: [{ kind: 'none' }]
+              })
+            })
+          )
+        )
+
+        expect([listResponse.status, createResponse.status]).toEqual([200, 200])
+        yield* Effect.promise(() => expect(listResponse.json()).resolves.toEqual({ items: [binding] }))
+        yield* Effect.promise(() =>
+          expect(createResponse.json()).resolves.toMatchObject({
+            id: 'repo-1',
+            teamId: 'team-1',
+            provider: 'github',
+            name: 'acme'
           })
         )
-      )
-
-      expect([listResponse.status, createResponse.status]).toEqual([200, 200])
-      yield* Effect.promise(() => expect(listResponse.json()).resolves.toEqual({ items: [binding] }))
-      yield* Effect.promise(() =>
-        expect(createResponse.json()).resolves.toMatchObject({
-          id: 'repo-1',
-          teamId: 'team-1',
-          provider: 'github',
-          name: 'acme'
+        expect(calls.map(call => call.method)).toEqual([
+          'requireWorkspaceMember',
+          'list',
+          // The Workspace's member, who reads the Team it is for.
+          'requireWorkspaceMember',
+          'requireWorkspaceMember',
+          'create'
+        ])
+        expect(calls[0]).toMatchObject({ workspaceId: 'ws_1', actor: { actorType: 'human', userId: 'user_1' } })
+        expect(calls[4]).toMatchObject({
+          workspaceId: 'ws_1',
+          input: { teamId: 'team-1', name: 'acme' },
+          may: { changeSettings: false }
         })
-      )
-      expect(calls.map(call => call.method)).toEqual([
-        'requireWorkspaceMember',
-        'list',
-        // The Workspace's member, who reads the Team it is for.
-        'requireWorkspaceMember',
-        'requireWorkspaceMember',
-        'create'
-      ])
-      expect(calls[0]).toMatchObject({ workspaceId: 'ws_1', actor: { actorType: 'human', userId: 'user_1' } })
-      expect(calls[4]).toMatchObject({
-        workspaceId: 'ws_1',
-        input: { teamId: 'team-1', name: 'acme' },
-        may: { changeSettings: false }
+
+        const served = yield* Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/workspaces/ws_1/repo-bindings', {
+              headers: {
+                authorization: 'Bearer runner',
+                'x-agent-mode': 'autonomous',
+                [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
+              }
+            })
+          )
+        )
+
+        expect(served.status).toBe(200)
+        expect(calls.at(-1)).toEqual({ method: 'listServed', workspaceId: 'ws_1', input: 'runner-1' })
       })
-    })
   )
 
   it.effect('reads and updates Team delivery settings through an authorized Team member', () =>
@@ -219,7 +250,8 @@ describe('RepoBinding routes', () => {
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         ),
         Context.add(
@@ -337,7 +369,8 @@ describe('RepoBinding routes', () => {
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         ),
         Context.add(
@@ -409,7 +442,8 @@ describe('RepoBinding routes', () => {
             resolve: () => Effect.succeed(binding),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         ),
         Context.add(
@@ -460,7 +494,8 @@ describe('RepoBinding routes', () => {
           resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
           remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
           webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+          listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       ),
       Context.add(
