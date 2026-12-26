@@ -91,7 +91,13 @@ import {
   type CheckHistory,
   type StallBound
 } from './check-stall'
-import { checkEnvironment, readingLockfile, setupScript, type CheckEnvironment } from './check-environment'
+import {
+  checkEnvironment,
+  CheckEnvironmentLost,
+  readingLockfile,
+  setupScript,
+  type CheckEnvironment
+} from './check-environment'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
@@ -130,13 +136,14 @@ import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
-import type { EngineValue, EnvironmentImage } from './environment/engine'
+import { type EngineValue, EnvironmentImage } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { setupCommandName } from './environment/reported-size'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
+import { type ProjectImage, ProjectImageRefused } from './project-image'
 import { stepHerdrCoreEnvironment } from './step-herdr-core'
 import {
   stepScopeUnit,
@@ -166,6 +173,7 @@ import {
   profileAtHead,
   profileAtBaseWhere,
   profileChecks,
+  profileImage,
   profileNetwork,
   profileRepositories,
   profileSignsOff,
@@ -173,6 +181,7 @@ import {
   repositoryCommand,
   setupCommand,
   withHosts,
+  type ReadAt,
   type RepositoryCommandLine
 } from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
@@ -1046,6 +1055,7 @@ const setUp = <E, R>(
   Effect.gen(function* () {
     if (environment === undefined) return yield* installIn(worktree, run, setup)
     yield* environment.checkOut(worktree)
+    yield* environment.refuseWithoutDocker(checks)
     const steps = yield* setupSteps(worktree, setup)
 
     const { command, commands, failed } = setupScript(
@@ -2649,12 +2659,63 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
 
     return {
       setup,
+      image: { declared: yield* profileImage(read.value), at },
       profile: { file: checksSource(read.value), checks, ...at } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
       network: profileNetwork(read.value.profile),
       constraints
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/** The project's image as its base branch has it, and what names it in the evidence of its checks. */
+const projectImageAtBase = (
+  work: VerificationWorkUnit,
+  checkouts: RunCheckouts,
+  worktree: string,
+  {
+    declared,
+    at: { branch, revision }
+  }: { readonly declared: Effect.Success<ReturnType<typeof profileImage>>; readonly at: ReadAt }
+) =>
+  Effect.gen(function* () {
+    if (declared === undefined) return undefined
+
+    if (declared.image !== undefined) {
+      const project: ProjectImage = { image: EnvironmentImage.make(declared.image) }
+
+      return { project, name: declared.image }
+    }
+
+    const { dockerfile } = declared
+
+    if (revision === undefined)
+      return yield* new CheckEnvironmentLost({ reason: `git could not name the commit ${branch} is at` })
+
+    const git = gitAt(worktree)
+    const tree = (yield* git('rev-parse', `${revision}^{tree}`)).trim()
+
+    const blob = yield* git('rev-parse', '--quiet', '--verify', `${revision}:${dockerfile}`).pipe(
+      Effect.mapError(
+        () =>
+          new ProjectImageRefused({
+            reason: `\`sandbox.dockerfile\` in kitman.config.ts names ${dockerfile}, which ${branch} does not have. Kitman builds the project's image from that branch, so merge the Dockerfile first.`
+          })
+      )
+    )
+
+    const project: ProjectImage = {
+      dockerfile,
+      tree,
+      files: checkouts
+        .checkout({ runId: work.runId, id: `${work.id}-image`, baseRevision: revision }, work.repoBinding, undefined, {
+          seed: false,
+          removeOnClose: true
+        })
+        .pipe(Effect.mapError(({ message }) => new CheckEnvironmentLost({ reason: message })))
+    }
+
+    return { project, name: `${dockerfile}:${blob.trim()}` }
+  })
 
 /** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */
 const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
@@ -3183,11 +3244,17 @@ export const verificationExecutor =
                 work.repoBinding.defaultTargetBranch
               )
 
+            const ownImage =
+              inEnvironment === undefined || atBase.image === undefined
+                ? undefined
+                : yield* projectImageAtBase(work, checkouts, head, atBase.image)
+
             const environment =
               inEnvironment === undefined
                 ? undefined
                 : yield* checkEnvironment({
                     ...inEnvironment,
+                    project: ownImage?.project,
                     work: { id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
                     network: {
                       apiUrl: inEnvironment.apiUrl,
@@ -3217,11 +3284,12 @@ export const verificationExecutor =
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
             const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
-            const setup = testDigest(setupKeyOf(atBase.setup))
+            const setupKey = setupKeyOf(atBase.setup)
+            const setup = testDigest(ownImage === undefined ? setupKey : `${setupKey}:${ownImage.name}`)
 
             const sameTree = yield* commitsOfTree(work, head, headTree, resolved.greenCommits ?? [], checkouts)
 
-            // What a check showed in a checkout set up another way may not hold in this one.
+            // What a check showed in a checkout set up another way, or in another image, may not hold in this one.
             const known = (yield* input.known(work, trees, {
               ...(targetHead === undefined ? undefined : { targetHead }),
               ...(sameTree.length === 0 ? undefined : { sameTree })
@@ -3500,6 +3568,8 @@ export const verificationExecutor =
     }).pipe(
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
+        ProjectImageRefused: error =>
+          Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',

@@ -22,7 +22,8 @@ import {
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
-  hasLabels
+  hasLabels,
+  type ImageProblem
 } from './engine'
 import { commandProgress, readCommand, startCommand } from './engine-commands'
 import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
@@ -92,15 +93,20 @@ const allowedHost = (host: string) => (host.startsWith('*.') ? host : `=${host}`
 
 /**
  * Sends name lookups to smolvm, which answers those of `allowedHosts`: Kitman's own image has a resolver that gives
- * every name one placeholder address.
+ * every name one placeholder address. An image may lack `ip`, and the kernel gives the gateway's bytes in reverse.
  */
 const resolveAllowedHosts = {
   command: [
     'sh',
     '-c',
-    `gateway=$(ip route show default | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')
+    `gateway=
+while read -r _ to via _; do
+  if [ "$to" = 00000000 ]; then gateway=$via; fi
+done </proc/net/route
 [ -n "$gateway" ] || { echo 'the VM has no gateway to look names up at' >&2; exit 1; }
-rm -f /etc/resolv.conf && echo "nameserver $gateway" >/etc/resolv.conf`
+first=\${gateway#??????} second=\${gateway#????} third=\${gateway%????} fourth=\${gateway%??????}
+address=$(printf '%d.%d.%d.%d' "0x$first" "0x\${second%??}" "0x\${third#??}" "0x$fourth")
+rm -f /etc/resolv.conf && echo "nameserver $address" >/etc/resolv.conf`
   ],
   env: {},
   user: '0'
@@ -161,6 +167,23 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
   return runId === undefined || workUnitId === undefined
     ? undefined
     : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
+}
+
+/** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */
+const imageProblems: readonly (readonly [RegExp, ImageProblem])[] = [
+  [/^registry authentication failed: .*\b40[13]\b|^registry returned 40[13]\b/su, 'needs_login'],
+  [/is built for architecture '|: no \S+ build available for this machine/u, 'other_platform'],
+  [/^executable file `sh` not found/u, 'no_shell'],
+  [/^image not found in the registry|^registry host '.*' is a private or loopback address/u, 'unusable']
+]
+
+/** `refused`, with what its image did wrong when that is why. */
+const imageRefusal = (refused: EngineRefused) => {
+  const problem = imageProblems.find(([said]) => said.test(refused.reason))?.[1]
+
+  return problem === undefined
+    ? refused
+    : new EngineRefused({ operation: refused.operation, reason: refused.reason, image: problem })
 }
 
 const succeeded = ({ status }: EngineAnswer) => status >= 200 && status < 300
@@ -357,7 +380,7 @@ const engineOver = (socket: string): EngineValue => {
       )
 
       // The name is new, so a conflict is with this very request, made before its answer was lost.
-      if (!succeeded(answer) && answer.status !== 409) return yield* refusal(operation, answer)
+      if (!succeeded(answer) && answer.status !== 409) return yield* imageRefusal(refusal(operation, answer))
 
       return {
         id,
@@ -386,12 +409,16 @@ const engineOver = (socket: string): EngineValue => {
         )
 
         if (workloadError !== undefined && workloadError !== null)
-          return yield* new EngineRefused({ operation, reason: `its image did not start: ${workloadError}` })
+          return yield* new EngineRefused({
+            operation,
+            reason: `its image did not start: ${workloadError}`,
+            image: 'unusable'
+          })
 
         yield* execute(environment, operation, awaitReady)
 
         if ((allowedHosts ?? []).length > 0) yield* execute(environment, operation, resolveAllowedHosts)
-      }),
+      }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
     pause: environment =>
       Effect.gen(function* () {
         if ((yield* liveMachine(environment)).state === 'paused') return

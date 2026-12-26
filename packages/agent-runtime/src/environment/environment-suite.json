@@ -58,6 +58,9 @@
     "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
     "leaves no Environment after a Verification that is cancelled, or whose check times out",
     "runs a Verification's next check after one that ends the Environment's Docker",
+    "runs a check in the image a project names by digest, with that image's tools, and names Docker as missing there",
+    "builds a project's image once from the base branch's Dockerfile and files, whatever the change makes of them",
+    "says what a project's image is missing: glibc in Alpine, git and a normal user together, or this machine's architecture",
     "answers from a VM started from saved state in under 5 s"
   ]
 }

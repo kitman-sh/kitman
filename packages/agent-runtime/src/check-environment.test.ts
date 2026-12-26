@@ -1,41 +1,18 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it, vi } from '@effect/vitest'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
-import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
+import type { ResolvedChecks } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
-import { engineRunningHere } from './check-engine.test-support'
+import { engineRunningHere, inVm, kitmanTestImage as image, verifying } from './check-engine.test-support'
 import { CheckEnvironmentLost } from './check-environment'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EnvironmentImage, type EngineValue } from './environment/engine'
-import { engineFiles } from './environment/engine-files'
+import type { EngineValue } from './environment/engine'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
-import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
-
-const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
-
-const inVm = (engine: EngineValue, otherwise?: VerificationSandbox): EnvironmentSandbox => ({
-  backend: 'vm',
-  apiUrl: 'https://kitman.test',
-  hosts: ['mirror.example.test'],
-  engine,
-  files: engineFiles('/nowhere', 'runner-1'),
-  runnerId: 'runner-1',
-  image,
-  otherwise
-})
-
-type Executor = Parameters<typeof verificationExecutor>[0]
-
-const verifying = Effect.fnUntraced(function* (options: Partial<Executor>, verification: VerificationWorkUnit) {
-  const fs = yield* FileSystem.FileSystem
-  const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checking-' })
-
-  return yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]), ...options })(verification)
-})
+import type { VerificationSandbox } from './verification-executor'
 
 const gib = 1024 ** 3
 

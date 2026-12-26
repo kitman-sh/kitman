@@ -30,7 +30,9 @@ export const verifyingOn = Effect.fnUntraced(function* (
 
   return (
     work: VerificationWorkUnit,
-    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkTimeout'> & { readonly in?: 'srt' | 'vm' } = {}
+    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkTimeout' | 'resolveChecks'> & {
+      readonly in?: 'srt' | 'vm'
+    } = {}
   ) => {
     const { in: backend = 'vm', ...rest } = options
 

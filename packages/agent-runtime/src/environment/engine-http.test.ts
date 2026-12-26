@@ -39,6 +39,40 @@ const testImage = (name: string) => EnvironmentImage.make(`registry.test/${name}
 
 const missingImage = testImage('missing')
 
+/** What smolvm 1.45.0 says of an image it does not boot, as recorded from it. */
+const refusedImages = [
+  {
+    name: 'one whose registry gives no token without a login',
+    image: testImage('denied'),
+    said: 'registry authentication failed: token service returned 403 Forbidden: {"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}',
+    problem: 'needs_login'
+  },
+  {
+    name: 'one whose registry asks for a login',
+    image: testImage('unauthorized'),
+    said: 'registry returned 401: {"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}',
+    problem: 'needs_login'
+  },
+  {
+    name: 'one built for another processor',
+    image: testImage('arm64'),
+    said: "this local image archive is built for architecture 'arm64', but this guest microVM is 'amd64'. A local image archive carries native binaries and cannot run on an incompatible CPU architecture — save the image on or for an 'amd64' system.",
+    problem: 'other_platform'
+  },
+  {
+    name: 'a list of images with none for this processor',
+    image: testImage('arm64-list'),
+    said: 'invalid manifest: no linux/amd64 build available for this machine; the registry has: linux/arm64, unknown/unknown',
+    problem: 'other_platform'
+  },
+  {
+    name: 'one whose registry does not answer, which may be over soon',
+    image: testImage('unreachable'),
+    said: 'HTTP request failed: error sending request for url (https://registry.test/v2/): client error (Connect): dns error',
+    problem: undefined
+  }
+] as const
+
 type Received = { readonly method: string; readonly path: string; readonly body: string }
 
 /**
@@ -56,6 +90,7 @@ const stubEngine = (directory: string) => {
     text
       .replaceAll('/var/tmp', () => machine.directory)
       .replaceAll('/etc/resolv.conf', () => `${machine.directory}/resolv.conf`)
+      .replaceAll('/proc/net/route', () => `${directory}/route`)
 
   const end = (machine: Machine) => {
     for (const session of machine.sessions)
@@ -170,6 +205,10 @@ const stubEngine = (directory: string) => {
 
     if (action === 'start') {
       if (machine.image === missingImage) return failure(404, 'NOT_FOUND', 'image not found in the registry')
+
+      const refused = refusedImages.find(({ image }) => image === machine.image)
+
+      if (refused !== undefined) return failure(500, 'INTERNAL_ERROR', refused.said)
 
       if (machine.state !== 'running') machine.cpuMillis = 0
       machine.state = 'running'
@@ -371,8 +410,13 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
   it.live('lets an Environment reach the names it is given alone, looked up by the Engine rather than its image', () =>
     Effect.gen(function* () {
       const stub = yield* servedStub('keng-')
+      // As in an image without iproute2.
       mkdirSync(`${stub.directory}/bin`)
-      writeFileSync(`${stub.directory}/bin/ip`, '#!/bin/sh\necho default via 100.96.0.1 dev eth0\n', { mode: 0o755 })
+      writeFileSync(`${stub.directory}/bin/ip`, '#!/bin/sh\nexit 127\n', { mode: 0o755 })
+      writeFileSync(
+        `${stub.directory}/route`,
+        'Iface\tDestination\tGateway\tFlags\neth0\t00006064\t00000000\t0001\neth0\t00000000\t01006064\t0003\n'
+      )
 
       yield* Effect.gen(function* () {
         const engine = yield* Engine
@@ -440,10 +484,36 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         const { id } = yield* engine.create({ ...spec, image: missingImage })
 
         expect(yield* Effect.flip(engine.start(id))).toEqual(
-          new EngineRefused({ operation: 'start an Environment', reason: 'image not found in the registry' })
+          new EngineRefused({
+            operation: 'start an Environment',
+            reason: 'image not found in the registry',
+            image: 'unusable'
+          })
         )
       }).pipe(Effect.provide(engineLayer(stub.socket)))
     })
+  )
+
+  it.live.each(refusedImages)(
+    'says whether the image is at fault when it cannot boot $name',
+    ({ image, said, problem }) =>
+      Effect.gen(function* () {
+        const stub = yield* servedStub('keng-')
+
+        yield* Effect.gen(function* () {
+          const engine = yield* Engine
+          const { id } = yield* engine.create({ ...spec, image })
+          const refused = yield* Effect.flip(engine.start(id))
+
+          expect(refused).toEqual(
+            new EngineRefused({
+              operation: 'start an Environment',
+              reason: said,
+              ...(problem === undefined ? undefined : { image: problem })
+            })
+          )
+        }).pipe(Effect.provide(engineLayer(stub.socket)))
+      })
   )
 
   it.live('starts an Environment only once its image says it is ready, and says why one never is', () =>

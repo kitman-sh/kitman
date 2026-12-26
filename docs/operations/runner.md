@@ -382,6 +382,13 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
 - A Runner deletes the Environments its checks left when it starts again after a crash.
+- It starts from the repository's own image when the base branch's `kitman.config.ts` names one in `sandbox.image` or
+  `sandbox.dockerfile`. A Dockerfile is built in an Environment of the default image, which is deleted once the image is
+  saved. Images are kept by digest in `images/projects/<repo binding>` of the Engine's directory: a build for the same
+  base branch files uses the kept one, and a new build removes those beyond the last 3 used that were idle for an hour.
+  `images/projects/checked` keeps what each image was found to have, so it is looked at once.
+- An image that lacks what Kitman needs, needs a login, is for another CPU architecture or does not build fails the
+  Verification with the reason, and is not offered again. It names no problem of the Runner.
 
 A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
 the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other

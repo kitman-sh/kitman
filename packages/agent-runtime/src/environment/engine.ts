@@ -152,10 +152,18 @@ export class EngineUnavailable extends Data.TaggedError('EngineUnavailable')<{ r
   }
 }
 
+/**
+ * Why an image itself boots no Environment, however often it is tried: `other_platform` is one for another processor or
+ * system, and `unusable` one that does not exist, is in no public registry, or whose program does not start.
+ */
+export type ImageProblem = 'needs_login' | 'other_platform' | 'no_shell' | 'unusable'
+
 /** The Engine answered, but would not or could not do what it was asked. */
 export class EngineRefused extends Data.TaggedError('EngineRefused')<{
   readonly operation: string
   readonly reason: string
+  /** Set when the Environment's image is at fault. */
+  readonly image?: ImageProblem
 }> {
   override get message() {
     return `The Engine could not ${this.operation}: ${this.reason}`
