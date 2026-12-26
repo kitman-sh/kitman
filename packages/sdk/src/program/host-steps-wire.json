@@ -4972,6 +4972,64 @@
       "definitions": {}
     }
   },
+  "proposeLesson": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000
+          },
+          "about": {
+            "type": "string",
+            "enum": ["mission", "vision"]
+          }
+        },
+        "required": ["missionId", "text", "about"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["proposed"]
+              },
+              "memoryId": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "memoryId"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["already_proposed"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
   "releaseBacklog": {
     "request": {
       "dialect": "draft-2020-12",

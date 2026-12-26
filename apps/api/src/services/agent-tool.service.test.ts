@@ -481,6 +481,7 @@ function createService(
     readonly memoryListCalls?: MemoryListCall[]
     readonly memoryGetCalls?: MemoryGetCall[]
     readonly memoryProposeCalls?: MemoryProposeCall[]
+    readonly memoryAlreadyProposed?: true
     readonly repoBindings?: readonly RepoBinding[]
     readonly repoBinding?: RepoBinding
     readonly repoBindingListCalls?: RepoBindingListCall[]
@@ -746,6 +747,8 @@ function createService(
             input.memoryProposeCalls?.push({ actor: actualActor, workspaceId, input: proposeInput })
 
             if (input.memoryError !== undefined) return yield* Effect.fail(input.memoryError)
+
+            if (input.memoryAlreadyProposed) return { status: 'already_proposed' as const }
 
             return (
               input.memory ?? {
@@ -2201,6 +2204,20 @@ describe('AgentToolServiceLive', () => {
           }
         }
       ])
+    })
+  )
+
+  it.effect('answers already_proposed with no Memory id when an open proposal says the same', () =>
+    Effect.gen(function* () {
+      const service = yield* Effect.promise(() => createService({ memoryAlreadyProposed: true }))
+
+      expect(
+        yield* service.dispatch(actor, 'kitman_propose_memory', {
+          scopeType: 'mission',
+          scopeId: 'mission-1',
+          content: 'Ship behind a flag.'
+        })
+      ).toEqual({ status: 'already_proposed' })
     })
   )
 

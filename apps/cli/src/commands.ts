@@ -5336,6 +5336,8 @@ function memoryCommand(args: readonly string[]) {
 
       if (command.flags.json) return yield* printJson(memory)
 
+      if (memory.status === 'already_proposed') return yield* Console.log(memoryAlreadyProposed)
+
       return yield* printRows([memoryRow(memory)], false)
     }
 
@@ -5371,6 +5373,8 @@ function memoryCommand(args: readonly string[]) {
       const memory = yield* client.proposeMemory(workspaceId, input)
 
       if (command.flags.json) return yield* printJson(memory)
+
+      if (memory.status === 'already_proposed') return yield* Console.log(memoryAlreadyProposed)
 
       return yield* printRows([memoryRow(memory)], false)
     }
@@ -8861,6 +8865,8 @@ function downloadPresignedAsset(download: { readonly method: 'GET'; readonly url
     yield* fs.writeFile(outputPath, new Uint8Array(body))
   })
 }
+
+const memoryAlreadyProposed = 'Already proposed: the same Memory waits for a reviewer, so nothing was stored.'
 
 function memoryRow(memory: {
   readonly id: string
