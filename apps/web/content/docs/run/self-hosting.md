@@ -46,6 +46,10 @@ Set these first:
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
+To serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give the web `NUXT_APP_BASE_URL=/app/`.
+
+Anyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.
+
 Feedback about Kitman goes to kitman.sh. `KITMAN_FEEDBACK_INTAKE_URL=none` keeps it with you.
 
 ## Sign-in
