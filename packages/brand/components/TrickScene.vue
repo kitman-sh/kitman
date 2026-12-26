@@ -531,6 +531,8 @@ const glints = [
   font-family: var(--display);
   font-weight: 900;
   line-height: 1.5;
+  /* Where it hangs when nothing may move: past the nose. */
+  transform: translate(10px, -22px);
   animation: zed 3s ease-in infinite;
 }
 
