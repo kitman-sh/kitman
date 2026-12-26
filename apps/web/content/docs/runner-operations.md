@@ -148,12 +148,12 @@ export default defineRepository({
 Where a Runner runs checks in `vm`, each virtual machine starts from that image; without one, from Kitman's default image. Agents, the checks that `vm` does not take yet, and the other sandboxes do not use it.
 
 - Kitman reads both from the Run's base branch, never from the change. It builds the Dockerfile in a virtual machine of the default image, with the base branch's files, from the repository's root, as its context. The build reaches Docker Hub and the hosts a check may reach; `network` adds others, such as another registry. When it fails, the verification does too, with the build's last lines.
-- The image needs glibc, a shell, git, a CA store and a normal user (uid 1000 or higher) that it runs as, and `tar`, `setsid`, `find`, `awk`, `sed` and `grep`. When any are missing, the verification fails and names them all, with the lines to add to a Dockerfile.
+- The image needs glibc, a shell, git, a CA store and a normal user (uid 1000 or higher) that it runs as, and `tar`, `setsid`, `find`, `awk`, `sed` and `grep`. A repository with Git LFS files also needs `git-lfs`. When any are missing, the verification fails and names them all, with the lines to add to a Dockerfile.
 - An Alpine or other musl image is refused. Run it as a container in the default image instead: leave it out of `sandbox`, and start it with `docker run` in the checks that need it.
 - An image in a registry that needs a login, or one for another CPU architecture than the Runner's, is refused by name.
-- The image needs no Docker. A check whose command runs `docker` itself then fails by name before any check starts; one that runs it from a script fails when it gets there.
+- The image needs no Docker. A check whose command runs `docker` itself then fails by name before any check starts, unless the command looks for it first, as with `command -v docker`. One that runs it from a script fails when it gets there.
 - Version files install their tools only where the image has `mise`.
-- The Runner keeps a built image and uses it again until the base branch's files change.
+- The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
 
 With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 

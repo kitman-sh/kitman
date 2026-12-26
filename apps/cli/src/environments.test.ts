@@ -1930,9 +1930,7 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         Effect.gen(function* () {
           skip(dockerObstacle !== undefined, dockerObstacle)
 
-          const refusalOf = Effect.fnUntraced(function* (image: EnvironmentImage) {
-            const main = projectConfig(`{ sandbox: { image: '${image}' } }`)
-
+          const refusalIn = Effect.fnUntraced(function* (main: Readonly<Record<string, string>>) {
             const { verified, left } = yield* verifyingProject({ main, feature: {} }, [
               { name: 'runs', command: 'true' }
             ])
@@ -1945,12 +1943,21 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             return failureSummary
           })
 
+          const refusalOf = (image: EnvironmentImage) => refusalIn(projectConfig(`{ sandbox: { image: '${image}' } }`))
+
           expect(yield* refusalOf(images.alpine)).toMatch(
             /missing glibc.*Alpine or other musl image.*as a container in the default image/su
           )
           expect(yield* refusalOf(images.curl)).toMatch(
             /missing git and a normal user.*RUN apt-get update && apt-get install -y git\nRUN useradd .*\nUSER dev$/su
           )
+
+          expect(
+            yield* refusalIn({
+              ...projectConfig("{ network: ['mirror.gcr.io'], sandbox: { dockerfile: 'dev.Dockerfile' } }"),
+              'dev.Dockerfile': `FROM ${images.curl}\nRUN rm "$(command -v setsid)"\n`
+            })
+          ).toMatch(/missing git, a normal user.* and `setsid`\..*apt-get install -y git util-linux\n/su)
 
           if (process.arch === 'x64')
             expect(yield* refusalOf(images.alpineArm64)).toMatch(/another CPU architecture.*linux\/amd64/su)

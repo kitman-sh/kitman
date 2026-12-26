@@ -122,6 +122,9 @@ esac
 
       yield* fs.writeFileString(`${imageRoot}/etc/passwd`, has.passwd ?? 'root:x:0:0::/root:/bin/sh\n')
       yield* executable(`${imageRoot}/bin/id`, `#!/bin/sh\necho ${has.uid ?? 1000}\n`)
+
+      if (has.lacks?.includes('git-lfs') !== true) yield* executable(`${imageRoot}/bin/git-lfs`, '#!/bin/sh\n')
+
       yield* executable(`${imageRoot}/bin/project-tool`, '#!/bin/sh\necho of the project\n')
       yield* fs.writeFileString(
         `${imageRoot}/${has.musl === true ? 'lib/ld-musl-x86_64.so.1' : 'lib64/ld-linux-x86-64.so.2'}`,

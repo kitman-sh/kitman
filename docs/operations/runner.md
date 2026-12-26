@@ -387,6 +387,7 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
   saved. Images are kept by digest in `images/projects/<repo binding>` of the Engine's directory: a build for the same
   base branch files uses the kept one, and a new build removes those beyond the last 3 used that were idle for an hour.
   `images/projects/checked` keeps what each image was found to have, so it is looked at once.
+  What a check showed counts only for the image it ran in, so a change of those files has the checks run again.
 - An image that lacks what Kitman needs, needs a login, is for another CPU architecture or does not build fails the
   Verification with the reason, and is not offered again. It names no problem of the Runner.
 

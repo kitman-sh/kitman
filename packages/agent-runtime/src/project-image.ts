@@ -10,6 +10,7 @@ import type * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import type { ChildProcessSpawner } from 'effect/process'
 import { timedOut } from './command'
+import { needsDocker } from './docker-command'
 import {
   CheckEnvironmentLost,
   environmentRoot,
@@ -133,6 +134,7 @@ if [ "$uid" != 0 ]; then echo unprivileged; fi
 for program in ${Object.keys(programs).join(' ')}; do
   has "$program" || echo "missing $program"
 done
+has git-lfs || git lfs version >/dev/null 2>&1 || echo 'missing git-lfs'
 for manager in ${[...installWith.keys()].join(' ')}; do
   if has "$manager"; then echo "manager $manager"; break; fi
 done`
@@ -141,11 +143,12 @@ const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
 /** Why an image that `report`, of `lookForRequirements`, is of cannot be used; undefined when it lacks nothing. */
-const requirementsRefusal = (project: ProjectImage, report: string) => {
+const requirementsRefusal = (project: ProjectImage, report: string, needsGitLfs: boolean) => {
   const lines = report.split('\n')
   const said = (key: string) => lines.find(line => line.startsWith(`${key} `))?.slice(key.length + 1)
   const lacks = (what: string) => lines.includes(`missing ${what}`)
-  const lackedPrograms = Object.entries(programs).filter(([program]) => lacks(program))
+  const needed = needsGitLfs ? { ...programs, 'git-lfs': 'git-lfs' } : programs
+  const lackedPrograms = Object.entries(needed).filter(([program]) => lacks(program))
 
   const missing = [
     ...(lacks('glibc') ? ['glibc'] : []),
@@ -225,6 +228,8 @@ export type ProjectImageSpec = {
   readonly shell: EnvironmentShell
   readonly files: EngineFiles
   readonly project: ProjectImage
+  /** Whether the checkouts have Git LFS objects, which only then need `git-lfs`. */
+  readonly needsGitLfs: boolean
   /** The Environment a Dockerfile is built in, which has Docker; `hosts` adds what its base image comes from. */
   readonly builder: Effect.Effect<
     Omit<EnvironmentSpec, 'work' | 'hosts'>,
@@ -387,7 +392,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
     const report = path.join(kept, 'checked', `${digestOf(image)}-${shortHash(lookForRequirements)}`)
 
     const refuseLacking = (found: string) => {
-      const reason = requirementsRefusal(project, found)
+      const reason = requirementsRefusal(project, found, spec.needsGitLfs)
 
       return reason === undefined ? Effect.void : Effect.fail(refuse(reason))
     }
@@ -409,12 +414,6 @@ export const projectImage = (spec: ProjectImageSpec) =>
     }
   })
 
-/** Whether a check's command itself starts Docker, as far as its words tell. */
-const startsDocker = (command: string) =>
-  /(?:^|[;&|(\n!{]|\b(?:then|do|else|exec|time|sudo|env)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*docker(?:-compose)?(?=\s|$)/u.test(
-    command
-  )
-
 /** Exits with 0 once the Environment's Docker answers, and with 1 when there is none or it does not in 30 seconds. */
 export const awaitDocker = `command -v docker >/dev/null 2>&1 || exit 1
 i=0
@@ -431,7 +430,7 @@ export const refuseWithoutDocker = <E, R>(
   answers: Effect.Effect<boolean, E, R>
 ) =>
   Effect.gen(function* () {
-    const needing = checks.flatMap(({ name, command }) => (startsDocker(command) ? [name] : []))
+    const needing = checks.flatMap(({ name, command }) => (needsDocker(command) ? [name] : []))
 
     if (needing.length === 0 || (yield* answers)) return
 

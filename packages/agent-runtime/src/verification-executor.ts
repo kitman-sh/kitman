@@ -2694,7 +2694,7 @@ const projectImageAtBase = (
     const git = gitAt(worktree)
     const tree = (yield* git('rev-parse', `${revision}^{tree}`)).trim()
 
-    const blob = yield* git('rev-parse', '--quiet', '--verify', `${revision}:${dockerfile}`).pipe(
+    yield* git('rev-parse', '--quiet', '--verify', `${revision}:${dockerfile}`).pipe(
       Effect.mapError(
         () =>
           new ProjectImageRefused({
@@ -2714,7 +2714,8 @@ const projectImageAtBase = (
         .pipe(Effect.mapError(({ message }) => new CheckEnvironmentLost({ reason: message })))
     }
 
-    return { project, name: `${dockerfile}:${blob.trim()}` }
+    // The whole tree, as the Dockerfile may copy any file of it.
+    return { project, name: `${dockerfile}@${tree}` }
   })
 
 /** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */

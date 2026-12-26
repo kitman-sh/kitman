@@ -1,15 +1,14 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it, vi } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { ResolvedChecks } from '@kitman/core'
-import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
-import * as FileSystem from 'effect/FileSystem'
 import { engineRunningHere, inVm, kitmanTestImage as image, verifying } from './check-engine.test-support'
 import { CheckEnvironmentLost } from './check-environment'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import type { EngineValue } from './environment/engine'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 import type { VerificationSandbox } from './verification-executor'
@@ -145,32 +144,16 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
 
   it.live('have the Git LFS objects the Runner fetched for their commits', () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
       const repository = yield* checkedOrigin(none)
       const here = yield* engineRunningHere()
-      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-lfs-' })
-      const oid = `abcd${'0'.repeat(60)}`
-      const object = `lfs/objects/ab/cd/${oid}`
-
-      // Stands in for Git LFS on the Runner, whose clone holds one object of a checkout and lacks another.
-      yield* fs.writeFileString(
-        `${bin}/git-lfs`,
-        `#!/bin/sh
-cd "$(git rev-parse --git-common-dir)" && mkdir -p lfs/objects/ab/cd && printf large >${object}
-echo "${oid} * large.bin"
-echo "${'1'.repeat(64)} - missing.bin"
-`
-      )
-      yield* fs.chmod(`${bin}/git-lfs`, 0o755)
-      const path = yield* Config.String('PATH')
-      vi.stubEnv('PATH', `${bin}:${path}`)
+      const object = lfsObject
 
       const outcome = yield* verifying(
         { sandbox: inVm(here.engine) },
         checkedWork(repository, [
           { name: 'large', command: `cat .git/${object} && ! test -L .git/${object} && find .git/lfs -type f | wc -l` }
         ])
-      ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())))
+      ).pipe(withLfsObject)
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'large1\n' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

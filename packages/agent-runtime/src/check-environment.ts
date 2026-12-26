@@ -86,11 +86,35 @@ const environmentSize = (budget: VerificationBudget = verificationBudget({ compu
   memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryMaxBytes / gibibyte))))
 })
 
+/** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
+const lfsObjectsHeld = ({ clone, worktrees }: CheckRepository) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const commonDir = (yield* gitIn(clone)('rev-parse', '--git-common-dir')).trim()
+    const store = path.resolve(clone, commonDir, 'lfs', 'objects')
+
+    // Without Git LFS on this machine the worktrees hold its pointers too.
+    const named = yield* Effect.forEach(worktrees, worktree =>
+      Effect.flatMap(gitAt(worktree)('rev-parse', 'HEAD'), head => lfsObjectsOf(clone, head.trim()))
+    )
+
+    const objects = [...new Set(named.flat())].map(oid => {
+      const name = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
+
+      return { name, file: path.join(store, name) }
+    })
+
+    return yield* Effect.filter(objects, ({ file }) => fs.exists(file))
+  })
+
+type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
+
 /**
  * A bare repository in `directory` with nothing but what the checks need of `clone`: no tag, stash or branch that may be
  * another Run's.
  */
-const packRepository = ({ clone, worktrees, branches }: CheckRepository, directory: string) =>
+const packRepository = ({ clone, worktrees, branches }: CheckRepository, lfsObjects: LfsObjects, directory: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -127,18 +151,10 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, directo
     yield* git('config', 'remote.origin.url', yield* inClone('config', '--get', 'remote.origin.url'))
     yield* git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
 
-    // Without Git LFS on this machine the worktrees hold its pointers too.
-    const lfsObjects = yield* Effect.forEach(heads, head => lfsObjectsOf(clone, head))
-
-    const store = path.resolve(clone, yield* inClone('rev-parse', '--git-common-dir'), 'lfs', 'objects')
-
-    for (const [oid] of new Set(lfsObjects.flat()).entries()) {
-      const object = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
-
-      if (!(yield* fs.exists(path.join(store, object)))) continue
-      const at = path.join(directory, 'lfs', 'objects', object)
+    for (const { name, file } of lfsObjects) {
+      const at = path.join(directory, 'lfs', 'objects', name)
       yield* fs.makeDirectory(path.dirname(at), { recursive: true })
-      yield* fs.symlink(path.join(store, object), at)
+      yield* fs.symlink(file, at)
     }
   })
 
@@ -327,7 +343,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           )
       })
 
-    const bringRepository = (environment: string) =>
+    const bringRepository = (environment: string, lfsObjects: LfsObjects) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
 
@@ -338,7 +354,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         })
 
         const git = path.join(directory, 'git')
-        yield* packRepository(spec.repository, git)
+        yield* packRepository(spec.repository, lfsObjects, git)
         // Git LFS's objects are links.
         yield* bringDirectory(environment, git, 'git', ['--dereference'])
       }).pipe(Effect.scoped)
@@ -350,6 +366,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       const { id: workUnitId, ...work } = spec.work
       const { runnerId } = spec
       const size = environmentSize(spec.budget)
+      const lfsObjects = yield* lfsObjectsHeld(spec.repository)
 
       const { image, check } =
         project === undefined
@@ -359,6 +376,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               shell,
               files: spec.files,
               project,
+              needsGitLfs: lfsObjects.length > 0,
               builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
               hosts: imageHosts =>
                 environmentNetworkHosts({ ...spec.network, hosts: [...(spec.network.hosts ?? []), ...imageHosts] }),
@@ -388,7 +406,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       yield* engine.start(id).pipe(imageFailure(project))
       yield* check(id)
       yield* bringLinkProbe(id)
-      yield* bringRepository(id)
+      yield* bringRepository(id, lfsObjects)
 
       return id
     }).pipe(Scope.provide(scope), Effect.cached)

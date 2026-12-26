@@ -6,8 +6,10 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { engineRunningHere, inVm, type StandInImage, verifying } from './check-engine.test-support'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { runCommand } from './command'
 import { type EngineValue, EngineRefused, type ImageProblem } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import { withLfsObject } from './git-lfs.test-support'
 
 const image = `registry.example.test/acme/dev@sha256:${'a'.repeat(64)}`
 
@@ -24,6 +26,19 @@ const built = (dockerfile: string) => ({
 const tool = { name: 'tool', command: 'project-tool' }
 
 type Options = Parameters<typeof verifying>[0]
+
+/** `tool` has passed on every tree, in checkouts set up as `setup` says. */
+const passedIn = (setup: string | undefined): Options => ({
+  known: (_work, trees) =>
+    Effect.succeed(
+      trees.map(tree => ({
+        tree,
+        name: tool.name,
+        command: tool.command,
+        ...(setup === undefined ? undefined : { setup })
+      }))
+    )
+})
 
 /** A project whose base branch is `main`, on a Runner whose Engine keeps images in a directory of its own. */
 const project = Effect.fnUntraced(function* (
@@ -303,23 +318,68 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       const { here, verify } = yield* project({ main: named, feature: {} }, {})
       const first = yield* verify([tool])
 
-      const knownIn = (setup: string | undefined): Options => ({
-        known: (_work, trees) =>
-          Effect.succeed(
-            trees.map(tree => ({
-              tree,
-              name: tool.name,
-              command: tool.command,
-              ...(setup === undefined ? undefined : { setup })
-            }))
-          )
-      })
+      const before = here.removed.length
+      yield* verify([tool], passedIn(first.evidence?.head.setup))
+      expect(here.removed).toHaveLength(before)
+      yield* verify([tool], passedIn('of the default image'))
+      expect(here.removed).toHaveLength(before + 1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('leaves what was shown to be shown again once the base branch changes a file its Dockerfile may copy', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const { here, repository, verify } = yield* project(
+        { main: built('FROM base\nCOPY app/VERSION /version\n'), feature: {} },
+        {}
+      )
+
+      const passed = passedIn((yield* verify([tool])).evidence?.head.setup)
+      const git = (...args: readonly string[]) => runCommand('git', ['-C', repository.url, ...args])
 
       const before = here.removed.length
-      yield* verify([tool], knownIn(first.evidence?.head.setup))
+      yield* verify([tool], passed)
       expect(here.removed).toHaveLength(before)
-      yield* verify([tool], knownIn('of the default image'))
-      expect(here.removed).toHaveLength(before + 1)
+
+      yield* git('checkout', '--quiet', 'main')
+      yield* fs.writeFileString(`${repository.url}/app/VERSION`, '2\n')
+      yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=kitman@example.test',
+        'commit',
+        '--quiet',
+        '-am',
+        'version'
+      )
+
+      expect((yield* verify([tool], passed)).evidence?.head.checks).toMatchObject([
+        { status: 'passed', outputTail: 'of the project\n' }
+      ])
+      // The Environment that built the image anew, and the one that ran the check.
+      expect(here.removed).toHaveLength(before + 2)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('needs Git LFS only for a repository that has its objects', () =>
+    Effect.gen(function* () {
+      const { here, verify } = yield* project(
+        { main: named, feature: {} },
+        { lacks: ['git-lfs'], packageManager: 'apt-get' }
+      )
+
+      expect((yield* verify([tool])).status).toBe('completed')
+      const before = here.removed.length
+
+      expect(yield* verify([tool]).pipe(withLfsObject)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(
+          /missing `git-lfs`\..*\nRUN apt-get update && apt-get install -y git-lfs\n/su
+        )
+      })
+      expect(here.removed).toHaveLength(before)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
