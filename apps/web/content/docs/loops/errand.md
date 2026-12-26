@@ -10,7 +10,9 @@ description: A small change by one agent, with no review rally. You look it over
 ## Start it
 
 ::ways
+
 #web
+
 Open **Loops**, find it, and press **Run**.
 
 #terminal
@@ -22,26 +24,27 @@ kitman run start errand "fix the typo on the login page"
 #agent
 
 > Start a Kitman Errand: fix the typo on the login page.
-> ::
+
+::
 
 ## What you give it
 
-| Input           | What it is                                                                     |
-| --------------- | ------------------------------------------------------------------------------ |
-| `words`         | What to just do.                                                               |
-| `taskId`        | The Task the Errand does; the words say what when left out.                    |
+| Input | What it is |
+| --- | --- |
+| `words` | What to just do. |
+| `taskId` | The Task the Errand does; the words say what when left out. |
 | `repoBindingId` | The repository to work in; the Task's, else the Team's default, when left out. |
-| `branch`        | The base branch; the repository's default branch when left out.                |
+| `branch` | The base branch; the repository's default branch when left out. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Errand, use `kitman loop input errand`.
 
 ## What you get
 
-| Output          | What it is                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `status`        | done, blocked, too big for an Errand, opened a ChangeRequest, handed to Build, or discarded. |
-| `summary`       | What the Errand did, in a line.                                                              |
-| `changeRequest` | The ChangeRequest it opened, or one a Build found nothing left on, for a person to close.    |
+| Output | What it is |
+| --- | --- |
+| `status` | done, blocked, too big for an Errand, opened a ChangeRequest, handed to Build, or discarded. |
+| `summary` | What the Errand did, in a line. |
+| `changeRequest` | The ChangeRequest it opened, or one a Build found nothing left on, for a person to close. |
 
 ## Then what?
 
@@ -50,4 +53,5 @@ Its Run offers these when it ends. Nothing starts until you press it.
 ::cards
 
 - [Build it with a full review](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.
-  ::
+
+::

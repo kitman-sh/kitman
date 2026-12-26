@@ -8,7 +8,9 @@ description: A Mission is work that ships together, across Teams and repositorie
 Put Tasks in a Mission when they ship one thing. A launch. A migration. Its progress comes from its Tasks, so nobody writes status by hand.
 
 ::ways
+
 #web
+
 Make one under **Workspace → Missions**. Then set **Mission** on each Task.
 
 #terminal
@@ -20,7 +22,8 @@ kitman task mission ENG-142 "Single sign-on"
 #agent
 
 > Put ENG-142 in the Single sign-on Mission.
-> ::
+
+::
 
 ## Start from a goal
 

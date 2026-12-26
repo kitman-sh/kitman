@@ -8,7 +8,9 @@ description: What needs you, and nothing else.
 When the dog holds the ball, something needs you.
 
 ::ways
+
 #web
+
 Open **Inbox**. **J** and **K** move, **Enter** opens, **E** is done.
 
 #terminal
@@ -20,17 +22,21 @@ kitman inbox --unread
 #agent
 
 > What needs me in Kitman?
-> ::
+
+::
 
 ## Answer a Question
 
 A Loop stops only for what's yours to decide. Each Question has options, a pick, and why.
 
 ::ways
+
 #web
+
 Click an option, or write your own answer.
 
 #terminal
+
 Enter takes its pick:
 
 ```sh
@@ -38,7 +44,9 @@ kitman run wait <run> --until attention
 ```
 
 #agent
+
 Your agent waits with `wait_run`, asks you, and answers for you.
+
 ::
 
 The Run goes on from there. Nothing it did is done again.

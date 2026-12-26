@@ -8,10 +8,13 @@ description: Write what you want. Hand it to an agent, or do it yourself.
 A title is enough. The rest helps an agent get it right the first time.
 
 ::ways
+
 #web
+
 Press **C**, or **New task** in a Team.
 
 #terminal
+
 Starting a Loop from words makes the Task for you:
 
 ```sh
@@ -21,7 +24,8 @@ kitman run start build "add SSO to the admin app"
 #agent
 
 > Make a Kitman Task: add SSO to the admin app.
-> ::
+
+::
 
 ## A good Task
 
@@ -35,7 +39,9 @@ The [scoping guide](/docs/scope-tasks) is short, and agents read it too.
 ## Hand it over
 
 ::ways
+
 #web
+
 Move it to **Ready for agents**, or press **Start run**.
 
 #terminal
@@ -47,7 +53,8 @@ kitman run start build ENG-142
 #agent
 
 > Start a Kitman Build for ENG-142.
-> ::
+
+::
 
 Its Task Type picks the Loop: Build for a Feature or Bug, Research for an Investigation. The Task then moves by itself, from In Progress to In Review to Done.
 

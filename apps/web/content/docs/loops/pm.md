@@ -10,7 +10,9 @@ description: Drives a Mission, or every Mission of a Vision, until it’s done.
 ## Start it
 
 ::ways
+
 #web
+
 Turn it on from a terminal. What it does shows on the Mission’s page.
 
 #terminal
@@ -26,20 +28,21 @@ kitman pm show "Single sign-on"
 #agent
 
 > What is the Single sign-on Mission’s PM doing?
-> ::
+
+::
 
 ## What you give it
 
-| Input       | What it is                                                       |
-| ----------- | ---------------------------------------------------------------- |
-| `visionId`  | The Vision whose Missions the PM drives.                         |
+| Input | What it is |
+| --- | --- |
+| `visionId` | The Vision whose Missions the PM drives. |
 | `missionId` | The standalone Mission the PM drives, one that serves no Vision. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every PM, use `kitman loop input pm`.
 
 ## What you get
 
-| Output   | What it is                                                          |
-| -------- | ------------------------------------------------------------------- |
+| Output | What it is |
+| --- | --- |
 | `status` | Whether its Vision or standalone Mission completed or was canceled. |
-| `reason` | Why the PM ended.                                                   |
+| `reason` | Why the PM ended. |

@@ -17,7 +17,9 @@ An agent looks for the cause and writes it on the Task, with its sources and how
 ## Start it
 
 ::ways
+
 #web
+
 You don’t. [Connect your monitoring](#connect-your-monitoring) once, and alerts start it.
 
 #terminal
@@ -29,7 +31,8 @@ kitman loop starts
 #agent
 
 > What did Kitman’s Firewatch find last night?
-> ::
+
+::
 
 ## Connect your monitoring
 
@@ -62,27 +65,27 @@ kitman loop input firewatch --team OPS autoFix=true
 
 ## What you give it
 
-| Input           | What it is                                                                                                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alert`         | The alert as the monitoring Connection received it.                                                                                                                        |
-| `repoBindingId` | Where a fix is built; the Team's default repository when left out.                                                                                                         |
-| `windowHours`   | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out.                                                                    |
-| `autoFix`       | Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |
+| Input | What it is |
+| --- | --- |
+| `alert` | The alert as the monitoring Connection received it. |
+| `repoBindingId` | Where a fix is built; the Team's default repository when left out. |
+| `windowHours` | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. |
+| `autoFix` | Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Firewatch, use `kitman loop input firewatch`.
 
 ## What you get
 
-| Output                 | What it is                                                                                                                                     |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`               | folded: a repeat joined earlier work; resolved: it resolved with nothing to investigate; concluded.                                            |
-| `taskId`               | The Task that tracks the alert, when there is one.                                                                                             |
-| `joinedRunId`          | The Run this alert was folded into.                                                                                                            |
-| `conclusionArtifactId` | The Artifact holding the investigation's conclusion.                                                                                           |
-| `resolvedDuring`       | It resolved on its own while it was being investigated.                                                                                        |
-| `fix`                  | Whether a fix was started: none was offered, a person declined it, it started, starting it failed, or its Build found nothing needed changing. |
-| `changeRequestUrl`     | The fix's ChangeRequest, when a fix opened one; with an unneeded fix, the one left open for a person to close.                                 |
-| `fixRequest`           | The fix a person can still start from the Run's offer.                                                                                         |
+| Output | What it is |
+| --- | --- |
+| `status` | folded: a repeat joined earlier work; resolved: it resolved with nothing to investigate; concluded. |
+| `taskId` | The Task that tracks the alert, when there is one. |
+| `joinedRunId` | The Run this alert was folded into. |
+| `conclusionArtifactId` | The Artifact holding the investigation's conclusion. |
+| `resolvedDuring` | It resolved on its own while it was being investigated. |
+| `fix` | Whether a fix was started: none was offered, a person declined it, it started, starting it failed, or its Build found nothing needed changing. |
+| `changeRequestUrl` | The fix's ChangeRequest, when a fix opened one; with an unneeded fix, the one left open for a person to close. |
+| `fixRequest` | The fix a person can still start from the Run's offer. |
 
 ## Then what?
 
@@ -91,4 +94,5 @@ Its Run offers these when it ends. Nothing starts until you press it.
 ::cards
 
 - [Build the fix](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.
-  ::
+
+::

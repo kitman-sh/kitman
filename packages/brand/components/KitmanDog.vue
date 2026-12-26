@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { brow, earGapWidth, eye } from '~/brand/dog'
+import { computed } from 'vue'
+import { brow, earGapWidth, eye } from '../src/dog'
 
 /** Kitman, a golden mountain dog. Its size is its CSS width. */
 const {

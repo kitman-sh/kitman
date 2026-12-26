@@ -113,7 +113,7 @@ export const loopNotes: { readonly [loop in LoopKey]: LoopNotes } = {
   },
   conductor: {
     trick: 'Shake',
-    says: 'Takes a pull request the last mile: up to date, green, approved, merged.',
+    says: 'Takes a pull request the last mile. Up to date, green, approved, merged.',
     web: 'Take **Conductor it to merge** on a Build.',
     terminal: ["kitman run start conductor '!123'"],
     agent: 'Have Kitman conduct !123 to merge.',

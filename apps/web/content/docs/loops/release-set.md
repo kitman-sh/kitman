@@ -10,7 +10,9 @@ description: Releases several repositories together, or none of them.
 ## Start it
 
 ::ways
+
 #web
+
 Set **together** under Input Defaults on the Mission. It starts when the Mission is done.
 
 #terminal
@@ -22,23 +24,24 @@ kitman loop input release-set --mission 'Single sign-on' together=true
 #agent
 
 > Release the Single sign-on Mission’s repositories together.
-> ::
+
+::
 
 ## What you give it
 
-| Input          | What it is                                                                                                                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repositories` | The repositories to release together, each once; Kitman names them when release.due starts the Run.                                                                                                                                              |
-| `order`        | The order repositories are tagged and deployed in, by repoBindingId or name; those it leaves out follow in the order given, and a name of no listed repository is skipped, so a Mission-wide order fits a set that shipped in only some of them. |
-| `together`     | Set as a Mission's Input Default: Kitman then records one release.due for all its repositories, which starts this Loop, in place of one each, which starts Release.                                                                              |
-| `releaseScope` | The Milestone or Mission whose completion started this release, and every Task it ships.                                                                                                                                                         |
+| Input | What it is |
+| --- | --- |
+| `repositories` | The repositories to release together, each once; Kitman names them when release.due starts the Run. |
+| `order` | The order repositories are tagged and deployed in, by repoBindingId or name; those it leaves out follow in the order given, and a name of no listed repository is skipped, so a Mission-wide order fits a set that shipped in only some of them. |
+| `together` | Set as a Mission's Input Default: Kitman then records one release.due for all its repositories, which starts this Loop, in place of one each, which starts Release. |
+| `releaseScope` | The Milestone or Mission whose completion started this release, and every Task it ships. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Release set, use `kitman loop input release-set`.
 
 ## What you get
 
-| Output         | What it is                                                                                           |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| `status`       | released, gate_failed, not_drafted, rejected, not_released or partly_released.                       |
-| `reason`       | Which repositories tagged and deployed and which did not, or why none did.                           |
+| Output | What it is |
+| --- | --- |
+| `status` | released, gate_failed, not_drafted, rejected, not_released or partly_released. |
+| `reason` | Which repositories tagged and deployed and which did not, or why none did. |
 | `repositories` | Each repository in the order it was tagged and deployed: whether it tagged, and whether it deployed. |

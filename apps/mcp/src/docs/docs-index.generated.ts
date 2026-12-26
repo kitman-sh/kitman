@@ -469,7 +469,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/build#why-it-stopped",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/build#why-it-stopped",
-    "text": "## Why it stopped\n\n| Reason | What happened |\n| --- | --- |\n| Settled | Nothing blocks. This is the good one. |\n| Dispute stands | The agent said no to a finding. The reviewers held on. |\n| Findings returned | A fix changed nothing. The same findings came back. |\n| Round cap | The last round still found something that blocks. |\n| Nothing to do | The branch already had the change. No pull request. |"
+    "text": "## Why it stopped\n\n| Reason            | What happened                                          |\n| ----------------- | ------------------------------------------------------ |\n| Settled           | Nothing blocks. This is the good one.                  |\n| Dispute stands    | The agent said no to a finding. The reviewers held on. |\n| Findings returned | A fix changed nothing. The same findings came back.    |\n| Round cap         | The last round still found something that blocks.      |\n| Nothing to do     | The branch already had the change. No pull request.    |"
   },
   {
     "title": "Build › Then what?",
@@ -497,7 +497,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/conductor",
     "level": 1,
     "link": "https://kitman.sh/docs/loops/conductor",
-    "text": "Takes a pull request the last mile: up to date, green, approved, merged."
+    "text": "Takes a pull request the last mile. Up to date, green, approved, merged."
   },
   {
     "title": "Conductor › Start it",
@@ -672,7 +672,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/firewatch#connect-your-monitoring",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/firewatch#connect-your-monitoring",
-    "text": "## Connect your monitoring\n\nAn owner or admin connects it to a Team once. The answer holds a secret, shown once:\n\n```sh\ncurl -X PUT \"$KITMAN_API_URL/v1/workspaces/$WORKSPACE_ID/monitoring-connections/grafana\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d '{\"teamId\":\"<team id>\"}'\n```\n\nThen post each alert as JSON to `/v1/workspaces/<workspace>/connections/monitoring/grafana/alerts`, with two headers:\n\n| Header | Holds |\n| --- | --- |\n| `X-Kitman-Timestamp` | The time, in Unix seconds |\n| `X-Kitman-Signature` | `sha256=` and the HMAC-SHA256 of `<timestamp>.<body>` under the secret, in hex |\n\nSee what an alert started, or why it started nothing:\n\n```sh\nkitman loop starts\n```"
+    "text": "## Connect your monitoring\n\nAn owner or admin connects it to a Team once. The answer holds a secret, shown once:\n\n```sh\ncurl -X PUT \"$KITMAN_API_URL/v1/workspaces/$WORKSPACE_ID/monitoring-connections/grafana\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d '{\"teamId\":\"<team id>\"}'\n```\n\nThen post each alert as JSON to `/v1/workspaces/<workspace>/connections/monitoring/grafana/alerts`, with two headers:\n\n| Header               | Holds                                                                          |\n| -------------------- | ------------------------------------------------------------------------------ |\n| `X-Kitman-Timestamp` | The time, in Unix seconds                                                      |\n| `X-Kitman-Signature` | `sha256=` and the HMAC-SHA256 of `<timestamp>.<body>` under the secret, in hex |\n\nSee what an alert started, or why it started nothing:\n\n```sh\nkitman loop starts\n```"
   },
   {
     "title": "Firewatch › Let it fix things",
@@ -798,7 +798,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops#get-it-merged",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#get-it-merged",
-    "text": "## Get it merged\n\n- [Review](/docs/loops/review) Two reviewers read a change and write one review.\n- [Conductor](/docs/loops/conductor) Takes a pull request the last mile: up to date, green, approved, merged.\n- [Land](/docs/loops/land) Merges one branch into another, through a pull request.\n- [Land epic](/docs/loops/land-epic) Keeps an epic’s branch fresh, and merges it when every part is done.\n- [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.\n- [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress."
+    "text": "## Get it merged\n\n- [Review](/docs/loops/review) Two reviewers read a change and write one review.\n- [Conductor](/docs/loops/conductor) Takes a pull request the last mile. Up to date, green, approved, merged.\n- [Land](/docs/loops/land) Merges one branch into another, through a pull request.\n- [Land epic](/docs/loops/land-epic) Keeps an epic’s branch fresh, and merges it when every part is done.\n- [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.\n- [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress."
   },
   {
     "title": "All 23 Loops › Ship it",
@@ -1477,14 +1477,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "reference/config#what-goes-in-it",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/config#what-goes-in-it",
-    "text": "## What goes in it\n\n| Field | What it does |\n| --- | --- |\n| `checks` | What must pass before a change is reviewed |\n| `commands` | Named commands: `setup`, `start`, `build`, `after-merge`, `deploy`, and your own |\n| `constraints` | Rules every change here keeps |\n| `network` | Hosts its agents and checks may reach |\n| `sandbox` | Its image, its services, and whether agents may search the web |\n| `repositories` | Other repositories one command may read or push to |\n| `signOff` | Adds `Signed-off-by` to the commits Kitman makes |\n| `extends` | Other configs it builds on |"
+    "text": "## What goes in it\n\n| Field          | What it does                                                                     |\n| -------------- | -------------------------------------------------------------------------------- |\n| `checks`       | What must pass before a change is reviewed                                       |\n| `commands`     | Named commands: `setup`, `start`, `build`, `after-merge`, `deploy`, and your own |\n| `constraints`  | Rules every change here keeps                                                    |\n| `network`      | Hosts its agents and checks may reach                                            |\n| `sandbox`      | Its image, its services, and whether agents may search the web                   |\n| `repositories` | Other repositories one command may read or push to                               |\n| `signOff`      | Adds `Signed-off-by` to the commits Kitman makes                                 |\n| `extends`      | Other configs it builds on                                                       |"
   },
   {
     "title": "kitman.config.ts › A check",
     "path": "reference/config#a-check",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/config#a-check",
-    "text": "## A check\n\nA string is enough. An object can say more:\n\n| Field | What it does |\n| --- | --- |\n| `command` | What to run |\n| `directory` | Where to run it |\n| `affected` | A shorter run for each round of a Build: only what the change touches |\n| `tier` | `inner` runs in every round, `gate` once before it lands |\n| `pipeline` | This is the repository's pipeline, for a forge that runs none |\n| `secrets` | The Secrets it gets as environment variables |"
+    "text": "## A check\n\nA string is enough. An object can say more:\n\n| Field       | What it does                                                          |\n| ----------- | --------------------------------------------------------------------- |\n| `command`   | What to run                                                           |\n| `directory` | Where to run it                                                       |\n| `affected`  | A shorter run for each round of a Build: only what the change touches |\n| `tier`      | `inner` runs in every round, `gate` once before it lands              |\n| `pipeline`  | This is the repository's pipeline, for a forge that runs none         |\n| `secrets`   | The Secrets it gets as environment variables                          |"
   },
   {
     "title": "kitman.config.ts › A database for tests",
@@ -1519,7 +1519,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "reference/mcp#its-tools",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/mcp#its-tools",
-    "text": "## Its tools\n\n| Tool | What it does |\n| --- | --- |\n| `execute` | Runs a little JavaScript with everything Kitman can do as functions |\n| `wait_run` | Waits until a Run needs you, or is done |\n| `skills` | Explains how to work with Kitman |\n| `resume` | Goes on after an approval |\n\nOne call can do a lot, so it costs few tokens:\n\n```js\nconst tasks = await kitman.teamTasks.list({})\nif (tasks.ok) return tasks.data.items.map(task => task.title)\n```"
+    "text": "## Its tools\n\n| Tool       | What it does                                                        |\n| ---------- | ------------------------------------------------------------------- |\n| `execute`  | Runs a little JavaScript with everything Kitman can do as functions |\n| `wait_run` | Waits until a Run needs you, or is done                             |\n| `skills`   | Explains how to work with Kitman                                    |\n| `resume`   | Goes on after an approval                                           |\n\nOne call can do a lot, so it costs few tokens:\n\n```js\nconst tasks = await kitman.teamTasks.list({})\nif (tasks.ok) return tasks.data.items.map(task => task.title)\n```"
   },
   {
     "title": "MCP › What it can't",
@@ -1540,14 +1540,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "reference/sdk#steps",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/sdk#steps",
-    "text": "## Steps\n\nImport them from `@kitman-sh/sdk/loop`.\n\n| Step | What it does |\n| --- | --- |\n| `agent(role)` | An agent works, and answers in the shape you ask for |\n| `ask` | Asks a person, with options, a pick and why |\n| `verify` | Runs the repository's checks |\n| `command` | Runs one of the repository's own commands |\n| `waitFor` | Waits for an Event, such as an approval |\n| `first` | Goes on with whichever comes first |\n| `claim` | Takes turns, such as one deploy at a time |\n| `step` | Makes a Step of your own, from others |\n\nEverything an agent writes is on the Run's branch. A Step that gave its answer never runs again: a stopped Run goes on after it."
+    "text": "## Steps\n\nImport them from `@kitman-sh/sdk/loop`.\n\n| Step          | What it does                                         |\n| ------------- | ---------------------------------------------------- |\n| `agent(role)` | An agent works, and answers in the shape you ask for |\n| `ask`         | Asks a person, with options, a pick and why          |\n| `verify`      | Runs the repository's checks                         |\n| `command`     | Runs one of the repository's own commands            |\n| `waitFor`     | Waits for an Event, such as an approval              |\n| `first`       | Goes on with whichever comes first                   |\n| `claim`       | Takes turns, such as one deploy at a time            |\n| `step`        | Makes a Step of your own, from others                |\n\nEverything an agent writes is on the Run's branch. A Step that gave its answer never runs again: a stopped Run goes on after it."
   },
   {
     "title": "SDK › Definitions",
     "path": "reference/sdk#definitions",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/sdk#definitions",
-    "text": "## Definitions\n\n| Function | From | Defines |\n| --- | --- | --- |\n| `defineLoop` | `@kitman-sh/sdk/loop` | A Loop |\n| `defineKit` | `@kitman-sh/sdk/loop` | A Kit |\n| `defineRepository` | `@kitman-sh/sdk/repository` | A [repository's settings](/docs/reference/config) |\n| `testLoop` | `@kitman-sh/sdk/loop` | A test's Run, with every answer scripted |"
+    "text": "## Definitions\n\n| Function           | From                        | Defines                                           |\n| ------------------ | --------------------------- | ------------------------------------------------- |\n| `defineLoop`       | `@kitman-sh/sdk/loop`       | A Loop                                            |\n| `defineKit`        | `@kitman-sh/sdk/loop`       | A Kit                                             |\n| `defineRepository` | `@kitman-sh/sdk/repository` | A [repository's settings](/docs/reference/config) |\n| `testLoop`         | `@kitman-sh/sdk/loop`       | A test's Run, with every answer scripted          |"
   },
   {
     "title": "SDK › Look it up",
@@ -1729,7 +1729,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/sandbox#which-sandbox",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#which-sandbox",
-    "text": "## Which sandbox\n\n| Name | What it is |\n| --- | --- |\n| `srt` | The default. The operating system's own sandbox, on Linux and macOS |\n| `docker` | A container for each Step |\n| `host` | None. You must say so on the machine itself |\n\n```sh\nkitman runner settings <runner> --sandbox docker\n```\n\nNobody can switch your sandbox off from the web. That takes a setting on your own machine."
+    "text": "## Which sandbox\n\n| Name     | What it is                                                          |\n| -------- | ------------------------------------------------------------------- |\n| `srt`    | The default. The operating system's own sandbox, on Linux and macOS |\n| `docker` | A container for each Step                                           |\n| `host`   | None. You must say so on the machine itself                         |\n\n```sh\nkitman runner settings <runner> --sandbox docker\n```\n\nNobody can switch your sandbox off from the web. That takes a setting on your own machine."
   },
   {
     "title": "Sandbox › What doesn't fit yet",
@@ -1757,14 +1757,14 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/self-hosting#what-its-made-of",
     "level": 2,
     "link": "https://kitman.sh/docs/run/self-hosting#what-its-made-of",
-    "text": "## What it's made of\n\n| Image | What it does |\n| --- | --- |\n| `ghcr.io/kitman-sh/web` | The app |\n| `ghcr.io/kitman-sh/api` | The API, and the CLI it gives to your machines |\n| `ghcr.io/kitman-sh/worker` | Background work |\n| `ghcr.io/kitman-sh/migrate` | Updates the database. Run it before each new version |\n\nUse one version for all four. You also need Postgres with pgvector (Kitman runs on 18), S3-compatible storage for files, and HTTPS in front."
+    "text": "## What it's made of\n\n| Image                       | What it does                                         |\n| --------------------------- | ---------------------------------------------------- |\n| `ghcr.io/kitman-sh/web`     | The app                                              |\n| `ghcr.io/kitman-sh/api`     | The API, and the CLI it gives to your machines       |\n| `ghcr.io/kitman-sh/worker`  | Background work                                      |\n| `ghcr.io/kitman-sh/migrate` | Updates the database. Run it before each new version |\n\nUse one version for all four. You also need Postgres with pgvector (Kitman runs on 18), S3-compatible storage for files, and HTTPS in front."
   },
   {
     "title": "Self-hosting › Settings",
     "path": "run/self-hosting#settings",
     "level": 2,
     "link": "https://kitman.sh/docs/run/self-hosting#settings",
-    "text": "## Settings\n\nSet these first:\n\n| Variable | What it is |\n| --- | --- |\n| `POSTGRES_URL` | The database |\n| `BETTER_AUTH_URL` | The API's public address |\n| `BETTER_AUTH_SECRET` | At least 32 random characters |\n| `KITMAN_WEB_URL` | The app's public address |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps |\n| `KITMAN_SECRET_KEYRING` | Encrypts Secrets |\n| `KITMAN_HOSTING` | `self_hosted` |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does."
+    "text": "## Settings\n\nSet these first:\n\n| Variable                           | What it is                        |\n| ---------------------------------- | --------------------------------- |\n| `POSTGRES_URL`                     | The database                      |\n| `BETTER_AUTH_URL`                  | The API's public address          |\n| `BETTER_AUTH_SECRET`               | At least 32 random characters     |\n| `KITMAN_WEB_URL`                   | The app's public address          |\n| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps |\n| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets                  |\n| `KITMAN_HOSTING`                   | `self_hosted`                     |\n\n[`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does."
   },
   {
     "title": "Self-hosting › Sign-in",
@@ -2016,7 +2016,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/machine#your-agents",
     "level": 2,
     "link": "https://kitman.sh/docs/start/machine#your-agents",
-    "text": "## Your agents\n\nA Runner uses the agents you already have, with your own logins. Log in to one, then restart the Runner.\n\n| Agent | Command |\n| --- | --- |\n| Claude Code | `claude` |\n| Codex | `codex` |\n| Pi | `pi` |\n| Antigravity | `agy` |\n\nOn Linux, sandboxed Claude Code needs `ANTHROPIC_API_KEY`, or a token from `claude setup-token` in `CLAUDE_CODE_OAUTH_TOKEN`, in the Runner's environment. Codex and Antigravity don't run in the default sandbox yet. [Runners](/docs/runner-operations#harnesses) has the details."
+    "text": "## Your agents\n\nA Runner uses the agents you already have, with your own logins. Log in to one, then restart the Runner.\n\n| Agent       | Command  |\n| ----------- | -------- |\n| Claude Code | `claude` |\n| Codex       | `codex`  |\n| Pi          | `pi`     |\n| Antigravity | `agy`    |\n\nOn Linux, sandboxed Claude Code needs `ANTHROPIC_API_KEY`, or a token from `claude setup-token` in `CLAUDE_CODE_OAUTH_TOKEN`, in the Runner's environment. Codex and Antigravity don't run in the default sandbox yet. [Runners](/docs/runner-operations#harnesses) has the details."
   },
   {
     "title": "Set up your machine › Something off?",
@@ -2044,7 +2044,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "start/what-is-kitman#the-words",
     "level": 2,
     "link": "https://kitman.sh/docs/start/what-is-kitman#the-words",
-    "text": "## The words\n\nOnly a few words are Kitman's own.\n\n| Word | What it is |\n| --- | --- |\n| Task | A piece of work, with a key such as `ENG-142` |\n| Loop | A program that gets a kind of work done, such as Build or Research |\n| Run | One time a Loop runs |\n| Agent | Who does a step: Claude Code, Codex, Pi or Antigravity, with a role |\n| Runner | The service on your machine that runs the agents |\n| Kit | A package of Loops, Agents and skills |\n| Mission | Tasks that ship something together |\n| ChangeRequest | A pull request on GitHub, a merge request on GitLab |"
+    "text": "## The words\n\nOnly a few words are Kitman's own.\n\n| Word          | What it is                                                          |\n| ------------- | ------------------------------------------------------------------- |\n| Task          | A piece of work, with a key such as `ENG-142`                       |\n| Loop          | A program that gets a kind of work done, such as Build or Research  |\n| Run           | One time a Loop runs                                                |\n| Agent         | Who does a step: Claude Code, Codex, Pi or Antigravity, with a role |\n| Runner        | The service on your machine that runs the agents                    |\n| Kit           | A package of Loops, Agents and skills                               |\n| Mission       | Tasks that ship something together                                  |\n| ChangeRequest | A pull request on GitHub, a merge request on GitLab                 |"
   },
   {
     "title": "What is Kitman? › What runs where",
@@ -2380,7 +2380,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "use/releases#when",
     "level": 2,
     "link": "https://kitman.sh/docs/use/releases#when",
-    "text": "## When\n\nBy default, after every merge. Change it under **Settings → Delivery and releases**, or here:\n\n```sh\nkitman release team <team> mission\n```\n\n| Choice | Releases |\n| --- | --- |\n| `merge` | on every merge |\n| `milestone` | when a Milestone is done |\n| `mission` | when the Mission is done |\n| `drain` | once the merges stop coming |\n| `manual` | when you, a Schedule or a Loop starts it |"
+    "text": "## When\n\nBy default, after every merge. Change it under **Settings → Delivery and releases**, or here:\n\n```sh\nkitman release team <team> mission\n```\n\n| Choice      | Releases                                 |\n| ----------- | ---------------------------------------- |\n| `merge`     | on every merge                           |\n| `milestone` | when a Milestone is done                 |\n| `mission`   | when the Mission is done                 |\n| `drain`     | once the merges stop coming              |\n| `manual`    | when you, a Schedule or a Loop starts it |"
   },
   {
     "title": "Releases › Which version",
@@ -2408,7 +2408,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "use/review",
     "level": 1,
     "link": "https://kitman.sh/docs/use/review",
-    "text": "Every pull request that waits for a yes, with what was checked and what wasn't.\n\nOpen **Review queue**. Read. Press **A**.\n\n| Key | Does |\n| --- | --- |\n| `J` `K` | Next, previous |\n| `A` | Approve |\n| `R` | Request changes |\n| `O` | Open it on GitHub or GitLab |\n| `S` | Skip for now |"
+    "text": "Every pull request that waits for a yes, with what was checked and what wasn't.\n\nOpen **Review queue**. Read. Press **A**.\n\n| Key     | Does                        |\n| ------- | --------------------------- |\n| `J` `K` | Next, previous              |\n| `A`     | Approve                     |\n| `R`     | Request changes             |\n| `O`     | Open it on GitHub or GitLab |\n| `S`     | Skip for now                |"
   },
   {
     "title": "Review queue › What you see",
@@ -2478,7 +2478,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "use/tasks#from-the-keyboard",
     "level": 2,
     "link": "https://kitman.sh/docs/use/tasks#from-the-keyboard",
-    "text": "## From the keyboard\n\n| Key | Does |\n| --- | --- |\n| `C` | New Task |\n| `S` | State |\n| `P` | Priority |\n| `A` | Assignee |\n| `L` | Labels |\n| `R` | Start a Run |\n| `?` | Every other key |\n\nEverything else is in [every detail about Tasks](/docs/task-composition)."
+    "text": "## From the keyboard\n\n| Key | Does            |\n| --- | --------------- |\n| `C` | New Task        |\n| `S` | State           |\n| `P` | Priority        |\n| `A` | Assignee        |\n| `L` | Labels          |\n| `R` | Start a Run     |\n| `?` | Every other key |\n\nEverything else is in [every detail about Tasks](/docs/task-composition)."
   },
   {
     "path": "sdk/loop/config#AgentInstructions",

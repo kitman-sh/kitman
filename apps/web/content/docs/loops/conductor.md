@@ -1,6 +1,6 @@
 ---
 title: Conductor
-description: Takes a pull request the last mile: up to date, green, approved, merged.
+description: Takes a pull request the last mile. Up to date, green, approved, merged.
 trick: Shake
 ---
 
@@ -11,7 +11,9 @@ trick: Shake
 ## Start it
 
 ::ways
+
 #web
+
 Take **Conductor it to merge** on a Build.
 
 #terminal
@@ -23,30 +25,31 @@ kitman run start conductor '!123'
 #agent
 
 > Have Kitman conduct !123 to merge.
-> ::
+
+::
 
 ## What you give it
 
-| Input             | What it is                                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `changeRequestId` | The open ChangeRequest to see through to merge; the Run works on its branch.                                                                                              |
-| `merge`           | Merges once it is approved, green and mergeable, without asking.                                                                                                          |
-| `hold`            | Stops as ready once it is level with its target, green and approved, merging nothing and asking nothing about a merge; it catches up a ChangeRequest that is only behind. |
-| `maxCycles`       | Times it looks at the ChangeRequest before asking whether to go on; 20 when left out.                                                                                     |
-| `releaseTrigger`  | This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases this merge, as for a hotfix.                                                 |
-| `backportTo`      | Live branches each merge is backported to without asking, as a Team sets with an Input Default; every other live branch is only offered a Backport.                       |
+| Input | What it is |
+| --- | --- |
+| `changeRequestId` | The open ChangeRequest to see through to merge; the Run works on its branch. |
+| `merge` | Merges once it is approved, green and mergeable, without asking. |
+| `hold` | Stops as ready once it is level with its target, green and approved, merging nothing and asking nothing about a merge; it catches up a ChangeRequest that is only behind. |
+| `maxCycles` | Times it looks at the ChangeRequest before asking whether to go on; 20 when left out. |
+| `releaseTrigger` | This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases this merge, as for a hotfix. |
+| `backportTo` | Live branches each merge is backported to without asking, as a Team sets with an Input Default; every other live branch is only offered a Backport. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Conductor, use `kitman loop input conductor`.
 
 ## What you get
 
-| Output      | What it is                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------ |
-| `status`    | handed_back: its fix rounds ran out, and the ChangeRequest goes back to Build with what is still open. |
-| `reason`    | Why it stopped, in a line a person can act on.                                                         |
-| `revision`  | The merge revision, once it merged the ChangeRequest.                                                  |
-| `fixRounds` | Fix rounds it ran on failing checks and review findings.                                               |
-| `release`   | The Release it started after merging, when it was told to release.                                     |
+| Output | What it is |
+| --- | --- |
+| `status` | handed_back: its fix rounds ran out, and the ChangeRequest goes back to Build with what is still open. |
+| `reason` | Why it stopped, in a line a person can act on. |
+| `revision` | The merge revision, once it merged the ChangeRequest. |
+| `fixRounds` | Fix rounds it ran on failing checks and review findings. |
+| `release` | The Release it started after merging, when it was told to release. |
 
 ## Then what?
 
@@ -56,42 +59,51 @@ Its Run offers these when it ends. Nothing starts until you press it.
 
 - [Hand back to Build](/docs/loops/build) When it needs more than a fix.
 - [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.
-  ::
+
+::
 
 ## Every input
 
 The rest. Most are for other Loops, or set by Kitman.
 
-| Input             | What it is                                                                                                                                                                          |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `taskId`          | The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses.                                                                                        |
-| `level`           | Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind.                                                     |
-| `head`            | The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other.                          |
-| `notRun`          | Why each test verify never ran is unverified, for the person asked whether to merge.                                                                                                |
-| `notRunAccepted`  | A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back.                                                   |
-| `unattended`      | With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran. |
-| `branch`          | The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own.                                                                               |
-| `offersBackports` | false offers and starts no Backport after the merge, as a Backport's own Conductor does.                                                                                            |
-| `deliveryTarget`  | This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix.                                                                        |
-| `deliversTo`      | Where the Run's delivery lands and the layer it came from; Kitman sets it when the Run starts.                                                                                      |
-| `epic`            | The epic the Run's Task delivers through under epic delivery; Kitman sets it when the Run starts.                                                                                   |
-| `targetBranch`    | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts.                                                   |
+::more
+
+| Input | What it is |
+| --- | --- |
+| `taskId` | The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses. |
+| `level` | Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind. |
+| `head` | The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other. |
+| `notRun` | Why each test verify never ran is unverified, for the person asked whether to merge. |
+| `notRunAccepted` | A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back. |
+| `unattended` | With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran. |
+| `branch` | The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own. |
+| `offersBackports` | false offers and starts no Backport after the merge, as a Backport's own Conductor does. |
+| `deliveryTarget` | This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix. |
+| `deliversTo` | Where the Run's delivery lands and the layer it came from; Kitman sets it when the Run starts. |
+| `epic` | The epic the Run's Task delivers through under epic delivery; Kitman sets it when the Run starts. |
+| `targetBranch` | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts. |
+
+::
 
 ## Every output
 
 The rest.
 
-| Output            | What it is                                                                                                                                               |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `replies`         | Replies it posted to comments on the ChangeRequest.                                                                                                      |
-| `passes`          | The looks it took: each read the ChangeRequest and did what that read said was next.                                                                     |
-| `reused`          | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again.                                             |
-| `unsettled`       | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial.                                |
-| `conflicts`       | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |
-| `releaseWhen`     | The release trigger the Run used and the layer it came from.                                                                                             |
-| `deliversTo`      | Where the Run's delivery landed and the layer it came from.                                                                                              |
-| `backports`       | Each other live branch of the repository after the merge, offered a Backport that starts only when a person takes it.                                    |
-| `backportsUnread` | Why it could not read the live branches after the merge, so it offered and started no Backport.                                                          |
-| `backported`      | The Backports it started itself, for the live branches its `backportTo` names, and how each ended.                                                       |
-| `epicLanding`     | What Land epic did after a sub-task merged into its epic's branch: kept it up with the default branch, or opened the epic's ChangeRequest.               |
-| `handBack`        | The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open.                                             |
+::more
+
+| Output | What it is |
+| --- | --- |
+| `replies` | Replies it posted to comments on the ChangeRequest. |
+| `passes` | The looks it took: each read the ChangeRequest and did what that read said was next. |
+| `reused` | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again. |
+| `unsettled` | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial. |
+| `conflicts` | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |
+| `releaseWhen` | The release trigger the Run used and the layer it came from. |
+| `deliversTo` | Where the Run's delivery landed and the layer it came from. |
+| `backports` | Each other live branch of the repository after the merge, offered a Backport that starts only when a person takes it. |
+| `backportsUnread` | Why it could not read the live branches after the merge, so it offered and started no Backport. |
+| `backported` | The Backports it started itself, for the live branches its `backportTo` names, and how each ended. |
+| `epicLanding` | What Land epic did after a sub-task merged into its epic's branch: kept it up with the default branch, or opened the epic's ChangeRequest. |
+| `handBack` | The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open. |
+
+::

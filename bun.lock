@@ -105,6 +105,7 @@
       "name": "@kitman/site",
       "dependencies": {
         "@comark/vue": "^0.8.1",
+        "@kitman/brand": "workspace:*",
         "@kitman/mcp": "workspace:*",
         "@nuxt/fonts": "^0.14.0",
         "comark": "^0.8.1",
@@ -222,6 +223,12 @@
       "devDependencies": {
         "@kitman/agent-runtime": "workspace:*",
         "pg": "^8.23.1",
+      },
+    },
+    "packages/brand": {
+      "name": "@kitman/brand",
+      "dependencies": {
+        "vue": "^3.5.45",
       },
     },
     "packages/context": {
@@ -576,6 +583,8 @@
     "@kitman/api": ["@kitman/api@workspace:apps/api"],
 
     "@kitman/application": ["@kitman/application@workspace:packages/application"],
+
+    "@kitman/brand": ["@kitman/brand@workspace:packages/brand"],
 
     "@kitman/context": ["@kitman/context@workspace:packages/context"],
 

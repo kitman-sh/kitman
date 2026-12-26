@@ -11,7 +11,9 @@ trick: Roll over
 ## Start it
 
 ::ways
+
 #web
+
 Press **Revert** beside the change on its Task.
 
 #terminal
@@ -23,33 +25,38 @@ kitman run start revert '!123' "it locks people out of sign-in"
 #agent
 
 > Revert !123 with Kitman: it locks people out of sign-in.
-> ::
+
+::
 
 ## What you give it
 
-| Input             | What it is                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| Input | What it is |
+| --- | --- |
 | `changeRequestId` | The merged ChangeRequest whose change to take back out; the Run starts from the branch it merged into. |
-| `reason`          | Why it comes out, for the revert ChangeRequest and the note on each Task moved back.                   |
+| `reason` | Why it comes out, for the revert ChangeRequest and the note on each Task moved back. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Revert, use `kitman loop input revert`.
 
 ## What you get
 
-| Output          | What it is                                                                                                                                                                                                                                                |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`        | reverted: the revert landed and the Tasks moved back; opened: Conductor did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it. |
-| `reason`        | Why it ended as it did, in a line.                                                                                                                                                                                                                        |
-| `shippedIn`     | The first full version that shipped the change, when one did.                                                                                                                                                                                             |
-| `dependents`    | The later ChangeRequests into the branch that changed what the revert conflicted on.                                                                                                                                                                      |
-| `changeRequest` | The revert ChangeRequest.                                                                                                                                                                                                                                 |
-| `landed`        | What Conductor did with the revert.                                                                                                                                                                                                                       |
-| `reopened`      | The original's Tasks, with the state each moved back to.                                                                                                                                                                                                  |
+| Output | What it is |
+| --- | --- |
+| `status` | reverted: the revert landed and the Tasks moved back; opened: Conductor did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it. |
+| `reason` | Why it ended as it did, in a line. |
+| `shippedIn` | The first full version that shipped the change, when one did. |
+| `dependents` | The later ChangeRequests into the branch that changed what the revert conflicted on. |
+| `changeRequest` | The revert ChangeRequest. |
+| `landed` | What Conductor did with the revert. |
+| `reopened` | The original's Tasks, with the state each moved back to. |
 
 ## Every input
 
 The rest. Most are for other Loops, or set by Kitman.
 
-| Input     | What it is                                                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+::more
+
+| Input | What it is |
+| --- | --- |
 | `reverts` | Marks the Loop that takes a merged change back out: Kitman starts the Run from the branch the ChangeRequest merged into, for no Task. |
+
+::

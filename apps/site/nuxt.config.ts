@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { appPages, site } from './shared/site'
 
 const toApp = Object.fromEntries(
@@ -16,14 +17,24 @@ export default defineNuxtConfig({
   },
 
   // Components go by their own names, wherever they are.
-  components: [{ path: '~/components', pathPrefix: false }],
+  components: [
+    { path: '~/components', pathPrefix: false },
+    { path: fileURLToPath(new URL('../../packages/brand/components', import.meta.url)), pathPrefix: false }
+  ],
 
-  css: ['~/assets/css/main.css', '~/assets/css/dog.css'],
+  css: ['@kitman/brand/colors.css', '~/assets/css/main.css', '@kitman/brand/dog.css'],
 
   fonts: {
     families: [
       { name: 'Gabarito', weights: ['400 900'], styles: ['normal'], subsets: ['latin'], preload: true, global: true },
-      { name: 'Public Sans', weights: ['400 800'], styles: ['normal'], subsets: ['latin'], preload: true, global: true },
+      {
+        name: 'Public Sans',
+        weights: ['400 800'],
+        styles: ['normal'],
+        subsets: ['latin'],
+        preload: true,
+        global: true
+      },
       { name: 'JetBrains Mono', weights: ['400 700'], styles: ['normal'], subsets: ['latin'], global: true }
     ]
   },

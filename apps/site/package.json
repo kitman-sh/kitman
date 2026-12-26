@@ -9,10 +9,11 @@
     "postinstall": "nuxt prepare",
     "test": "vitest run",
     "typecheck": "nuxt prepare && bun ../../scripts/with-threads.ts bun check --no-script --runExternalCode -b tsconfig.typecheck.json",
-    "lint:templates": "vize lint -c vize-lint.config.ts -q 'app/**/*.vue'"
+    "lint:templates": "vize lint -c vize-lint.config.ts -q 'app/**/*.vue' '../../packages/brand/components/*.vue'"
   },
   "dependencies": {
     "@comark/vue": "^0.8.1",
+    "@kitman/brand": "workspace:*",
     "@kitman/mcp": "workspace:*",
     "@nuxt/fonts": "^0.14.0",
     "comark": "^0.8.1",

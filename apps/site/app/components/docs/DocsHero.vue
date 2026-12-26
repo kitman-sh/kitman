@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DocsGroup, DocsPage } from '#shared/docs'
-import type { TrickLoop } from '~/components/brand/TrickScene.vue'
+import type { TrickLoop } from '@kitman/brand/components/TrickScene.vue'
 
 const { page, color } = defineProps<{ readonly page: DocsPage; readonly color: DocsGroup['color'] }>()
 

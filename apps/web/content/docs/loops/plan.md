@@ -17,7 +17,9 @@ description: Turns a goal into Tasks small enough to build, in the right order.
 ## Start it
 
 ::ways
+
 #web
+
 Open **Loops**, find it, and press **Run**.
 
 #terminal
@@ -29,54 +31,63 @@ kitman run start plan "single sign-on for the admin app"
 #agent
 
 > Start a Kitman Plan: single sign-on for the admin app.
-> ::
+
+::
 
 > [!TIP]
 > **Going to bed?** With `implement`, it approves its own plan when nobody answers within an hour, and builds it.
 
 ## What you give it
 
-| Input       | What it is                                                                                                |
-| ----------- | --------------------------------------------------------------------------------------------------------- |
-| `words`     | What to plan; required unless mode is file.                                                               |
-| `missionId` | The Mission the plan's Tasks land in.                                                                     |
-| `branch`    | The branch the plan is delivered to; each repository's default branch when left out.                      |
+| Input | What it is |
+| --- | --- |
+| `words` | What to plan; required unless mode is file. |
+| `missionId` | The Mission the plan's Tasks land in. |
+| `branch` | The branch the plan is delivered to; each repository's default branch when left out. |
 | `implement` | Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Plan, use `kitman loop input plan`.
 
 ## What you get
 
-| Output       | What it is                                                                                           |
-| ------------ | ---------------------------------------------------------------------------------------------------- |
-| `title`      | The plan's title.                                                                                    |
-| `tasks`      | The Task made for each ticket by File as Tasks.                                                      |
+| Output | What it is |
+| --- | --- |
+| `title` | The plan's title. |
+| `tasks` | The Task made for each ticket by File as Tasks. |
 | `deliveries` | One ChangeRequest per repository with merged work, from its integration branch into its base branch. |
-| `outOfScope` | What the plan deliberately leaves out, one item each.                                                |
-| `afterMerge` | Outcomes only visible once the work merges.                                                          |
-| `stopped`    | Why the Run stopped where it did, when it was not a person's choice.                                 |
+| `outOfScope` | What the plan deliberately leaves out, one item each. |
+| `afterMerge` | Outcomes only visible once the work merges. |
+| `stopped` | Why the Run stopped where it did, when it was not a person's choice. |
 
 ## Every input
 
 The rest. Most are for other Loops, or set by Kitman.
 
-| Input             | What it is                                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`            | file: plans goal and scope with nobody asked, and files the reviewed tickets with the gate into missionId; refused with implement.                                        |
-| `goal`            | In file mode, the settled goal to plan.                                                                                                                                   |
-| `scope`           | In file mode, the settled scope.                                                                                                                                          |
-| `teamId`          | In file mode, the Team the Tasks and the gate are filed for; a Task with no repoBindingId uses that Team's default RepoBinding.                                           |
+::more
+
+| Input | What it is |
+| --- | --- |
+| `mode` | file: plans goal and scope with nobody asked, and files the reviewed tickets with the gate into missionId; refused with implement. |
+| `goal` | In file mode, the settled goal to plan. |
+| `scope` | In file mode, the settled scope. |
+| `teamId` | In file mode, the Team the Tasks and the gate are filed for; a Task with no repoBindingId uses that Team's default RepoBinding. |
 | `reviewRevisions` | In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it. |
-| `repoBindingId`   | The Team's default RepoBinding when left out.                                                                                                                             |
+| `repoBindingId` | The Team's default RepoBinding when left out. |
+
+::
 
 ## Every output
 
 The rest.
 
-| Output        | What it is                                                         |
-| ------------- | ------------------------------------------------------------------ |
-| `rejected`    | Tickets the base already does all of, left out of the plan.        |
+::more
+
+| Output | What it is |
+| --- | --- |
+| `rejected` | Tickets the base already does all of, left out of the plan. |
 | `implemented` | Whether the plan was implemented, rather than only filed as Tasks. |
-| `tickets`     | Each ticket of the plan and what became of it.                     |
-| `undelivered` | Each repository with merged work that got no delivery, and why.    |
-| `docs`        | The ChangeRequest for the ADRs and glossary the grilling changed.  |
+| `tickets` | Each ticket of the plan and what became of it. |
+| `undelivered` | Each repository with merged work that got no delivery, and why. |
+| `docs` | The ChangeRequest for the ADRs and glossary the grilling changed. |
+
+::

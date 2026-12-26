@@ -17,7 +17,9 @@ What it couldn't reach is in the report too. It doesn't guess.
 ## Start it
 
 ::ways
+
 #web
+
 Move an Investigation to **Ready for agents**, or press **Start run** on it.
 
 #terminal
@@ -33,27 +35,28 @@ kitman run start research ENG-150
 #agent
 
 > Start Kitman Research: which queue fits our job volume?
-> ::
+
+::
 
 ## What you give it
 
-| Input           | What it is                                                           |
-| --------------- | -------------------------------------------------------------------- |
-| `taskId`        | The Task whose question to research.                                 |
-| `words`         | The question, when there is no Task.                                 |
+| Input | What it is |
+| --- | --- |
+| `taskId` | The Task whose question to research. |
+| `words` | The question, when there is no Task. |
 | `repoBindingId` | The repository to read; the Team's default repository when left out. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Research, use `kitman loop input research`.
 
 ## What you get
 
-| Output             | What it is                                                                   |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `reportArtifactId` | The Artifact holding the research report.                                    |
-| `gaps`             | Gaps the reviewer still found after one more pass.                           |
-| `unreached`        | The sources the report needed and could not reach.                           |
-| `fix`              | The change the report proposes, with its Outcome, for a Build to start from. |
-| `nextStepTasks`    | Next steps worth doing, as tickets File as Tasks can file.                   |
+| Output | What it is |
+| --- | --- |
+| `reportArtifactId` | The Artifact holding the research report. |
+| `gaps` | Gaps the reviewer still found after one more pass. |
+| `unreached` | The sources the report needed and could not reach. |
+| `fix` | The change the report proposes, with its Outcome, for a Build to start from. |
+| `nextStepTasks` | Next steps worth doing, as tickets File as Tasks can file. |
 
 ## Then what?
 
@@ -63,4 +66,5 @@ Its Run offers these when it ends. Nothing starts until you press it.
 
 - [File next steps as Tasks](/docs/loops/file-tasks) Turns tickets into Tasks with their order, once a reviewer agrees.
 - [Build the fix](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.
-  ::
+
+::

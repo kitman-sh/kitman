@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { wordBall, wordBox } from '~/brand/dog'
+import { computed } from 'vue'
+import { wordBall, wordBox } from '../src/dog'
 
 /** The wordmark. The K is Kitman, looking up at its ball: the dot on the i. */
 const { height } = defineProps<{ readonly height: number }>()

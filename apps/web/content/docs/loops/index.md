@@ -18,7 +18,8 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 - [Tidy](/docs/loops/tidy) Finds the cleanup worth most, and opens it as one pull request.
 - [Hillclimb](/docs/loops/hillclimb) Makes a number better, one proven step at a time.
 - [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and explains the rest.
-  ::
+
+::
 
 ## Think first
 
@@ -27,19 +28,21 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 - [Plan](/docs/loops/plan) Turns a goal into Tasks small enough to build, in the right order.
 - [Research](/docs/loops/research) Answers a question from the source, and shows you where it looked.
 - [File Tasks](/docs/loops/file-tasks) Turns tickets into Tasks with their order, once a reviewer agrees.
-  ::
+
+::
 
 ## Get it merged
 
 ::cards
 
 - [Review](/docs/loops/review) Two reviewers read a change and write one review.
-- [Conductor](/docs/loops/conductor) Takes a pull request the last mile: up to date, green, approved, merged.
+- [Conductor](/docs/loops/conductor) Takes a pull request the last mile. Up to date, green, approved, merged.
 - [Land](/docs/loops/land) Merges one branch into another, through a pull request.
 - [Land epic](/docs/loops/land-epic) Keeps an epic’s branch fresh, and merges it when every part is done.
 - [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.
 - [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress.
-  ::
+
+::
 
 ## Ship it
 
@@ -48,7 +51,8 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 - [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.
 - [Release set](/docs/loops/release-set) Releases several repositories together, or none of them.
 - [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away.
-  ::
+
+::
 
 ## Keep watch
 
@@ -56,7 +60,8 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 
 - [Firewatch](/docs/loops/firewatch) An alert fires. It finds the cause, and offers the fix.
 - [Hindsight](/docs/loops/hindsight) Reads last week’s Runs, and suggests what to do better.
-  ::
+
+::
 
 ## Drive a Mission
 
@@ -66,4 +71,5 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 - [PM Mission](/docs/loops/pm-mission) One Mission, driven for its PM. The PM starts it, so you never do.
 - [Talk to PM](/docs/loops/talk-to-pm) Talk to a Mission’s PM. It writes down what you decide.
 - [Mission Update](/docs/loops/mission-update) Drafts a Mission’s next update from what really happened.
-  ::
+
+::

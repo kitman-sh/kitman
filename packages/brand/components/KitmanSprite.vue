@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { dogParts, mark, markSmall, word } from '~/brand/dog'
+import { dogParts, mark, markSmall, word } from '../src/dog'
 </script>
 
 <template>

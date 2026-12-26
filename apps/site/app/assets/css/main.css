@@ -1,28 +1,4 @@
 :root {
-  --ink: #10182b;
-  --night: #1c2740;
-  --slate: #4a5468;
-  --line: #d9e1e6;
-  --grey: #eef1f4;
-  --white: #fff;
-  --mint: #92f1cf;
-  --ground: #5fd9ae;
-  --leaf: #1e8f6b;
-  --moss: #0b6b55;
-  --mist: #eafbf4;
-  --ball: #ff5a3c;
-  --blush: #ffd9d0;
-  --butter: #ffe27a;
-  --butter-ground: #f2c845;
-  --gold: #f6a62b;
-
-  --display: 'Gabarito', 'Arial Rounded MT Bold', 'Helvetica Neue', Arial, sans-serif;
-  --text: 'Public Sans', 'Helvetica Neue', Arial, sans-serif;
-  --code: 'JetBrains Mono', ui-monospace, Menlo, monospace;
-
-  /* Things here land with a bounce. */
-  --bounce: cubic-bezier(0.3, 1.6, 0.5, 1);
-
   color-scheme: light;
 }
 

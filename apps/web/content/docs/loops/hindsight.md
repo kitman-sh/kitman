@@ -11,7 +11,9 @@ trick: Dream
 ## Start it
 
 ::ways
+
 #web
+
 Turn on its weekly Schedule on its page under **Loops**.
 
 #terminal
@@ -23,26 +25,27 @@ kitman run start hindsight
 #agent
 
 > Start a Kitman Hindsight.
-> ::
+
+::
 
 ## What you give it
 
-| Input               | What it is                                                                                      |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| `days`              | How many days back to read; a week when left out.                                               |
-| `teamId`            | Reads one Team's Runs; every Team's the Run may read when left out.                             |
-| `missionId`         | Reads only the Runs of one Mission's Tasks; every Mission's when left out.                      |
+| Input | What it is |
+| --- | --- |
+| `days` | How many days back to read; a week when left out. |
+| `teamId` | Reads one Team's Runs; every Team's the Run may read when left out. |
+| `missionId` | Reads only the Runs of one Mission's Tasks; every Mission's when left out. |
 | `fileIntoMissionId` | The Mission its Tasks are filed into once accepted; the Mission read, else none, when left out. |
-| `improvements`      | How many findings to start fixing as Errands or Builds; none when left out.                     |
+| `improvements` | How many findings to start fixing as Errands or Builds; none when left out. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Hindsight, use `kitman loop input hindsight`.
 
 ## What you get
 
-| Output         | What it is                                                               |
-| -------------- | ------------------------------------------------------------------------ |
-| `summary`      | One line on what the Run found.                                          |
-| `proposals`    | The Memory and Task proposals filed from the findings.                   |
-| `leftOut`      | Findings left out, and why.                                              |
+| Output | What it is |
+| --- | --- |
+| `summary` | One line on what the Run found. |
+| `proposals` | The Memory and Task proposals filed from the findings. |
+| `leftOut` | Findings left out, and why. |
 | `improvements` | The findings it started fixing, each with the Loop and Run that took it. |
-| `notStarted`   | Findings with a fix that no Run started on, and why.                     |
+| `notStarted` | Findings with a fix that no Run started on, and why. |

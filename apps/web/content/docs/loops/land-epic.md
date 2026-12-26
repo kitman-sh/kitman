@@ -10,7 +10,9 @@ description: Keeps an epic’s branch fresh, and merges it when every part is do
 ## Start it
 
 ::ways
+
 #web
+
 Press **Start run** on the epic.
 
 #terminal
@@ -22,35 +24,40 @@ kitman run start land-epic ENG-100
 #agent
 
 > Land the epic ENG-100 with Kitman.
-> ::
+
+::
 
 ## What you give it
 
-| Input    | What it is                                                                                |
-| -------- | ----------------------------------------------------------------------------------------- |
-| `taskId` | The epic: a Task with sub-tasks.                                                          |
-| `merge`  | Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking. |
+| Input | What it is |
+| --- | --- |
+| `taskId` | The epic: a Task with sub-tasks. |
+| `merge` | Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Land epic, use `kitman loop input land-epic`.
 
 ## What you get
 
-| Output          | What it is                                                                                              |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| `status`        | not_epic, synced with the default branch, landed already, conflict, or opened the epic's ChangeRequest. |
-| `reason`        | Why it ended as it did, in a line.                                                                      |
-| `changeRequest` | The epic's ChangeRequest into the default branch, once it is open.                                      |
-| `landed`        | What Conductor did with the epic's ChangeRequest.                                                       |
-| `deliversTo`    | Where the Run's delivery landed and the layer it came from.                                             |
+| Output | What it is |
+| --- | --- |
+| `status` | not_epic, synced with the default branch, landed already, conflict, or opened the epic's ChangeRequest. |
+| `reason` | Why it ended as it did, in a line. |
+| `changeRequest` | The epic's ChangeRequest into the default branch, once it is open. |
+| `landed` | What Conductor did with the epic's ChangeRequest. |
+| `deliversTo` | Where the Run's delivery landed and the layer it came from. |
 
 ## Every input
 
 The rest. Most are for other Loops, or set by Kitman.
 
-| Input            | What it is                                                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `landsEpic`      | Marks the Loop that works on the epic's own branch: Kitman puts the Run there, never force-pushing it.                            |
-| `deliveryTarget` | This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix.                      |
-| `deliversTo`     | Where the Run's delivery lands and the layer it came from; Kitman sets it when the Run starts.                                    |
-| `epic`           | The epic the Run's Task delivers through under epic delivery; Kitman sets it when the Run starts.                                 |
-| `targetBranch`   | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts. |
+::more
+
+| Input | What it is |
+| --- | --- |
+| `landsEpic` | Marks the Loop that works on the epic's own branch: Kitman puts the Run there, never force-pushing it. |
+| `deliveryTarget` | This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix. |
+| `deliversTo` | Where the Run's delivery lands and the layer it came from; Kitman sets it when the Run starts. |
+| `epic` | The epic the Run's Task delivers through under epic delivery; Kitman sets it when the Run starts. |
+| `targetBranch` | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts. |
+
+::

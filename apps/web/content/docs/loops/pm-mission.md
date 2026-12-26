@@ -10,7 +10,9 @@ description: One Mission, driven for its PM. The PM starts it, so you never do.
 ## Start it
 
 ::ways
+
 #web
+
 You don’t. The [PM](/docs/loops/pm) starts one for each Mission it drives.
 
 #terminal
@@ -22,21 +24,22 @@ kitman pm on "Single sign-on"
 #agent
 
 > What is the Single sign-on Mission’s PM doing?
-> ::
+
+::
 
 ## What you give it
 
-| Input       | What it is                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------- |
-| `missionId` | The Mission this Child Run drives.                                                             |
-| `after`     | The Event cursor its PM read up to when it started it; it reads its Mission's Events after it. |
+| Input | What it is |
+| --- | --- |
+| `missionId` | The Mission this Child Run drives. |
+| `after` | The Event cursor its PM read up to when it started it; it reads its Mission's Events after it. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every PM Mission, use `kitman loop input pm-mission`.
 
 ## What you get
 
-| Output      | What it is                               |
-| ----------- | ---------------------------------------- |
-| `missionId` | The Mission it drove.                    |
-| `status`    | It ends only once its Mission completed. |
-| `reason`    | Why it ended.                            |
+| Output | What it is |
+| --- | --- |
+| `missionId` | The Mission it drove. |
+| `status` | It ends only once its Mission completed. |
+| `reason` | Why it ended. |

@@ -10,7 +10,9 @@ description: Talk to a Mission’s PM. It writes down what you decide.
 ## Start it
 
 ::ways
+
 #web
+
 Start it from a terminal: your own agent does the talking.
 
 #terminal
@@ -22,20 +24,21 @@ kitman pm "Single sign-on"
 #agent
 
 > Talk to the Single sign-on Mission’s PM with me.
-> ::
+
+::
 
 ## What you give it
 
-| Input       | What it is                                |
-| ----------- | ----------------------------------------- |
-| `visionId`  | The Vision whose PM the person talks to.  |
+| Input | What it is |
+| --- | --- |
+| `visionId` | The Vision whose PM the person talks to. |
 | `missionId` | The Mission whose PM the person talks to. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Talk to PM, use `kitman loop input talk-to-pm`.
 
 ## What you get
 
-| Output    | What it is                                                                    |
-| --------- | ----------------------------------------------------------------------------- |
-| `status`  | talked when the session submitted a summary; ended when it ended without one. |
-| `summary` | What the conversation decided and wrote.                                      |
+| Output | What it is |
+| --- | --- |
+| `status` | talked when the session submitted a summary; ended when it ended without one. |
+| `summary` | What the conversation decided and wrote. |

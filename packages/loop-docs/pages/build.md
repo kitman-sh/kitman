@@ -1,7 +1,9 @@
 ## How it runs
 
 ::build-flow
+
 Two reviewers read the change, and every fix is read again. When nothing blocks, it opens the pull request. If the rounds run out first, it asks you, or the pull request says what still stands.
+
 ::
 
 <!-- start -->

@@ -4,6 +4,8 @@ export type TrickLoop =
 </script>
 
 <script setup lang="ts">
+import KitmanDog from './KitmanDog.vue'
+
 /** Kitman doing the trick of a Loop, on ground of the colour it stands on. */
 const { loop, field } = defineProps<{
   readonly loop: TrickLoop

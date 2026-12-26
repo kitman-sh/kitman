@@ -10,7 +10,9 @@ description: Turns tickets into Tasks with their order, once a reviewer agrees.
 ## Start it
 
 ::ways
+
 #web
+
 Take **File next steps as Tasks** on a Research Run.
 
 #terminal
@@ -22,22 +24,23 @@ kitman run start file-tasks --input '<json>'
 #agent
 
 > File these as Kitman Tasks, with what blocks what.
-> ::
+
+::
 
 ## What you give it
 
-| Input           | What it is                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `tickets`       |                                                                                              |
-| `missionId`     | The Mission the Tasks land in; the Mission of the Run's Task when left out.                  |
+| Input | What it is |
+| --- | --- |
+| `tickets` |  |
+| `missionId` | The Mission the Tasks land in; the Mission of the Run's Task when left out. |
 | `repoBindingId` | The repository the tickets are checked against, and filed for unless a ticket names its own. |
-| `afterMerge`    | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
+| `afterMerge` | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every File Tasks, use `kitman loop input file-tasks`.
 
 ## What you get
 
-| Output     | What it is                                                                              |
-| ---------- | --------------------------------------------------------------------------------------- |
-| `tasks`    | The Task filed for each ticket, by the ticket's key; none when the review has concerns. |
-| `concerns` | What to revise before starting it again, each by its ticket.                            |
+| Output | What it is |
+| --- | --- |
+| `tasks` | The Task filed for each ticket, by the ticket's key; none when the review has concerns. |
+| `concerns` | What to revise before starting it again, each by its ticket. |

@@ -11,7 +11,9 @@ trick: Herd
 ## Start it
 
 ::ways
+
 #web
+
 Open **Loops**, find it, and press **Run**.
 
 #terminal
@@ -23,26 +25,27 @@ kitman run start sweep
 #agent
 
 > Start a Kitman Sweep.
-> ::
+
+::
 
 ## What you give it
 
-| Input           | What it is                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `authors`       | The dependency bots' logins; Renovate's and Dependabot's on GitHub when left out.            |
-| `branch`        | The branch the batch targets; the repository's default branch when left out.                 |
-| `repoBindingId` | The repository to sweep; the Team's default repository when left out.                        |
-| `maxFixRounds`  | Rounds of fixing what the batch breaks before an update is dropped instead; 2 when left out. |
+| Input | What it is |
+| --- | --- |
+| `authors` | The dependency bots' logins; Renovate's and Dependabot's on GitHub when left out. |
+| `branch` | The branch the batch targets; the repository's default branch when left out. |
+| `repoBindingId` | The repository to sweep; the Team's default repository when left out. |
+| `maxFixRounds` | Rounds of fixing what the batch breaks before an update is dropped instead; 2 when left out. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Sweep, use `kitman loop input sweep`.
 
 ## What you get
 
-| Output             | What it is                                                                                           |
-| ------------------ | ---------------------------------------------------------------------------------------------------- |
-| `status`           | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass. |
-| `summary`          | What the sweep did, in a line.                                                                       |
-| `landed`           | The updates the batch took in.                                                                       |
-| `left`             | Left for a person: updates that go alone, are held, or dropped out of the batch.                     |
-| `reportArtifactId` | The Artifact holding the report, when it wrote one.                                                  |
-| `changeRequest`    | The batch's ChangeRequest, when it opened one.                                                       |
+| Output | What it is |
+| --- | --- |
+| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass. |
+| `summary` | What the sweep did, in a line. |
+| `landed` | The updates the batch took in. |
+| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |
+| `reportArtifactId` | The Artifact holding the report, when it wrote one. |
+| `changeRequest` | The batch's ChangeRequest, when it opened one. |

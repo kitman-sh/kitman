@@ -29,10 +29,13 @@ The code works once, for 10 minutes. More in [Set up your machine](/docs/start/m
 ## Throw a task
 
 ::ways
+
 #web
+
 Press **New task** and type a title. Move it to **Ready for agents**. That's the throw.
 
 #terminal
+
 Say what you want, or name a Task that's already there:
 
 ```sh
@@ -44,10 +47,12 @@ kitman run start build ENG-142
 ```
 
 #agent
+
 Kitman is in your coding agent now, over MCP. Just ask it:
 
 > Start a Kitman Build: add SSO to the admin app.
-> ::
+
+::
 
 > [!TIP]
 > **Not ready to change code?** Start a [Research](/docs/loops/research) Run. It reads your repository and changes nothing.
@@ -55,10 +60,13 @@ Kitman is in your coding agent now, over MCP. Just ask it:
 ## Answer when it asks
 
 ::ways
+
 #web
+
 Your [Inbox](/docs/use/inbox) shows what needs you. Each Question has options, its pick, and why.
 
 #terminal
+
 Wait for it. Enter takes its pick:
 
 ```sh
@@ -72,16 +80,21 @@ kitman run answer <run> "Postgres"
 ```
 
 #agent
+
 Your agent waits with `wait_run`, and asks you right in the chat.
+
 ::
 
 ## Merge
 
 ::ways
+
 #web
+
 Open the [Review queue](/docs/use/review), read what was checked, and press **A** to approve.
 
 #terminal
+
 See what's waiting, then approve it:
 
 ```sh
@@ -93,7 +106,9 @@ kitman cr approve <url>
 ```
 
 #agent
+
 Agents can't approve for you. Read the pull request, then approve it on GitHub, GitLab or in Kitman.
+
 ::
 
 Good throw. Now do it with something bigger:
@@ -102,4 +117,5 @@ Good throw. Now do it with something bigger:
 
 - [Plan](/docs/loops/plan) Turns a goal into Tasks, and builds them.
 - [Missions](/docs/use/missions) Work that ships together.
-  ::
+
+::

@@ -11,7 +11,9 @@ trick: Groom
 ## Start it
 
 ::ways
+
 #web
+
 Open **Loops**, find it, and press **Run**.
 
 #terminal
@@ -23,34 +25,39 @@ kitman run start tidy "the API package"
 #agent
 
 > Start a Kitman Tidy on the API package.
-> ::
+
+::
 
 ## What you give it
 
-| Input           | What it is                                                                           |
-| --------------- | ------------------------------------------------------------------------------------ |
-| `words`         | Where to look, in a few words.                                                       |
-| `branch`        | The branch the ChangeRequest targets; the repository's default branch when left out. |
-| `repoBindingId` | The repository to tidy; the Team's default repository when left out.                 |
+| Input | What it is |
+| --- | --- |
+| `words` | Where to look, in a few words. |
+| `branch` | The branch the ChangeRequest targets; the repository's default branch when left out. |
+| `repoBindingId` | The repository to tidy; the Team's default repository when left out. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Tidy, use `kitman loop input tidy`.
 
 ## What you get
 
-| Output             | What it is                                                                 |
-| ------------------ | -------------------------------------------------------------------------- |
-| `status`           | nothing worth it, reported, planned as Tasks, or opened a ChangeRequest.   |
-| `summary`          | What Tidy found or did, in a line.                                         |
-| `reportArtifactId` | The Artifact holding the report, when it wrote one.                        |
-| `changeRequest`    | The ChangeRequest it opened, when it opened one.                           |
-| `settled`          | Whether the ChangeRequest's review rally ended with nothing left standing. |
-| `unsettled`        | What still stands on the ChangeRequest, one line each.                     |
+| Output | What it is |
+| --- | --- |
+| `status` | nothing worth it, reported, planned as Tasks, or opened a ChangeRequest. |
+| `summary` | What Tidy found or did, in a line. |
+| `reportArtifactId` | The Artifact holding the report, when it wrote one. |
+| `changeRequest` | The ChangeRequest it opened, when it opened one. |
+| `settled` | Whether the ChangeRequest's review rally ended with nothing left standing. |
+| `unsettled` | What still stands on the ChangeRequest, one line each. |
 
 ## Every input
 
 The rest. Most are for other Loops, or set by Kitman.
 
-| Input          | What it is                                                                                                                                                                          |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revision`     | The head of a change to tidy, such as a Build's: Tidy then touches only that change's area and opens at most one ChangeRequest, unasked. Left out, Tidy surveys and asks what next. |
-| `targetBranch` | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts.                                                   |
+::more
+
+| Input | What it is |
+| --- | --- |
+| `revision` | The head of a change to tidy, such as a Build's: Tidy then touches only that change's area and opens at most one ChangeRequest, unasked. Left out, Tidy surveys and asks what next. |
+| `targetBranch` | The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts. |
+
+::

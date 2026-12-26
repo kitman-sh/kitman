@@ -131,4 +131,5 @@ kitman loop fork tidy acme-tidy
 - [Agents](/docs/teach/agents) House rules, models and fallbacks.
 - [Publish a Kit](/docs/teach/publish) Share it with a Team, or everyone.
 - [The SDK](/docs/reference/sdk) Every Step there is.
-  ::
+
+::

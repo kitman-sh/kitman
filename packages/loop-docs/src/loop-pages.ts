@@ -49,13 +49,18 @@ const startSection = (notes: LoopNotes) => [
   '## Start it',
   '',
   '::ways',
+  '',
   '#web',
+  '',
   notes.web,
   '',
   '#terminal',
+  '',
   ...notes.terminal.flatMap(command => ['```sh', command, '```', '']),
   '#agent',
+  '',
   `> ${notes.agent}`,
+  '',
   '::'
 ]
 
@@ -98,15 +103,19 @@ const offersSection = (loop: ShippedLoop) =>
         'Its Run offers these when it ends. Nothing starts until you press it.',
         '',
         '::cards',
+        '',
         ...loop.offers.map(
           offer =>
             `- [${offer.title}](/docs/loops/${offer.loop}) ${notesOf(loop.id).offers?.[offer.id] ?? notesOf(offer.loop).says}`
         ),
+        '',
         '::'
       ]
 
 const everySection = (title: string, fields: readonly SaidField[], intro: string) =>
-  fields.length === 0 ? [] : [`## Every ${title.toLowerCase()}`, '', intro, '', ...table(title, fields)]
+  fields.length === 0
+    ? []
+    : [`## Every ${title.toLowerCase()}`, '', intro, '', '::more', '', ...table(title, fields), '', '::']
 
 const keyOf = (id: string) => loopGroups.flatMap(group => group.loops).find(key => loops[key].id === id)
 
@@ -187,7 +196,9 @@ const indexPage = () => {
       `## ${group.title}`,
       '',
       '::cards',
+      '',
       ...group.loops.map(key => `- [${loops[key].title}](/docs/loops/${loops[key].id}) ${loopNotes[key].says}`),
+      '',
       '::',
       ''
     ])

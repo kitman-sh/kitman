@@ -10,7 +10,9 @@ description: Drafts a Mission’s next update from what really happened.
 ## Start it
 
 ::ways
+
 #web
+
 Open **Loops**, find it, and press **Run**. The draft lands in your Inbox.
 
 #terminal
@@ -22,19 +24,20 @@ kitman run start mission-update --input missionId=<mission-id>
 #agent
 
 > Draft the Single sign-on Mission’s next update.
-> ::
+
+::
 
 ## What you give it
 
-| Input       | What it is                          |
-| ----------- | ----------------------------------- |
+| Input | What it is |
+| --- | --- |
 | `missionId` | The Mission to draft an Update for. |
 
 In a terminal, each is `--input <name>=<value>`. To set one for every Mission Update, use `kitman loop input mission-update`.
 
 ## What you get
 
-| Output    | What it is                                                                                                                        |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `draftId` | Left out when nothing happened since the last Update, so there was nothing to draft.                                              |
-| `health`  | The health the draft gives the Mission, computed from its target date, forecast and parked Tasks: on track, at risk or off track. |
+| Output | What it is |
+| --- | --- |
+| `draftId` | Left out when nothing happened since the last Update, so there was nothing to draft. |
+| `health` | The health the draft gives the Mission, computed from its target date, forecast and parked Tasks: on track, at risk or off track. |

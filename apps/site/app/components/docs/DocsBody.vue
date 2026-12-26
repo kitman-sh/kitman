@@ -5,6 +5,7 @@ import DocsCallout from './DocsCallout.vue'
 import DocsCards from './DocsCards.vue'
 import DocsCode from './DocsCode.vue'
 import DocsLink from './DocsLink.vue'
+import DocsMore from './DocsMore.vue'
 import DocsTable from './DocsTable.vue'
 import DocsWays from './DocsWays.vue'
 import type { DocsPage } from '#shared/docs'
@@ -16,6 +17,7 @@ const components = {
   blockquote: DocsCallout,
   'build-flow': DocsBuildFlow,
   cards: DocsCards,
+  more: DocsMore,
   pre: DocsCode,
   table: DocsTable,
   ways: DocsWays
@@ -86,10 +88,9 @@ const components = {
   font: 600 0.86em var(--code);
 }
 
-.prose .way {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+/* One paragraph in a way comes without its p, so its words flow in the way itself. */
+.prose .way > * + * {
+  margin-top: 14px;
 }
 
 html:not([data-way='terminal'], [data-way='agent']) .way:not(.way-web),

@@ -46,4 +46,5 @@ It works with GitHub and GitLab, and with Linux and macOS machines. You can also
 
 - [Your first fetch](/docs/start/first-fetch) Six steps to a merged pull request.
 - [All its Loops](/docs/loops) Everything it already knows.
-  ::
+
+::

@@ -51,4 +51,5 @@ kitman docs search "ask options"
 
 - [Authoring Loops](https://github.com/kitman-sh/kitman/blob/master/docs/loops/authoring.md) Every part of a Loop, with examples.
 - [Shipped Steps](https://github.com/kitman-sh/kitman/blob/master/docs/loops/steps.md) What each one takes and gives.
-  ::
+
+::
