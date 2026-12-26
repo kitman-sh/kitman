@@ -1022,7 +1022,8 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
       attempt,
       failedAt: at,
       missionId,
-      askedAs: `ask_partial:${key}`
+      askedAs: `ask_partial:${key}`,
+      actedAs: [`asked_partial:${key}`]
     })
 
     const notNeeded = action(`not_needed_partial:${key}`, {
@@ -1191,6 +1192,11 @@ const readAnswerPrompt = (stalled: Stalled, answer: string) =>
     ].join('\n')
   ].join('\n\n')
 
+/** The actions the PM journals on a person's answer about stalled work, at least one for each answer it followed. */
+const answerOutcomes = ['finding', 'parked', 'conductor_started', 'retried', 'handed_on'] as const
+
+type AnswerOutcome = (typeof answerOutcomes)[number]
+
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
  * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
@@ -1217,7 +1223,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
     const subject = stalledSubject(stalled)
     const answered = `a person's answer to Question ${questionId}: "${firstSentence(answer)}"`
 
-    const journal = (kind: string, reason: string) =>
+    const journal = (kind: AnswerOutcome, reason: string) =>
       action(`${kind}:${questionId}`, { v: 1, at, kind, subject, reason: clipped(reason) })
 
     const notCarriedOut = (why: string) =>
@@ -1248,7 +1254,8 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
       runId,
       attempt: stalled.attempt,
       failedAt: stalled.at,
-      missionId
+      missionId,
+      actedAs: answerOutcomes.map(kind => `${kind}:${questionId}`)
     })
 
     if (taskClosed(standingNow))

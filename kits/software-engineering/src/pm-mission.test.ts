@@ -5,6 +5,7 @@ import {
   defineLoop,
   type CaughtUpFailure,
   type CaughtUpQuestion,
+  type LoopJournal,
   GateLeft,
   GateStarted,
   nextEvents,
@@ -107,6 +108,18 @@ const actions = (journal: Parameters<typeof actionsOfJournal>[0]) =>
 
 const retries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'retry_run').map(step => step.name)
+
+/** The journal of a Run whose earlier Loop version did not take the Step `added`. */
+const journalBefore = (journal: LoopJournal, added: string): LoopJournal => {
+  expect(Object.keys(journal.activities)).toContain(`failure_standing/${added}/1`)
+
+  return {
+    ...journal,
+    activities: Object.fromEntries(
+      Object.entries(journal.activities).filter(([key]) => key !== `failure_standing/${added}/1`)
+    )
+  }
+}
 
 /** What the PM's diagnose Step returns, and the action it takes on it; pm-nonconvergence.test.ts covers the others. */
 const parking = { diagnosis: { _tag: 'Park', note: 'It waits on a licence.' } }
@@ -680,6 +693,25 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
         reason: `Nothing to do: its Task is Done: it ${ended} on Runner mk-desktop, whose disk is full`
       }
     ])
+  })
+
+  it('records nothing more of a Run an earlier Loop version did not retry, once its Task is Done', async () => {
+    const standing = 'standing_host:review-1:1'
+
+    const script = {
+      recordedEvents: [buildFailed({ ...diskFull, runId: 'review-1', loop: 'review' }), completed()]
+    }
+
+    const before = await run(script)
+
+    const moved = await run({
+      ...script,
+      hostSteps: { [standing]: { needed: false, why: 'task_done' } },
+      journal: journalBefore(before.journal, standing)
+    })
+
+    expect(moved.activities).toEqual([`failure_standing/${standing}`])
+    expect(actions(moved.journal.activities).map(({ kind }) => kind)).toEqual(['not_retried'])
   })
 
   it('leaves a Child Run that failed on its Runner host to its parent', async () => {
@@ -2238,6 +2270,44 @@ describe("pm-mission and a person's answer to its own Question", () => {
         })
       ])
       expect(ran.openedQuestions).toHaveLength(1)
+    }
+  )
+
+  it.each([
+    ['conductor', ['conductor_started']],
+    ['again', ['retried']],
+    ['hand_on', ['handed_on', 'parked']],
+    ['park', ['parked', 'finding']],
+    ['none', ['finding', 'asked']]
+  ])(
+    'records nothing more of an answer an earlier Loop version followed, such as %s, once its Task is Done',
+    async (action, kinds) => {
+      const standing = 'standing_answer:test-question/ask_partial:conductor-1:1'
+      const done = completed()
+
+      const script = {
+        recordedEvents: [stalledConductor()],
+        answers: { 'ask_partial:conductor-1:1': 'go on with it' },
+        outputs: {
+          ...readAs(action).outputs,
+          'diagnose:handed_on:test-question/ask_partial:conductor-1:1': parking
+        },
+        hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+      }
+
+      const before = await run(script)
+
+      expect(onTheAnswer(before).map(entry => entry.kind)).toEqual(kinds)
+
+      const moved = await run({
+        ...script,
+        hostSteps: { ...script.hostSteps, [standing]: { needed: false, why: 'task_done' } },
+        journal: journalBefore(before.journal, standing)
+      })
+
+      expect(Exit.isSuccess(moved.result)).toBe(true)
+      expect(moved.activities).toEqual([`failure_standing/${standing}`])
+      expect(onTheAnswer(moved)).toEqual(onTheAnswer(before))
     }
   )
 

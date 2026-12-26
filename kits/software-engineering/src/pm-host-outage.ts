@@ -96,15 +96,15 @@ const stopWords = (
   `${runner === undefined ? 'on its Runner' : `on Runner ${runner}`}, whose ${cause}`
 
 /**
- * Whether the stopped Run's Task is Done or canceled, so it needs nothing, which it then journals. `askedAs` is the Step
- * of the Question that may name the Run already.
+ * Whether the stopped Run's Task is Done or canceled, so it needs nothing, which it then journals. `dealtWith` names
+ * the Steps the PM may have dealt with the Run by already, also on an earlier Loop version: then it is not closed.
  */
 const recordedAsClosed = (
   step: string,
   run: Omit<Stopped, 'taskId' | 'changeRequestId' | 'source'>,
   host: Parameters<typeof stopWords>[1],
   at: string,
-  askedAs?: string
+  dealtWith: Pick<Parameters<typeof standingOf>[1], 'askedAs' | 'actedAs'>
 ) =>
   Effect.gen(function* () {
     const standing = yield* standingOf(step, {
@@ -112,7 +112,7 @@ const recordedAsClosed = (
       attempt: run.attempt,
       failedAt: run.at,
       missionId: run.missionId,
-      ...(askedAs === undefined ? undefined : { askedAs })
+      ...dealtWith
     })
 
     if (!taskClosed(standing)) return false
@@ -134,9 +134,12 @@ const recordedAsClosed = (
  */
 export const recordHostFailure = (missionId: string, failure: HostFailure, at: string) =>
   Effect.gen(function* () {
-    if (yield* recordedAsClosed(`standing_host:${failure.key}`, { ...failure, missionId, at }, failure, at)) return
+    const notRetriedStep = `not_retried:${failure.key}`
+    const run = { ...failure, missionId, at }
 
-    yield* action(`not_retried:${failure.key}`, {
+    if (yield* recordedAsClosed(`standing_host:${failure.key}`, run, failure, at, { actedAs: [notRetriedStep] })) return
+
+    yield* action(notRetriedStep, {
       v: 1,
       at,
       kind: 'not_retried',
@@ -284,11 +287,13 @@ export const hostOutages = (
         return
       }
 
-      if (yield* recordedAsClosed(`host_joining:${runKey}`, stopped, outage, at)) return
+      const joinedStep = `host_joined:${runKey}`
+
+      if (yield* recordedAsClosed(`host_joining:${runKey}`, stopped, outage, at, { actedAs: [joinedStep] })) return
 
       outage.open.stopped.push(stopped)
 
-      yield* action(`host_joined:${runKey}`, {
+      yield* action(joinedStep, {
         v: 1,
         at,
         kind: 'asked',
@@ -323,7 +328,10 @@ export const hostOutages = (
         outage.timesDue += 1
 
         const closed = yield* Effect.filter(waiting, run =>
-          recordedAsClosed(`host_asking:${run.key}:${outage.timesDue}`, run, outage, at, `host_outage:${step}`)
+          recordedAsClosed(`host_asking:${run.key}:${outage.timesDue}`, run, outage, at, {
+            askedAs: `host_outage:${step}`,
+            actedAs: [`host_asked:${step}`]
+          })
         )
 
         const stopped = waiting.filter(run => !closed.includes(run))

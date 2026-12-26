@@ -8,7 +8,14 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
-import { DeliveryBaseStep, hostSteps, type RecordedEvent } from './activities'
+import { actionsOfJournal } from './action'
+import {
+  DeliveryBaseStep,
+  FailureStandingRequest,
+  FailureStandingStep,
+  hostSteps,
+  type RecordedEvent
+} from './activities'
 import {
   type ChildRun,
   childRunsOfJournal,
@@ -355,7 +362,10 @@ export type TestLoopScript = {
    * is stopped.
    */
   readonly childSettlements?: { readonly [step: string]: ScriptedSettlement }
-  /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
+  /**
+   * Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. A
+   * `failureStanding` whose `actedAs` names an action the journal holds is needed whatever is scripted, as in Kitman.
+   */
   readonly hostSteps?: { readonly [step: string]: Scripted }
   /** Replaces host Steps by the services they had before, method by method; a method left out keeps its double. */
   readonly activities?: ActivityOverrides
@@ -502,6 +512,10 @@ type ChildLaunchRecord = {
 }
 
 type Journal = { activities: { [key: string]: Schema.Json }; deferreds: { [key: string]: Schema.Json } }
+
+/** Whether Kitman answers `failureStanding` as needed whatever its Task's state, as the journal holds an action in `actedAs`. */
+const isActedOn = ({ actedAs = [] }: typeof FailureStandingRequest.Type, { activities }: Journal) =>
+  actionsOfJournal(activities).some(({ step }) => actedAs.includes(step))
 
 /** Runs a journal codec. Workflow exit schemas are built from JSON codecs, which need no services. */
 const withoutServices = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1230,7 +1244,12 @@ export const testLoopTaking =
       (request: Request, name: string) => {
         hostRequests.push({ step: name, kind: step.kind, request })
 
-        const result = script.hostSteps?.[name]
+        const actedOn =
+          step.id === FailureStandingStep.id &&
+          Schema.is(FailureStandingRequest)(request) &&
+          isActedOn(request, journal)
+
+        const result = actedOn ? { needed: true } : script.hostSteps?.[name]
 
         if (result === undefined) return fallback(request, name)
 

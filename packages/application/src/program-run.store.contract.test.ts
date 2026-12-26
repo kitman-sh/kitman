@@ -20007,6 +20007,38 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* standing(build.id)).toEqual({ needed: false, why: 'superseded', byRunId: later.id })
             expect(yield* standing(stalled.id)).toEqual({ needed: true })
 
+            const acted = `retried:${conductor.id}`
+
+            const actedOn = (actedAs: readonly string[]) =>
+              run(
+                withStore(store =>
+                  store.failureStanding(lease, { runId: conductor.id, attempt: 1, failedAt, missionId, actedAs })
+                )
+              )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: false, why: 'task_canceled' })
+
+            yield* run(
+              withDb(db =>
+                db.insert(runJournalActivities).values({
+                  runId: child.id,
+                  name: `action/${acted}`,
+                  attempt: 1,
+                  exitJson: journalSuccess({
+                    v: 1,
+                    at: failedAt,
+                    kind: 'retried',
+                    subject: { type: 'run', id: conductor.id },
+                    reason: 'Started again'
+                  })
+                })
+              )
+            )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: true })
+            expect(yield* actedOn(['finding:other'])).toEqual({ needed: false, why: 'task_canceled' })
+            expect(yield* actedOn([])).toEqual({ needed: false, why: 'task_canceled' })
+
             const movedDigest = digestSha256(`${id}:pm-mission-moved`, 'hex')
 
             yield* run(

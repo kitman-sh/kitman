@@ -903,6 +903,30 @@ describe('pm and Runs that fail on a Runner host', () => {
       expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).not.toContain('host_joined:review-3:1')
     })
 
+    it('records nothing more of one an earlier Loop version joined to it', async () => {
+      const later = review('review-3', 'm-1')
+
+      const script = {
+        input: { visionId },
+        hostSteps: { ...twoMissions, ...thenRead(later) },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2')]
+      }
+
+      const before = await run(script)
+      const { 'failure_standing/host_joining:review-3:1/1': added, ...activities } = before.journal.activities
+
+      expect(added).toEqual({ _tag: 'Success', value: { needed: true } })
+
+      const moved = await run({
+        ...script,
+        hostSteps: { ...script.hostSteps, 'host_joining:review-3:1': done },
+        journal: { ...before.journal, activities }
+      })
+
+      expect(moved.activities).toEqual(['failure_standing/host_joining:review-3:1'])
+      expect(notNeeded(moved)).toEqual([])
+    })
+
     it('names no restricted one in what it records', async () => {
       const hidden = hostFailed('hidden-1', 'm-2', { restricted: true })
 
