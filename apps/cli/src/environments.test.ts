@@ -10,9 +10,7 @@ import { VmId } from '@kitman/agent-runtime/egress/policy'
 import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { type EngineFiles, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
-import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
-import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
@@ -33,7 +31,6 @@ import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
-import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -57,7 +54,8 @@ import {
 } from './docker-build.test-support'
 import { checkOutInside, copyIn } from './checkout.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
-import { downloads, engineFilesWithKeptDownload } from './engine-downloads.test-support'
+import { downloads } from './engine-downloads.test-support'
+import { engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
@@ -65,7 +63,7 @@ import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harn
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
-import { engineUnit, freePort } from './runner-engine'
+import { freePort } from './runner-engine'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -74,12 +72,18 @@ const images = {
   alpine: EnvironmentImage.make(
     'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
   ),
+  /** The linux/arm64 image of `alpine`. */
+  alpineArm64: EnvironmentImage.make(
+    'mirror.gcr.io/library/alpine:3.22@sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e'
+  ),
   docker: EnvironmentImage.make(
     'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  ),
+  /** Registers QEMU for other architectures; the one .github/workflows/images.yml builds with. */
+  binfmt: EnvironmentImage.make(
+    'mirror.gcr.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0'
   )
 }
-
-const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
 const systemdVersion = Effect.map(systemctl('--version'), said => Number(/^systemd (\d+)/u.exec(said)?.[1]))
 
@@ -107,67 +111,6 @@ const terminalObstacle =
 
 const lookupObstacle =
   dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
-
-/**
- * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
- * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
- * alone.
- */
-const engineService = Effect.fnUntraced(function* ({
-  startedBy,
-  cpus
-}: {
-  readonly startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
-  readonly cpus?: string
-} = {}) {
-  const fs = yield* FileSystem.FileSystem
-
-  const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
-
-  const files = yield* engineFilesWithKeptDownload(directory)
-
-  const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-
-  const unit = `kitman-engine-${runnerId}.service`
-  // Units here are gone after a reboot, should the tests be killed before they remove it.
-  const units = `${runtime}/systemd/user`
-
-  yield* installEngineVersion(files)
-  yield* fs.makeDirectory(files.images)
-  yield* fs.makeDirectory(units, { recursive: true })
-
-  const starter = startedBy === undefined ? [] : yield* startedBy(directory)
-
-  yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const port = yield* freePort(runnerId)
-      yield* fs.writeFileString(
-        `${units}/${unit}`,
-        engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
-          [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join(
-            ''
-          )
-        )
-      )
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
-    }),
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.ignore(systemctl('stop', unit))
-        // Its Environments outlive it; with none left, systemd refuses this.
-        yield* Effect.ignore(systemctl('kill', '--signal=SIGKILL', unit))
-        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
-      })
-  )
-
-  if (!(yield* engineAnswers(files.socket, pinnedEngine.version, '30 seconds')))
-    return yield* new CliError({ message: `${unit} does not answer on ${files.socket}` })
-
-  return { files, unit }
-})
 
 /** smolvm's own API on the Engine under test. */
 class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachines>>()('Machines') {}
@@ -239,7 +182,10 @@ const runnerHarnesses = Effect.fnUntraced(function* (
 type EnvironmentHarnesses = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof runnerHarnesses>>>>
 
 /** What a shell script prints in a started Environment of `image` with `given` mounted, and how it exits. */
-const environmentWith = Effect.fnUntraced(function* (image: EnvironmentImage, { env, mounts }: EnvironmentHarnesses) {
+const environmentWith = Effect.fnUntraced(function* (
+  image: EnvironmentImage,
+  { env, mounts }: Pick<EnvironmentHarnesses, 'env' | 'mounts'>
+) {
   const engine = yield* Engine
 
   const { id } = yield* Effect.acquireRelease(
@@ -279,6 +225,43 @@ const dockerRun = `i=0
 until docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done
 tar -C / -c bin/busybox lib | docker import - local >/dev/null
 docker run --rm local /bin/busybox sh -c 'echo hello from $(/bin/busybox hostname -i | /bin/busybox cut -d. -f1)'`
+
+/** A shell in an Environment of Kitman's own image whose Docker has `alpine`, `arm64` and `binfmt`, as it reaches no registry. */
+const environmentWithArm64Image = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-arm64-' })
+  const loaded = { alpine: images.alpine, arm64: images.alpineArm64, binfmt: images.binfmt }
+
+  for (const [name, image] of Object.entries(loaded)) {
+    yield* runCommand('docker', ['pull', '--quiet', image])
+    yield* runCommand('docker', ['save', '--output', `${directory}/${name}.tar`, image])
+  }
+
+  const target = '/mnt/images'
+  const shell = yield* environmentWith(yield* kitmanImage, { env: {}, mounts: [{ source: directory, target }] })
+
+  // An image saved by its digest has no name.
+  const load = Object.keys(loaded).map(
+    name => `docker tag "$(docker load -qi ${target}/${name}.tar | sed 's/^Loaded image[^:]*: //')" ${name}`
+  )
+
+  yield* shell(['set -e', ...load].join('\n')).pipe(
+    Effect.filterOrFail(
+      ({ exit }) => exit !== undefined && 'exitCode' in exit && exit.exitCode === 0,
+      ({ output }) => new CliError({ message: `the images were not loaded: ${output}` })
+    )
+  )
+
+  return shell
+})
+
+/** Mounts binfmt_misc in the Environment itself: what is registered in a container's own mount ends with the container. */
+const mountBinfmt = `docker run --rm --privileged --pid=host alpine \
+  nsenter -t 1 -m -- mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc`
+
+const registerArm64 = 'docker run --rm --privileged binfmt --install arm64'
+
+const arm64Container = 'docker run --rm --platform linux/arm64 arm64 uname -m'
 
 /** Fills a buffer of 1 GiB over and over, which keeps one core busy, for 10 seconds. */
 const takesOneGibAndOneCore = ['timeout', '10', 'dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1G', 'count=1000000'] as const
@@ -1136,6 +1119,23 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       })
     )
 
+    it.effect(
+      'runs a linux/arm64 container under emulation in an Environment, once binfmt_misc is mounted and QEMU registered',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const shell = yield* environmentWithArm64Image
+          const succeeds = { exit: { exitCode: 0 } }
+
+          expect((yield* shell(`${arm64Container} 2>&1`)).output).toContain('exec format error')
+          expect(yield* shell(mountBinfmt)).toMatchObject(succeeds)
+          expect(yield* shell(registerArm64)).toMatchObject(succeeds)
+          expect(yield* shell(arm64Container)).toMatchObject({ output: 'aarch64\n', ...succeeds })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     it.effect('keeps its VMs and their detached commands through a restart of its server', () =>
       Effect.gen(function* () {
         const { restart } = yield* EngineUnderTest
@@ -1400,6 +1400,47 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
           expect(output).toContain('update check skipped')
           expect(exit).toMatchObject({ exitCode: 0 })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      `starts Antigravity ${pinnedHarnesses.antigravity.current.version} in an Environment without a login, where it refuses a broken settings file and asks to sign in with a valid one`,
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['antigravity'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const agy = given.harnesses.antigravity?.program
+
+          const promptWith = (settings: string) =>
+            shell(`echo '${settings}' >/tmp/settings.json
+timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
+
+          expect(yield* shell(`${agy} --version`)).toMatchObject({
+            output: `${pinnedHarnesses.antigravity.current.version}\n`,
+            exit: { exitCode: 0 }
+          })
+          expect(yield* shell(`${agy} login --status 2>&1`)).toMatchObject({
+            output: expect.stringContaining('not signed in'),
+            exit: { exitCode: 1 }
+          })
+
+          expect(yield* promptWith('{')).toMatchObject({
+            output: expect.stringContaining('--settings must be a JSON object'),
+            exit: { exitCode: 1 }
+          })
+          expect(yield* promptWith('{"colorScheme":"nonsense"}')).toMatchObject({
+            output: expect.stringContaining('unrecognized value "nonsense"'),
+            exit: { exitCode: 1 }
+          })
+
+          // It would wait a minute for the sign-in; `timeout` ends it with 124.
+          expect(yield* promptWith('{"colorScheme":"dark"}')).toMatchObject({
+            output: expect.stringMatching(/^Authentication required/u),
+            exit: { exitCode: 124 }
+          })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
     )
