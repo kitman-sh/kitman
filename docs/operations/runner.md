@@ -562,6 +562,11 @@ are not; a rejected credential stops the Runner. A slot that fails backs off on
 its own, from one second up to 30 seconds, so one failing slot does not stop
 the others.
 
+A `deploy` command must never run twice at once, so its lease works differently. The Runner renews it for 120 seconds
+before the command starts, then every 15 seconds, and retries a renewal that cannot reach Kitman each second. When none
+is answered until 30 seconds before the lease ends, the Runner stops the command and every process it started. Kitman
+ends the attempt as `interrupted` only 30 seconds after the lease ended, and until then no Replica can claim it.
+
 ## Updates
 
 A Runner reports its `kitman` version (`kitman --version`) and whether it runs in a container on every heartbeat.

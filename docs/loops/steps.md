@@ -117,6 +117,19 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | --- | --- | --- |
 | `Reanswered` | result | `criteria` |
 
+### `deliverable`
+
+Not exported: another Step of [`kits/software-engineering/src/deliverable.ts`](../../kits/software-engineering/src/deliverable.ts) calls it. Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | no |  |
+| `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ deliverable: 'repository_change' \| 'answer'; reason: string }` |
+
 ### `setUp`
 
 Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../kits/software-engineering/src/set-up.ts) calls it. Called by Build, Hillclimb.
@@ -151,7 +164,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Implemented` | result | `title`, `summary`, `claims`, `documented?`, `rollback?`, `criteria`, `checks?`, `reproducing?`, `split?` |
+| `Implemented` | result | `title`, `summary`, `claims`, `documented?`, `rollback?`, `conclusion?`, `criteria`, `checks?`, `reproducing?`, `split?` |
 
 ### `guard`
 
@@ -1215,6 +1228,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository resolves none. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the repository's own, such as a bug's reproducing check. |
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
+| `conclusion` | `{ text, sources }` | no | An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
@@ -1249,10 +1263,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `prompt` | `string` | yes |  |
 | `rebuts` | `boolean` | yes | Whether the fixer may rebut a finding instead of fixing it. |
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
+| `conclusion` | `{ text, sources }` | no | An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Fixed` | result | `claims`, `rebuttals`, `reproducing?` |
+| `Fixed` | result | `claims`, `rebuttals`, `reproducing?`, `conclusion?` |
 
 ### `afterFix`
 
@@ -1280,6 +1295,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository resolves none. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the repository's own, such as a bug's reproducing check. |
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
+| `conclusion` | `{ text, sources }` | no | An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
@@ -1300,10 +1316,10 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Settled` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?` |
-| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?` |
-| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?` |
-| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?` |
+| `Settled` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
 | `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
 | `Halted` | error | `reason`, `message`, `measurement?` |
