@@ -1,6 +1,14 @@
 import { defaultDeployTarget, deployCommandName } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
-import { repoBindings, runnerReplicas, runners, runVerifications, workUnits } from '@kitman/db'
+import {
+  deployApprovals,
+  questions,
+  repoBindings,
+  runnerReplicas,
+  runners,
+  runVerifications,
+  workUnits
+} from '@kitman/db'
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { resolvesRevisions, runnerServesRepository } from './runner-eligibility'
@@ -22,6 +30,9 @@ const isDeployOf = (alias: VerificationAlias) => {
 /** The Deploy Target a deploy goes to, as its command is told it. */
 const targetOf = (alias: VerificationAlias) =>
   sql<string>`coalesce(nullif(${sql.raw(alias)}.command_json->'env'->>'KITMAN_DEPLOY_TARGET', ''), ${defaultDeployTarget}::text)`
+
+/** The Deploy Target of `run_verifications`, which is a deploy. */
+export const deployTargetRead = targetOf('run_verifications')
 
 /** The verification `run_verifications` is a deploy to `target`. */
 export const deploysTo = (target: string) =>
@@ -73,6 +84,26 @@ export const namedDeploy = sql<{
   FROM ${repoBindings}
   WHERE ${repoBindings.id} = ${runVerifications.repoBindingId} AND ${namedBy('run_verifications')} IS NOT NULL
 ) END`
+
+const unreadFile = sql`'[{"status":"unread"}]'::jsonb`
+
+/**
+ * The deploy files Kitman read for the deploy `workUnitId`, at the tag that supplies its script, are those a person last
+ * approved for its target. A file whose hash could not be read matches only in the deploy it was approved for.
+ */
+export const approvedDeploy = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} AS this_deploy
+  JOIN ${deployApprovals} ON ${deployApprovals.repoBindingId} = this_deploy.repo_binding_id AND ${deployApprovals.target} = ${targetOf('this_deploy')}
+  WHERE this_deploy.id = ${workUnitId}
+    AND this_deploy.deploy_files_json->>'revision' = this_deploy.released_json->'script'->>'revision'
+    AND this_deploy.deploy_files_json->'files' = ${deployApprovals.filesJson}
+    AND (${deployApprovals.verificationId} = this_deploy.id OR NOT ${deployApprovals.filesJson} @> ${unreadFile})
+)`
+
+/** The deploy `workUnitId` waits for a person to approve its deploy files. */
+export const awaitsDeployApproval = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${questions} WHERE ${questions.approvesDeployId} = ${workUnitId} AND ${questions.status} = 'open'
+)`
 
 type DeploySlot = {
   readonly runnerId: string

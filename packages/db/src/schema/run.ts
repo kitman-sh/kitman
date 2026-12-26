@@ -27,6 +27,8 @@ import type {
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
+  DeployFile,
+  DeployFiles,
   ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
@@ -852,6 +854,8 @@ export const runVerifications = pgTable(
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
     /** What a deploy to a target that names Runners runs from, its tags at the commits their Releases recorded; null for any other. */
     releasedJson: jsonb('released_json').$type<ReleasedDeploy>(),
+    /** Its target's deploy files at the tag that supplies the script, as the forge gave them; null until Kitman read them. */
+    deployFilesJson: jsonb('deploy_files_json').$type<DeployFiles>(),
     /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
@@ -889,6 +893,27 @@ export const runVerifications = pgTable(
       .where(sql`${table.profileChecksJson} IS NOT NULL`),
     check('run_verifications_status_check', sql`${table.status} IN ('waiting', 'completed', 'failed', 'canceled')`)
   ]
+)
+
+/** The deploy files a person last approved for a Deploy Target that names Runners; its Secrets go only to a deploy that matches. */
+export const deployApprovals = pgTable(
+  'deploy_approvals',
+  {
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    target: text('target').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    tag: text('tag').notNull(),
+    revision: text('revision').notNull(),
+    filesJson: jsonb('files_json').$type<readonly DeployFile[]>().notNull(),
+    /** The deploy it was asked for, the only one it lets run when a hash could not be read. */
+    verificationId: text('verification_id').notNull(),
+    questionId: text('question_id').notNull(),
+    approvedByUserId: text('approved_by_user_id').notNull(),
+    approvedAt: timestamp('approved_at').notNull()
+  },
+  table => [primaryKey({ name: 'deploy_approvals_pkey', columns: [table.repoBindingId, table.target] })]
 )
 
 /**

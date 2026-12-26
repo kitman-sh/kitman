@@ -60,6 +60,7 @@ import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
+import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { storeEventIn } from './event.service'
 import { stepFailedChecks } from './step-checks'
 import { InboxQueries } from '@kitman/tasks/application'
@@ -302,7 +303,7 @@ contract('Evidence against Postgres', () => {
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(
       Layer.merge(RunOperationsLive, files),
-      Layer.provideMerge(ProgramRunStoreLive, Layer.merge(database, secretStore))
+      Layer.provideMerge(ProgramRunStoreLive, Layer.mergeAll(database, secretStore, UnchangedDeployFiles))
     )
   )
 
@@ -1747,6 +1748,7 @@ contract('Evidence against Postgres', () => {
             .where(eq(repoBindings.id, commandRepoBindingId))
         })
       )
+      yield* run(approveUnchangedDeployFiles({ workspaceId, repoBindingId: commandRepoBindingId, target }))
 
       const online = (status: 'active' | 'disabled') =>
         query(db => db.update(runners).set({ status }).where(eq(runners.id, machine)))
@@ -1821,6 +1823,8 @@ contract('Evidence against Postgres', () => {
       const { run: admitted, lease } = yield* run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
       const target = createId()
       const admin = `${target}-admin`
+
+      yield* run(approveUnchangedDeployFiles({ workspaceId, repoBindingId: commandRepoBindingId, target }))
 
       const bound = (byTarget: Readonly<Record<string, readonly string[]>>) =>
         run(
@@ -1934,6 +1938,7 @@ contract('Evidence against Postgres', () => {
               .where(eq(repoBindings.id, commandRepoBindingId))
           })
         )
+        yield* run(approveUnchangedDeployFiles({ workspaceId, repoBindingId: commandRepoBindingId, target }))
 
         yield* Effect.gen(function* () {
           yield* teamSeenBy('private')

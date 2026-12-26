@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { evaluateRepositoryConfig, findRepositoryConfig, RepositoryConfigInvalid } from './evaluate'
+import { evaluateRepositoryConfig, findRepositoryConfig, listedDeployFiles, RepositoryConfigInvalid } from './evaluate'
 import * as repository from './index'
 import { sdkModuleExports } from './sandbox'
 
@@ -665,6 +665,66 @@ describe('findRepositoryConfig', () => {
 
       expect(error).toBeInstanceOf(RepositoryConfigInvalid)
       expect(error.reason).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('listedDeployFiles', () => {
+  const config = (body: string) => `${sdkImport}export default defineRepository(${body})`
+
+  const listed = (files: Readonly<Record<string, string>>) =>
+    checkout(files).pipe(Effect.flatMap(root => listedDeployFiles(root, 'kitman.config.ts')))
+
+  it.live("lists the deploy command's files, its own config's before those of one it extends", () =>
+    Effect.gen(function* () {
+      const base = config("{ commands: { deploy: { command: '.kitman/deploy', files: ['infra'] } } }")
+
+      expect(yield* listed({ 'kitman.config.ts': config("{ extends: ['./base.ts'] }"), 'base.ts': base })).toEqual({
+        files: ['infra']
+      })
+      expect(
+        yield* listed({
+          'kitman.config.ts': config(
+            "{ extends: ['./base.ts'], commands: { deploy: { command: '.kitman/deploy', files: ['Dockerfile'] } } }"
+          ),
+          'base.ts': base
+        })
+      ).toEqual({ files: ['Dockerfile'] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('lists none for a deploy command that names none, and for a config without one', () =>
+    Effect.gen(function* () {
+      expect(yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: '.kitman/deploy' } }") })).toEqual({
+        files: []
+      })
+      expect(yield* listed({ 'kitman.config.ts': config('{}') })).toEqual({ files: [] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives the directory the deploy command runs in', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: { command: './go', directory: 'ops' } } }") })
+      ).toEqual({ files: [], directory: 'ops' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails for a deploy command that may come from a package, and for an absolute path', () =>
+    Effect.gen(function* () {
+      const elsewhere = yield* Effect.flip(
+        listed({ 'kitman.config.ts': config("{ extends: ['@acme/config@1.2.3'] }") })
+      )
+
+      expect(elsewhere.message).toContain('may come from @acme/config@1.2.3')
+
+      const absolute = yield* Effect.flip(
+        listed({
+          'kitman.config.ts': config("{ commands: { deploy: { command: '.kitman/deploy', files: ['/etc/secrets'] } } }")
+        })
+      )
+
+      expect(absolute.message).toContain('commands.deploy')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

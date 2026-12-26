@@ -2396,7 +2396,7 @@ const runApprovedCommand = <E, R>(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const secretValues = command.secretValues ?? {}
+    const { secretValues = {}, deploySecrets = {} } = command
 
     const prepared = yield* Effect.gen(function* () {
       const cwd = path.join(checkout, command.workingDirectory ?? '.')
@@ -2405,7 +2405,7 @@ const runApprovedCommand = <E, R>(
 
       const reserved =
         threadBudgetCollision('variables', Object.keys(command.env ?? {})) ??
-        reservedSecretRefusal(Object.keys(secretValues))
+        reservedSecretRefusal([...Object.keys(secretValues), ...Object.keys(deploySecrets)])
 
       if (reserved !== undefined) return commandRan({ failed: reserved })
 
@@ -2416,7 +2416,8 @@ const runApprovedCommand = <E, R>(
       const referenced = sandboxed ? secretReferences(secretValues, command.secretDestinations ?? {}) : undefined
 
       const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
-      const secretEnv = referenced?.references ?? secretValues
+      // A deploy script may write its target's Secrets where no proxy swaps a reference, so it holds the values.
+      const secretEnv = { ...(referenced?.references ?? secretValues), ...deploySecrets }
 
       if (further !== undefined) {
         yield* requireNoProgramEnvironment(further.approved, command.env)
@@ -2487,7 +2488,12 @@ const runApprovedCommand = <E, R>(
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
-    const hidden = [...Object.values(secretValues), ...(repositories?.secretValues() ?? [])]
+    const hidden = [
+      ...Object.values(secretValues),
+      ...Object.values(deploySecrets),
+      ...(repositories?.secretValues() ?? [])
+    ]
+
     const logFileId = runFiles === undefined ? undefined : yield* keepCommandLog(work, runFiles, output, hidden)
 
     if (ran.exitCode === undefined)
@@ -2856,7 +2862,11 @@ export const verificationExecutor =
 
       if (work.deploy !== undefined) {
         const { deploy } = work
+        const { deploySecrets = {} } = deploy
         const runsScript = input.runsDeployScripts === true && deploy.runsScript === true
+        const reserved = reservedSecretRefusal(Object.keys(deploySecrets))
+
+        if (reserved !== undefined) return notStartedOutcome({ failed: reserved })
 
         const ran = yield* Effect.scoped(
           Effect.gen(function* () {
@@ -2865,7 +2875,8 @@ export const verificationExecutor =
             const env = {
               ...threadBudgetEnvironment(threadBudget),
               ...placedDocker,
-              ...stepHerdrCoreEnvironment(processes.runnerId, work.id)
+              ...stepHerdrCoreEnvironment(processes.runnerId, work.id),
+              ...deploySecrets
             }
 
             return yield* deployTag(
@@ -2873,7 +2884,7 @@ export const verificationExecutor =
               deploy,
               checkouts,
               runsScript,
-              env,
+              { env, redact: redactedWith(Object.values(deploySecrets)) },
               listed =>
                 Effect.gen(function* () {
                   const opened = yield* openCommandRepositories({

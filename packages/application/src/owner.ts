@@ -1,7 +1,7 @@
-import { createId, type ActorType, type OwnerMoved } from '@kitman/core'
+import { createId, type ActorType, type OwnerMoved, type SecretDeployTarget } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
-import { and, eq, isNull, notExists, notInArray } from 'drizzle-orm'
+import { and, eq, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -9,7 +9,7 @@ import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { SecretKeyring } from './secret-keyring'
-import { secretContext } from './secret.store'
+import { deployColumns, isSecret, requireSecretChanger, secretContext } from './secret.store'
 
 /** Who moves a resource: the person behind the actor, with their Workspace role. */
 export type OwnerActor = {
@@ -22,12 +22,17 @@ export type OwnerActor = {
 /** A resource that can move; a Secret is named within its current owner, the Workspace without `team`. */
 export type OwnedRef =
   | { readonly kind: 'repository' | 'memory' | 'decision'; readonly id: string }
-  | { readonly kind: 'secret'; readonly name: string; readonly team?: string }
+  | {
+      readonly kind: 'secret'
+      readonly name: string
+      readonly team?: string
+      readonly deployTarget?: SecretDeployTarget
+    }
 
 export interface OwnersValue {
   /**
    * Gives a resource to a Team, or to the Workspace when `team` is null. Moving to a Team takes its membership;
-   * moving a Secret into or out of the Workspace takes a Workspace owner or admin. Nothing is copied. Audited.
+   * moving a Secret into or out of the Workspace, or a Deploy Target's, takes a Workspace owner or admin. Nothing is copied. Audited.
    */
   readonly move: (input: {
     readonly workspaceId: string
@@ -178,30 +183,37 @@ export const OwnersLive = Layer.effect(
 
             yield* requireSource(tx, from, actor, 'Secret')
 
-            if ((from === null || team === null) && actor.workspaceRole !== 'owner' && actor.workspaceRole !== 'admin')
-              return yield* forbidden("Only a Workspace owner or admin may change the Workspace's Secrets")
+            const { name, deployTarget } = ref
 
-            const named = (owner: string | null) =>
-              and(
-                eq(secrets.workspaceId, workspaceId),
-                owner === null ? isNull(secrets.teamId) : eq(secrets.teamId, owner),
-                eq(secrets.name, ref.name)
-              )
+            const named = (owner: string | null) => ({
+              workspaceId,
+              name,
+              ...(owner === null ? undefined : { teamId: owner }),
+              ...(deployTarget === undefined ? undefined : { deployTarget })
+            })
 
-            const [row] = yield* tx.select().from(secrets).where(named(from))
+            yield* requireSecretChanger(named(from === null ? null : team), actor)
+
+            const [row] = yield* tx
+              .select()
+              .from(secrets)
+              .where(isSecret(named(from)))
 
             if (row === undefined) return yield* new ApplicationNotFoundError('Secret not found')
 
             if (from === team) return { id: row.id, from }
 
-            const [taken] = yield* tx.select({ id: secrets.id }).from(secrets).where(named(team))
+            const [taken] = yield* tx
+              .select({ id: secrets.id })
+              .from(secrets)
+              .where(isSecret(named(team)))
 
             if (taken !== undefined)
-              return yield* new ApplicationError('owner_taken', `Its new owner already has a Secret named ${ref.name}`)
+              return yield* new ApplicationError('owner_taken', `Its new owner already has a Secret named ${name}`)
 
             const sealed = yield* keyring.seal(
               yield* keyring.open(row, secretContext(row)),
-              secretContext({ workspaceId, teamId: team, name: ref.name })
+              secretContext({ workspaceId, teamId: team, name, ...deployColumns(deployTarget) })
             )
 
             yield* tx
@@ -234,6 +246,9 @@ export const OwnersLive = Layer.effect(
                 metadataJson: {
                   kind: ref.kind,
                   ...(ref.kind === 'secret' ? { name: ref.name } : undefined),
+                  ...(ref.kind === 'secret' && ref.deployTarget !== undefined
+                    ? { repoBindingId: ref.deployTarget.repoBindingId, deployTarget: ref.deployTarget.target }
+                    : undefined),
                   from: moved.from,
                   to: team
                 }

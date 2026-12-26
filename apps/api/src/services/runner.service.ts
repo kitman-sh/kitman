@@ -1544,6 +1544,14 @@ export const RunnerServiceLive = Layer.effect(
               )
             )
 
+    /** Every Secret set for the target of a named deploy, in the clear, for the Runner that was handed it. */
+    const deliverDeploySecrets = (input: Parameters<SecretStoreValue['deliverToDeploy']>[0]) =>
+      secretStore === undefined
+        ? Effect.fail(new BadRequestError('Secrets are not available'))
+        : Effect.map(secretStore.deliverToDeploy(input), opened =>
+            Object.fromEntries([...opened].map(([name, value]) => [name, Redacted.value(value)]))
+          )
+
     /** As `deliverSecrets`, with whose each is, its hosts and its version, from the rows the values came from. */
     const deliverStepSecrets = (input: Parameters<SecretStoreValue['deliverToStep']>[0]) =>
       secretStore === undefined
@@ -2635,12 +2643,21 @@ export const RunnerServiceLive = Layer.effect(
 
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
-        const command =
-          verification.commandJson === null
-            ? undefined
-            : yield* commandWork(claimed, { ...lease, workUnitId: verification.id })
+        const held = { ...lease, workUnitId: verification.id }
+
+        const deploySecrets =
+          verification.releasedJson === null || !claimed.runsDeployScript
+            ? {}
+            : yield* orFailVerification(
+                held,
+                deliverDeploySecrets({ verificationId: verification.id, runnerId: lease.leaseOwnerId })
+              )
+
+        if (deploySecrets === null) return undefined
+        const command = verification.commandJson === null ? undefined : yield* commandWork(claimed, held, deploySecrets)
 
         if (command === null) return undefined
+        const { deploy } = workUnit
 
         const checkFiles = yield* checkFileRoom(
           { workspaceId: verification.workspaceId, runId: verification.runId },
@@ -2650,6 +2667,9 @@ export const RunnerServiceLive = Layer.effect(
         return {
           ...workUnit,
           ...hosts,
+          ...(deploy === undefined || Object.keys(deploySecrets).length === 0
+            ? undefined
+            : { deploy: { ...deploy, deploySecrets } }),
           ...(command === undefined ? undefined : { command }),
           ...(checkFiles === undefined ? undefined : { checkFiles })
         }
@@ -2672,11 +2692,39 @@ export const RunnerServiceLive = Layer.effect(
             Effect.orElseSucceed(() => undefined)
           )
 
+    /** Fails the verification when its Secrets cannot be delivered, and is null then. */
+    const orFailVerification = <A>(lease: ProgramLease, delivery: Effect.Effect<A, Error>) =>
+      delivery.pipe(
+        Effect.catch(error =>
+          Effect.gen(function* () {
+            if (errorStatus(error) === 500)
+              yield* Effect.logError('command_secrets_failed', lease.workUnitId, loggedFailure(error))
+
+            if (programs !== undefined)
+              yield* programs
+                .completeVerification(lease, {
+                  status: 'failed',
+                  failureSummary: isDeliberate(error)
+                    ? error.message
+                    : 'Kitman could not deliver the Secrets of this command'
+                })
+                .pipe(Effect.ignore)
+
+            return null
+          })
+        )
+      )
+
     /**
      * A command as its Runner runs it, which reads its line from the base branch's Repository Profile, with its Secrets'
-     * values and the hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
+     * values and the hosts each may go to, and the `deploySecrets` of the target it deploys to. One whose Secrets cannot
+     * be delivered fails, and is null.
      */
-    const commandWork = (claimed: VerificationClaim, lease: ProgramLease) =>
+    const commandWork = (
+      claimed: VerificationClaim,
+      lease: ProgramLease,
+      deploySecrets: Readonly<Record<string, string>>
+    ) =>
       Effect.gen(function* () {
         const { verification } = claimed
         const spec = verification.commandJson
@@ -2686,35 +2734,19 @@ export const RunnerServiceLive = Layer.effect(
         // Only looks for the file, so it is given none of the command's Secrets.
         if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
 
-        const names = spec.secrets ?? []
+        const names = (spec.secrets ?? []).filter(name => !(name in deploySecrets))
 
         const delivered =
           names.length === 0
             ? undefined
-            : yield* deliverStepSecrets({
-                runId: verification.runId,
-                names,
-                runnerId: lease.leaseOwnerId,
-                recipient: verification.step
-              }).pipe(
-                Effect.catch(error =>
-                  Effect.gen(function* () {
-                    if (errorStatus(error) === 500)
-                      yield* Effect.logError('command_secrets_failed', verification.id, loggedFailure(error))
-
-                    if (programs !== undefined)
-                      yield* programs
-                        .completeVerification(lease, {
-                          status: 'failed',
-                          failureSummary: isDeliberate(error)
-                            ? error.message
-                            : 'Kitman could not deliver the Secrets of this command'
-                        })
-                        .pipe(Effect.ignore)
-
-                    return null
-                  })
-                )
+            : yield* orFailVerification(
+                lease,
+                deliverStepSecrets({
+                  runId: verification.runId,
+                  names,
+                  runnerId: lease.leaseOwnerId,
+                  recipient: verification.step
+                })
               )
 
         if (delivered === null) return null
@@ -2722,6 +2754,7 @@ export const RunnerServiceLive = Layer.effect(
         return {
           ...spec,
           ...(verification.releasedJson === null ? undefined : { released: verification.releasedJson }),
+          ...(Object.keys(deploySecrets).length === 0 ? undefined : { deploySecrets }),
           ...(delivered === undefined
             ? undefined
             : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
@@ -2915,7 +2948,8 @@ export const RunnerServiceLive = Layer.effect(
           /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
-          deploysFromRelease: runner.capabilities.deployFromRelease === true,
+          deploysToNamedTargets:
+            runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
@@ -4860,7 +4894,7 @@ export const RunnerServiceLive = Layer.effect(
             resolves: canResolve,
             slotsResolve,
             deploys,
-            deploysFromRelease,
+            deploysToNamedTargets,
             readsVersions,
             compares,
             runsCommands,
@@ -4870,8 +4904,8 @@ export const RunnerServiceLive = Layer.effect(
           const resolveOnly = input.resolveOnly === true
           const deployOnly = input.deployOnly === true
 
-          // A Runner from before released deploys would run the base branch's script.
-          if (deployOnly && !deploysFromRelease) return {}
+          // An older Runner would run the base branch's script, or run it without the target's Secrets.
+          if (deployOnly && !deploysToNamedTargets) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
 
@@ -4982,6 +5016,8 @@ export const RunnerServiceLive = Layer.effect(
               kind === 'orchestration' || kind === 'verification' || runnerTakesAgentSteps(runner.capabilities)
                 ? claims[kind](turn)
                 : Effect.undefined
+
+            if (deployOnly && !heldOnly) yield* programs.readDeployFiles({ runnerId: runnerRow.id })
 
             const { kinds, work } = yield* claimInOrder(programs.claimOrder(asking), claimKind)
 

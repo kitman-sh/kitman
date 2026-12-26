@@ -6,7 +6,8 @@ import type {
   NetworkHostScope,
   RepositoryReadiness,
   RepoTokenPurpose,
-  RepoTokenSummary
+  RepoTokenSummary,
+  SecretDeployTarget
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
@@ -40,7 +41,7 @@ export const secretsAtom = Atom.family((workspaceId: string) =>
 type SecretChange =
   /** Without `hosts`, a replaced Secret keeps the hosts it had. */
   | { readonly kind: 'set'; readonly name: string; readonly value: string; readonly hosts?: readonly string[] }
-  | { readonly kind: 'delete'; readonly name: string }
+  | { readonly kind: 'delete'; readonly name: string; readonly deployTarget?: SecretDeployTarget }
 
 /** Sets or deletes a Secret at one scope; each scope has its own, so one scope's write never cancels another's. */
 export const secretChangeAtom = Atom.family((workspaceId: string) =>
@@ -53,7 +54,10 @@ export const secretChangeAtom = Atom.family((workspaceId: string) =>
               ...scopeOptions(teamId),
               ...(change.hosts === undefined ? undefined : { hosts: change.hosts })
             })
-          : api.deleteSecret(workspaceId, change.name, scopeOptions(teamId))
+          : api.deleteSecret(workspaceId, change.name, {
+              ...scopeOptions(teamId),
+              ...(change.deployTarget === undefined ? undefined : { deployTarget: change.deployTarget })
+            })
       ).pipe(Reactivity.mutation([secretsKey(workspaceId, teamId)]))
     )
   )

@@ -96,6 +96,13 @@ const secret = {
   setAt: '2026-11-01T12:00:00.000Z'
 }
 
+const targetSecret = {
+  ...secret,
+  name: 'NPM_TOKEN',
+  hosts: [],
+  deployTarget: { repoBindingId: repoBinding.id, target: 'npm' }
+}
+
 const savedView = {
   id: 'view-1',
   name: 'Open bugs',
@@ -145,7 +152,8 @@ const fakeApi = (
     ['/marketplace', { items: [softwareEngineering] }],
     ['/kits', { items: [] }],
     ['/kit-installs/preview', softwareEngineeringPreview],
-    ['/secrets', { items: [secret] }],
+    ['/secrets', { items: [secret, targetSecret] }],
+    ['/repo-bindings', { items: [repoBinding] }],
     ['/saved-views', { items: [savedView] }],
     ['/deploy-bindings', { items: [deployBinding] }],
     ['/claims', { items: claims }],
@@ -160,7 +168,7 @@ const fakeApi = (
     const url = new URL(input instanceof Request ? input.url : input)
     const method = init?.method ?? 'GET'
 
-    if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
+    if (method !== 'GET') writes.push(`${method} ${url.pathname}${url.search}`)
 
     const body = (method === 'GET' ? listed.find(([suffix]) => url.pathname.endsWith(suffix))?.[1] : undefined) ?? team
 
@@ -408,7 +416,7 @@ describe('Destructive actions ask before they run', () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(Secrets, {
-      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global
     })
 
@@ -420,6 +428,40 @@ describe('Destructive actions ask before they run', () => {
     )
 
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/secrets/GRAFANA_TOKEN'])
+  })
+
+  test("A Deploy Target's Secret names the deploys that get it, and Delete is that target's alone", async () => {
+    const { writes, global } = fakeApi()
+
+    const wrapper = await mountSuspended(Secrets, {
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
+      global
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('Only deploys of acme/platform to npm get it')
+    expect(wrapper.text()).not.toContain('No hosts')
+
+    await confirmThrough(
+      wrapper,
+      writes,
+      '[aria-label="Delete NPM_TOKEN for deploys of acme/platform to npm"]',
+      'Delete NPM_TOKEN for deploys of acme/platform to npm; its value cannot be recovered'
+    )
+
+    expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/secrets/NPM_TOKEN?repoBindingId=binding-1&deployTarget=npm'])
+  })
+
+  test("Someone who is no admin gets no Delete on a Deploy Target's Secret", async () => {
+    const wrapper = await mountSuspended(Secrets, {
+      props: { workspaceId: 'ws-1', title: 'Secrets', canChange: true, canChangeTargets: false },
+      global: fakeApi().global
+    })
+
+    await flushPromises()
+
+    expect(wrapper.find('[aria-label="Delete GRAFANA_TOKEN"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label^="Delete NPM_TOKEN"]').exists()).toBe(false)
   })
 
   test("Delete on a Team's saved View names that it goes for everyone in the Team", async () => {
@@ -635,7 +677,7 @@ describe('Destructive actions ask before they run', () => {
     const { writes, global } = fakeApi(undefined, undefined, '/secrets/GRAFANA_TOKEN')
 
     const wrapper = await mountSuspended(Secrets, {
-      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global
     })
 
