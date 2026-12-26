@@ -72,6 +72,7 @@ jobs:
           - { component: api, dockerfile: api, target: runtime }
           - { component: worker, dockerfile: worker, target: runtime }
           - { component: web, dockerfile: web, target: runtime }
+          - { component: site, dockerfile: site, target: runtime }
           - { component: migrate, dockerfile: api, target: migrate }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,7 +142,7 @@ jobs:
           pattern: digest-*
           path: digests
           merge-multiple: true
-      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/migrate)" "$(cat digests/environment)"
+      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/site)" "$(cat digests/migrate)" "$(cat digests/environment)"
 
   publish:
     needs: smoke
@@ -161,7 +162,7 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          for component in api worker web migrate environment; do
+          for component in api worker web site migrate environment; do
             image="ghcr.io/kitman-sh/${component}"
             tags=(--tag "${image}:${VERSION}")
             # A release candidate never moves latest.
