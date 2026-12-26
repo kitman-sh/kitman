@@ -400,7 +400,8 @@ const PmShowView = Schema.Struct({
       Schema.Struct({ ...PmTokens.fields, incomplete: Schema.Boolean }),
       Schema.Literal('none yet')
     ])
-  })
+  }),
+  interruptions: Schema.Struct({ asked: Schema.Int, rated: Schema.Int, mine: Schema.Int })
 })
 
 const showPm = (

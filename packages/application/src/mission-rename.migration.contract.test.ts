@@ -127,6 +127,11 @@ const resourceClassesMigration = '20261224093630_resource_classes'
 
 const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
 
+const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
+
+/** Adds the repository columns an admission reads. */
+const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -253,7 +258,8 @@ contract('the Mission rename migration', () => {
               idleReportedMigration,
               runStartedByMigration,
               runRetriesMigration,
-              runDisplaySinceMigration
+              runDisplaySinceMigration,
+              projectPlatformMigration
             ],
             name => migrations.apply(name)
           )
@@ -327,7 +333,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times and host causes. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times, host causes and project platforms. */
   const later = [
     eventSequenceMigration,
     '20261209113502_event_wait_kind',
@@ -340,7 +346,9 @@ contract('the Mission rename runbook', () => {
     verifyRequestMigration,
     resourceClassesMigration,
     runDisplaySinceMigration,
-    workUnitHostCauseMigration
+    workUnitHostCauseMigration,
+    projectPlatformMigration,
+    repoTokensMigration
   ]
 
   const check = run(missionCutoverCheck([]))

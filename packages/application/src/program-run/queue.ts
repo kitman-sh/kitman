@@ -3,7 +3,9 @@ import {
   harnessesThatCanRun,
   JudgementNeeds,
   offeredChoice,
+  projectNeeds,
   type AgentChoice,
+  type ProjectPlatform,
   type RunWaiting,
   type StepNeeds
 } from '@kitman/core'
@@ -132,7 +134,13 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
-const needsOf = (row: { readonly toolless: boolean | null }): StepNeeds => (row.toolless === true ? JudgementNeeds : {})
+const needsOf = (row: {
+  readonly toolless: boolean | null
+  readonly stepPlatform: ProjectPlatform | null
+}): StepNeeds => ({
+  ...(row.toolless === true ? JudgementNeeds : undefined),
+  ...projectNeeds(row.stepPlatform)
+})
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
@@ -154,6 +162,8 @@ const workNeed = (
     readonly profile: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
+    readonly stepPlatform: ProjectPlatform | null
+    readonly verificationPlatform: ProjectPlatform | null
   }
 ): WorkNeed => {
   switch (row.kind) {
@@ -167,7 +177,8 @@ const workNeed = (
             pool: resourcePool(row.resourceClass),
             harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
             sandbox: row.sandbox,
-            capabilities: agentStepCapabilities(row)
+            capabilities: agentStepCapabilities(row),
+            projectPlatform: row.stepPlatform
           }
     case 'verification':
       return verificationNeed(row)

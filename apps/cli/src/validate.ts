@@ -135,6 +135,9 @@ const repositoryLines = (
     ...(image === undefined ? [] : [`Image: ${image}${from(sources.sandbox.image)}`]),
     ...(dockerfile === undefined ? [] : [`Dockerfile: ${dockerfile}${from(sources.sandbox.dockerfile)}`]),
     `Platform: ${platform}${sources.sandbox.platform === undefined ? '  by default' : from(sources.sandbox.platform)}`,
+    ...(profile.sandbox?.webSearch === undefined
+      ? []
+      : [`Web search: ${profile.sandbox.webSearch}${from(sources.sandbox.webSearch)}`]),
     ...section(
       'Sandbox services:',
       (profile.sandbox?.services ?? []).map(service => {

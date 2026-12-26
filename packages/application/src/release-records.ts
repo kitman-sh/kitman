@@ -1657,6 +1657,8 @@ export const repoBindingFor = (
           sql`lower(${repoBindings.name}) = lower(${repository.name})`
         )
       )
+      // A removed binding may stand beside the active one.
+      .orderBy(desc(sql`${repoBindings.status} = 'active'`))
       .limit(1),
     ([binding]) => binding
   )

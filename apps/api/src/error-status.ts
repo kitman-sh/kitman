@@ -105,7 +105,10 @@ const ApplicationConflictCodes = new Set([
   'owner_taken',
   'release_plan_changed',
   'run_file_unavailable',
-  'release_repository_moved'
+  'release_repository_moved',
+  'feedback_confirm_refused',
+  'feedback_confirm_pending',
+  'feedback_evidence_private'
 ])
 
 const ApplicationBadRequestCodes = new Set<string>([
@@ -134,6 +137,8 @@ const ApplicationBadRequestCodes = new Set<string>([
   'pm_reason_required',
   'pm_recommendation_required',
   'question_contracts_mixed',
+  'question_not_pm_interruption',
+  'question_not_answered',
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',
@@ -157,6 +162,9 @@ const ApplicationBadRequestCodes = new Set<string>([
   'follow_up_kind_reserved',
   'follow_up_kind_invalid',
   'follow_up_step_name_invalid',
+  'narrow_criteria_mismatch',
+  'narrow_takes_all',
+  'narrow_not_approved',
   'split_not_approved',
   'split_not_eligible',
   'split_criteria_unknown',
@@ -174,6 +182,7 @@ const ApplicationBadRequestCodes = new Set<string>([
   'kit_declarations_invalid',
   'kit_bundle_missing',
   'secret_missing',
+  'project_platform_unsupported',
   'registry_refused',
   'registry_unreachable',
   'personal_runner_missing',
@@ -188,7 +197,8 @@ const ApplicationBadRequestCodes = new Set<string>([
   'loop_input_invalid',
   'loop_capability_missing',
   'when_clause_off',
-  ...SurfaceRefusals
+  ...SurfaceRefusals,
+  'question_addressee_refused'
 ])
 
 const ApplicationNotFoundCodes = new Set([
@@ -228,6 +238,8 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'question_rating_not_addressee' ||
+    error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
   )
     return 403
@@ -236,6 +248,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'run_control_unavailable' ||
     error.code === 'asset_storage_unavailable' ||
     error.code === 'npm_unreachable' ||
+    error.code === 'feedback_sending_off' ||
     error.code === 'effect_unconfirmed'
   )
     return 503

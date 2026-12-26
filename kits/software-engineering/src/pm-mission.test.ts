@@ -128,6 +128,15 @@ const partialRun = (summary: string) => ({ fact: { ended: { kind: 'partial', sum
 const retries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'retry_run').map(step => step.name)
 
+/** What the PM's diagnose Step returns, and the action it takes on it; pm-nonconvergence.test.ts covers the others. */
+const parking = { diagnosis: { _tag: 'Park', note: 'It waits on a licence.' } }
+
+const parkedTask = (id: string) => ({
+  kind: 'parked',
+  subject: { type: 'task' as const, id },
+  reason: 'Moved it to Backlog with the "Parked by PM" Label: It waits on a licence.'
+})
+
 describe('pm-mission and a failed Build', () => {
   it("retries a failed Build once, and on its retry's failure hands the Task to diagnosis instead", async () => {
     const script = {
@@ -136,7 +145,8 @@ describe('pm-mission and a failed Build', () => {
         buildFailed({ attempt: 2, retriedByRunId: 'pm-child-1', errorClass: 'Unknown' }),
         completed()
       ],
-      hostSteps: { 'pm_run:build-1:2': { pm: true } }
+      hostSteps: { 'pm_run:build-1:2': { pm: true } },
+      outputs: { 'diagnose:build-1:2': parking }
     }
 
     const ran = await run(script)
@@ -157,7 +167,8 @@ describe('pm-mission and a failed Build', () => {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
         fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
-      }
+      },
+      parkedTask('task-1')
     ])
 
     const replayed = await run({ ...script, journal: ran.journal })
@@ -176,7 +187,8 @@ describe('pm-mission and a failed Build', () => {
         buildFailed({ ...infrastructure, attempt: 3, retriedByRunId: 'pm-child-2' }),
         completed()
       ],
-      hostSteps: { 'pm_run:build-1:2': { pm: true }, 'pm_run:build-1:3': { pm: true } }
+      hostSteps: { 'pm_run:build-1:2': { pm: true }, 'pm_run:build-1:3': { pm: true } },
+      outputs: { 'diagnose:build-1:3': parking }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -204,7 +216,8 @@ describe('pm-mission and a failed Build', () => {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
         fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
-      }
+      },
+      parkedTask('task-1')
     ])
   })
 
@@ -245,12 +258,13 @@ describe('pm-mission and a failed Build', () => {
   it("reads, after a PM restart, a failure retried by an earlier PM Run's Child Run as DiagnosisNeeded", async () => {
     const ran = await run({
       recordedEvents: [buildFailed({ attempt: 2, retriedByRunId: 'earlier-pm-child' }), completed()],
-      hostSteps: { 'pm_run:build-1:2': { pm: true } }
+      hostSteps: { 'pm_run:build-1:2': { pm: true } },
+      outputs: { 'diagnose:build-1:2': parking }
     })
 
     expect(retries(ran)).toEqual([])
     expect(ran.steps.filter(step => step.kind === 'pm_run_of').map(step => step.name)).toEqual(['pm_run:build-1:2'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'parked'])
   })
 
   it('retries in one PM Run, and a PM Run started after a restart hands the retried failure on', async () => {
@@ -260,11 +274,12 @@ describe('pm-mission and a failed Build', () => {
 
     const restarted = await run({
       recordedEvents: [buildFailed({ attempt: 2, retriedByRunId: 'first-pm-child' }), completed()],
-      hostSteps: { 'pm_run:build-1:2': { pm: true } }
+      hostSteps: { 'pm_run:build-1:2': { pm: true } },
+      outputs: { 'diagnose:build-1:2': parking }
     })
 
     expect(retries(restarted)).toEqual([])
-    expect(actions(restarted.journal.activities).map(action => action.kind)).toEqual(['handed_on'])
+    expect(actions(restarted.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'parked'])
   })
 
   it('journals a retry Kitman refuses as not retried, and goes on driving its Mission', async () => {
@@ -812,7 +827,7 @@ const idle = (runId: string) => event('run.idle', { runId, taskId: `task-of-${ru
 const recoveries = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'recover_run').map(step => step.name)
 
-const agentSteps = (ran: { readonly steps: readonly { readonly kind: string }[] }) =>
+const agentSteps = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'agent_work')
 
 describe('pm-mission and an idle Run', () => {
@@ -842,7 +857,8 @@ describe('pm-mission and an idle Run', () => {
       hostSteps: {
         [`recover:${first.sequence}`]: { outcome: 'recovered' },
         [`recover:${again.sequence}`]: { outcome: 'already_recovered' }
-      }
+      },
+      outputs: { [`diagnose:idle:${again.sequence}`]: parking }
     }
 
     const ran = await run(script)
@@ -860,9 +876,10 @@ describe('pm-mission and an idle Run', () => {
           taskId: diagnosisNeededOf({ taskId: 'task-of-run-1', runId: 'run-1' }).taskId,
           cause: { kind: 'again' }
         }
-      }
+      },
+      parkedTask('task-of-run-1')
     ])
-    expect(agentSteps(ran)).toEqual([])
+    expect(agentSteps(ran).map(step => step.name)).toEqual([`diagnose:idle:${again.sequence}`])
 
     const replayed = await run({ ...script, journal: ran.journal })
 
@@ -880,15 +897,17 @@ describe('pm-mission and an idle Run', () => {
 
     const restarted = await run({
       recordedEvents: [again, completed()],
-      hostSteps: { [`recover:${again.sequence}`]: { outcome: 'already_recovered' } }
+      hostSteps: { [`recover:${again.sequence}`]: { outcome: 'already_recovered' } },
+      outputs: { [`diagnose:idle:${again.sequence}`]: parking }
     })
 
     expect(recoveries(restarted)).toEqual([`recover:${again.sequence}`])
     expect(actions(restarted.journal.activities)).toEqual([
-      expect.objectContaining({ kind: 'handed_on', subject: { type: 'task', id: 'task-of-run-1' } })
+      expect.objectContaining({ kind: 'handed_on', subject: { type: 'task', id: 'task-of-run-1' } }),
+      parkedTask('task-of-run-1')
     ])
     expect(agentSteps(first)).toEqual([])
-    expect(agentSteps(restarted)).toEqual([])
+    expect(agentSteps(restarted).map(step => step.name)).toEqual([`diagnose:idle:${again.sequence}`])
   })
 
   it('journals a recovery Kitman refuses as not recovered, and goes on driving its Mission', async () => {
@@ -1840,7 +1859,8 @@ describe('pm-mission turned on mid-Mission', () => {
           openQuestions: []
         },
         'pm_run:build-1:2': { pm: true }
-      }
+      },
+      outputs: { 'diagnose:build-1:2': parking }
     })
 
     expect(retries(ran)).toEqual([])
@@ -1849,7 +1869,8 @@ describe('pm-mission turned on mid-Mission', () => {
         kind: 'handed_on',
         subject: { type: 'task', id: 'task-1' },
         fact: { kind: 'handed_on', to: 'diagnosis', runId: 'build-1', taskId: 'task-1', cause: { kind: 'again' } }
-      }
+      },
+      parkedTask('task-1')
     ])
   })
 
@@ -2355,6 +2376,18 @@ describe("pm-mission and a person's answer to its own Question", () => {
       'ask_partial:conductor-1:1',
       'ask_partial:conductor-1:1:again'
     ])
+  })
+
+  it('hands the Task on to diagnosis, and carries out what that returns, when the answer says so', async () => {
+    const handedOn = 'handed_on:test-question/ask_partial:conductor-1:1'
+
+    const ran = await answered('find out why', {
+      outputs: { ...readAs('hand_on').outputs, [`diagnose:${handedOn}`]: parking }
+    })
+
+    expect(ran.steps.map(step => step.name)).toContain(`diagnosis_grounds:${handedOn}`)
+    expect(onTheAnswer(ran).at(-2)?.kind).toBe('handed_on')
+    expect(onTheAnswer(ran).at(-1)).toEqual(parkedTask('task-1'))
   })
 
   it('journals a finding with the refusal, and asks again, when Kitman refuses to park the Task', async () => {

@@ -3,6 +3,7 @@ import { NetworkHostStore, type NetworkHostStoreValue } from '@kitman/applicatio
 import type { NetworkHostSummary } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { TestFailure } from '@kitman/core/test-failure'
+import { TeamReader } from '@kitman/db/team-reader'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { createApp } from '../app'
@@ -123,7 +124,38 @@ describe('Network host routes', () => {
     })
   )
 
-  it.effect('refuses `open`, a host srt refuses, and a change that names no level or both', () =>
+  it.effect("adds, removes and lists a Run's host, listing it for the person who asks", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      const { teamId: _teamId, ...levelless } = summary
+      const ofRun: NetworkHostSummary = { ...levelless, runId: 'run-1' }
+
+      const app = yield* appWith({
+        add: ({ actor: _actor, ...input }) => Effect.sync(() => (calls.push(['add', input]), ofRun)),
+        remove: ({ actor: _actor, ...input }) => Effect.sync(() => void calls.push(['remove', input])),
+        list: input => TeamReader.pipe(Effect.map(reader => (calls.push(['list', input, reader]), [ofRun])))
+      })
+
+      const send = (method: string, path: string, body?: Body) =>
+        Effect.promise(() => app.handle(request(method, path, body)))
+
+      const change = { workspaceId: 'ws_1', runId: 'run-1' }
+
+      expect((yield* send('PUT', 'network-hosts/github.com', { runId: 'run-1' })).status).toBe(200)
+      expect((yield* send('DELETE', 'network-hosts/github.com?runId=run-1')).status).toBe(200)
+
+      const listed = yield* send('GET', 'network-hosts?runId=run-1')
+
+      expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [ofRun] })
+      expect(calls).toEqual([
+        ['add', { ...change, host: 'github.com' }],
+        ['remove', { ...change, host: 'github.com' }],
+        ['list', change, { person: 'user_1' }]
+      ])
+    })
+  )
+
+  it.effect('refuses `open`, a host srt refuses, and a change that names no level or several', () =>
     Effect.gen(function* () {
       const app = yield* appWith({ add: () => Effect.succeed(summary) })
 
@@ -140,6 +172,7 @@ describe('Network host routes', () => {
       expect((yield* put('github.com', {})).status).toBe(400)
       expect((yield* put('github.com', { repoBindingId: 'repo-1' })).status).toBe(400)
       expect((yield* put('github.com', { teamId: 'team-1', level: 'workspace' })).status).toBe(400)
+      expect((yield* put('github.com', { teamId: 'team-1', runId: 'run-1' })).status).toBe(400)
       expect((yield* put('github.com', { teamId: 'team-1', effect: 'open' })).status).toBe(400)
     })
   )

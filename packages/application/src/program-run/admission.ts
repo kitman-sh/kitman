@@ -14,7 +14,9 @@ import {
   type RunResourceRef,
   ReleaseTriggerProjectValue,
   releasesOn,
-  safeFailureSummary
+  runActorId,
+  safeFailureSummary,
+  windowsRunRefusal
 } from '@kitman/core'
 import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -64,6 +66,7 @@ import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
+import { sendSteer } from '../steering'
 import { defaultedInput, loopInputProblem } from '../input-defaults'
 import { releaseSetChildStart } from '../release-set-child'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
@@ -125,6 +128,10 @@ export interface AdmissionStore {
       readonly deferredName: string
       /** Constraints its Intent starts with besides its parent's, spelled as `parseConstraint` reads them. */
       readonly constraints?: readonly string[]
+      /** Why the child was started, such as `pm:takeover`. */
+      readonly purpose?: string
+      /** What the child's first agent Step reads as a steer from its parent. */
+      readonly steer?: string
       /**
        * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
        * Input schema, and refuses a Loop that needs a capability the parent was not granted.
@@ -292,6 +299,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             requestedByUserId: requestedBy,
             ...(taskId === null ? undefined : { taskId }),
             ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
+            ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
             parent: {
               runId: parent.id,
               deferredName: child.deferredName,
@@ -300,6 +308,8 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
               ...(child.byId === true ? { byId: true } : undefined)
             }
           })
+
+          if (child.steer !== undefined) yield* steerStarted(tx, run.id, parent.id, child.steer)
 
           return { runId: run.id, parentRunId: parent.id }
         })
@@ -326,6 +336,18 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
       })
     )
 })
+
+/** Steers a Run just admitted, as an agent of the Run that started it. */
+export const steerStarted = (tx: Transaction, runId: string, startedByRunId: string, text: string) =>
+  Effect.gen(function* () {
+    yield* sendSteer(tx, {
+      runId,
+      text,
+      sender: { actorType: 'agent', actorId: runActorId(startedByRunId) },
+      idempotencyKey: `started:${runId}`,
+      now: yield* currentDate
+    })
+  })
 
 /**
  * Refuses a Child Run on a Task that has an unsettled Run outside the child's own ancestry, such as one pickup
@@ -1007,6 +1029,12 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const repoBinding = yield* repoBindingFor(tx, input)
 
+    // A Run that checks nothing out only names its repository, so any Runner takes its Steps.
+    const projectPlatform = manifest.checkout === 'none' ? null : (repoBinding?.projectPlatform ?? null)
+
+    if (projectPlatform === 'windows')
+      return yield* new ApplicationError('project_platform_unsupported', windowsRunRefusal)
+
     const named = namedChangeRequest(input.input)
 
     const revertedTarget =
@@ -1229,7 +1257,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
         ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),
-        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer }),
+        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer, projectPlatform }),
         ...(workBranch === undefined ? undefined : { headRevision: `origin/${workBranch.branch}` }),
         ...startRevisionOf(input.input),
         // A Run landing an epic works on the epic branch as it is on the forge, and never force-pushes it.

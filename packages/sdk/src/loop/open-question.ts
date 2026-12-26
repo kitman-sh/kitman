@@ -69,7 +69,9 @@ export const QuestionSettled = Schema.Union([
     answer: Schema.String,
     /** Set when `answer` is the id of an option drafted in the Question's conversation. */
     drafted: Schema.optionalKey(DraftedAnswer),
-    by: AnswerTakenBy
+    by: AnswerTakenBy,
+    /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+    feedbackId: Schema.optionalKey(Schema.String)
   }),
   Schema.Struct({
     questionId: Schema.String,

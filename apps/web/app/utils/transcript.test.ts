@@ -133,6 +133,17 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('web search blocked for a Harness without any says so, with the level that blocks it', () => {
+    expect(transcriptRows([entry(1, { kind: 'no_web_search', harness: 'pi', level: 'team' })])).toEqual([
+      {
+        kind: 'no_web_search',
+        key: 1,
+        at: entry(1).createdAt,
+        text: 'Web search is blocked by the Team; pi has none of its own to switch off'
+      }
+    ])
+  })
+
   test('what the Harness said of the error that stopped it stands as its own row', () => {
     const text = "Its session's last error: INTERNAL: 503"
 

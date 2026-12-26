@@ -30,7 +30,11 @@ import {
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
   RecordProposalRoundStep,
+  NarrowTaskStep,
+  ConfirmKitmanBugStep,
   OpenQuestionStep,
+  StartChildStep,
+  StartRunStep,
   type HostStepHandlers,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
@@ -472,8 +476,28 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.startGate(lease, request)),
     activateMission: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.activateMission(lease, request)),
-    parkTask: (request, { lease, options }) =>
-      journal(options.clientId, lease, store => store.parkTask(lease, request)),
+    parkTask: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.parkTask(lease, { step, ...request })),
+    diagnosisGrounds: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.diagnosisGrounds(lease, request)),
+    narrowTask: (request, { lease, options }) =>
+      Effect.flatMap(checked(NarrowTaskStep.request, request), narrow =>
+        journal(options.clientId, lease, store => store.narrowTask(lease, narrow))
+      ),
+    stopIdleRun: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
+    fileKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.fileKitmanBug(lease, { step, ...request })),
+    sendKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.sendKitmanBug(lease, { step, ...request })),
+    confirmKitmanBug: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(ConfirmKitmanBugStep.request, request), confirm =>
+        journal(options.clientId, lease, store => store.confirmKitmanBug(lease, { step, ...confirm }))
+      ),
+    blockOnFeedback: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.blockOnFeedback(lease, { step, ...request })),
+    unparkTasks: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.unparkTasks(lease, request)),
     releaseBacklog: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseBacklog(lease, request)),
     openQuestion: (request, { lease, step, options }) =>
@@ -506,15 +530,17 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           store.readEvents(lease, { step, ...read, ...(wait === true ? { wait: waitFor } : undefined) })
         )
       }),
-    startChild: ({ constraints, byId, ...child }, { lease, step, options }) =>
-      journal(options.clientId, lease, store =>
-        store.admitChild(lease, {
-          step,
-          ...child,
-          deferredName: `${startedChildPrefix}${step}`,
-          ...(constraints === undefined ? undefined : { constraints }),
-          ...(byId === true ? { byId } : undefined)
-        })
+    startChild: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(StartChildStep.request, request), ({ constraints, byId, ...child }) =>
+        journal(options.clientId, lease, store =>
+          store.admitChild(lease, {
+            step,
+            ...child,
+            deferredName: `${startedChildPrefix}${step}`,
+            ...(constraints === undefined ? undefined : { constraints }),
+            ...(byId === true ? { byId } : undefined)
+          })
+        )
       ),
     stopChild: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopChild(lease, request)),
@@ -524,8 +550,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.resumeChild(lease, request)),
     childRuns: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children }))),
-    startRun: ({ byId: _byId, ...request }, { lease, step, options }) =>
-      journal(options.clientId, lease, store => store.startRun(lease, { step, ...request })),
+    startRun: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(StartRunStep.request, request), ({ byId: _byId, ...start }) =>
+        journal(options.clientId, lease, store => store.startRun(lease, { step, ...start }))
+      ),
     runResult: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.runResult(lease, request)),
     openConversation: (request, { lease, step, options }) =>

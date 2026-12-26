@@ -17,7 +17,11 @@ const action = (minute: number, kind: string) => ({
   runId: 'run-child-1'
 })
 
-const mountWith = async (spend: PmShow['spend'], newest: readonly object[] = [action(5, 'handed_on')]) => {
+const mountWith = async (
+  spend: PmShow['spend'],
+  newest: readonly object[] = [action(5, 'handed_on')],
+  interruptions: PmShow['interruptions'] | null = { asked: 2, rated: 1, mine: 1 }
+) => {
   const sent = new Array<string>()
 
   const respond = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -31,7 +35,8 @@ const mountWith = async (spend: PmShow['spend'], newest: readonly object[] = [ac
         state: 'paused',
         runId: 'run-pm',
         actions: cursor === null ? { items: newest, nextCursor: 'page-2' } : { items: [action(1, 'child_started')] },
-        spend
+        spend,
+        ...(interruptions === null ? undefined : { interruptions })
       })
     )
   }
@@ -51,6 +56,20 @@ const mountWith = async (spend: PmShow['spend'], newest: readonly object[] = [ac
 }
 
 describe('PmPanel', () => {
+  test('leaves the PM interruptions out when an older server does not send them', async () => {
+    const spend = {
+      tokens: { input: '0', output: '0', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet' as const
+    }
+
+    const { wrapper } = await mountWith(spend, [], null)
+
+    expect(wrapper.text()).toContain('Tasks released while a PM was on')
+    expect(wrapper.text()).not.toContain('PM interruptions')
+  })
+
   test('marks the spend and its per-Task figure incomplete, and shows older actions after the newest', async () => {
     const { wrapper, sent } = await mountWith({
       tokens: { input: '1200', output: '30', cached: '0' },
@@ -62,6 +81,7 @@ describe('PmPanel', () => {
     expect(wrapper.text()).toContain('paused')
     expect(wrapper.text()).toContain('1,200 input, 30 output, 0 cached; incomplete: 2 Step attempts reported no tokens')
     expect(wrapper.text()).toContain('400 input, 10 output, 0 cached (incomplete)')
+    expect(wrapper.text()).toContain('PM interruptions2 asked, 1 rated, 1 of 1 yours')
 
     const button = wrapper.findAll('button').find(item => item.text() === 'Show older actions')
 
@@ -194,7 +214,8 @@ describe('PmPanel', () => {
             unreportedAttempts: 0,
             releasedTasks: 0,
             perTask: 'none yet'
-          }
+          },
+          interruptions: { asked: 0, rated: 0, mine: 0 }
         })
       )
     }

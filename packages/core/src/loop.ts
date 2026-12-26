@@ -14,6 +14,7 @@ import { AgentModelSelector, AgentReference, RunActorRef, RunResourceRef } from 
 import { ProposalApprovalPolicy } from './proposal'
 import { LoopReferenceSchema } from './loop-version'
 import { AgentCapabilities, AgentEfforts, LoopLayers } from './loop-layers'
+import { BlockedPolicies, PolicyValue } from './policy'
 import { ShownRunEvent } from './run-event'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
@@ -1330,6 +1331,8 @@ export const QuestionAnswer = Schema.Struct({
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
   evidence: Schema.optionalKey(QuestionEvidence),
+  /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+  feedbackId: Schema.optionalKey(Id),
   answeredAt: Timestamp,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
@@ -1356,7 +1359,9 @@ export const PmQuestion = Schema.Struct({
   /** The PM's own Run that asked it. */
   askedByRunId: Schema.optionalKey(Id),
   /** The PM Run that handed a work Run's Question on to a person with this recommendation. */
-  handedOnByRunId: Schema.optionalKey(Id)
+  handedOnByRunId: Schema.optionalKey(Id),
+  /** Its addressee's rating once answered: whether it was theirs to decide. */
+  mine: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The PM Run that answered a work Run's Question, and why. */
@@ -1426,6 +1431,8 @@ export const Question = Schema.Struct({
   /** Whether its asker can act on an option drafted in the conversation: an agent, or code that declares `drafts`. */
   acceptsDrafts: Schema.Boolean,
   askerWriting: Schema.Boolean,
+  /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
+  feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
@@ -1648,6 +1655,8 @@ export const RunConversation = Schema.Struct({
   output: JsonDocumentObject,
   /** The writes, besides its Output, a session may make: each operation about the one subject it names. */
   grants: Schema.optionalKey(Schema.Array(ConversationGrant)),
+  /** What the Workspace, the Team, the Run or the Agent blocks for the session. */
+  policies: Schema.optionalKey(BlockedPolicies),
   attached: Schema.Boolean
 })
 
@@ -1839,7 +1848,9 @@ export const RunHeader = Schema.Struct({
   /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
   integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
-  inputSources: Schema.optionalKey(Schema.Array(InputSource))
+  inputSources: Schema.optionalKey(Schema.Array(InputSource)),
+  /** What to know of how its work is isolated, as when a macOS project's runs in `srt` rather than a VM. */
+  isolationNotice: Schema.optionalKey(Schema.String)
 })
 
 export type RunHeader = (typeof RunHeader)['Type']
@@ -2004,6 +2015,8 @@ export const ProgramAgent = Schema.Struct({
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** Steps run only on Runners that run agents in docker. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** Its Steps have no web search. */
+  webSearch: Schema.optionalKey(PolicyValue),
   /** The layer each resolved field came from. */
   fieldLayers: Schema.optionalKey(
     Schema.Struct({
@@ -2015,7 +2028,8 @@ export const ProgramAgent = Schema.Struct({
       tools: Schema.optionalKey(Schema.Literals(LoopLayers)),
       skills: Schema.optionalKey(Schema.Literals(LoopLayers)),
       network: Schema.optionalKey(Schema.Literals(LoopLayers)),
-      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers))
+      sandbox: Schema.optionalKey(Schema.Literals(LoopLayers)),
+      webSearch: Schema.optionalKey(Schema.Literals(LoopLayers))
     })
   )
 })
@@ -2105,6 +2119,11 @@ export const RunAnswer = Schema.Struct({
 })
 
 export type RunAnswer = (typeof RunAnswer)['Type']
+
+/** Whether an answered PM interruption was its addressee's to decide. */
+export const QuestionRating = Schema.Struct({ mine: Schema.Boolean })
+
+export type QuestionRating = (typeof QuestionRating)['Type']
 
 export const RunActionKinds = ['offer', 'stop', 'pause', 'resume'] as const
 

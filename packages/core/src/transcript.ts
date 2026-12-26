@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { PolicyLevels } from './policy'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
 import { Numeric, isWholeNumber } from './schema'
@@ -41,6 +42,12 @@ export const AgentEvent = Schema.Union([
     reference: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
+  }),
+  /** Web search is blocked at `level`, and the Harness has none of its own to switch off. */
+  Schema.Struct({
+    kind: Schema.Literal('no_web_search'),
+    harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+    level: Schema.Literals(PolicyLevels)
   }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
