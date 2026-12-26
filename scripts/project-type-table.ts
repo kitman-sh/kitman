@@ -23,7 +23,9 @@ export const AddressFacts = Schema.Struct({
   /** For a wildcard: why the exact names are not enough. */
   wildcard: Schema.optionalKey(Schema.String),
   /** How anyone can publish a page there, or send it data. */
-  uploads: Schema.optionalKey(Schema.Struct({ how: Schema.String, source: Schema.String }))
+  uploads: Schema.optionalKey(Schema.Struct({ how: Schema.String, source: Schema.String })),
+  /** How an address that a step needs for its answers also counts who asks. */
+  countsUse: Schema.optionalKey(Schema.Struct({ how: Schema.String, source: Schema.String }))
 })
 
 export type AddressFacts = typeof AddressFacts.Type
@@ -57,7 +59,10 @@ export const ProjectTypeResult = Schema.Struct({
     Schema.Struct({
       address: Schema.String,
       ...AddressFacts.fields,
-      /** The step that failed in a fresh VM with every other address here, but not this one. */
+      /**
+       * The step that failed in a fresh VM with every other address here, but not this one. If that step cannot pass, it
+       * was refused this address, which may not be why it fails.
+       */
       neededBy: StepName,
       /** What that step then said. */
       failure: Schema.String
@@ -87,10 +92,11 @@ const stepResult = ({ steps }: ProjectTypeResult, name: StepName) => {
   return step.exitCode === 0 ? `passes, ${step.seconds} s` : 'cannot pass'
 }
 
-const marks = ({ class: kind, uploads, wildcard }: ProjectTypeResult['addresses'][number]) =>
+const marks = ({ class: kind, uploads, countsUse, wildcard }: ProjectTypeResult['addresses'][number]) =>
   [
     ...(kind === 'usage data' ? ['**usage data**'] : []),
     ...(uploads === undefined ? [] : [`**takes uploads**: [${uploads.how}](${uploads.source})`]),
+    ...(countsUse === undefined ? [] : [`**counts use**: [${countsUse.how}](${countsUse.source})`]),
     ...(wildcard === undefined ? [] : [`wildcard: ${wildcard}`])
   ].join('; ')
 
@@ -144,7 +150,14 @@ export const projectTypesPage = (results: readonly ProjectTypeResult[], usageDat
         stepResult(result, 'test'),
         stepResult(result, 'build'),
         result.addresses
-          .map(({ address, uploads }) => `${code(address)}${uploads === undefined ? '' : ' (uploads)'}`)
+          .map(({ address, uploads, countsUse }) => {
+            const marked = [
+              ...(uploads === undefined ? [] : ['uploads']),
+              ...(countsUse === undefined ? [] : ['counts use'])
+            ]
+
+            return `${code(address)}${marked.length === 0 ? '' : ` (${marked.join(', ')})`}`
+          })
           .join(', ')
       ])
     ),
@@ -152,8 +165,8 @@ export const projectTypesPage = (results: readonly ProjectTypeResult[], usageDat
 
 \`bun scripts/project-type-hosts.ts <type>\` repeats all of it for one type, and writes its file in [\`project-types\`](project-types) and this page. The types are the names of those files. It needs KVM, Docker and a systemd user manager, and took 10 to 20 minutes for each of these.
 
-1. A VM starts with \`PackageRegistryHosts\` as its list. When a step fails, the names it was refused are added and it runs again.
-2. For each address reached or added, a fresh VM runs every step without it. If they do as well as before, it is dropped for good; an address that takes uploads is tried first. If one fails and the address was refused in it, the address stays, with that step and what it said.
+1. A VM starts with \`PackageRegistryHosts\` as its list. When a step fails, the names it was refused are added and it runs again. A name that has no class yet is never opened: the script stops and asks for one.
+2. For each address reached or added, a fresh VM runs every step without it. If they do as well as before, it is dropped for good; an address that takes uploads is tried first. If one fails and the address was refused in it, the address stays, with that step and what it said. A step that cannot pass even with all it asks for keeps each address it was refused, so that the reason given for it is not a refusal.
 3. A last fresh VM runs with only the addresses that stayed. Its results are the ones here.
 
 The VM's names resolve inside it, and Kitman's Egress decides each connection by the name it carries.
@@ -165,7 +178,7 @@ The VM's names resolve inside it, and Kitman's Egress decides each connection by
 - A download host can depend on where and when it is asked: Docker Hub and GitHub may name another one.
 - Where two addresses can stand in for each other, only one is listed. The other was refused without harm.
 - The times are from one run on a machine that did other work too.
-- An address without a mark for uploads was not proven to refuse them. The marks name what is documented.
+- An address without a mark for uploads was not proven to refuse them. The marks name what is documented, and so do those for counting use.
 - Usage data: these addresses are never opened, and a step that reaches for one is listed as refused: ${usageData.map(code).join(', ')}. A type that lists none did not reach for one in its last run; that does not show that its tools never would.
 - Only x64 was run, unless a file says otherwise.`,
     ...results.map(result => section(result, usageData))

@@ -13,7 +13,7 @@
       "step": "install",
       "command": "mise use --global node@22.24.0 && npm ci",
       "exitCode": 0,
-      "seconds": 7,
+      "seconds": 11,
       "refused": [
         "mise-versions.jdx.dev"
       ]
@@ -22,14 +22,14 @@
       "step": "test",
       "command": "npm test",
       "exitCode": 0,
-      "seconds": 37,
+      "seconds": 40,
       "refused": []
     },
     {
       "step": "build",
       "command": "docker build .",
       "exitCode": 0,
-      "seconds": 23,
+      "seconds": 27,
       "refused": []
     }
   ],
@@ -48,7 +48,7 @@
       "address": "nodejs.org",
       "class": "toolchain downloads",
       "neededBy": "install",
-      "failure": "mise WARN  HTTP GET https://nodejs.org/dist/index.json attempt 3 failed after 1.6ms (transient): error sending request; retrying in 2.424684943s"
+      "failure": "mise WARN  HTTP GET https://nodejs.org/dist/index.json attempt 3 failed after 2.5ms (transient): error sending request; retrying in 2.408999141s"
     },
     {
       "address": "registry-1.docker.io",
@@ -58,13 +58,13 @@
         "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
       },
       "neededBy": "build",
-      "failure": "ERROR: failed to build: failed to solve: node:22-slim: failed to resolve source metadata for docker.io/library/node:22-slim: failed to do request: Head \"https://registry-1.docker.io/v2/library/node/manifests/22-slim\": read tcp 100.96.0.2:41060->198.18.0.2:443: read: connection reset by peer"
+      "failure": "ERROR: failed to build: failed to solve: node:22-slim: failed to resolve source metadata for docker.io/library/node:22-slim: failed to do request: Head \"https://registry-1.docker.io/v2/library/node/manifests/22-slim\": read tcp 100.96.0.2:36638->198.18.0.2:443: read: connection reset by peer"
     },
     {
       "address": "auth.docker.io",
       "class": "Docker Hub and other public image registries",
       "neededBy": "build",
-      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:34040->198.18.0.2:443: read: connection reset by peer"
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:59260->198.18.0.2:443: read: connection reset by peer"
     },
     {
       "address": "production.cloudfront.docker.com",

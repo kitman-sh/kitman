@@ -13,22 +13,25 @@
       "step": "install",
       "command": "mise use --global bun@1.4.2 && bun install --frozen-lockfile",
       "exitCode": 0,
-      "seconds": 8,
+      "seconds": 16,
       "refused": []
     },
     {
       "step": "test",
       "command": "bun run test",
       "exitCode": 0,
-      "seconds": 6,
+      "seconds": 11,
       "refused": []
     },
     {
       "step": "build",
       "command": "docker build .",
       "exitCode": 0,
-      "seconds": 31,
-      "refused": []
+      "seconds": 88,
+      "refused": [],
+      "closed": [
+        "a connection without a name (no_name)"
+      ]
     }
   ],
   "addresses": [
@@ -40,11 +43,15 @@
         "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
       },
       "neededBy": "install",
-      "failure": "error: failed to download enhanced-resolve@5.26.0: ConnectionClosed"
+      "failure": "error: failed to download @types/estree@1.0.9: ConnectionClosed"
     },
     {
       "address": "mise-versions.jdx.dev",
       "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
       "neededBy": "install",
       "failure": "mise ERROR Failed to install core:bun@1.4.2: failed to read GitHub releases of oven-sh/bun from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it: error sending request: client error (Connect): Connection …"
     },
@@ -56,7 +63,7 @@
         "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
       },
       "neededBy": "install",
-      "failure": "mise WARN  HTTP GET https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip attempt 1 failed after 5.1ms (transient): error sending request; retrying in 165.831824ms"
+      "failure": "mise WARN  HTTP GET https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip attempt 1 failed after 7.9ms (transient): error sending request; retrying in 197.545213ms"
     },
     {
       "address": "release-assets.githubusercontent.com",
@@ -72,13 +79,13 @@
         "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
       },
       "neededBy": "build",
-      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to do request: Head \"https://registry-1.docker.io/v2/docker/dockerfile/manifests/1\": read tcp 100.96.0.2:48068->198.18.0.2:443: read: connection reset by peer"
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to do request: Head \"https://registry-1.docker.io/v2/docker/dockerfile/manifests/1\": read tcp 100.96.0.2:34432->198.18.0.2:443: read: connection reset by peer"
     },
     {
       "address": "auth.docker.io",
       "class": "Docker Hub and other public image registries",
       "neededBy": "build",
-      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:38426->198.18.0.2:443: read: connection reset by peer"
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:48566->198.18.0.2:443: read: connection reset by peer"
     },
     {
       "address": "production.cloudfront.docker.com",

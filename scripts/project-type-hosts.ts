@@ -43,8 +43,12 @@ const passed = ({ exitCode }: StepRun) => exitCode === 0
 
 const maxQuoted = 300
 
+const hostsIn = (line: string) => line.match(/[a-z\d-]+(?:\.[a-z\d-]+)+/giu) ?? []
+
 /** The line of `output` that says most about a failure, without the queries of its URLs, which can hold signatures. */
 const telling = (output: string, address?: string) => {
+  const isAddress = (host: string) => address !== undefined && egressAllowed([address], host, 443)
+
   const lines = Bun.stripANSI(output)
     .split(/[\r\n]+/u)
     .map(line => line.replaceAll(/(https?:\/\/[^\s"'?]+)\?[^\s"']*/gu, '$1').trim())
@@ -53,9 +57,12 @@ const telling = (output: string, address?: string) => {
   // A word of a URL says nothing: a package can be named `assertion-error`.
   const saying = (words: RegExp) => lines.filter(line => words.test(line.replaceAll(/https?:\/\/\S+/gu, '')))
 
-  const names = (line: string) =>
-    address !== undefined &&
-    (line.match(/[a-z\d-]+(?:\.[a-z\d-]+)+/giu) ?? []).some(host => egressAllowed([address], host, 443))
+  // A line with URLs tells of a request to the first; the others can be what it was about.
+  const names = (line: string) => {
+    const requested = /https?:\/\/([a-z\d.-]+)/iu.exec(line)?.[1]
+
+    return requested === undefined ? hostsIn(line).some(isAddress) : isAddress(requested)
+  }
 
   const failing = saying(/error|fail|cannot/iu)
   const cutOff = saying(/reset|refused|closed/iu)
@@ -66,9 +73,19 @@ const telling = (output: string, address?: string) => {
   return line.length > maxQuoted ? `${line.slice(0, maxQuoted)}…` : line
 }
 
+/** Why a step cannot pass with all it may reach: what it says, but for what it was refused. */
+const cannotPass = ({ output, refused }: StepRun) => {
+  const others = Bun.stripANSI(output)
+    .split(/[\r\n]+/u)
+    .filter(line => !hostsIn(line).some(host => refused.includes(host)))
+
+  return telling(others.some(line => line.trim() !== '') ? others.join('\n') : output)
+}
+
 /**
  * Finds the fewest addresses with which a project's steps do as well as with all they ask for, except for usage data,
- * and what each step does with those alone.
+ * and what each step does with those alone. A step that cannot pass keeps every address it is refused, as nothing
+ * else shows that its failure is its own.
  */
 export const findHosts = <Failure, Unstarted, R>({
   steps,
@@ -87,6 +104,16 @@ export const findHosts = <Failure, Unstarted, R>({
 
   const refusedIn = ({ refused }: StepRun, address: string) => refused.some(host => addressOf(host) === address)
 
+  /** Stops at an address without a class, which can be one for usage data. */
+  const requireClass = Effect.fnUntraced(function* (wanted: readonly string[]) {
+    const unknown = [...new Set(wanted)].filter(address => !addresses.has(address))
+
+    if (unknown.length > 0)
+      return yield* new ScriptError({
+        message: `Give these addresses a class in project-types.ts: ${unknown.join(', ')}`
+      })
+  })
+
   const discover = Effect.gen(function* () {
     const environment = yield* fresh
     const hosts = [...startWith]
@@ -104,10 +131,15 @@ export const findHosts = <Failure, Unstarted, R>({
         }
 
         const missing = [...new Set(ran.refused.map(addressOf))].filter(
-          address => !hosts.includes(address) && addresses.get(address)?.class !== 'usage data'
+          address =>
+            addresses.has(address) && !hosts.includes(address) && addresses.get(address)?.class !== 'usage data'
         )
 
-        if (missing.length === 0) break
+        if (missing.length === 0) {
+          yield* requireClass(ran.refused.map(addressOf))
+          break
+        }
+
         yield* Console.log(`${step} failed and was refused ${missing.join(', ')}`)
         hosts.push(...missing)
         missing.forEach(address => reached.add(address))
@@ -137,14 +169,14 @@ export const findHosts = <Failure, Unstarted, R>({
 
   return Effect.gen(function* () {
     const { candidates, passing } = yield* discover
-    const unknown = candidates.filter(address => !addresses.has(address))
+    yield* requireClass(candidates)
 
-    if (unknown.length > 0)
-      return yield* new ScriptError({
-        message: `Give these addresses a class in project-types.ts: ${unknown.join(', ')}`
-      })
+    /** Whether a step fails that could pass, or one that cannot is refused one of `removed`. */
+    const worseWithout =
+      (...removed: readonly string[]) =>
+      (outcome: Outcome) =>
+        !passed(outcome) && (passing.has(outcome.step) || removed.some(address => refusedIn(outcome, address)))
 
-    const worse = (outcome: Outcome) => passing.has(outcome.step) && !passed(outcome)
     const needs = new Map<string, { readonly step: StepName; readonly failure: string }>()
     let kept: readonly string[] = candidates
 
@@ -154,6 +186,7 @@ export const findHosts = <Failure, Unstarted, R>({
 
     for (const address of uploadsFirst) {
       const others = kept.filter(host => host !== address)
+      const worse = worseWithout(address)
       const failed = (yield* runAll(others, worse)).find(worse)
 
       if (failed === undefined) {
@@ -170,12 +203,17 @@ export const findHosts = <Failure, Unstarted, R>({
     }
 
     const last = yield* runAll(kept)
-    const failed = last.find(worse)
+    const dropped = candidates.filter(address => !kept.includes(address))
+    const failed = last.find(worseWithout(...dropped))
 
-    if (failed !== undefined)
+    if (failed !== undefined) {
+      const refused = dropped.filter(address => refusedIn(failed, address))
+      const refusal = refused.length === 0 ? '' : ` and was refused ${refused.join(', ')}`
+
       return yield* new ScriptError({
-        message: `With the final list, ${failed.step} failed: ${telling(failed.output)}`
+        message: `With the final list, ${failed.step} failed${refusal}: ${telling(failed.output)}`
       })
+    }
 
     return {
       needed: kept.flatMap(address => {
@@ -183,7 +221,9 @@ export const findHosts = <Failure, Unstarted, R>({
 
         return need === undefined ? [] : [{ address, ...need }]
       }),
-      steps: last
+      steps: last.map((ran): Outcome & { readonly cannot?: string } =>
+        passed(ran) ? ran : { ...ran, cannot: cannotPass(ran) }
+      )
     }
   })
 }
@@ -224,7 +264,7 @@ const findProjectType = (type: string) =>
         command: project.steps.find(({ step }) => step === ran.step)?.command ?? '',
         exitCode: ran.exitCode,
         seconds: Math.round(ran.seconds),
-        ...(passed(ran) ? undefined : { cannot: telling(ran.output) }),
+        ...(ran.cannot === undefined ? undefined : { cannot: ran.cannot }),
         refused: ran.refused,
         ...(ran.closed.length === 0 ? undefined : { closed: ran.closed })
       })),
