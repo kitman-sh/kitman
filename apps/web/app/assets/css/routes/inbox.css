@@ -338,6 +338,11 @@
   background: var(--kitman-card);
 }
 
+/* An open Question is the one thing here that waits on you. */
+.kitman-inbox-action:has(.kitman-question-option) {
+  background: var(--kitman-attention-soft);
+}
+
 .kitman-inbox-diff {
   display: flex;
   flex-direction: column;

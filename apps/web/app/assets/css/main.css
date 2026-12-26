@@ -208,6 +208,7 @@
   --kitman-scrim: oklch(0.12 0.025 266 / 0.65);
   --kitman-shadow-sm: 0 1px 3px oklch(0 0 0 / 0.25);
   --kitman-shadow: 0 2px 4px oklch(0 0 0 / 0.2), 0 14px 40px oklch(0 0 0 / 0.4);
+  --ui-bg-accented: oklch(0.43 0.058 264);
 }
 
 html,
@@ -828,6 +829,7 @@ a.kitman-nav-heading:hover {
 
 .kitman-control-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
@@ -887,8 +889,8 @@ a.kitman-nav-heading:hover {
 }
 
 .kitman-settings-nav a.is-active {
-  background: var(--mint);
-  color: var(--ink);
+  background: var(--kitman-primary-soft);
+  color: var(--kitman-ink);
 }
 
 .kitman-settings-content {
@@ -1589,6 +1591,7 @@ a.kitman-nav-heading:hover {
   :is(.kitman-app-shell, .kitman-auth-shell) :where(a) {
     display: inline-flex;
     align-items: center;
+    column-gap: 0.25em;
   }
 }
 
@@ -3968,4 +3971,13 @@ button.kitman-file-tile:hover,
   h3 {
     font-family: var(--font-display);
   }
+}
+
+/* A dialog is already lifted by night, so what lies on it lifts once more. */
+.dark [role='dialog'] {
+  --kitman-card: oklch(0.355 0.056 265.3);
+}
+
+.kitman-top-bar-actions [data-slot='base'] {
+  justify-content: center;
 }

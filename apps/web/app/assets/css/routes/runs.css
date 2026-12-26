@@ -1995,7 +1995,7 @@ button.kitman-run-outline-item:hover {
   padding: 0.75rem;
   border: 2px solid transparent;
   border-radius: 1rem;
-  background: var(--kitman-elevated);
+  background: var(--kitman-card);
   color: var(--kitman-ink);
   text-align: left;
   cursor: pointer;
@@ -2211,5 +2211,17 @@ button.kitman-run-outline-item:hover {
 @keyframes kitman-hop {
   50% {
     transform: translateY(-0.875rem) rotate(-6deg);
+  }
+}
+
+/* On the asking panel, each answer is a white card. */
+:is(.kitman-run-banner, .kitman-task-run-current, .kitman-inbox-action) .kitman-question-option {
+  background: var(--kitman-elevated);
+}
+
+/* No room above the banner on a phone. */
+@media (max-width: 47.999rem) {
+  .kitman-review-dog {
+    display: none;
   }
 }

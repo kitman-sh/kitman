@@ -78,6 +78,14 @@ export default defineAppConfig({
       }
     },
     modal: {
+      variants: {
+        overlay: {
+          true: { overlay: 'bg-(--kitman-scrim)' }
+        },
+        fullscreen: {
+          false: { content: 'rounded-3xl ring-0' }
+        }
+      },
       slots: {
         // Keeps the title clear of the absolutely positioned close button.
         wrapper: 'min-w-0 pe-10',
@@ -87,10 +95,24 @@ export default defineAppConfig({
       }
     },
     slideover: {
+      variants: {
+        overlay: {
+          true: { overlay: 'bg-(--kitman-scrim)' }
+        },
+        side: {
+          bottom: { content: 'rounded-t-3xl' }
+        }
+      },
       slots: {
         content: 'max-w-[27.5rem] bg-elevated shadow-lg',
         header: 'p-4 sm:px-6',
         body: 'p-4 sm:p-6'
+      }
+    },
+    dropdownMenu: {
+      slots: {
+        content: 'rounded-xl ring-0 shadow-(--kitman-shadow)',
+        item: 'before:rounded-lg'
       }
     },
     drawer: {
