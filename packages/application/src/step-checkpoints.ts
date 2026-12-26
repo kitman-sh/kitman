@@ -1,6 +1,6 @@
 import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts, workUnits } from '@kitman/db'
 import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { conversationSessionName } from '@kitman/core/harness-session'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
@@ -277,6 +277,15 @@ export const servedRepository = (db: KitmanDbValue, runnerId: string, repoBindin
 
     return served
   })
+
+/** Holds while a checkpoint of any Run, settled or not, has its ref in the repository. */
+export const hasCheckpointRef = (db: Pick<KitmanDbValue, 'select'>, repoBindingId: AnyPgColumn) =>
+  exists(
+    db
+      .select({ stepAttemptId: stepAttemptCheckpoints.stepAttemptId })
+      .from(stepAttemptCheckpoints)
+      .where(and(eq(stepAttemptCheckpoints.repoBindingId, repoBindingId), isNotNull(stepAttemptCheckpoints.ref)))
+  )
 
 /** Deletes settled Runs' checkpoints whose refs are gone, and marks their sessions' files for disposal. */
 export const forgetCheckpoints = (db: KitmanDbValue, runnerId: string, stepAttemptIds: readonly string[]) =>

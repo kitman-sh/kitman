@@ -239,6 +239,10 @@ import type {
   RepoBinding,
   RepoBindingCreate,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   Session,
@@ -266,6 +270,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunFileList,
@@ -317,6 +322,10 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
   RegistryConnectionAdd,
   RegistryConnectionList,
   RegistryConnectionSummary,
@@ -407,6 +416,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -644,6 +657,18 @@ export class KitmanClient {
 
   draftFeedbackIdea(workspaceId: string, input: FeedbackDraftIdea): Promise<FeedbackDraft> {
     return this.run(this.effectClient.draftFeedbackIdea(workspaceId, input))
+  }
+
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Promise<PreparedBug> {
+    return this.run(this.effectClient.prepareFeedbackBug(workspaceId, input))
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Promise<FeedbackConfirmQuestion> {
+    return this.run(this.effectClient.confirmFeedbackQuestion(workspaceId, draftId, input))
   }
 
   listFeedbackDrafts(workspaceId: string, options: FeedbackDraftListQuery = {}): Promise<FeedbackDraftList> {
@@ -1289,6 +1314,22 @@ export class KitmanClient {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
   }
 
+  listPolicies(workspaceId: string, scope: PolicyScope): Promise<PolicyBlockList> {
+    return this.run(this.effectClient.listPolicies(workspaceId, scope))
+  }
+
+  blockPolicy(workspaceId: string, policy: PolicyName, scope: PolicyScope): Promise<PolicyBlockSummary> {
+    return this.run(this.effectClient.blockPolicy(workspaceId, policy, scope))
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Promise<{ readonly unblocked: PolicyName }> {
+    return this.run(this.effectClient.unblockPolicy(workspaceId, policy, scope))
+  }
+
   listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {
     return this.run(this.effectClient.listRegistryConnections(workspaceId, options))
   }
@@ -1436,6 +1477,27 @@ export class KitmanClient {
 
   removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
     return this.run(this.effectClient.removeRepoBinding(workspaceId, repoBindingId))
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Promise<RepoTokenList> {
+    return this.run(this.effectClient.listRepoTokens(workspaceId, repoBindingId))
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Promise<RepoTokenSummary> {
+    return this.run(this.effectClient.setRepoToken(workspaceId, repoBindingId, purpose, input))
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Promise<{ readonly removed: RepoTokenPurpose }> {
+    return this.run(this.effectClient.removeRepoToken(workspaceId, repoBindingId, purpose))
   }
 
   moveRepoBinding(workspaceId: string, repoBindingId: string, input: OwnerChange): Promise<OwnerMoved> {
@@ -2093,6 +2155,10 @@ export class KitmanClient {
 
   answerRun(runId: string, input: RunAnswer): Promise<Question> {
     return this.run(this.effectClient.answerRun(runId, input))
+  }
+
+  rateQuestion(questionId: string, input: QuestionRating): Promise<Question> {
+    return this.run(this.effectClient.rateQuestion(questionId, input))
   }
 
   listRunActions(runId: string): Promise<RunActionList> {

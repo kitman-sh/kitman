@@ -24,7 +24,9 @@ export default defineConfig({
     './src/schema/kit.ts',
     './src/schema/storage.ts',
     './src/schema/network-host.ts',
-    './src/schema/registry-connection.ts'
+    './src/schema/policy.ts',
+    './src/schema/registry-connection.ts',
+    './src/schema/repo-token.ts'
   ],
   dialect: 'postgresql',
   dbCredentials: {

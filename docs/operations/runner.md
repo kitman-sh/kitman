@@ -738,7 +738,8 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the git host of the Run's RepoBinding;
 - the Agent's own `network.hosts`;
 - the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
-  Agent boundaries), which Kitman sends with each of their Work Units;
+  Agent boundaries), and those allowed for the Run or a Run above it that has not settled, which Kitman sends with each
+  of their Work Units;
 - the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
 
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
@@ -746,6 +747,15 @@ It never reaches a host its Workspace or Team blocks, whichever of these, a repo
 port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
 refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
+
+Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
+through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with
+the Work Unit as `policies.webSearch`, and the Runner adds `sandbox.webSearch` of the `kitman.config.ts` at the head of
+the Run's base branch. A Step with no checkout is held to that file too, read with the Runner's own access to the
+repository; if it cannot be read, a Harness with web search runs without it and the Runner logs `runner_repository_policy_unread`.
+Every sandbox gets the same launch: Claude Code with `--disallowedTools WebSearch`, Codex with `web_search="disabled"` and
+Antigravity with a hook that denies `search_web`. Pi and OpenCode have no search of their own, which the Transcript says.
+A Runner too old to know policies ignores them.
 
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
@@ -1043,7 +1053,7 @@ the rest, and again those whose evidence is of a check that could not start or o
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches
-Kitman, the package registries, the RepoBinding's git host, the network hosts the Run's Workspace and Team allow in Kitman and the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
+Kitman, the package registries, the RepoBinding's git host, the network hosts allowed in Kitman for the Run and its Workspace and Team, those the repository's kitman.config.ts names, and the hosts in its Runner's `checkHosts` setting (Kitman's own checks
 fetch pinned Kit sources from `github.com`), less the hosts its Workspace or Team blocks. A sandboxed check has `KITMAN_CHECK_SANDBOX` set to
 its backend, so a repository's tests can skip what needs the operator's own machine; Kitman's skip the real
 herdr-core and the installed Pi and Codex. A repository whose kitman.config.ts declares `sandbox: { services: [{ kind: 'postgres', checks: [...] }] }`

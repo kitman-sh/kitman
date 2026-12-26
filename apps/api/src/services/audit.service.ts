@@ -63,6 +63,8 @@ export type AuditAction =
   | 'runner_workspace_detached'
   | 'runner_setting_changed'
   | 'forge_access_refused'
+  | 'repo_token_set'
+  | 'repo_token_removed'
   | 'team_delivery_changed'
   | 'step_attempt_routing_converted'
   | 'question_answered'

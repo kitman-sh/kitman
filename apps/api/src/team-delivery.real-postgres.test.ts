@@ -2,7 +2,8 @@ import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, teamDeliverySettings } from '@kitman/db'
+import { auditEvents, organizations, repoBindings, teamDeliverySettings, teams } from '@kitman/db'
+import { TeamReader } from '@kitman/db/team-reader'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { eq } from 'drizzle-orm'
@@ -114,6 +115,84 @@ contract('Team delivery on real PostgreSQL', () => {
         })
       )
     )
+  )
+
+  it.live(
+    'forgets the platform of a repository added again, binds a removed one afresh, and moves no other Team’s',
+    () =>
+      Effect.promise(() =>
+        runtime.runPromise(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const service = yield* RepoBindingService
+            const space = `${id}-again`
+            const [owning, other] = [`${space}-a`, `${space}-b`]
+
+            yield* db
+              .insert(organizations)
+              .values({ id: space, name: 'Again', slug: space, createdAt: toDate(wallClockMillis()) })
+            yield* seedTeam(db, { workspaceId: space, teamId: owning, key: 'AGA' })
+            yield* seedTeam(db, { workspaceId: space, teamId: other, key: 'AGB' })
+
+            const repository = {
+              provider: 'github' as const,
+              host: 'github.com',
+              owner: 'acme',
+              name: 'app',
+              defaultTargetBranch: 'main'
+            }
+
+            const platformOf = Effect.map(
+              db.select().from(repoBindings).where(eq(repoBindings.workspaceId, space)),
+              rows => rows.map(row => row.projectPlatform)
+            )
+
+            const bound = yield* service.create(space, { ...repository, teamId: owning, pathPrefix: 'app' })
+            yield* db.update(repoBindings).set({ projectPlatform: 'windows' }).where(eq(repoBindings.id, bound.id))
+
+            const again = yield* service.create(space, { ...repository, teamId: other, defaultTargetBranch: 'develop' })
+
+            expect(again).toMatchObject({
+              id: bound.id,
+              teamId: owning,
+              pathPrefix: 'app',
+              defaultTargetBranch: 'develop'
+            })
+            expect(yield* platformOf).toEqual([null])
+
+            yield* service.remove(space, bound.id)
+
+            expect(yield* service.create(space, { ...repository, teamId: other })).toMatchObject({
+              id: bound.id,
+              teamId: other,
+              status: 'active'
+            })
+
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, other))
+
+            const hidden = yield* Effect.flip(
+              service.create(space, repository).pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
+            )
+
+            expect(hidden).toMatchObject({ status: 403, message: 'You cannot add this repository' })
+
+            yield* service.remove(space, bound.id)
+
+            const rebound = yield* service
+              .create(space, repository)
+              .pipe(Effect.provideService(TeamReader, { person: `${space}-stranger` }))
+
+            // The private Team keeps its removed binding, and the history that hangs on it.
+            expect(rebound.id).not.toBe(bound.id)
+            expect(rebound).toMatchObject({ status: 'active' })
+            expect(rebound).not.toHaveProperty('teamId')
+            expect(yield* db.select().from(repoBindings).where(eq(repoBindings.id, bound.id))).toMatchObject([
+              { teamId: other, status: 'disabled' }
+            ])
+            expect((yield* service.create(space, { ...repository, teamId: other })).id).toBe(rebound.id)
+          })
+        )
+      )
   )
 
   it.live('audits a change of delivery mode with who made it, and nothing else', () =>
