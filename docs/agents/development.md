@@ -143,6 +143,10 @@ The CLI and Code Mode search a docs index built from `apps/web/content/docs` and
 - The site's tests read guides, pages and the brand's colours as files, so `bun run test:affected` does not run them for a change to one: run `bun run test:vitest apps/site`.
 - Share images are drawn by the build alone. The development server answers 404 for them.
 
+## Scripts in the app
+
+`apps/web` sends a Content-Security-Policy as a header with each page it renders, and it names only Nuxt's own inline scripts (`apps/web/server/plugins/content-security-policy.ts`). Put code in a module; an inline script, an `on…` attribute or a script from another address does not run. An HTML Run File runs its scripts in `/html-preview`, a page with an origin of its own.
+
 ## SDK Steps index
 
 The outline reader carries the outlines of the Steps the SDK defines with `step`, such as `level`, in `packages/sdk/src/build/outline/sdk-steps.generated.ts`, for Kits built against the bundled SDK. After changing the SDK's `src/loop` modules, regenerate it with `bun packages/sdk/scripts/generate-sdk-steps.ts`; `sdk-steps.test.ts` fails while it is out of date.

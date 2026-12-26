@@ -27,11 +27,13 @@ import * as Scope from 'effect/Scope'
 import { Elysia, type AnyElysia } from 'elysia'
 import { BunAdapter } from 'elysia/adapter/bun'
 import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
+import { servesAuthRoute } from './auth/auth-routes'
 import { BetterAuthService, ClientAddressHeader, setAgentToolExecutor, type createAuth } from './auth/auth'
 import { domainError, errorStatus, oversightError, validationMessage, validationStatus } from './error-status'
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
 import { clientAddress } from './infra/client-address'
 import type { AppConfigValue } from './infra/config'
+import { loggedFailure } from './logged-failure'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { createRunnerWebSocketHandlers } from './live/runner-rpc'
 import { decodePathSlashes } from './raw-query'
@@ -150,6 +152,7 @@ function prefixBetterAuthOpenApi<SchemaType>(schema: SchemaType) {
   const prefixedPaths: typeof paths = Object.create(null)
 
   for (const [path, methods] of Object.entries(paths)) {
+    if (!servesAuthRoute(path)) continue
     const key = path.startsWith('/v1/auth') ? path : `/v1/auth${path}`
     prefixedPaths[key] = methods
 
@@ -389,7 +392,8 @@ function buildApp<R>(
         ? new Elysia()
         : new Elysia()
             .onAfterHandle(({ response }) => withResolvableDefinitions(response))
-            .use(openapi({ documentation }))
+            // The document alone: the plugin's page about it runs a script from a CDN on the API's origin.
+            .use(openapi({ documentation, provider: null }))
     )
     .use(effectPlugin(appContext))
     .use(compressionPlugin)
@@ -419,8 +423,8 @@ function buildApp<R>(
           'request.id': safeRequestId,
           status_class: statusClass(status),
           error_type: error instanceof Error ? error.name : 'unknown',
-          // A server error is otherwise invisible after the fact; the log redacts what the message carries.
-          ...(status >= 500 && error instanceof Error ? { error_message: error.message } : undefined)
+          // A server error is otherwise invisible after the fact.
+          ...(status >= 500 ? { error_message: loggedFailure(error) } : undefined)
         },
         requestState?.span
       )
@@ -434,7 +438,7 @@ function buildApp<R>(
               operation,
               status,
               error_type: error instanceof Error ? error.name : 'unknown',
-              ...(error instanceof Error ? { error_message: error.message } : undefined)
+              error_message: loggedFailure(error)
             })
           )
         )
@@ -546,6 +550,7 @@ function buildApp<R>(
     })
     .use(
       createAuthPageRoutes({
+        cliOauthClientId: config.cliOauthClientId,
         signInProviders: [
           ...(config.githubClientId && config.githubClientSecret ? (['github'] as const) : []),
           ...(config.gitlabClientId && config.gitlabClientSecret ? (['gitlab'] as const) : [])
@@ -604,10 +609,6 @@ function buildApp<R>(
         .use(createRunnerReleaseRoutes(config.betterAuthUrl, config.runnerBinariesDir, clientOf))
     )
     .group('/v1', app =>
-      app
-        .use(actorPlugin(run, config.cliOauthClientId))
-        .use(KitmanApiRoutes)
-        .use(A2aRoutes)
-        .use(createHostedMcpRoutes())
+      app.use(actorPlugin(run, config)).use(KitmanApiRoutes).use(A2aRoutes).use(createHostedMcpRoutes())
     )
 }

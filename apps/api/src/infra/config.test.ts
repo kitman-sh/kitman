@@ -52,6 +52,59 @@ describe('AppConfig', () => {
   )
 
   it.effect(
+    "refuses the repository's example secrets at an address others can reach, and says what to set instead",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const root = new URL('../../../../', import.meta.url).pathname
+        const names = ['BETTER_AUTH_SECRET', 'KITMAN_CREDENTIAL_ENCRYPTION_KEY', 'KITMAN_SECRET_KEYRING'] as const
+
+        const written = yield* Effect.forEach(['.env.example', 'docker-compose.yml'], file =>
+          fs.readFileString(root + file)
+        )
+
+        const examples = names.flatMap(name =>
+          [...written.join('\n').matchAll(new RegExp(`^\\s*${name}(?:=|: )([^$\\s].*)$`, 'gmu'))].map(
+            ([, value = '']) => ({ name, value })
+          )
+        )
+
+        const elsewhere = {
+          ...baseConfig,
+          BETTER_AUTH_URL: 'https://api.kitman.example',
+          KITMAN_WEB_URL: 'https://kitman.example'
+        }
+
+        const reason = (settings: Record<string, string>) =>
+          Effect.promise(() => loadConfig(settings).then(() => 'starts', String))
+
+        expect(examples.length).toBeGreaterThan(0)
+
+        for (const { name, value } of examples) {
+          expect(yield* reason({ ...elsewhere, [name]: value })).toContain(`${name}: `)
+          expect(yield* reason({ ...elsewhere, BETTER_AUTH_URL: 'http://localhost:3000', [name]: value })).toContain(
+            name
+          )
+          expect(yield* reason({ ...elsewhere, BETTER_AUTH_URL: 'http://192.168.1.4:3000', [name]: value })).toContain(
+            name
+          )
+          expect(yield* reason({ ...baseConfig, [name]: value })).toBe('starts')
+          expect(yield* reason({ ...baseConfig, BETTER_AUTH_URL: 'http://127.0.0.1:3002', [name]: value })).toBe(
+            'starts'
+          )
+        }
+
+        expect(yield* reason(elsewhere)).toBe('starts')
+        expect(
+          yield* reason({
+            ...elsewhere,
+            KITMAN_SECRET_KEYRING: `main:${'b'.repeat(43)}=,local-dev:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=`
+          })
+        ).toBe('starts')
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
     'disables OpenAPI by default in production unless KITMAN_ENABLE_OPENAPI=true, and reads optional metrics token',
     () =>
       Effect.gen(function* () {

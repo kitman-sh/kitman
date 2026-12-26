@@ -165,6 +165,11 @@ async function load(target: ShownFile, offsetOverride?: number) {
   }
 }
 
+function showPage(event: Event, html: string) {
+  // The frame has an origin of its own, which has no name to send to.
+  if (event.target instanceof HTMLIFrameElement) event.target.contentWindow?.postMessage(html, '*')
+}
+
 async function mediaFailed() {
   const target = file.value
 
@@ -483,11 +488,13 @@ watch(confirming, async isConfirming => {
             </div>
             <div class="kitman-viewer-preview-stage">
               <iframe
+                :key="file.id"
                 :title="`Preview of ${file.name}`"
-                :srcdoc="shown.html"
+                :src="address.href('/html-preview')"
                 sandbox="allow-scripts"
                 referrerpolicy="no-referrer"
                 :style="{ width: `${previewWidth}px`, transform: `scale(${previewScale})` }"
+                @load.once="showPage($event, shown.html)"
               />
             </div>
           </div>

@@ -9,6 +9,7 @@ import {
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { webOrigin } from '@kitman/core/web-address'
 import { InternalError } from '../http-error'
+import { exampleSecretInUse } from './example-secrets'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -81,6 +82,10 @@ export interface AppConfigValue {
   }
 }
 
+/** The origins whose pages act for the person signed in there: the web app's, the API's own, and those CORS lets in. */
+export const ownOrigins = (config: Pick<AppConfigValue, 'betterAuthUrl' | 'webAppUrl' | 'corsOrigins'>) =>
+  new Set([config.betterAuthUrl, config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins].map(webOrigin))
+
 export class AppConfig extends Context.Service<AppConfig, AppConfigValue>()('AppConfig') {}
 
 export const AppConfigLive = Layer.effect(AppConfig)(
@@ -96,6 +101,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const gitlabBaseUrl = yield* Config.String('GITLAB_BASE_URL').pipe(Config.withDefault(''))
     const cliOauthClientId = yield* Config.String('KITMAN_CLI_OAUTH_CLIENT_ID').pipe(Config.withDefault('kitman-cli'))
     const credentialEncryptionKey = yield* Config.Redacted('KITMAN_CREDENTIAL_ENCRYPTION_KEY').pipe(Config.option)
+    const secretKeyring = yield* Config.Redacted('KITMAN_SECRET_KEYRING').pipe(Config.withDefault(Redacted.make('')))
     const assetS3Endpoint = yield* Config.String('KITMAN_ASSET_S3_ENDPOINT').pipe(Config.option)
     const assetS3InternalEndpoint = yield* Config.String('KITMAN_ASSET_S3_INTERNAL_ENDPOINT').pipe(Config.option)
     const assetS3Bucket = yield* Config.String('KITMAN_ASSET_S3_BUCKET').pipe(Config.option)
@@ -264,6 +270,16 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         message: 'BETTER_AUTH_SECRET is empty. Make one with: openssl rand -base64 32'
       })
     }
+
+    const exampleSecret = exampleSecretInUse({
+      betterAuthUrl,
+      webAppUrl: webAppUrl.trim() || 'http://localhost:3010',
+      betterAuthSecret: Redacted.value(betterAuthSecret),
+      credentialEncryptionKey: Option.match(credentialEncryptionKey, { onNone: () => '', onSome: Redacted.value }),
+      secretKeyring: Redacted.value(secretKeyring)
+    })
+
+    if (exampleSecret !== undefined) return yield* exampleSecret
 
     if (hasGithubClientId !== hasGithubClientSecret) {
       return yield* new InternalError({

@@ -6,7 +6,7 @@ import { isPostgresError } from './database-failure'
 const maxDepth = 8
 
 /** Drizzle's query errors end their message with every bound value; everything after that marker is data. */
-const withoutParams = (text: string) => text.replace(/\nparams: [\s\S]*$/, '\nparams: left out')
+export const withoutParams = (text: string) => text.replace(/\nparams: [\s\S]*$/, '\nparams: left out')
 
 /** A data exception's message can quote the refused value; `detail` and `where` always may, so neither is read. */
 const postgresFailure = (error: Error & { readonly code: string }) => {
@@ -46,7 +46,8 @@ const unexpectedFailure = <Failure>(failure: Failure) => {
 }
 
 /** `toApiError` and `SqlError` take their message from what they wrap. */
-const repeatsItsCause = (error: Error) => error.cause instanceof Error && error.cause.message === error.message
+const repeatsItsCause = (error: Error) =>
+  error.cause instanceof Error && withoutParams(error.cause.message) === withoutParams(error.message)
 
 const lines = <Failure>(failure: Failure, depth: number, outermost: boolean): readonly string[] => {
   if (RuntimeType.isString(failure)) return [withoutParams(failure)]
