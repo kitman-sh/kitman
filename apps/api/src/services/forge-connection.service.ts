@@ -572,6 +572,10 @@ export const ForgeConnectionServiceLive = Layer.effect(
             status === 400 || status === 401
               ? new GitlabGrantRefused()
               : tokenRequestFailure('GitLab token refresh', status)
+        ).pipe(
+          Effect.catchTag('InternalError', () =>
+            Effect.fail(new HttpError(503, 'forge_unavailable', 'GitLab token refresh got no answer'))
+          )
         )
 
         return yield* gitlabOAuthTokens(body, yield* Clock.currentTimeMillis)

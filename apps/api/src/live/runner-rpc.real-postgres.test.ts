@@ -3762,7 +3762,7 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
-      'is made anew when GitLab refuses to check it, and given out unchecked while GitLab is down',
+      'is made anew when GitLab refuses to check it, but still revoked with its Runner, and given out while GitLab is down',
       () =>
         Effect.gen(function* () {
           const mine = yield* heldVerification('token-check-refused')
@@ -3781,7 +3781,13 @@ contract('Runner RPC group against Postgres', () => {
 
           expect(second).not.toEqual(first)
           expect(yield* ask).toEqual(second)
-          expect(yield* storedFor(runnerId)).toHaveLength(1)
+          expect(yield* storedFor(runnerId)).toHaveLength(2)
+
+          yield* removed(runnerId)
+          yield* retryDue(runnerId)
+          yield* sweep
+          expect(madeFor(runnerId).map(token => token.revoked)).toEqual([true, true])
+          expect(yield* storedFor(runnerId)).toEqual([])
         }).pipe(Effect.scoped),
       30_000
     )
