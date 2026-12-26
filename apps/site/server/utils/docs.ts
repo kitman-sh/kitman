@@ -18,13 +18,12 @@ export const docsPaths = async () => {
 
 /** A guide's Markdown and where it is, or nothing when there is no such guide. */
 export const readGuide = async (path: string) => {
-  const keys = path === '' ? ['index'] : [path, `${path}/index`]
+  const guides = await files().getKeys()
+  const keyOf = (name: string) => `${name.replaceAll('/', ':')}.md`
+  const name = (path === '' ? ['index'] : [path, `${path}/index`]).find(each => guides.includes(keyOf(each)))
 
-  for (const key of keys) {
-    const markdown = await files().getItem<string>(`${key.replaceAll('/', ':')}.md`)
+  if (name === undefined) return undefined
+  const markdown = await files().getItem<string>(keyOf(name))
 
-    if (markdown !== null) return { markdown, file: `${source}/${key}.md` }
-  }
-
-  return undefined
+  return markdown === null ? undefined : { markdown, file: `${source}/${name}.md` }
 }
