@@ -44,7 +44,7 @@ const treeOf = (git: Git, revision: string) =>
   Effect.map(git('rev-parse', '--verify', `${revision}^{tree}`), out => out.trim())
 
 /** The full name of `commit` when git has it: a ChangeRequest's own head, or a revision off every branch, may not be. */
-const readCommit = <R>(git: Git, commit: string, fetchCommit: (commit: string) => Effect.Effect<void, never, R>) =>
+const readCommit = <E, R>(git: Git, commit: string, fetchCommit: (commit: string) => Effect.Effect<void, E, R>) =>
   Effect.gen(function* () {
     const read = Effect.map(Effect.exit(git('rev-parse', '--quiet', '--verify', `${commit}^{commit}`)), exit =>
       Exit.isSuccess(exit) ? exit.value.trim() : undefined
@@ -143,10 +143,10 @@ const isSquashOf = (
  * original, and a tip above copies of the head's commits that is not shown to be a squash, or that a head commit
  * was committed after.
  */
-export const changeSpan = <R>(
+export const changeSpan = <E, R>(
   git: Git,
   change: ResolvedChange,
-  fetchCommit: (commit: string) => Effect.Effect<void, never, R>
+  fetchCommit: (commit: string) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
     const tip = yield* readCommit(git, change.revision, fetchCommit)

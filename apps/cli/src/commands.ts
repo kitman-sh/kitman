@@ -1,4 +1,4 @@
-import { homedir, hostname, tmpdir } from 'node:os'
+import { cpus, homedir, hostname, tmpdir, totalmem } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { Compression } from '@kitman/core/compression'
 import { waitingOnWords } from '@kitman/core/waiting-on'
@@ -46,7 +46,9 @@ import type {
   Proposal,
   ProposalTargetType,
   RepoBindingCreate,
+  ProjectPlatform,
   RepoBindingCredentialRef,
+  RepoTokenPurpose,
   RepoBindingProvider,
   Task,
   TaskAssetCreate,
@@ -82,6 +84,7 @@ import type {
   RunnerSettings,
   RunnerSettingsUpdate,
   RunnerUpdateDrainReport,
+  RunnerVmWork,
   ResourceClaimList,
   SentFeedback
 } from '@kitman/core'
@@ -92,11 +95,15 @@ import {
   ReleaseChannels,
   poolConcurrency,
   defaultRunnerSettings,
+  vmWorkOf,
   resourcePool,
   type ResourcePool,
   changeRequestReference,
   releaseDeployState,
-  releaseTasks
+  releaseTasks,
+  RepoTokenPurposes,
+  repoTokenSetCommand,
+  servesRepository
 } from '@kitman/core'
 import {
   alignCheckLogColumns,
@@ -107,6 +114,11 @@ import {
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  noWebSearchLine,
+  type PolicyBlockSummary,
+  policyLevelNames,
+  PolicyName,
+  type PolicyScope,
   whenClauseName,
   runFileRefusalWords
 } from '@kitman/core'
@@ -138,8 +150,10 @@ import type {
   HostPressureSample,
   HostProbe,
   KitmanMcpLaunch,
+  OthersUse,
   RepositoryReached,
   RunnerContainers,
+  RunnerMachineSize,
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
@@ -190,11 +204,16 @@ import {
 } from './runner-startup'
 import {
   AllowFullAccessVariable,
+  appliedCheckSandbox,
   appliedSandbox,
+  changesRoom,
   deprecationWarnings,
   environmentSettings,
   fullAccessAllowed,
   isRunnerSettingFlag,
+  roomRow,
+  roomStartsNothing,
+  sandboxProblems,
   settingChangeRows,
   settingFromFlag,
   settingRows,
@@ -231,16 +250,22 @@ import {
   valueLines
 } from './question-prompt'
 import {
+  foreignRunnerServiceFile,
   initCommand,
   pairCommand,
-  restartRunnerService,
+  restartOwnRunnerService,
+  runnerServiceFile,
   runnerServiceIntoSlice,
   runnerServiceStopTimeout,
   runnerServiceName,
   runnerServiceState,
   ServiceManager
 } from './init'
-import { machineRunnerCommand } from './machine-runners'
+import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
+import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
+import { sizeRows } from './runner-sizes'
+import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -308,6 +333,8 @@ type CommandFlags = {
   milestone?: string
   /** `project release --repository`: the one repository to release, as owner/name. */
   repository?: string
+  /** `repo token --purpose`: what the token is for. */
+  purpose?: RepoTokenPurpose
   /** `project update --planned-version`: the version its Releases cut, or `none`. */
   plannedVersion?: string
   /** `mission update --promise`: what it promises, or `none`. */
@@ -381,6 +408,12 @@ type CommandFlags = {
   expectedCommitSha?: string
   credentialRefs?: RepoBindingCredentialRef[]
   fromCurrentRepo?: boolean
+  /** `--workspace` without a value, as `network-host` and `policy` take it: the Workspace's own level. */
+  workspaceLevel?: boolean
+  /** `registry add`: the user name the credential logs in with. */
+  username?: string
+  /** `registry add`: the repositories the connection pushes to are this path and those below it. */
+  pathPrefix?: string
   apply?: boolean
   yes?: boolean
   me?: boolean
@@ -546,7 +579,11 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'secret') return yield* secretCommand(args)
 
+    if (command === 'registry') return yield* registryCommand(args)
+
     if (command === 'network-host') return yield* networkHostCommand(args)
+
+    if (command === 'policy') return yield* policyCommand(args)
 
     if (command === 'claim') return yield* claimCommand(args)
 
@@ -623,6 +660,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
     else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
+    else if (arg === '--workspace' && (group === 'network-host' || group === 'policy')) flags.workspaceLevel = true
     else if (arg === '--apply') flags.apply = true
     else if (arg === '--await') flags.awaitResult = true
     else if (arg === '--detach') flags.detach = true
@@ -686,6 +724,25 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--milestone') flags.milestone = value
       else if (arg === '--when') flags.when = value
       else flags.repository = value
+    } else if (
+      group === 'registry' &&
+      action === 'add' &&
+      (arg === '--username' || arg === '--path-prefix' || arg === '--repository')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--username') flags.username = value
+      else if (arg === '--path-prefix') flags.pathPrefix = value
+      else flags.repository = value
+    } else if (group === 'repo' && action === 'token' && arg === '--purpose') {
+      const value = args[++index]
+      const purpose = RepoTokenPurposes.find(known => known === value)
+
+      if (purpose === undefined) throw new Error('--purpose is fetch, push or agent')
+
+      flags.purpose = purpose
     } else if (group === missionNoun.command && action === 'update' && arg === '--planned-version') {
       const value = args[++index]
 
@@ -1796,9 +1853,12 @@ export const repositoryNamed = (client: KitmanEffectClient, workspaceId: string,
   Effect.gen(function* () {
     const wanted = named.toLowerCase()
 
-    const matches = (yield* client.listRepoBindings(workspaceId)).items.filter(
+    const bindings = (yield* client.listRepoBindings(workspaceId)).items.filter(
       binding => `${binding.owner}/${binding.name}`.toLowerCase() === wanted || binding.name.toLowerCase() === wanted
     )
+
+    const active = bindings.filter(binding => binding.status === 'active')
+    const matches = active.length === 0 ? bindings : active
 
     const [binding, ...others] = matches
 
@@ -2372,9 +2432,74 @@ const ownerTo = (client: KitmanEffectClient, workspaceId: string, command: Parse
 const printMoved = (command: ParsedCommand, moved: OwnerMoved, label: string) =>
   command.flags.json ? printJson(moved) : Console.log(`Moved ${moved.id} to ${label}`)
 
+/** `repo token set|list|remove <repository>`: the tokens people enter where Kitman cannot make a GitLab token. */
+const repoTokenCommand = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const [action, named, ...extra] = command.args
+    const { purpose, json } = command.flags
+
+    if (action !== 'set' && action !== 'list' && action !== 'remove')
+      return yield* new CliError({ message: 'repo token takes set, list or remove' })
+
+    if (named === undefined) return yield* new CliError({ message: `repo token ${action} needs a repository` })
+
+    if (extra.length > 0)
+      return yield* new CliError({
+        message:
+          action === 'set'
+            ? `repo token set reads the token from stdin, never from an argument: ${repoTokenSetCommand('<repository>', '<purpose>')}`
+            : `repo token ${action} takes one repository`
+      })
+
+    if (action === 'list') {
+      const binding = yield* repositoryNamed(client, workspaceId, named)
+
+      const items = (yield* client.listRepoTokens(workspaceId, binding.id)).items.filter(
+        token => purpose === undefined || token.purpose === purpose
+      )
+
+      if (json) return yield* printJson({ items })
+
+      return yield* Effect.forEach(
+        items.length === 0
+          ? [`No tokens for ${binding.owner}/${binding.name}`]
+          : items.map(
+              token =>
+                `${token.purpose}  entered by ${token.enteredByUserId} at ${token.enteredAt}  ${token.endsAt === undefined ? 'no end' : `ends ${token.endsAt}`}`
+            ),
+        line => Console.log(line),
+        { discard: true }
+      )
+    }
+
+    if (purpose === undefined)
+      return yield* new CliError({ message: `repo token ${action} needs --purpose fetch, push or agent` })
+
+    if (action === 'remove') {
+      const binding = yield* repositoryNamed(client, workspaceId, named)
+      const removed = yield* client.removeRepoToken(workspaceId, binding.id, purpose)
+
+      return yield* json
+        ? printJson(removed)
+        : Console.log(`Removed the ${removed.removed} token of ${binding.owner}/${binding.name}`)
+    }
+
+    const token = yield* secretValueFromStdin
+
+    if (token === '') return yield* new CliError({ message: 'repo token set read no token from stdin' })
+    const binding = yield* repositoryNamed(client, workspaceId, named)
+    const entered = yield* client.setRepoToken(workspaceId, binding.id, purpose, { token })
+
+    return yield* json
+      ? printJson(entered)
+      : Console.log(
+          `Entered the ${entered.purpose} token of ${binding.owner}/${binding.name}${entered.endsAt === undefined ? '' : `; it ends ${entered.endsAt}`}`
+        )
+  })
+
 /**
  * `repo list` shows the Workspace's repositories and who owns each; `repo add` binds one, to `--team` if given; `repo
- * move` gives one to `--to`.
+ * move` gives one to `--to`; `repo token` keeps a GitLab repository's entered tokens.
  */
 function repoCommand(args: readonly string[]) {
   return Effect.gen(function* () {
@@ -2382,6 +2507,9 @@ function repoCommand(args: readonly string[]) {
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'token') return yield* repoTokenCommand(client, workspaceId, command)
+
     const teams = (yield* client.listTeams(workspaceId)).items
     const ownerOf = (teamId: string | undefined) => teams.find(team => team.id === teamId)?.key ?? 'Workspace'
 
@@ -2481,6 +2609,9 @@ function runnerCommand(args: readonly string[]) {
 
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
 
+    if (command.action === 'engine')
+      return yield* machineEngineCommand(command.args[0], apiUrl, command.flags.runnerId ?? command.args[1])
+
     if (
       command.action === 'status' ||
       command.action === 'logs' ||
@@ -2534,7 +2665,12 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
-      return yield* printRows([runnerRow(yield* client.getRunner(runner.id))], command.flags.json)
+      const shown = yield* client.getRunner(runner.id)
+      const room = roomRow(shown.appliedSettings)
+
+      yield* printRows([{ ...runnerRow(shown), ...room }], command.flags.json)
+
+      return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
 
     if (command.action === 'settings') {
@@ -2559,7 +2695,21 @@ function runnerCommand(args: readonly string[]) {
       if (changed.settings === undefined)
         return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
 
-      return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+      yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+
+      return yield* changesRoom(command.flags.runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
+    }
+
+    if (command.action === 'sizes') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const sizes = yield* client.listRunnerSizes(runner.id)
+
+      return yield* command.flags.json ? printJson(sizes) : printRows(sizeRows(sizes))
     }
 
     if (command.action === 'rescope') {
@@ -2759,12 +2909,15 @@ function runnerCommand(args: readonly string[]) {
       const askedTeamId =
         command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
 
-      const runnerDoctorRowHere = (runner: Runner) =>
-        Effect.zipWith(
-          runnerDoctorRowOnThisMachine(runner),
-          runnerDelivery(client, runner, askedTeamId),
-          (row, delivery) => ({ ...row, ...delivery })
-        )
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+
+      const diagnose = (runner: Runner) =>
+        Effect.gen(function* () {
+          const row = yield* runnerDoctorRowOnThisMachine(runner)
+          const delivery = yield* runnerDelivery(client, runner, askedTeamId)
+
+          return { runner, row: { ...row, ...delivery }, vms: yield* runnerVms(apiUrl, runner.id) }
+        })
 
       if (command.flags.runnerId === undefined && command.args.length === 0 && command.flags.backend === undefined)
         return yield* runners.items.length === 0
@@ -2772,7 +2925,7 @@ function runnerCommand(args: readonly string[]) {
               [{ status: 'no_runners', workspaceId, message: 'No Runner registered for workspace.' }],
               command.flags.json
             )
-          : printRows(yield* Effect.forEach(runners.items, runnerDoctorRowHere), command.flags.json)
+          : printDiagnoses(yield* Effect.forEach(runners.items, diagnose), command.flags.json)
 
       const runner =
         command.flags.runnerId === undefined && command.args.length === 0
@@ -2790,13 +2943,12 @@ function runnerCommand(args: readonly string[]) {
           return yield* new CliError({ message: `Unsupported runner backend: ${command.flags.backend}` })
         const readiness = yield* checkHerdrRunnerReadiness(runner)
 
-        return yield* printRows(
-          [{ ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }],
-          command.flags.json
-        )
+        const row = { ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }
+
+        return yield* printDiagnoses([{ runner, row, vms: yield* runnerVms(apiUrl, runner.id) }], command.flags.json)
       }
 
-      return yield* printRows([yield* runnerDoctorRowHere(runner)], command.flags.json)
+      return yield* printDiagnoses([yield* diagnose(runner)], command.flags.json)
     }
 
     return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
@@ -2813,6 +2965,13 @@ export const SandboxHostProbe = Context.Reference<
   Effect.Effect<HostProbe, never, ChildProcessSpawner.ChildProcessSpawner>
 >('kitman/cli/SandboxHostProbe', {
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.commandHostProbe)
+})
+
+/** This machine's KVM device; tests substitute one. */
+export const RunnerKvmDevice = Context.Reference<
+  Effect.Effect<KvmDevice, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
+>('kitman/cli/RunnerKvmDevice', {
+  defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.kvmDevice)
 })
 
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
@@ -2944,6 +3103,14 @@ export const RunnerHostPressureReader = Context.Reference<((runnerId: string) =>
   }
 )
 
+/** Reads the size of the Runner's machine and what it is let have of it; tests substitute a machine of known size. */
+export const RunnerMachineSizeReader = Context.Reference<(() => RunnerMachineSize) | undefined>(
+  'kitman/cli/RunnerMachineSizeReader',
+  {
+    defaultValue: () => undefined
+  }
+)
+
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
   defaultValue: () => '/proc/self/cgroup'
@@ -2957,7 +3124,7 @@ const moveRunnerServiceIntoSlice = (runnerId: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return runnerServiceOutsideSlice(runnerId)
 
-    return yield* runnerServiceIntoSlice(runnerServiceName(runnerId), runnerSliceName(runnerId), {
+    return yield* runnerServiceIntoSlice(runnerId, runnerSliceName(runnerId), {
       enable: false,
       managedOnly: true
     }).pipe(
@@ -2987,7 +3154,7 @@ const giveRunnerServiceStopTimeout = (runnerId: string, ownPid: number | undefin
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform !== 'linux') return
 
-    yield* runnerServiceStopTimeout(runnerServiceName(runnerId), ownPid === undefined ? {} : { ownPid }).pipe(
+    yield* runnerServiceStopTimeout(runnerId, ownPid === undefined ? {} : { ownPid }).pipe(
       Effect.timeout('1 minute'),
       Effect.flatMap(outcome => Effect.logInfo('runner_service_stop_timeout', { outcome })),
       Effect.catch(error => Effect.logWarning('runner_service_stop_timeout_failed', { error: String(error) }))
@@ -3036,8 +3203,8 @@ const restartOntoUpdate = (runnerId: string) =>
   Effect.gen(function* () {
     const invocation = yield* Config.option(Config.String('INVOCATION_ID'))
 
-    if (process.platform === 'linux' && Option.isSome(invocation))
-      yield* Effect.ignore(restartRunnerService(runnerServiceName(runnerId)))
+    if ((yield* ServiceManager).platform === 'linux' && Option.isSome(invocation))
+      yield* Effect.ignore(restartOwnRunnerService(runnerId))
   })
 
 /** The channel the Runner's Workspace followed at its last heartbeat: one refused as it starts gets none of its own. */
@@ -3092,11 +3259,13 @@ const updateRefusedRunner = (input: {
 const updateDrainReport = (updateDrain: RunnerUpdateDrainReport | undefined) =>
   updateDrain === undefined ? undefined : { updateDrain }
 
-/** What changes while a Runner runs: its settings, the sandbox they give, and the Harnesses it started in srt. */
+/** What changes while a Runner runs: its settings, the sandbox they give, its VMs, and the Harnesses it started in srt. */
 type LiveRunnerSettings<InSrt> = {
   settings: RunnerSettings
   sandbox: RunnerExecutionBackend
   sandboxProblem: RunnerProblemReport | undefined
+  /** Why this machine starts no VMs, as the start or the last heartbeat found; none while no work uses them. */
+  vmProblem: RunnerProblemReport | undefined
   inSrt: InSrt
 }
 
@@ -3130,13 +3299,19 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
+      hostProjectPlatforms,
+      runnerProjectPlatforms,
+      alwaysInSrt,
+      stepSandbox,
       computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
       hostPressureProblems,
       hostThrottle,
       makeHostPressureMonitor,
+      makeOthersMeter,
       readHostPressureSample,
+      runnerRoom,
       throttleEased,
       stepContainerBudget,
       cpuShares,
@@ -3144,12 +3319,16 @@ function startCanonicalHerdrRunnerCommand(input: {
       readBytes,
       runnerSlicePlacement,
       makeRunnerContainers,
+      makeVmHost,
+      vmSupport,
+      withVm,
       probeDocker,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
       listenForSignals,
       failedWhenUnrun,
+      onRunnerHost,
       makeReplicaSignals,
       makeChecksUnderWay,
       makeCheckHistory,
@@ -3170,9 +3349,12 @@ function startCanonicalHerdrRunnerCommand(input: {
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
+      rpcCommandRepositories,
+      rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
       rpcResolveChecks,
+      rpcRunnerCredentials,
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
@@ -3242,7 +3424,21 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
-    const hostResources = () => ({ cores: effectiveCores(), totalMemoryBytes: effectiveMemoryBytes() })
+
+    const machineSize =
+      (yield* RunnerMachineSizeReader) ??
+      ((): RunnerMachineSize => ({
+        cores: effectiveCores(),
+        memoryBytes: effectiveMemoryBytes(),
+        machineCores: cpus().length,
+        machineMemoryBytes: totalmem()
+      }))
+
+    const hostResources = () => {
+      const { cores, memoryBytes } = machineSize()
+
+      return { cores, totalMemoryBytes: memoryBytes }
+    }
 
     // A control plane that keeps no settings leaves them to the environment.
     const settings: RunnerSettings = {
@@ -3281,12 +3477,51 @@ function startCanonicalHerdrRunnerCommand(input: {
       )
     )
 
-    // A shared Runner never runs agents on `host`; without docker or srt it advertises no agent Steps.
+    // It measures from here on; what it finished waits for the connection to Kitman.
+    const sizeReports = yield* Deferred.make<RunnerRpcClient>()
+
+    const runnerEngine = yield* openMeasuredEngine(input.runnerId, size =>
+      Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
+    )
+
+    const usesVm = (configured: RunnerSettings) => vmWorkOf(configured).length > 0
+    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
+
+    const vmProblemAtStart = yield* vmHost.check({
+      usesVm: usesVm(settings),
+      runnerId: input.runnerId,
+      engine: runnerEngine,
+      engineFix: runnerEngineFix(input.runnerId)
+    })
+
+    const vmTested = usesVm(settings) && runnerEngine !== undefined && vmProblemAtStart === undefined
+
+    /** What this host runs `work` in, with `vm` as `configured` uses it. */
+    const hostFor = (work: RunnerVmWork, configured: RunnerSettings, vmProblem: RunnerProblemReport | undefined) =>
+      withVm(
+        host,
+        vmSupport({
+          work: vmWorkOf(configured),
+          kvm:
+            vmProblem !== undefined
+              ? 'broken'
+              : runnerEngine === undefined
+                ? 'no_engine'
+                : vmTested
+                  ? 'ready'
+                  : 'untested'
+        }),
+        work
+      )
+
+    const agentHost = hostFor('agents', settings, vmProblemAtStart)
+
+    // A shared Runner never runs agents on `host`; without a sandbox it can run it advertises no agent Steps.
     const chosen = appliedSandbox({
       wanted: settings.sandbox,
       personal,
-      available: host.backends,
-      unavailable: host.unavailable,
+      available: agentHost.backends,
+      unavailable: agentHost.unavailable,
       fullAccessAllowed: hostSettings.fullAccessAllowed
     })
 
@@ -3299,13 +3534,17 @@ function startCanonicalHerdrRunnerCommand(input: {
         stopOnRefusal(
           controlPlane.client.heartbeatRunner(input.runnerId, {
             ...reported,
-            problems: [problem, ...(outsideSlice === undefined ? [] : [outsideSlice])]
+            problems: [
+              problem,
+              ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart]),
+              ...(outsideSlice === undefined ? [] : [outsideSlice])
+            ]
           })
         )
       ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
-    if (personal && chosen.problem !== undefined && sandbox !== 'host' && !host.backends.includes(sandbox))
+    if (personal && chosen.problem !== undefined && sandbox !== 'host' && !agentHost.backends.includes(sandbox))
       return yield* stopOn(chosen.problem)
 
     const session = herdrCoreSession(input.runnerId, personal)
@@ -3429,9 +3668,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
     const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
+    const hostDisks = measureDiskSpace(diskPaths)
     let diskLow = false
 
-    const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
+    const initialDiskProblems = Effect.map(hostDisks, disks => {
       const assessed = assessDiskSpace(disks, currentPools().compute)
       diskLow = assessed.tier === 'disk_low'
 
@@ -3440,26 +3680,62 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const detected = yield* detectHarnesses
 
+    const startInSrt = startupStep(
+      'start each Harness in srt',
+      '120 seconds',
+      harnessesInSrt({ detection: detected, runner: runnerState })
+    )
+
+    const hostRunsMacos = hostProjectPlatforms(host.backends).includes('macos')
+
+    // A macOS project's Steps run in srt whatever the setting, and a Mac that cannot start them there takes none.
     const inSrt =
       sandbox === 'srt'
-        ? yield* startupStep(
-            'start each Harness in srt',
-            '120 seconds',
-            harnessesInSrt({ detection: detected, runner: runnerState })
-          )
-        : undefined
+        ? yield* startInSrt
+        : hostRunsMacos
+          ? yield* startInSrt.pipe(
+              Effect.catch(error => Effect.as(Effect.logWarning('runner_macos_projects_off', error.message), undefined))
+            )
+          : undefined
 
-    const live: LiveRunnerSettings<typeof inSrt> = { settings, sandbox, sandboxProblem: chosen.problem, inSrt }
+    const live: LiveRunnerSettings<typeof inSrt> = {
+      settings,
+      sandbox,
+      sandboxProblem: chosen.problem,
+      vmProblem: vmProblemAtStart,
+      inSrt
+    }
+
+    const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
+
+    /** Where the checks it starts now run. */
+    const checksNow = () => {
+      const { backends, unavailable } = hostNow('checks')
+
+      return appliedCheckSandbox({
+        settings: live.settings,
+        agents: live.sandbox,
+        personal,
+        available: backends,
+        unavailable,
+        fullAccessAllowed: hostSettings.fullAccessAllowed
+      })
+    }
 
     // The agent backend reads each Harness's srt binary as a Step starts, so a later switch to srt fills this in.
     const srtBinaries = { ...inSrt?.binaries }
 
     let reached: readonly RepositoryReached[] = []
+    // Its Teams can change while it runs; each heartbeat answers with them.
+    let teamReach: Pick<Runner, 'ownership' | 'teamGrantIds'> = runner
     const repositoryProbeInterval = '5 minutes'
     const repositoryRetryInterval = '30 seconds'
     const ownerLoginInterval = '5 minutes'
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
+
+    const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
+    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
 
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
@@ -3468,9 +3744,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         harnesses,
         reached,
         fullAccess,
-        sandbox: host,
+        sandbox: hostNow('agents'),
         shared: !personal,
-        agentSandbox: live.sandbox
+        agentSandbox: live.sandbox,
+        projectPlatforms: projectPlatformsNow(),
+        harnessesInSrt: harnessesInSrtNow()
       }
 
       const advertised =
@@ -3500,7 +3778,8 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
         ...(outsideSlice === undefined ? [] : [outsideSlice]),
-        ...(live.sandboxProblem === undefined ? [] : [live.sandboxProblem]),
+        ...sandboxProblems(live.sandboxProblem, checksNow().problem),
+        ...(live.vmProblem === undefined ? [] : [live.vmProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
       ]
     }
@@ -3537,6 +3816,17 @@ function startCanonicalHerdrRunnerCommand(input: {
     const pressureMonitor = makeHostPressureMonitor({
       readSample: () => readPressure(input.runnerId)
     })
+
+    const othersMeter = yield* makeOthersMeter({
+      readSample: () => readPressure(input.runnerId),
+      machineCores: () => machineSize().machineCores
+    })
+
+    let othersUse: OthersUse = { memoryBytes: undefined, cores: undefined }
+    const measureOthers = Effect.map(othersMeter.measure, measured => void (othersUse = measured))
+    // A control plane from before these settings refuses a heartbeat that reports them.
+    const keepsRoom = (heartbeat: Runner) => heartbeat.settings !== undefined && 'memoryGib' in heartbeat.settings
+    let reportsRoom = keepsRoom(runner)
 
     const uid = process.getuid?.()
     const gid = process.getgid?.()
@@ -3576,6 +3866,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       ...capacityOf(currentPools()),
+      ...(reportsRoom ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
       ...(priority === undefined
         ? undefined
         : {
@@ -3587,6 +3878,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         { replicaId: replica.id, replicaName: replica.name, outside: [...containers.outsideSlice()] }
       ],
       sandbox: live.sandbox,
+      ...(live.settings.checkSandbox === null ? undefined : { checkSandbox: checksNow().sandbox }),
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
       checkDockerImage: settings.checkDockerImage,
@@ -3655,14 +3947,16 @@ function startCanonicalHerdrRunnerCommand(input: {
         'heartbeat',
         '30 seconds',
         stopOnRefusal(
-          Effect.flatMap(initialDiskProblems, disk =>
-            controlPlane.client.heartbeatRunner(input.runnerId, {
-              ...reported,
-              problems: [...problemsNow(), ...disk],
-              capabilities: capabilitiesNow(),
-              labels: runner.labels,
-              ...appliedSettingsReport()
-            })
+          Effect.flatMap(
+            Effect.tap(initialDiskProblems, () => measureOthers),
+            disk =>
+              controlPlane.client.heartbeatRunner(input.runnerId, {
+                ...reported,
+                problems: [...problemsNow(), ...disk],
+                capabilities: capabilitiesNow(),
+                labels: runner.labels,
+                ...appliedSettingsReport()
+              })
           ).pipe(
             Effect.tap(followUpdateSettings),
             Effect.andThen(
@@ -3692,6 +3986,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           )
 
+          yield* Deferred.succeed(sizeReports, rpc)
           const signals = yield* makeReplicaSignals
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
@@ -3724,7 +4019,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             cacheDir: bundleCache
           })
 
-          const checkouts = runCheckouts(layout.root, rpc.gitCredential)
+          const checkouts = runCheckouts(layout.root, rpcRunnerCredentials(rpc))
           yield* checkouts.clearScratch
           yield* Effect.ignore(checkouts.warmBases.pruneStale())
           yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
@@ -3743,7 +4038,11 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.flatMap(({ items }) =>
               Effect.forEach(
                 items.filter(
-                  binding => binding.status === 'active' && (teamId === undefined || binding.teamId === teamId)
+                  binding =>
+                    binding.status === 'active' &&
+                    (teamId === undefined || binding.teamId === teamId) &&
+                    // Kitman refuses, and audits, a probe of a repository the Runner does not serve.
+                    servesRepository(teamReach, binding.teamId)
                 ),
                 repoBinding => Effect.map(checkouts.reaches(repoBinding), reachable => ({ repoBinding, reachable })),
                 { concurrency: 4 }
@@ -3788,8 +4087,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               reapProcesses,
-              sandbox: () => {
-                const active = checkSandbox()
+              sandbox: projectPlatform => {
+                const active = checkSandbox(projectPlatform)
 
                 return active === undefined
                   ? undefined
@@ -3875,7 +4174,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const diskProblems = Effect.suspend(() =>
             retention
               .checkDiskSpace({
-                measure: measureDiskSpace(diskPaths),
+                measure: hostDisks,
                 concurrency: currentPools().compute,
                 activeRunIds: activeRunIds(),
                 reclaim: reclaimUnderDiskPressure
@@ -3934,13 +4233,20 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
-          const checkSandbox = () => {
+          const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
+            if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
+
+            const { sandbox: checks } = checksNow()
+
+            // With no backend a check is refused, rather than run where its settings do not say.
+            if (checks === 'vm') return { runner: runnerState, backend: undefined }
+
             if (!personal)
-              return live.sandbox === 'srt' && host.backends.includes('srt')
+              return checks === 'srt' && host.backends.includes('srt')
                 ? { runner: runnerState, backend: 'srt' as const }
                 : sharedSandbox
 
-            const personalChecks = personalCheckBackend(live.sandbox, docker !== undefined)
+            const personalChecks = personalCheckBackend(checks, docker !== undefined)
 
             if (personalChecks === 'docker' && docker !== undefined)
               return { runner: runnerState, backend: 'docker' as const, docker, runnerId: input.runnerId }
@@ -3957,14 +4263,17 @@ function startCanonicalHerdrRunnerCommand(input: {
           const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (next === undefined) return
-              live.settings = next
+              // An older control plane leaves out the settings it does not keep.
+              live.settings = { ...defaultRunnerSettings(personal), ...next }
               yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+              const { backends, unavailable } = hostNow('agents')
 
               const wanted = appliedSandbox({
                 wanted: next.sandbox,
                 personal,
-                available: host.backends,
-                unavailable: host.unavailable,
+                available: backends,
+                unavailable,
                 fullAccessAllowed: hostSettings.fullAccessAllowed,
                 current: live.sandbox
               })
@@ -3975,7 +4284,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 return
               }
 
-              if (wanted.sandbox !== 'host' && !host.backends.includes(wanted.sandbox)) {
+              if (wanted.sandbox !== 'host' && !backends.includes(wanted.sandbox)) {
                 live.sandboxProblem = wanted.problem
 
                 return
@@ -4006,9 +4315,18 @@ function startCanonicalHerdrRunnerCommand(input: {
               yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
             })
 
+          /** Looks at KVM again, and at where work runs when what it finds changed. */
+          const refreshVmProblem = Effect.gen(function* () {
+            const found = yield* vmHost.heartbeat(usesVm(live.settings))
+            const changed = found?.message !== live.vmProblem?.message
+            live.vmProblem = found
+
+            if (changed) yield* applySettings(live.settings)
+          })
+
           // A Step keeps the sandbox it started in.
           const stepSandboxes = new Map<string, RunnerExecutionBackend>()
-          const sandboxOf = (work: AgentStepWorkUnit) => stepSandboxes.get(work.id) ?? live.sandbox
+          const sandboxOf = (work: AgentStepWorkUnit) => stepSandbox(work, stepSandboxes.get(work.id) ?? live.sandbox)
 
           const runKitProgram = programProcessExecutor({
             bundles,
@@ -4052,14 +4370,18 @@ function startCanonicalHerdrRunnerCommand(input: {
             heartbeat: heartbeatOf,
             harnessStarted: work =>
               Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
-            gitCredentials: rpc.gitCredential,
+            forgeAccess: rpcForgeAccess(rpc),
+            repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
+            get projectPlatforms() {
+              return projectPlatformsNow()
+            },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
             runAfterMerge: (work, worktree, command, args, setup) => {
-              const sandbox = checkSandbox()
+              const sandbox = checkSandbox(work.projectPlatform)
 
               return afterMergeRunner(
                 sandbox === undefined
@@ -4098,14 +4420,16 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
                         ...(work.secretDestinations === undefined
                           ? undefined
-                          : { secretDestinations: work.secretDestinations })
+                          : { secretDestinations: work.secretDestinations }),
+                        ...(work.policies === undefined ? undefined : { policies: work.policies })
                       },
                       recordRefusal: refused,
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
-                      // An Agent that requires docker was offered only because this Runner advertises it.
+                      ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
-                        backend: work.sandbox ?? sandboxOf(work),
+                        backend: sandboxOf(work),
                         policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
                       },
                       // A write Step's Output waits for its push; the agent is done either way.
@@ -4129,12 +4453,18 @@ function startCanonicalHerdrRunnerCommand(input: {
                     .pipe(
                       Effect.map(outcome =>
                         agentStepRunOutcome(outcome, {
-                          sandbox: work.sandbox ?? sandboxOf(work),
+                          sandbox: sandboxOf(work),
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                      Effect.catch(refusal =>
+                        Effect.succeed({
+                          status: 'failed' as const,
+                          summary: refusal.summary,
+                          ...hostCauseOfReason(refusal.reason)
+                        })
+                      )
                     )
               )
           })
@@ -4184,15 +4514,23 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const runVerification = (work: VerificationWorkUnit) => {
-            const sandbox = checkSandbox()
+            const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
+              const sandbox = checkSandbox(projectPlatform)
+
+              return sandbox === undefined
+                ? undefined
+                : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+            }
 
             const execution = verificationExecutor({
+              disks: hostDisks,
               rootDir: layout.root,
               packageCacheDir: layout.cache,
               known: rpcKnownEvidence(rpc),
               resolveChecks: rpcResolveChecks(rpc),
               holdConstraints: rpcHoldConstraints(rpc),
-              gitCredentials: rpc.gitCredential,
+              forgeAccess: rpcForgeAccess(rpc),
+              commandRepositories: rpcCommandRepositories(rpc),
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
@@ -4213,9 +4551,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                     secrets: [...secrets]
                   })
                   .pipe(Effect.map(state => state.revokedSecrets ?? [])),
-              ...(sandbox === undefined
-                ? undefined
-                : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
+              sandbox: sandboxFor,
+              projectPlatforms: projectPlatformsNow()
             })(work)
 
             return runInClass(
@@ -4263,7 +4600,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([stepProcesses.problems, diskProblems, claims.problems]),
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem, measureOthers]),
                   ([unreaped, disk, stalled]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
@@ -4283,6 +4620,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                     })
                 ).pipe(
                   Effect.tap(followUpdateSettings),
+                  Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
+                  Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                   Effect.flatMap(() => {
                     const capacity = poolsOf(live.settings)
@@ -4331,10 +4670,13 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
+          const onHost = onRunnerHost(hostDisks)
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
-                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform))
+                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform), onHost)
               case 'agent_step':
                 return updater
                   .handsOver(
@@ -4353,7 +4695,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
-                    failedWhenUnrun('agent Step')
+                    failedWhenUnrun('agent Step'),
+                    onHost
                   )
               case 'verification':
                 return runVerification(work).pipe(
@@ -4365,7 +4708,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       Effect.succeed(deferredStalledVerification(stalled))
                     )
                   ),
-                  failedWhenUnrun('verification')
+                  failedWhenUnrun('verification'),
+                  onHost
                 )
             }
           }
@@ -5001,6 +5345,8 @@ function memoryCommand(args: readonly string[]) {
 
       if (command.flags.json) return yield* printJson(memory)
 
+      if (memory.status === 'already_proposed') return yield* Console.log(memoryAlreadyProposed)
+
       return yield* printRows([memoryRow(memory)], false)
     }
 
@@ -5036,6 +5382,8 @@ function memoryCommand(args: readonly string[]) {
       const memory = yield* client.proposeMemory(workspaceId, input)
 
       if (command.flags.json) return yield* printJson(memory)
+
+      if (memory.status === 'already_proposed') return yield* Console.log(memoryAlreadyProposed)
 
       return yield* printRows([memoryRow(memory)], false)
     }
@@ -5385,7 +5733,8 @@ function agentCommand(args: readonly string[]): CliEffect {
         resolvedField(agent, 'effort'),
         fallbacksField(agent),
         listField(agent, 'tools'),
-        listField(agent, 'skills')
+        listField(agent, 'skills'),
+        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`
       ]
         .filter(field => field !== '')
         .join('  ')
@@ -5813,6 +6162,7 @@ const runShowLines = (shown: RunShow) => [
   ...(shown.header.baseBranch === undefined
     ? []
     : [`Base branch: ${shown.header.baseBranch.branch}, from ${baseBranchLayerWords[shown.header.baseBranch.layer]}`]),
+  ...(shown.header.isolationNotice === undefined ? [] : [shown.header.isolationNotice]),
   ...(shown.header.inputSources === undefined
     ? []
     : [
@@ -5891,7 +6241,16 @@ const inboxItemLine = (item: InboxItem) => {
   ].join(' ')
 }
 
-const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'mission_update', 'runner', 'mission'] as const
+const inboxSubjectKinds = [
+  'task',
+  'run',
+  'proposal',
+  'memory',
+  'mission_update',
+  'runner',
+  'mission',
+  'forge_connection'
+] as const
 
 const inboxSubjectOf = (ref: string) => {
   const separator = ref.indexOf(':')
@@ -6010,6 +6369,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'no_web_search':
+      return noWebSearchLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -6753,25 +7114,126 @@ function secretCommand(args: readonly string[]): CliEffect {
   })
 }
 
+function registryCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const teamId =
+      command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+    const scope = teamId === undefined ? {} : { teamId }
+    const where = teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    const registryPath = (connection: { readonly host: string; readonly pathPrefix?: string }) =>
+      connection.pathPrefix === undefined ? connection.host : `${connection.host}/${connection.pathPrefix}`
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listRegistryConnections(workspaceId, scope), listed =>
+          listed.items.length === 0
+            ? [`No Registry Connections in ${where}`]
+            : listed.items.map(
+                connection =>
+                  `${connection.name}  ${connection.scope === 'workspace' ? 'workspace' : `team ${connection.teamId}`}  ${registryPath(connection)} as ${connection.username}  set by ${connection.setByActorId} at ${connection.setAt}`
+              )
+        )
+      case 'add': {
+        const name = requiredArg(command, 'a Registry Connection name')
+
+        if (command.args.length > 1)
+          return yield* new CliError({
+            message:
+              'registry add reads the credential from stdin, never from an argument: <command> | kitman registry add <name> --host <host> --username <user>'
+          })
+
+        const { host, username, pathPrefix, repository } = command.flags
+
+        if (host === undefined || username === undefined)
+          return yield* new CliError({ message: 'registry add needs --host <host> and --username <user>' })
+
+        if (pathPrefix === undefined && repository === undefined)
+          return yield* new CliError({
+            message:
+              'registry add needs --path-prefix <path>, or --repository <path> to check that the credential can push'
+          })
+
+        const credential = yield* secretValueFromStdin
+
+        if (credential === '') return yield* new CliError({ message: 'registry add read no credential from stdin' })
+
+        return yield* print(
+          yield* client.addRegistryConnection(workspaceId, name, {
+            host,
+            username,
+            credential,
+            ...(pathPrefix === undefined ? undefined : { pathPrefix }),
+            ...(repository === undefined ? undefined : { repository }),
+            ...scope
+          }),
+          connection => [
+            `Added ${connection.name} for ${where}: it pushes to ${registryPath(connection)} as ${connection.username}`
+          ]
+        )
+      }
+
+      case 'remove':
+        return yield* print(
+          yield* client.removeRegistryConnection(
+            workspaceId,
+            requiredArg(command, 'a Registry Connection name'),
+            scope
+          ),
+          removed => [`Removed ${removed.removed} from ${where}`]
+        )
+      default:
+        return yield* new CliError({ message: `Unknown registry command: ${command.action}` })
+    }
+  })
+}
+
 function networkHostCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 
-    const team =
-      command.flags.team === undefined ? undefined : yield* teamNamed(client, workspaceId, command.flags.team)
+    const { team: teamFlag, workspaceLevel, runId } = command.flags
+    const blocks = command.action === 'block' || command.action === 'unblock'
 
-    const where = team === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+    if ([teamFlag !== undefined, workspaceLevel === true, runId !== undefined].filter(Boolean).length > 1)
+      return yield* new CliError({ message: 'Name one of --workspace, --team or --run' })
 
-    const scoped = Effect.fromNullishOr(team).pipe(
-      Effect.map(named => ({ teamId: named.id })),
-      Effect.mapError(
-        () =>
-          new CliError({
-            message: `network-host ${command.action} needs --team <team>; a repository names its hosts in its kitman.config.ts`
-          })
-      )
+    if (blocks && runId !== undefined)
+      return yield* new CliError({
+        message: 'A Run cannot block a network host; block it with --workspace or --team <team>'
+      })
+
+    if (command.args.length > (command.action === 'list' ? 0 : 1))
+      return yield* new CliError({
+        message: `network-host ${command.action} does not take ${command.args.at(-1)}; --workspace takes no value`
+      })
+
+    const team = teamFlag === undefined ? undefined : yield* teamNamed(client, workspaceId, teamFlag)
+    const where = team !== undefined ? `Team ${teamFlag}` : runId !== undefined ? `Run ${runId}` : 'the Workspace'
+
+    const blockScope =
+      team !== undefined ? { teamId: team.id } : workspaceLevel === true ? { level: 'workspace' as const } : undefined
+
+    const scope = runId === undefined ? blockScope : { runId }
+
+    const needsLevel = new CliError({
+      message: `network-host ${command.action} needs ${blocks ? '--workspace or --team <team>' : '--workspace, --team <team> or --run <run>'}; a repository names its hosts in its kitman.config.ts and cannot block one`
+    })
+
+    const scoped = Effect.fromNullishOr(scope).pipe(Effect.mapError(() => needsLevel))
+
+    const blockScoped = Effect.fromNullishOr(blockScope).pipe(
+      Effect.mapBoth({ onFailure: () => needsLevel, onSuccess: level => ({ ...level, effect: 'block' as const }) })
     )
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
@@ -6779,29 +7241,120 @@ function networkHostCommand(args: readonly string[]): CliEffect {
 
     switch (command.action) {
       case 'list':
-        return yield* print(
-          yield* client.listNetworkHosts(workspaceId, team === undefined ? {} : { teamId: team.id }),
-          listed =>
-            listed.items.length === 0
-              ? [`No network hosts in ${where}`]
-              : listed.items.map(
-                  allowed =>
-                    `${allowed.host}  team ${allowed.teamId}  added by ${allowed.addedByActorId} at ${allowed.addedAt}`
-                )
+        return yield* print(yield* client.listNetworkHosts(workspaceId, scope ?? {}), listed =>
+          listed.items.length === 0
+            ? [`No network hosts in ${where}`]
+            : listed.items.map(
+                item =>
+                  `${item.host}  ${item.teamId !== undefined ? `team ${item.teamId}` : item.runId !== undefined ? `run ${item.runId}` : 'workspace'}  ${item.effect === 'block' ? 'blocked' : 'added'} by ${item.addedByActorId} at ${item.addedAt}`
+              )
         )
       case 'add':
         return yield* print(
           yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
-          added => [`${where}'s agent Steps and checks may now reach ${added.host}`]
+          added => [
+            `${where === 'the Workspace' ? 'The Workspace' : where}'s agent Steps and checks may now reach ${added.host}${runId === undefined ? '' : ', and those of its Child Runs, until it settles'}, unless it is blocked`
+          ]
         )
       case 'remove':
         return yield* print(
           yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
           removed => [`Removed ${removed.removed} from ${where}`]
         )
+      case 'block':
+        return yield* print(
+          yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          blocked => [`Blocked ${blocked.host} for ${where}, whatever allows it`]
+        )
+      case 'unblock':
+        return yield* print(
+          yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          unblocked => [`Unblocked ${unblocked.removed} for ${where}; it is reached only where it is allowed`]
+        )
       default:
         return yield* new CliError({ message: `Unknown network-host command: ${command.action}` })
     }
+  })
+}
+
+const blockingLevel = ({ level, teamId, runId }: PolicyBlockSummary) =>
+  [policyLevelNames[level], runId ?? teamId].filter(part => part !== undefined).join(' ')
+
+const policyBlockLine = (block: PolicyBlockSummary) => {
+  const { policy, blockedByActorId, blockedAt } = block
+  const setBy = blockedByActorId === undefined ? '' : `  set by ${blockedByActorId} at ${blockedAt}`
+
+  return `${policy}  blocked by ${blockingLevel(block)}${setBy}`
+}
+
+const policyActions: ReadonlySet<string> = new Set(['show', 'block', 'unblock'])
+
+function policyCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { team: teamFlag, workspaceLevel, runId } = command.flags
+    const [given] = command.args
+
+    if (!policyActions.has(command.action))
+      return yield* new CliError({ message: `Unknown policy command: ${command.action}` })
+
+    if (command.args.length > (command.action === 'show' ? 0 : 1))
+      return yield* new CliError({
+        message: `policy ${command.action} does not take ${command.args.at(-1)}; --workspace takes no value`
+      })
+
+    if ([teamFlag, runId, workspaceLevel].filter(level => level !== undefined).length !== 1)
+      return yield* new CliError({
+        message:
+          'Name one of --workspace, --team <team> or --run <run>; a repository blocks its own in its kitman.config.ts'
+      })
+
+    const named = PolicyName.literals.join(', ')
+    const policy = PolicyName.literals.find(name => name === given)
+
+    if (command.action !== 'show' && policy === undefined)
+      return yield* new CliError({
+        message:
+          given === undefined
+            ? `policy ${command.action} needs a policy: ${named}`
+            : `Unknown policy ${given}; Kitman has ${named}`
+      })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const { scope, where }: { readonly scope: PolicyScope; readonly where: string } =
+      runId !== undefined
+        ? { scope: { runId }, where: `Run ${runId}` }
+        : teamFlag !== undefined
+          ? {
+              scope: { teamId: (yield* teamNamed(client, workspaceId, teamFlag)).id },
+              where: `Team ${teamFlag}`
+            }
+          : { scope: { level: 'workspace' }, where: 'the Workspace' }
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    if (policy === undefined)
+      return yield* print(yield* client.listPolicies(workspaceId, scope), ({ items }) =>
+        PolicyName.literals.flatMap(name => {
+          const blocks = items.filter(item => item.policy === name)
+
+          return blocks.length === 0
+            ? [`${name}  allowed for ${where}; a repository may block it in its kitman.config.ts`]
+            : blocks.map(policyBlockLine)
+        })
+      )
+
+    if (command.action === 'block')
+      return yield* print(yield* client.blockPolicy(workspaceId, policy, scope), () => [
+        `Blocked ${policy} for ${where}, from each Run's next Step on`
+      ])
+
+    return yield* print(yield* client.unblockPolicy(workspaceId, policy, scope), () => [
+      `Lifted ${where}'s own block of ${policy}; another level may still block it`
+    ])
   })
 }
 
@@ -8111,10 +8664,86 @@ const runnerDelivery = (client: KitmanEffectClient, runner: Runner, askedTeamId:
 
 /** A doctor row with the state of the Runner's user service on this machine, where it has a service manager. */
 const runnerDoctorRowOnThisMachine = (runner: Runner) =>
-  Effect.map(runnerServiceState(runnerServiceName(runner.id)), service => ({
-    ...runnerDoctorRow(runner),
-    ...(service === undefined ? undefined : { service })
-  }))
+  Effect.gen(function* () {
+    const service =
+      (yield* foreignRunnerServiceFile(runner.id).pipe(Effect.orElseSucceed(() => undefined))) === undefined
+        ? yield* runnerServiceState(runnerServiceName(runner.id))
+        : 'not a Kitman Runner service'
+
+    return { ...runnerDoctorRow(runner), ...(service === undefined ? undefined : { service }) }
+  })
+
+type RunnerVms = { readonly status: string; readonly problem?: RunnerProblemReport }
+
+/** Whether this machine runs Runner `runnerId`: it has the Runner's service or holds its credential. */
+const runsRunner = (apiUrl: string, runnerId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { platform } = yield* ServiceManager
+
+    return (
+      (yield* storedHerdrRunnerCredential(apiUrl, runnerId)) !== undefined ||
+      (yield* runnerServiceFile(platform, runnerServiceName(runnerId)).pipe(
+        Effect.flatMap(serviceFile => fs.exists(serviceFile)),
+        Effect.orElseSucceed(() => false)
+      ))
+    )
+  })
+
+/** Whether this machine can start VMs for a Runner it runs; undefined for another machine's, and off Linux. */
+const runnerVms = (apiUrl: string, runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux' || !(yield* runsRunner(apiUrl, runnerId))) return undefined
+    const { makeVmHost } = yield* agentRuntime
+
+    const { engine, untried } = yield* (yield* OpenRunnerEngine)(runnerId).pipe(
+      Effect.match({
+        onSuccess: found => ({ engine: found, untried: 'no Engine' }),
+        onFailure: error => ({ engine: undefined, untried: error.message })
+      })
+    )
+
+    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice).check({
+      usesVm: true,
+      runnerId,
+      engine,
+      engineFix: runnerEngineFix(runnerId)
+    })
+
+    if (problem !== undefined) return { status: problem.code, problem } satisfies RunnerVms
+
+    return { status: engine === undefined ? `not tried: ${untried}` : 'ready' } satisfies RunnerVms
+  })
+
+/** Prints doctor's rows, each Problem and its fix below the table, where a cell would be too wide for them. */
+const printDiagnoses = (
+  diagnoses: readonly {
+    readonly runner: Runner
+    readonly row: Readonly<Record<string, string | number | boolean | undefined>>
+    readonly vms: RunnerVms | undefined
+  }[],
+  json: boolean | undefined
+) =>
+  Effect.gen(function* () {
+    yield* printRows(
+      diagnoses.map(({ row, vms }) => ({
+        ...row,
+        vms: vms?.status ?? '',
+        ...(json === true && vms?.problem !== undefined
+          ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
+          : undefined)
+      })),
+      json
+    )
+
+    if (json === true) return
+
+    for (const { runner, vms } of diagnoses)
+      if (vms?.problem !== undefined)
+        yield* Console.log(
+          `${runner.name} (${runner.id}): ${vms.problem.code}: ${vms.problem.message}\n  fix: ${vms.problem.fix}`
+        )
+  })
 
 function taskRow(task: Task) {
   return {
@@ -8245,6 +8874,8 @@ function downloadPresignedAsset(download: { readonly method: 'GET'; readonly url
     yield* fs.writeFile(outputPath, new Uint8Array(body))
   })
 }
+
+const memoryAlreadyProposed = 'Already proposed: the same Memory waits for a reviewer, so nothing was stored.'
 
 function memoryRow(memory: {
   readonly id: string
@@ -8644,7 +9275,7 @@ export function agentStepRunOutcome(
     case 'canceled':
       return { status: 'canceled' as const, summary: outcome.reason }
     case 'unreported':
-      return { status: 'failed' as const, summary: outcome.reason }
+      return { status: 'failed' as const, summary: outcome.reason, ...hostCauseOfReason(outcome.reason) }
     case 'blocked':
       return { status: 'failed' as const, summary: outcome.summary }
     case 'failed':
@@ -8664,7 +9295,8 @@ export function agentStepRunOutcome(
       if (outcome.reason === 'harness_interactive_prompt')
         return { status: 'failed' as const, summary: outcome.summary, harnessStarted: false as const }
 
-      if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
+      if (!failedToStart(outcome.reason))
+        return { status: 'failed' as const, summary: outcome.summary, ...hostCauseOfReason(outcome.reason) }
 
       return {
         status: 'failed' as const,

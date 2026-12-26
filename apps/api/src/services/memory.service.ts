@@ -18,7 +18,9 @@ import {
   type MemorySourceType,
   type MemoryStatus,
   type MemoryTransitionResult,
-  type MemoryWithdrawal
+  type MemoryWithdrawal,
+  type MemoryWritten,
+  normalizedMemoryText
 } from '@kitman/core'
 import { members, memories, repoBindings, tasks } from '@kitman/db'
 import { isMemorySubjectScopeSql, memorySubjectReviewer, readableMemorySubject } from '@kitman/db/memory-reviewer'
@@ -30,7 +32,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
-import { BadRequestError, ConflictError, ForbiddenError, InternalError, NotFoundError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { AuditService } from './audit.service'
 import { createDomainChangeModule } from './domain-change'
@@ -51,13 +53,17 @@ interface MemoryServiceValue {
   /** Every proposed Memory the actor may review, oldest first. */
   readonly proposals: (actor: ActorContext, workspaceId: string) => Effect.Effect<readonly Memory[], Error>
   readonly get: (actor: ActorContext, memoryId: string) => Effect.Effect<Memory, Error>
-  /** `within` runs in the transaction that inserts the Memory. */
+  /**
+   * `within` runs, and the reviewers of Memory about a Vision or Mission are told, in the transaction that inserts it.
+   * A proposal about a Vision or Mission whose normalized text an open proposal about it has stores nothing and answers
+   * `already_proposed`.
+   */
   readonly propose: (
     actor: ActorContext,
     workspaceId: string,
     input: MemoryPropose,
     within?: (tx: Transaction, memory: { readonly id: string }) => Effect.Effect<void, Error>
-  ) => Effect.Effect<Memory, Error>
+  ) => Effect.Effect<MemoryWritten, Error>
   readonly edit: (actor: ActorContext, memoryId: string, input: MemoryEdit) => Effect.Effect<Memory, Error>
   readonly approve: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
   readonly reject: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
@@ -206,6 +212,29 @@ const requireContentLength = (content: string) =>
     : Effect.void
 
 type Transaction = Parameters<Parameters<DbValue['transaction']>[0]>[0]
+
+/**
+ * Whether an open proposal of the scope has the same normalized text. Holds a lock on both until the transaction ends,
+ * so of two identical proposals made together the second sees the first.
+ */
+const alreadyProposed = (
+  tx: Transaction,
+  proposal: Pick<Memory, 'workspaceId' | 'scopeType' | 'scopeId' | 'content'>
+) =>
+  Effect.gen(function* () {
+    const { workspaceId, scopeType, scopeId } = proposal
+    const text = normalizedMemoryText(proposal.content)
+    const key = `memory_proposal:${workspaceId}:${scopeType}:${scopeId}:${text}`
+
+    yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`)
+
+    const open = yield* tx
+      .select({ content: memories.content })
+      .from(memories)
+      .where(memoryListWhere(workspaceId, 'proposed', { scopeType, scopeId }))
+
+    return open.some(({ content }) => normalizedMemoryText(content) === text)
+  })
 
 export const MemoryServiceLive = Layer.effect(
   MemoryService,
@@ -505,7 +534,7 @@ export const MemoryServiceLive = Layer.effect(
 
           const now = yield* currentDate
 
-          const inserted = yield* domainChanges.commit<MemoryRow>({
+          const inserted = yield* domainChanges.commitOptional<MemoryRow>({
             actor,
             change: {
               reason: status === 'accepted' ? 'memory_accepted' : 'memory_proposed',
@@ -513,6 +542,13 @@ export const MemoryServiceLive = Layer.effect(
             },
             mutate: ({ db: tx }) =>
               Effect.gen(function* () {
+                if (
+                  subject !== undefined &&
+                  status === 'proposed' &&
+                  (yield* alreadyProposed(tx, { workspaceId, ...scope, content: input.content }))
+                )
+                  return undefined
+
                 const [inserted] = yield* tx
                   .insert(memories)
                   .values({
@@ -555,6 +591,17 @@ export const MemoryServiceLive = Layer.effect(
                   }
                 })
 
+                if (subject !== undefined && status === 'proposed' && reviewers !== undefined && reviewers.length > 0)
+                  yield* notifications.notify({
+                    workspaceId,
+                    subject: { kind: 'memory', id: inserted.id },
+                    kind: 'memory_proposed',
+                    deciders: reviewers.map(reviewer => UserId.make(reviewer)),
+                    cause: 'proposed',
+                    payload: { proposalTitle: subject.name },
+                    actor: taskActor(actor)
+                  })
+
                 if (status !== 'accepted') return { result: inserted, events: [proposed] }
 
                 const change = { reason: 'memory_accepted', changedEntityType: 'memory', changedEntityId: inserted.id }
@@ -567,8 +614,7 @@ export const MemoryServiceLive = Layer.effect(
               })
           })
 
-          if (inserted === undefined)
-            return yield* new InternalError({ message: 'Memory proposal did not return a row' })
+          if (inserted === undefined) return { status: 'already_proposed' as const }
 
           const memory = toMemoryValue(inserted)
           yield* audit.record({
@@ -593,20 +639,7 @@ export const MemoryServiceLive = Layer.effect(
             return memory
           }
 
-          if (subject !== undefined) {
-            if (reviewers !== undefined && reviewers.length > 0)
-              yield* notifications.notify({
-                workspaceId,
-                subject: { kind: 'memory', id: memory.id },
-                kind: 'memory_proposed',
-                deciders: reviewers.map(reviewer => UserId.make(reviewer)),
-                cause: 'proposed',
-                payload: { proposalTitle: subject.name },
-                actor: taskActor(actor)
-              })
-
-            return memory
-          }
+          if (subject !== undefined) return memory
 
           const workspaceReviewers = yield* db
             .select({ userId: members.userId })

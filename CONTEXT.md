@@ -250,13 +250,13 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints, the network hosts its Steps and checks may reach, the further repositories of the Workspace that one command each may read or push to, the image or Dockerfile it runs in, whether it is a Linux, macOS or Windows project, whether its agents' web search is blocked, and whether Kitman signs off its commits there. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner. They are the only places a repository's checks, commands, constraints and network hosts come from. Kitman reads the Profile from the base branch, and a command's further repositories from the default branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Toolchains and system packages belong to that image, not to keys of the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
 ## Repository Command
 
-A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. `build` is not reserved: with `platforms` it is the command that builds and pushes the repository's images for each of them, and without `platforms` it is an ordinary command. A Loop calls checks and Repository Commands by name, never a stack's own tools.
 
 _Avoid_: verb, script (for the purpose)
 
@@ -265,6 +265,8 @@ _Avoid_: verb, script (for the purpose)
 A distinct installation or grant connecting exactly one Workspace to one forge instance, such as GitHub.com, a self-managed GitLab or a Forgejo server. Kitman talks to every forge through the `forges` library ([ADR-0075](docs/adr/0075-call-code-hosts-forges-and-reach-them-through-the-forges-library.md)). A Workspace may have multiple ForgeConnections, but one external installation or grant cannot belong to several Workspaces; each RepoBinding selects one connection, and loss of that connection degrades the binding rather than silently substituting another.
 
 Connecting is one click for GitHub.com and GitLab.com: installing Kitman's GitHub App, or authorizing Kitman's GitLab OAuth application, which Kitman refreshes. Self-managed GitLab and GitHub Enterprise Server use an access token or an administrator-owned GitHub App, and every other forge connects with an access token. Kitman creates and maintains the webhooks a connection needs; nobody configures them by hand ([ADR-0066](docs/adr/0066-connect-code-hosts-in-one-click.md)).
+
+A Runner's transfers of a GitLab repository use a token for that project and purpose, never the connection's own: one a person entered, else one Kitman makes where GitLab allows it. Without either the transfer fails and names the command that enters one. A connection that was in use before this keeps serving an older GitLab's Runners its own token for 30 days, after its Workspace's owners and admins, or a private Team's members where none of them is in it, are told once which repositories need tokens. An entered token is sealed as a Secret is and never read back.
 
 Kitman calls a forge only at public addresses, unless the operator allows a self-managed host on a private network by name ([ADR-0070](docs/adr/0070-call-only-public-addresses-for-hosts-a-workspace-names.md)).
 
@@ -609,7 +611,7 @@ The decision that makes a proposed Design the approved one: approve, request cha
 
 ## PM Loop
 
-The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note if not, where it stays until someone moves it on; the PM never edits code itself. It uses only Steps a user's Loop can use.
+The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note and the `Parked by PM` Label if not, where it stays until someone moves it on. A Task Kitman itself failed is parked behind a blocker Task, `Kitman bug: <error class>`, one per fault in the Mission, whose bug the PM sends as [Kitman Feedback](#kitman-feedback) or asks the lead to, and is moved back to pickup once the running Kitman contains the fix. The PM never edits code itself. It uses only Steps a user's Loop can use.
 
 ## Kitman Feedback
 
@@ -695,7 +697,7 @@ _Avoid_: Flue package Step
 
 ## Workspace Model Routing Policy
 
-A Workspace's policy for Dynamic Model Selection, stored under `modelRouting` in `organizations.metadata` ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md)). With zero configuration, every Runner-enabled Harness participates using `@kitman/core`'s curated Model Catalogue, `best` posture, and cross-vendor review enabled. Workspace admins may disable Harnesses or models, add custom/BYO models, set the posture (`best`, `balanced`, `budget`), toggle cross-vendor review, or declare explicit `role` / `role:domain` overrides that take precedence over Kit pins. An override for `planner` also covers `pm`, and one for `reviewer` also covers `plan-reviewer`, unless that role has its own. A model belongs to a family, such as Opus, whatever subscription or version serves it; cross-vendor review prefers another vendor only among models of the same tier ([ADR-0122](docs/adr/0122-build-with-the-family-a-subscription-gives-most-of-and-keep-the-planning-model-for-planning.md)). A provider that trains on what it is sent, such as OpenCode's Google AI Ultra plan, gets no Step until an admin accepts it here, whatever names it ([ADR-0117](docs/adr/0117-offer-an-opencode-model-only-where-its-provider-is-signed-in.md)).
+A Workspace's policy for Dynamic Model Selection, stored under `modelRouting` in `organizations.metadata` ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md)). With zero configuration, every Runner-enabled Harness participates using `@kitman/core`'s curated Model Catalogue, `best` posture, and cross-vendor review enabled. Workspace admins may disable Harnesses or models, add custom/BYO models, set the posture (`best`, `balanced`, `budget`), toggle cross-vendor review, or declare explicit `role` / `role:domain` overrides that take precedence over Kit pins. An override for `planner` also covers `pm`, and one for `reviewer` also covers `plan-reviewer`, unless that role has its own. A model belongs to a family, such as Opus, whatever subscription or version serves it; cross-vendor review prefers another vendor only among models of the same tier ([ADR-0122](docs/adr/0122-build-with-the-family-a-subscription-gives-most-of-and-keep-the-planning-model-for-planning.md)). Kitman routes no code or plan review to a Google model unless an override or a Kit pin names one ([ADR-0135](docs/adr/0135-review-code-with-sonnet-and-plans-with-opus.md)). A provider that trains on what it is sent, such as OpenCode's Google AI Ultra plan, gets no Step until an admin accepts it here, whatever names it ([ADR-0117](docs/adr/0117-offer-an-opencode-model-only-where-its-provider-is-signed-in.md)).
 
 ## Harness Hold
 
@@ -888,6 +890,12 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 
 An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. An agent may ask for one; only a person approves it, and chooses its level.
 
+## Policy
+
+Something a Workspace, a Team, a repository or a Run may switch off for its own Runs, such as web search. It is blocked or not set, and never "allowed": not set at any level, it is allowed. One level that blocks is enough, and no level below can lift it. A person sets it, never an agent; a repository sets its own in its `kitman.config.ts`, read from the base branch. An Agent may also switch web search off for itself, which blocks it for no other.
+
+_Avoid_: setting, permission, allowed (as a value)
+
 ## Snapshot
 
 A prepared Environment kept on a Runner, from which that repository's next Environments start: its image, tools, packages and running services. It is built only from the base branch, holds no Secret and no login, and is never shared between repositories or Workspaces.
@@ -898,7 +906,7 @@ _Avoid_: cache, golden image
 
 What a SandboxBackend enforces around one StepAttempt's Harness, separately from AgentEnvironment harness setup: the paths it may write (the workspace and the Harness's config directory), the paths it may not read (the home directory, apart from toolchains and the Harness's own login files; credential paths stay denied within those), the network it reaches (allowlisted hosts, or `open`), its environment (the step credential and the Harness's configuration), and for `docker` the image digest. `host` enforces none of it.
 
-AgentSandboxPolicy has one shape across all SandboxBackends. The Runner chooses the backend: a personal Runner uses `srt` unless its owner sets another, for its agents and its checks alike, and a shared Runner uses `docker` when it has an image, else `srt`. An Agent may require `docker`, and then only Runners that have it take its Steps. The network is closed except to Kitman, the Harness's model provider, package registries, and the repository's git host; an Agent widens it with more hosts, or opens it, and a Team widens it for its own Steps and checks with network hosts kept in Kitman, as a repository does with its Repository Profile's `network`, never by opening it. The environment holds only what the Harness needs and the Secrets the Step names, not the rest of the Runner's; in `srt` it holds references to the Secrets and to the Harness's provider keys, and in `docker` references to the Secrets, never their values.
+AgentSandboxPolicy has one shape across all SandboxBackends. The Runner chooses the backend: a personal Runner uses `srt` unless its owner sets another, for its agents and its checks alike, and a shared Runner uses `docker` when it has an image, else `srt`. An Agent may require `docker`, and then only Runners that have it take its Steps. A macOS project runs in `srt` on a Mac whatever the setting and whatever its Agent requires, as no container runs macOS. The network is closed except to Kitman, the Harness's model provider, package registries, and the repository's git host; an Agent widens it with more hosts, or opens it, and a Workspace or Team widens it for its own Steps and checks with network hosts kept in Kitman, as a person who may answer a Run's Questions does for that Run and its Child Runs until it settles, as a repository does with its Repository Profile's `network`, never by opening it. A Workspace or Team can also block a network host, and nothing below it, an open network included, reaches a blocked host. The environment holds only what the Harness needs and the Secrets the Step names, not the rest of the Runner's; in `srt` it holds references to the Secrets and to the Harness's provider keys, and in `docker` references to the Secrets, never their values.
 
 ## DevelopmentEnvironment
 
@@ -962,7 +970,7 @@ The adapter maps authenticated credentials to the authorization facts required f
 
 ## Runner
 
-A registered runtime installation or fleet that can execute StepAttempts. Runner describes shared runtime posture such as available harnesses, config writers, development environment adapters, execution backends, sandbox backends, delivery tools, installer availability, resource limits, labels, and health. `executionBackends` describes all execution surfaces, including direct host execution; `sandboxBackends` describes only actual isolation backends. Registration does not select a harness: each StepAttempt resolves the harness and SandboxBackend it needs, and a Runner materializes that combination dynamically. A workload may explicitly run on the host without a sandbox. Authentication is resolved privately; Runner is the public host and routing resource.
+A registered runtime installation or fleet that can execute StepAttempts. Runner describes shared runtime posture such as available harnesses, config writers, development environment adapters, execution backends, sandbox backends, delivery tools, installer availability, resource limits, labels, and health. `executionBackends` describes all execution surfaces, including direct host execution; `sandboxBackends` describes only actual isolation backends. `projectPlatforms` describes the platforms whose projects it runs: Kitman offers it a project's work only when the platform its Repository Profile names is among them, and refuses a Windows project's Run at its start. Registration does not select a harness: each StepAttempt resolves the harness and SandboxBackend it needs, and a Runner materializes that combination dynamically. A workload may explicitly run on the host without a sandbox. Authentication is resolved privately; Runner is the public host and routing resource.
 
 Every Runner belongs to exactly one Workspace and has one ownership scope:
 `workspace` (with `teamAccess` `all` or `selected`), `team` (bound to
@@ -980,7 +988,7 @@ Team or a Team they can read there, while the owner is still a member; detaching
 or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-their-personal-runner-to-other-workspaces.md)).
 
 Kitman keeps a Runner's settings: its IO concurrency, compute concurrency (how
-much work of each [Resource Class](#resource-class) runs at once), sandbox, Docker image, check
+much work of each [Resource Class](#resource-class) runs at once), sandbox, a sandbox for checks alone, Docker image, check
 hosts, check images, and optional Harness or model opt-outs (`disabledHarnesses`,
 `disabledModels`). Its owner or a Workspace admin changes them, each change
 recorded, and the Runner applies them as it runs. Running agents on the host also
@@ -1029,7 +1037,7 @@ The fenced Effect RPC channel between Kitman and Runners. It has four groups. Th
 
 ## Pairing Code
 
-A one-time code a signed-in person mints in the web to set up one machine. The command that carries it signs the machine in as that person, in that Workspace, without a browser, registers the machine's personal Runner and keeps it running, and syncs the person's harnesses. A code can instead name a Runner: a new shared Runner, minted by a Workspace admin, or an existing Runner to pair again, minted by its owner (a personal Runner) or a Workspace admin. Redeeming it gives the machine only that Runner's credential, signing no person in. A Pairing Code is single-use, expires minutes after it is minted, and grants nothing a `kitman login` by the same person would not ([ADR-0065](docs/adr/0065-onboard-in-the-web-and-pair-machines-with-one-command.md)).
+A one-time code a signed-in person mints in the web to set up one machine. The command that carries it signs the machine in as that person, in that Workspace, without a browser, registers the machine's personal Runner and keeps it running, and syncs the person's harnesses. A code can instead name a Runner: a new shared Runner, minted by a Workspace admin, or an existing Runner to pair again, minted by its owner (a personal Runner) or a Workspace admin. Redeeming it gives the machine only that Runner's credential, signing no person in. A Pairing Code is single-use, expires minutes after it is minted, and grants nothing a `kitman login` by the same person would not. While it is unexpired, and for 30 minutes after it is redeemed, the machine can also report with it which step of joining it has reached, or why it stopped, and the person who minted it reads that from its status ([ADR-0065](docs/adr/0065-onboard-in-the-web-and-pair-machines-with-one-command.md)).
 
 _Avoid_: device code, install token
 
@@ -1113,7 +1121,7 @@ A Workspace owner's or admin's trust in one repository branch to deploy one Kit 
 
 ## Registry Connection
 
-A Workspace's or Team's push credential for one container registry. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
+A Workspace's or Team's push credential for one container registry: a name, a host, an optional path prefix, a user name and the credential, which is sealed and write-only as a [Secret](#secret)'s value is. Kitman keeps it only once the registry has granted it a push. A Team's is changed by a member of that Team or a Workspace owner or admin, and the Workspace's by an owner or admin. A repository's config names the one its pushes use in `sandbox.registry`, taken from the Team, else the Workspace. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
 
 ## AgentSkill
 

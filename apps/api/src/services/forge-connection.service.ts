@@ -13,15 +13,16 @@ import {
   type ForgeTokenConnect
 } from '@kitman/core'
 import { isString, type JsonObject, type StructuredValue, toJsonObject } from '@kitman/core/runtime-type'
-import { integrations, repoBindings, type RepoBindingWebhook } from '@kitman/db'
+import { integrations, repoBindings, type RepoBindingWebhook, repoTokens } from '@kitman/db'
 import { rsaSha256Signature } from '@kitman/core/crypto'
-import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import { identity } from 'effect/Function'
 import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as Layer from 'effect/Layer'
 import { ForgeProviderError, type ApplicationError } from '@kitman/application'
@@ -32,7 +33,7 @@ import { Db } from '../infra/db'
 import { CredentialEncryptionService, type EncryptedCredentialPayload } from './credential-encryption.service'
 import { forgeApiBase, forgeProvider } from '../forge-gateway/provider'
 import { eventIngress, reportedCapabilities } from '../forge-gateway/capabilities'
-import { fullySupported } from '../forge-gateway/errors'
+import { fullySupported, tokenRequestFailure } from '../forge-gateway/errors'
 import {
   discoverGroups,
   discoverRepositories,
@@ -98,8 +99,11 @@ interface ForgeConnectionServiceValue {
   /** The live connection, in any Workspace, of a GitHub.com App installation. */
   readonly findGithubInstallation: (installationId: string) => Effect.Effect<ForgeConnection | undefined, Error>
   readonly degrade: (connectionId: string, healthMessage: string) => Effect.Effect<void, Error>
-  /** A token for the connection's forge, refreshing a GitLab OAuth token that is about to expire. */
-  readonly access: (row: ConnectionRow) => Effect.Effect<ProviderAccess, Error>
+  /**
+   * A token for the connection's forge, refreshing a GitLab OAuth token that is about to expire. With `repository`, a
+   * GitHub App's token reaches that repository alone; any other token stays as wide as its connection's.
+   */
+  readonly access: (row: ConnectionRow, repository?: RepositoryAccess) => Effect.Effect<ProviderAccess, Error>
 }
 
 export class ForgeConnectionService extends Context.Service<ForgeConnectionService, ForgeConnectionServiceValue>()(
@@ -109,6 +113,24 @@ export class ForgeConnectionService extends Context.Service<ForgeConnectionServi
 export function forgeConnectionSettings(row: ConnectionRow): ConnectionSettings {
   // SAFETY: this jsonb column is only written from a validated value of this shape.
   return row.settingsJson as ConnectionSettings
+}
+
+/** Whether the connection is to the forge at `host`. */
+export const reachesHost = (row: ConnectionRow, host: string) =>
+  forgeConnectionSettings(row).host.toLowerCase() === host.toLowerCase()
+
+/**
+ * What a connection made again keeps of when its Runners stop getting its own token: all of it while it was in use at
+ * the same host, else nothing, as a new one.
+ */
+const runnerTokenPolicyAt = (host: string) => {
+  const inUse = sql`(${integrations.status} <> 'disconnected' and lower(${integrations.settingsJson} ->> 'host') = ${host.toLowerCase()})`
+
+  return {
+    makesRunnerTokens: null,
+    runnerTokenNoticeDue: sql`${integrations.runnerTokenNoticeDue} and coalesce(${inUse}, false)`,
+    runnerTokenGraceEndsAt: sql`case when ${inUse} then ${integrations.runnerTokenGraceEndsAt} end`
+  }
 }
 
 /** The forge a connection row reaches. */
@@ -176,6 +198,7 @@ export function toConnection(row: ConnectionRow): ForgeConnection {
     capabilities: projectedCapabilities,
     credentialConfigured: configured,
     webhookActive: value.webhookActive === true,
+    ...(row.makesRunnerTokens === null ? undefined : { makesRunnerTokens: row.makesRunnerTokens }),
     tls: value.tls?.customCaRef === undefined ? {} : { customCaRef: value.tls.customCaRef },
     supportEvidence: projectedCapabilities.map(capability => ({
       capability,
@@ -298,19 +321,27 @@ function githubAppJwt(appId: string, privateKey: string, nowMillis: number) {
   return `${unsigned}.${rsaSha256Signature(privateKey, unsigned)}`
 }
 
+/** One repository, and what a token may do to its contents. */
+export type RepositoryAccess = {
+  readonly owner: string
+  readonly name: string
+  readonly contents: 'read' | 'write'
+}
+
 export type ProviderAccess = { readonly token: string; readonly scopes: readonly string[] | undefined }
 
 /*
  * GitHub installation tokens last an hour, and a reconciliation pass refreshes up to 100 ChangeRequests of one
  * connection, so each token is kept until shortly before it expires. The key holds the IV of the stored credentials,
- * which every credential write draws anew, so a token never outlives the credentials that minted it.
+ * which every credential write draws anew, so a token never outlives the credentials that minted it, and the repository
+ * and access a token is narrowed to.
  * ponytail: per process and unbounded but for expiry; a few concurrent first calls may each mint a token.
  */
 const installationTokens = new Map<string, { readonly access: ProviderAccess; readonly expiresAt: number }>()
 
 const InstallationTokenMargin = 5 * 60 * 1_000
 
-export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject) {
+export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject, repository?: RepositoryAccess) {
   return Effect.gen(function* () {
     const value = forgeConnectionSettings(row)
 
@@ -324,7 +355,17 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
 
     const appId = value.appId
     const nowMillis = yield* Clock.currentTimeMillis
-    const key = [row.id, row.encryptedCredentialsJson?.iv, value.host, value.installationId].join('\n')
+    const fullName = repository === undefined ? undefined : `${repository.owner}/${repository.name}`.toLowerCase()
+
+    const key = [
+      row.id,
+      row.encryptedCredentialsJson?.iv,
+      value.host,
+      value.installationId,
+      fullName,
+      repository?.contents
+    ].join('\n')
+
     const kept = installationTokens.get(key)
 
     if (kept !== undefined && kept.expiresAt > nowMillis) return kept.access
@@ -333,7 +374,7 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       if (expiresAt <= nowMillis) installationTokens.delete(entry)
     const privateKey = yield* parseProviderResponse(() => requiredString(credentialsValue, 'privateKey'))
 
-    const payload = yield* forgeJson(
+    const payload = yield* forgeJson<HttpError>(
       HttpClientRequest.post(
         `${forgeApiBase('github', value.host)}/app/installations/${encodeURIComponent(value.installationId)}/access_tokens`,
         {
@@ -343,11 +384,31 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
             'x-github-api-version': '2022-11-28'
           }
         }
+      ).pipe(
+        repository === undefined
+          ? identity
+          : HttpClientRequest.bodyJsonUnsafe({
+              repositories: [repository.name],
+              permissions: { contents: repository.contents }
+            })
       ),
-      status => `GitHub installation token request failed with status ${status}`
+      status => tokenRequestFailure('GitHub installation token request', status)
     ).pipe(withForgeTls(value.tls))
 
     const access: ProviderAccess = yield* parseProviderResponse(() => {
+      const reached = objectValue(payload).repositories
+
+      // GitHub takes a name without its owner, so an installation on another account can have one of the same name.
+      if (
+        repository !== undefined &&
+        !(
+          Array.isArray(reached) &&
+          reached.length === 1 &&
+          requiredString(reached[0], 'full_name').toLowerCase() === fullName
+        )
+      )
+        throw new BadRequestError(`The GitHub connection does not reach ${repository.owner}/${repository.name}`)
+
       const permissions = objectValue(objectValue(payload).permissions)
 
       const scopes = Object.entries(permissions).flatMap(([name, access]) => {
@@ -517,7 +578,7 @@ export const ForgeConnectionServiceLive = Layer.effect(
         if (config.gitlabClientId === undefined || config.gitlabClientSecret === undefined)
           return yield* new GitlabGrantRefused()
 
-        const body = yield* forgeJson<GitlabGrantRefused>(
+        const body = yield* forgeJson<GitlabGrantRefused | HttpError>(
           HttpClientRequest.post(`https://${host}/oauth/token`, { headers: { accept: 'application/json' } }).pipe(
             HttpClientRequest.bodyUrlParams({
               client_id: config.gitlabClientId,
@@ -529,7 +590,11 @@ export const ForgeConnectionServiceLive = Layer.effect(
           status =>
             status === 400 || status === 401
               ? new GitlabGrantRefused()
-              : `GitLab token refresh failed with status ${status}`
+              : tokenRequestFailure('GitLab token refresh', status)
+        ).pipe(
+          Effect.catchTag('InternalError', () =>
+            Effect.fail(new HttpError(503, 'forge_unavailable', 'GitLab token refresh got no answer'))
+          )
         )
 
         return yield* gitlabOAuthTokens(body, yield* Clock.currentTimeMillis)
@@ -598,11 +663,11 @@ export const ForgeConnectionServiceLive = Layer.effect(
           )
         )
 
-    const access = (row: ConnectionRow) =>
+    const access = (row: ConnectionRow, repository?: RepositoryAccess) =>
       Effect.gen(function* () {
         if (expiresSoon(forgeConnectionSettings(row), yield* Clock.currentTimeMillis)) return yield* refreshed(row.id)
 
-        return yield* forgeProviderAccess(row, yield* decrypted(row))
+        return yield* forgeProviderAccess(row, yield* decrypted(row), repository)
       })
 
     const find = (workspaceId: string, connectionId: string) =>
@@ -627,6 +692,22 @@ export const ForgeConnectionServiceLive = Layer.effect(
 
         return current
       })
+
+    /** What a GitLab refused under the credentials before says nothing of the new ones. */
+    const forgetTokenRefusals = (connection: ConnectionRow) =>
+      connection.provider === 'gitlab'
+        ? db
+            .update(repoBindings)
+            .set({ runnerFetchTokenRefusedAt: null, runnerPushTokenRefusedAt: null })
+            .where(
+              and(
+                eq(repoBindings.workspaceId, connection.workspaceId),
+                eq(repoBindings.provider, 'gitlab'),
+                eq(sql`lower(${repoBindings.host})`, forgeConnectionSettings(connection).host.toLowerCase()),
+                or(isNotNull(repoBindings.runnerFetchTokenRefusedAt), isNotNull(repoBindings.runnerPushTokenRefusedAt))
+              )
+            )
+        : Effect.void
 
     return ForgeConnectionService.of({
       access,
@@ -683,12 +764,15 @@ export const ForgeConnectionServiceLive = Layer.effect(
                 settingsJson: connectionSettings(input),
                 connectedAt: now,
                 disconnectedAt: null,
+                ...runnerTokenPolicyAt(input.host),
                 updatedAt: now
               }
             })
             .returning()
 
           if (!row) return yield* Effect.die(new Error('Forge connection write did not return a row'))
+
+          yield* forgetTokenRefusals(row)
 
           return toConnection(row)
         }),
@@ -756,12 +840,15 @@ export const ForgeConnectionServiceLive = Layer.effect(
                 settingsJson: settings,
                 connectedAt: now,
                 disconnectedAt: null,
+                ...runnerTokenPolicyAt(host),
                 updatedAt: now
               }
             })
             .returning()
 
           if (!row) return yield* Effect.die(new Error('Forge connection write did not return a row'))
+
+          yield* forgetTokenRefusals(row)
 
           return toConnection(row)
         }),
@@ -859,16 +946,21 @@ export const ForgeConnectionServiceLive = Layer.effect(
           const current = yield* find(workspaceId, connectionId)
           const now = yield* currentDate
 
-          const [row] = yield* db
-            .update(integrations)
-            .set({
-              status: 'disconnected',
-              encryptedCredentialsJson: null,
-              disconnectedAt: now,
-              updatedAt: now
-            })
-            .where(eq(integrations.id, current.id))
-            .returning()
+          const [row] = yield* db.transaction(tx =>
+            Effect.andThen(
+              tx.delete(repoTokens).where(eq(repoTokens.connectionId, current.id)),
+              tx
+                .update(integrations)
+                .set({
+                  status: 'disconnected',
+                  encryptedCredentialsJson: null,
+                  disconnectedAt: now,
+                  updatedAt: now
+                })
+                .where(eq(integrations.id, current.id))
+                .returning()
+            )
+          )
 
           if (!row) return yield* Effect.die(new Error('Forge connection disconnect did not return a row'))
 

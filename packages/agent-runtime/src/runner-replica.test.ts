@@ -26,6 +26,7 @@ import {
   type ComputePermit,
   type ComputePermits
 } from './runner-replica'
+import { AgentStepFailure } from './agent-step-attempt'
 import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 import { claimWatch } from './claim-watch'
 import { runProcess } from './command'
@@ -168,6 +169,27 @@ describe('runReplica', () => {
 
       expect(released).toEqual([])
       expect(completed).toEqual([{ status: 'failed', failureSummary: 'Runner agent Step failed: git clone failed' }])
+    })
+  )
+
+  it.effect('fails a Work Unit that its Runner host kept from running with the cause its typed error names', () =>
+    Effect.gen(function* () {
+      const completed: unknown[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: ({ outcome }) => Effect.sync(() => void completed.push(outcome)),
+        releaseUnstarted: () => Effect.void,
+        release: () => Effect.void
+      }
+
+      const missing = Effect.fail(new AgentStepFailure({ reason: 'sandbox_unavailable', summary: 'srt is missing' }))
+
+      yield* runReplica(control, { execute: () => missing.pipe(failedWhenUnrun('agent Step')) })
+
+      expect(completed).toEqual([expect.objectContaining({ status: 'failed', hostCause: 'sandbox' })])
     })
   )
 

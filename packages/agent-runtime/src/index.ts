@@ -48,9 +48,13 @@ export * from './resource-budget'
 
 export * from './host-pressure'
 
+export * from './runner-room'
+
 export * from './agent-backend'
 
 export * from './sandbox-host'
+
+export * from './kvm-host'
 
 export * from './srt-sandbox'
 
@@ -78,6 +82,10 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './runner-host-cause'
+
+export * from './host-cause-reasons'
+
 export * from './claim-watch'
 
 export * from './runner-environment'
@@ -99,3 +107,5 @@ export * from './changed-checks'
 export * from './local-verification-queue'
 
 export * from './verification-executor'
+
+export * from './command-repositories'

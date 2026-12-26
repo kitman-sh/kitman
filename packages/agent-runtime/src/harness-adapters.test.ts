@@ -326,8 +326,8 @@ describe('harness adapters', () => {
 
     expect(launch).toMatchObject({
       binary: 'agy',
-      // gemini-4-neon rejects --effort, so effortArgs are omitted for it.
-      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon'],
+      // Without --effort agy runs Neon at High.
+      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'medium'],
       env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K', HOME: '/run/kitman' },
       ownHome: {
         path: '/run/kitman',
@@ -614,6 +614,90 @@ describe('harness adapters', () => {
     expect(
       new Set(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id))
     ).toEqual(new Set(ToollessHarnessIds))
+  })
+
+  describe('switch web search off with the setting each Harness documents', () => {
+    const launch = (id: string, webSearchOff: boolean) => {
+      const adapter = harnessAdapter(id)
+
+      if (adapter === undefined) throw new Error(`missing ${id}`)
+
+      return resolveHarnessLaunch({
+        adapter,
+        mcp,
+        configDir: '/run/kitman',
+        home: '/home/r',
+        tools: ['web'],
+        ...(webSearchOff ? { webSearchOff } : undefined)
+      })
+    }
+
+    const antigravityHook = (webSearchOff: boolean, tool: string) => {
+      const content = launch('antigravity', webSearchOff).files.filter(file => file.path.endsWith('/hooks.json'))
+      expect(content).toHaveLength(1)
+
+      const hooks: Record<string, { PreToolUse: { matcher: string; hooks: { command: string }[] }[] }> = JSON.parse(
+        String(content[0]?.content)
+      )
+
+      return Object.values(hooks)
+        .flatMap(hook => hook.PreToolUse)
+        .find(({ matcher }) => new RegExp(matcher).test(tool))?.hooks[0]?.command
+    }
+
+    test('Claude Code: its WebSearch tool is disallowed, whatever the capabilities, and WebFetch stays', () => {
+      const { args } = launch('claude', true)
+
+      expect(args[args.indexOf('--disallowedTools') + 1]).toBe('WebSearch')
+      // The flag takes every value up to the next flag.
+      expect(args[args.indexOf('--disallowedTools') + 2]).toMatch(/^--/)
+      expect(args[args.indexOf('--tools') + 1]?.split(',')).toContain('WebFetch')
+
+      const allowed = launch('claude', false).args
+
+      expect(allowed).not.toContain('--disallowedTools')
+      expect(allowed[allowed.indexOf('--tools') + 1]?.split(',')).toContain('WebSearch')
+    })
+
+    test('Codex: its web_search config is disabled', () => {
+      const { args } = launch('codex', true)
+
+      expect(args[args.indexOf('web_search="disabled"') - 1]).toBe('-c')
+      expect(launch('codex', false).args.join(' ')).not.toContain('web_search')
+    })
+
+    test('Antigravity: a hook denies search_web, beside the one that bounds its reads', () => {
+      const command = antigravityHook(true, 'search_web')
+
+      expect(JSON.parse(execFileSync('sh', ['-c', command ?? ''], { input: '{}' }).toString())).toEqual({
+        decision: 'deny',
+        reason: expect.stringContaining('Web search')
+      })
+      expect(antigravityHook(true, 'read_file')).toBe(antigravityHook(false, 'read_file'))
+      expect(antigravityHook(false, 'read_file')).toBeDefined()
+      expect(antigravityHook(false, 'search_web')).toBeUndefined()
+    })
+
+    test('a resumed session keeps it off', () => {
+      const adapter = harnessAdapter('codex')
+
+      if (adapter === undefined) throw new Error('missing codex')
+
+      expect(
+        resolveHarnessLaunch({
+          adapter,
+          mcp,
+          configDir: '/run/kitman',
+          session: { id: 'session-1', transcript: '/s.jsonl' },
+          webSearchOff: true
+        }).args
+      ).toContain('web_search="disabled"')
+    })
+
+    test.each(['pi', 'opencode'])('%s has no web search of its own, so it launches the same', id => {
+      expect(harnessAdapter(id)?.webSearchOff).toBeUndefined()
+      expect(launch(id, true)).toEqual(launch(id, false))
+    })
   })
 
   describe("apply an Agent's tool capabilities as far as each Harness allows", () => {

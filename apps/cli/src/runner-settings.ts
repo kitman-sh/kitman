@@ -10,7 +10,8 @@ import {
   type RunnerSettingsDraft,
   type RunnerProblemReport,
   type RunnerSettingName,
-  type RunnerSettingsHistory
+  type RunnerSettingsHistory,
+  type RunnerVmWork
 } from '@kitman/core'
 import * as Schema from 'effect/Schema'
 import { sandboxMissing } from './runner-startup'
@@ -100,17 +101,17 @@ export const fullAccessAllowed = (environment: RunnerEnvironment) =>
   variableValue(environment, AllowFullAccessVariable) === '1' ||
   variableValue(environment, settingVariables.sandbox) === 'host'
 
-const fullAccessRefused: RunnerProblemReport = {
+const fullAccessRefused = (work: RunnerVmWork): RunnerProblemReport => ({
   code: 'full_access_refused',
-  message: 'Kitman asks this Runner to run agents on the host, which its machine does not allow, so they run in srt.',
+  message: `Kitman asks this Runner to run ${work} on the host, which its machine does not allow, so they run in srt.`,
   fix: `To run them on the host, set ${AllowFullAccessVariable}=1 on that machine and restart the Runner; or choose srt or docker in its settings.`
-}
+})
 
 /**
  * Where a Runner runs its agents: where its settings say if this machine can run it, on the host only with the
  * machine's consent, and a shared Runner never on the host. Otherwise the sandbox it runs now unless that is the host,
  * or another this machine can run, with the Problem that says why for a personal Runner; with none it can run, the one
- * its settings say.
+ * its settings say. A shared Runner says why only for `vm`.
  */
 export const appliedSandbox = (input: SandboxChoice): AppliedSandbox => {
   const runnable = (sandbox: RunnerExecutionBackend) =>
@@ -118,12 +119,16 @@ export const appliedSandbox = (input: SandboxChoice): AppliedSandbox => {
 
   const refused = input.wanted === 'host' && !(input.personal && input.fullAccessAllowed)
   const wanted: RunnerExecutionBackend = refused ? (input.personal ? 'srt' : 'docker') : input.wanted
-  const refusal = refused && input.personal ? { problem: fullAccessRefused } : undefined
+  const refusal = refused && input.personal ? { problem: fullAccessRefused(input.work ?? 'agents') } : undefined
 
   if (runnable(wanted)) return { sandbox: wanted, ...refusal }
 
-  // A shared Runner runs where it can, as it always did.
-  const missing = wanted === 'host' || !input.personal ? undefined : sandboxMissing(wanted, missingFor(input, wanted))
+  // A shared Runner runs where it can, as it always did; nothing but its settings gives it `vm`.
+  const missing =
+    wanted === 'host' || (!input.personal && wanted !== 'vm')
+      ? undefined
+      : sandboxMissing(wanted, missingFor(input, wanted))
+
   const kept = input.current === undefined || input.current === 'host' ? [] : [input.current]
   const fallbacks: readonly RunnerExecutionBackend[] = input.personal ? ['srt', 'docker'] : ['docker', 'srt']
   const fallback = [...kept, ...fallbacks].find(runnable)
@@ -138,8 +143,42 @@ export const appliedSandbox = (input: SandboxChoice): AppliedSandbox => {
 const missingFor = (input: SandboxChoice, sandbox: Exclude<RunnerExecutionBackend, 'host'>) =>
   input.unavailable?.find(entry => entry.backend === sandbox)?.missing ?? ['unsupported']
 
+/**
+ * Where a Runner runs its checks: with its `agents` unless `checkSandbox` says otherwise, or `sandbox` is `vm`, which
+ * its agents and its checks can each lack. Where it can run neither that nor another sandbox, still with its agents.
+ */
+export const appliedCheckSandbox = ({ settings, agents, ...host }: CheckSandboxChoice): AppliedSandbox => {
+  const wanted = settings.checkSandbox ?? (settings.sandbox === 'vm' ? 'vm' : undefined)
+
+  if (wanted === undefined) return { sandbox: agents }
+  const applied = appliedSandbox({ ...host, wanted, current: agents, work: 'checks' })
+
+  return host.available.includes(applied.sandbox) ? applied : { ...applied, sandbox: agents }
+}
+
+/** The Problems of where agents and checks run, one of each code, as Kitman keeps them. */
+export const sandboxProblems = (
+  agents: RunnerProblemReport | undefined,
+  checks: RunnerProblemReport | undefined
+): readonly RunnerProblemReport[] => {
+  if (agents === undefined || checks === undefined || agents.code !== checks.code)
+    return [agents, checks].filter(problem => problem !== undefined)
+
+  const joined = (a: string, b: string) => (a === b ? a : `${a} ${b}`.slice(0, 500))
+
+  return [{ ...agents, message: joined(agents.message, checks.message), fix: joined(agents.fix, checks.fix) }]
+}
+
+type CheckSandboxChoice = Pick<SandboxChoice, 'personal' | 'available' | 'unavailable' | 'fullAccessAllowed'> & {
+  readonly settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>
+  /** Where its agents run now. */
+  readonly agents: RunnerExecutionBackend
+}
+
 type SandboxChoice = {
   readonly wanted: RunnerExecutionBackend
+  /** What it is chosen for; agents when left out. */
+  readonly work?: RunnerVmWork
   readonly personal: boolean
   readonly available: readonly RunnerExecutionBackend[]
   /** Why each sandbox this machine lacks is missing. */
@@ -149,7 +188,7 @@ type SandboxChoice = {
   readonly current?: RunnerExecutionBackend
 }
 
-/** The sandbox a Runner runs its agents in, and the Problem when it is not the one its settings say. */
+/** The sandbox a Runner runs its agents or checks in, and the Problem when it is not the one its settings say. */
 export type AppliedSandbox = { readonly sandbox: RunnerExecutionBackend; readonly problem?: RunnerProblemReport }
 
 /** One warning for each deprecated variable still set: Kitman keeps its setting now, and ignores the variable. */
@@ -174,11 +213,14 @@ const settingFlags = {
   '--compute-concurrency': 'computeConcurrency',
   '--priority': 'priority',
   '--sandbox': 'sandbox',
+  '--check-sandbox': 'checkSandbox',
   '--docker-image': 'dockerImage',
   '--check-hosts': 'checkHosts',
   '--check-docker-image': 'checkDockerImage',
   '--check-registry-image': 'checkRegistryImage',
-  '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours'
+  '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours',
+  '--memory': 'memoryGib',
+  '--cpu': 'cpuCores'
 } as const satisfies Record<string, RunnerSettingName>
 
 export const isRunnerSettingFlag = (flag: string): flag is keyof typeof settingFlags => flag in settingFlags
@@ -188,7 +230,9 @@ const isSettingsUpdate = Schema.is(RunnerSettingsUpdate)
 /** Checked as text, since Number rounds a long fraction to a whole number. */
 const wholeNumber = (text: string) => (/^\d+$/u.test(text.trim()) ? Number(text.trim()) : Number.NaN)
 
-/** The setting a `kitman runner settings` flag changes; `none` clears an image or the check hosts. */
+const decimalNumber = (text: string) => (/^\d+(?:\.\d+)?$/u.test(text.trim()) ? Number(text.trim()) : Number.NaN)
+
+/** The setting a `kitman runner settings` flag changes; `none` clears an image, the check hosts or the checks' sandbox. */
 export const settingFromFlag = (flag: keyof typeof settingFlags, value: string): RunnerSettingsUpdate => {
   const setting = settingFlags[flag]
   const cleared = value.trim() === 'none'
@@ -198,22 +242,26 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
       ? value.trim() === 'auto'
         ? 'auto'
         : wholeNumber(value)
-      : setting === 'failedWorkspaceRetentionHours'
-        ? cleared
-          ? 0
-          : wholeNumber(value)
-        : setting === 'checkHosts'
+      : setting === 'memoryGib' || setting === 'cpuCores'
+        ? value.trim() === 'auto'
+          ? 'auto'
+          : decimalNumber(value)
+        : setting === 'failedWorkspaceRetentionHours'
           ? cleared
-            ? []
-            : value
-                .split(',')
-                .map(host => host.trim())
-                .filter(host => host !== '')
-          : setting === 'sandbox' || setting === 'priority'
-            ? value.trim()
-            : cleared
-              ? null
-              : value.trim()
+            ? 0
+            : wholeNumber(value)
+          : setting === 'checkHosts'
+            ? cleared
+              ? []
+              : value
+                  .split(',')
+                  .map(host => host.trim())
+                  .filter(host => host !== '')
+            : setting === 'sandbox' || setting === 'priority'
+              ? value.trim()
+              : cleared
+                ? null
+                : value.trim()
 
   const update = { [setting]: parsed }
 
@@ -226,13 +274,16 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   ioConcurrency: '--io-concurrency takes auto or a whole number from 1 up',
   computeConcurrency: '--compute-concurrency takes auto or a whole number from 1 up',
   priority: '--priority takes normal or background',
-  sandbox: '--sandbox takes srt, docker or host',
+  sandbox: '--sandbox takes srt, docker, vm or host',
+  checkSandbox: '--check-sandbox takes srt, docker, vm, host, or none to follow --sandbox',
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkHosts: '--check-hosts takes comma-separated hosts, such as registry.npmjs.org,*.example.com, or none',
   checkDockerImage: '--check-docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none',
   failedWorkspaceRetentionHours:
     '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none',
+  memoryGib: '--memory takes auto or a number of GiB from 1 up',
+  cpuCores: '--cpu takes auto or a number of cores from 1 up',
   disabledHarnesses: 'disabledHarnesses takes harness identifiers',
   disabledModels: 'disabledModels takes model identifiers'
 }
@@ -256,6 +307,24 @@ export const settingRows = (settings: RunnerSettings, applied: RunnerAppliedSett
 
     return { setting, value, applied: inEffect, ...(why === undefined ? undefined : { why }) }
   })
+
+/** Said wherever a person sets a Runner's memory or processor, or reads what it may use. */
+export const roomStartsNothing =
+  'Memory and processor change nothing about what this Runner starts yet: its io and compute concurrency still decide that.'
+
+export const changesRoom = (update: RunnerSettingsUpdate | undefined) =>
+  update?.memoryGib !== undefined || update?.cpuCores !== undefined
+
+/** What a Runner may use of its machine now, and what others use; none before it reports them. */
+export const roomRow = (applied: RunnerAppliedSettings | undefined) =>
+  applied?.memoryGib === undefined && applied?.cpuCores === undefined
+    ? undefined
+    : {
+        mayUseMemoryGib: applied.memoryGib ?? 'unknown',
+        mayUseCpuCores: applied.cpuCores ?? 'unknown',
+        othersUseMemoryGib: applied.othersUse?.memoryGib ?? 'unknown',
+        othersUseCpuCores: applied.othersUse?.cpuCores ?? 'unknown'
+      }
 
 /** One row per change, newest first. */
 export const settingChangeRows = (history: RunnerSettingsHistory) =>

@@ -9,6 +9,7 @@ import { questionsStore, type QuestionsStore } from './program-run/questions'
 import { agentStepsStore, type AgentStepsStore } from './program-run/agent-steps'
 import { verificationsStore, type VerificationsStore } from './program-run/verifications'
 import { artifactsStore, type ArtifactsStore } from './program-run/artifacts'
+import { forgeAccessStore, type ForgeAccessStore } from './program-run/forge-access'
 import { forgeEffectsStore, type ForgeEffectsStore } from './program-run/forge-effects'
 import { planTasksStore, type PlanTasksStore } from './program-run/plan-tasks'
 import { transcriptReadsStore, type TranscriptReadsStore } from './program-run/transcript-reads'
@@ -27,7 +28,12 @@ import { catchUpStore, type CatchUpStore } from './program-run/catch-up'
 import { pmProposalsStore, type PmProposalsStore } from './program-run/pm-proposals'
 import { pmConversationStore, type PmConversationStore } from './program-run/pm-conversation'
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
+import { missionActivationStore, type MissionActivationStore } from './program-run/mission-activation'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
+import { targetDateStore, type TargetDateStore } from './program-run/target-date'
+import { missionStandingStore, type MissionStandingStore } from './program-run/mission-standing'
+import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
+import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
@@ -69,6 +75,21 @@ export type { GateStart } from './program-run/gate-start'
 
 export type { TaskParked } from './program-run/park-task'
 
+export type { MissionStanding, MissionWork } from './program-run/mission-standing'
+
+export type {
+  DiagnosisGrounds,
+  IdleRunStop,
+  LessonProposal,
+  LessonRequest,
+  PmLesson,
+  NarrowTaskRequest,
+  PurposedRun,
+  TaskNarrowed
+} from './program-run/pm-nonconvergence'
+
+export type { BlockedOnFeedback, KitmanBugFiled, KitmanBugSending, TasksUnparked } from './program-run/kitman-faults'
+
 export type { BacklogReleased } from './program-run/release-backlog'
 
 export type { RunResult, StartedRun, StartRunRequest } from './program-run/started-runs'
@@ -106,6 +127,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   AgentStepsStore &
   VerificationsStore &
   ArtifactsStore &
+  ForgeAccessStore &
   ForgeEffectsStore &
   PlanTasksStore &
   TranscriptReadsStore &
@@ -124,7 +146,12 @@ export type ProgramRunStoreValue = AdmissionStore &
   PmProposalsStore &
   PmConversationStore &
   GateStartStore &
+  MissionActivationStore &
+  TargetDateStore &
   ParkTaskStore &
+  MissionStandingStore &
+  PmNonconvergenceStore &
+  KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
@@ -144,6 +171,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...agentStepsStore(context),
       ...verificationsStore(context),
       ...artifactsStore(context),
+      ...forgeAccessStore(context),
       ...forgeEffectsStore(context),
       ...planTasksStore(context),
       ...transcriptReadsStore(context),
@@ -162,7 +190,12 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmProposalsStore(context),
       ...pmConversationStore(context),
       ...gateStartStore(context),
+      ...missionActivationStore(context),
+      ...targetDateStore(context),
       ...parkTaskStore(context),
+      ...missionStandingStore(context),
+      ...pmNonconvergenceStore(context),
+      ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),

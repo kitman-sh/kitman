@@ -63,6 +63,11 @@ export const NotificationPayload = Schema.Struct({
   /** The files a delivery conflict is on, and how many more it is on than these. */
   files: Schema.optionalKey(Schema.Array(Schema.String)),
   moreFiles: Schema.optionalKey(Schema.Int),
+  /** A forge's host, the repositories there that need tokens and how many more, and when Runners stop without them. */
+  host: Schema.optionalKey(Schema.String),
+  repositories: Schema.optionalKey(Schema.Array(Schema.String)),
+  moreRepositories: Schema.optionalKey(Schema.Int),
+  endsAt: Schema.optionalKey(Schema.String),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Schema.String)
 })
@@ -345,7 +350,17 @@ export const NotificationsLive = Layer.effect(
 
 export const InboxSubjects = Schema.Array(
   Schema.Struct({
-    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'mission_update', 'runner', 'mission']),
+    kind: Schema.Literals([
+      'task',
+      'run',
+      'proposal',
+      'memory',
+      'mcp_approval',
+      'mission_update',
+      'runner',
+      'mission',
+      'forge_connection'
+    ]),
     id: Schema.String
   })
 )

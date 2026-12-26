@@ -156,6 +156,7 @@ import {
   type MyTaskListOptions,
   type SecretScopeOptions,
   type NetworkHostScopeOptions,
+  type NetworkHostListOptions,
   type KitScopeOptions,
   type KitOwnerOptions
 } from './effect'
@@ -195,6 +196,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -230,6 +232,7 @@ import type {
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   OwnerChange,
   OwnerMoved,
   Proposal,
@@ -237,6 +240,10 @@ import type {
   RepoBinding,
   RepoBindingCreate,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   Session,
@@ -264,6 +271,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunFileList,
@@ -315,6 +323,13 @@ import type {
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -362,8 +377,10 @@ import type {
   TaskThreadReactionSet,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   GithubConnectComplete,
@@ -400,6 +417,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -550,6 +571,7 @@ export type {
   MyTaskListOptions,
   SecretScopeOptions,
   NetworkHostScopeOptions,
+  NetworkHostListOptions,
   KitScopeOptions,
   KitOwnerOptions
 } from './effect'
@@ -638,6 +660,18 @@ export class KitmanClient {
     return this.run(this.effectClient.draftFeedbackIdea(workspaceId, input))
   }
 
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Promise<PreparedBug> {
+    return this.run(this.effectClient.prepareFeedbackBug(workspaceId, input))
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Promise<FeedbackConfirmQuestion> {
+    return this.run(this.effectClient.confirmFeedbackQuestion(workspaceId, draftId, input))
+  }
+
   listFeedbackDrafts(workspaceId: string, options: FeedbackDraftListQuery = {}): Promise<FeedbackDraftList> {
     return this.run(this.effectClient.listFeedbackDrafts(workspaceId, options))
   }
@@ -688,6 +722,10 @@ export class KitmanClient {
 
   redeemPairingCode(input: PairingRedeem): Promise<PairingRedemption> {
     return this.run(this.effectClient.redeemPairingCode(input))
+  }
+
+  reportPairingProgress(input: PairingReport): Promise<PairingProgress> {
+    return this.run(this.effectClient.reportPairingProgress(input))
   }
 
   startGithubConnection(workspaceId: string): Promise<GithubConnectStart> {
@@ -1261,7 +1299,7 @@ export class KitmanClient {
     return this.run(this.effectClient.setSecret(workspaceId, name, input))
   }
 
-  listNetworkHosts(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<NetworkHostList> {
+  listNetworkHosts(workspaceId: string, options: NetworkHostListOptions = {}): Promise<NetworkHostList> {
     return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
   }
 
@@ -1275,6 +1313,42 @@ export class KitmanClient {
     scope: NetworkHostScopeOptions
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listPolicies(workspaceId: string, scope: PolicyScope): Promise<PolicyBlockList> {
+    return this.run(this.effectClient.listPolicies(workspaceId, scope))
+  }
+
+  blockPolicy(workspaceId: string, policy: PolicyName, scope: PolicyScope): Promise<PolicyBlockSummary> {
+    return this.run(this.effectClient.blockPolicy(workspaceId, policy, scope))
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Promise<{ readonly unblocked: PolicyName }> {
+    return this.run(this.effectClient.unblockPolicy(workspaceId, policy, scope))
+  }
+
+  listRegistryConnections(workspaceId: string, options: SecretScopeOptions = {}): Promise<RegistryConnectionList> {
+    return this.run(this.effectClient.listRegistryConnections(workspaceId, options))
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Promise<RegistryConnectionSummary> {
+    return this.run(this.effectClient.addRegistryConnection(workspaceId, name, input))
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeRegistryConnection(workspaceId, name, options))
   }
 
   listClaims(workspaceId: string): Promise<ResourceClaimList> {
@@ -1404,6 +1478,27 @@ export class KitmanClient {
 
   removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
     return this.run(this.effectClient.removeRepoBinding(workspaceId, repoBindingId))
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Promise<RepoTokenList> {
+    return this.run(this.effectClient.listRepoTokens(workspaceId, repoBindingId))
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Promise<RepoTokenSummary> {
+    return this.run(this.effectClient.setRepoToken(workspaceId, repoBindingId, purpose, input))
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Promise<{ readonly removed: RepoTokenPurpose }> {
+    return this.run(this.effectClient.removeRepoToken(workspaceId, repoBindingId, purpose))
   }
 
   moveRepoBinding(workspaceId: string, repoBindingId: string, input: OwnerChange): Promise<OwnerMoved> {
@@ -1704,6 +1799,10 @@ export class KitmanClient {
 
   listRunnerSettingsHistory(runnerId: string): Promise<RunnerSettingsHistory> {
     return this.run(this.effectClient.listRunnerSettingsHistory(runnerId))
+  }
+
+  listRunnerSizes(runnerId: string): Promise<RunnerSizes> {
+    return this.run(this.effectClient.listRunnerSizes(runnerId))
   }
 
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
@@ -2059,6 +2158,10 @@ export class KitmanClient {
     return this.run(this.effectClient.answerRun(runId, input))
   }
 
+  rateQuestion(questionId: string, input: QuestionRating): Promise<Question> {
+    return this.run(this.effectClient.rateQuestion(questionId, input))
+  }
+
   listRunActions(runId: string): Promise<RunActionList> {
     return this.run(this.effectClient.listRunActions(runId))
   }
@@ -2175,11 +2278,11 @@ export class KitmanClient {
     return this.run(this.effectClient.getMemory(memoryId))
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  createMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.createMemory(workspaceId, input))
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.proposeMemory(workspaceId, input))
   }
 

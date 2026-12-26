@@ -99,6 +99,8 @@ export const postRunNote = (
       readonly step: string
       readonly artifactId?: string
       readonly resolved?: true
+      /** It says why the PM parked the Task. */
+      readonly parked?: true
     }
   }
 ) =>
@@ -145,6 +147,24 @@ export const postRunNote = (
           select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${run.workspaceId}::text)::text)
           from announced`
     )
+  })
+
+/** As `postRunNote`, but nothing when this Run's Step noted the Task before. */
+export const postRunNoteOnce = (tx: Transaction, input: Parameters<typeof postRunNote>[1]) =>
+  Effect.gen(function* () {
+    const [earlier] = yield* tx
+      .select({ id: taskThreadEntries.id })
+      .from(taskThreadEntries)
+      .where(
+        and(
+          eq(taskThreadEntries.taskId, input.task.id),
+          sql`${taskThreadEntries.metadataJson} ->> 'runId' = ${input.metadata.runId}`,
+          sql`${taskThreadEntries.metadataJson} ->> 'step' = ${input.metadata.step}`
+        )
+      )
+      .limit(1)
+
+    if (earlier === undefined) yield* postRunNote(tx, input)
   })
 
 export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStore => ({
@@ -222,23 +242,9 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
 
         if (task === undefined) return yield* new ApplicationNotFoundError('Task not found')
 
-        const [earlier] = yield* tx
-          .select({ id: taskThreadEntries.id })
-          .from(taskThreadEntries)
-          .where(
-            and(
-              eq(taskThreadEntries.taskId, task.id),
-              sql`${taskThreadEntries.metadataJson} ->> 'runId' = ${run.id}`,
-              sql`${taskThreadEntries.metadataJson} ->> 'step' = ${note.step}`
-            )
-          )
-          .limit(1)
-
-        if (earlier !== undefined) return
-
         const redact = yield* redactorFor(run.id)
 
-        yield* postRunNote(tx, {
+        yield* postRunNoteOnce(tx, {
           run,
           task,
           content: redact(note.text),

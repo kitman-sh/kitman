@@ -752,6 +752,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (request.signal?.aborted === true) return canceled
 
+    if (request.sandbox.backend === 'vm')
+      return failed('sandbox_unavailable', 'This version of kitman cannot run agents in VMs yet.')
+
     const { attempt } = request.attempt
     const workspace = request.workspace.path
     const secrets = request.launch.secrets ?? {}
@@ -842,7 +845,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       const token = yield* queue.grant({
         attemptId: attempt.id,
         workspace,
-        sandboxed: request.sandbox.backend !== 'host'
+        sandboxed: request.sandbox.backend !== 'host',
+        blockedHosts: policy.blockedHosts,
+        ...(request.projectPlatform === undefined ? undefined : { projectPlatform: request.projectPlatform })
       })
 
       return { queue, token }
@@ -998,7 +1003,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
               : yield* startDockerSecretProxy({
                   registryFile: registry.file,
                   socket: dockerSecretProxySocket(registry.directory),
-                  network: policy.network
+                  network: policy.network,
+                  blockedHosts: policy.blockedHosts
                 }).pipe(
                   Effect.tapError(error => Effect.logWarning('secret_proxy_unavailable', error.cause)),
                   Effect.mapError(

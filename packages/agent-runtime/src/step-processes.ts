@@ -6,6 +6,7 @@ import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
@@ -112,7 +113,31 @@ const readProcEntriesSync = (): readonly string[] => {
   }
 }
 
-const scanProcMarked = (markers: readonly Marker[]): Effect.Effect<readonly StepProcess[]> =>
+/** How the search reads `/proc`: its entries, and a file's bytes unless it is gone or not this user's to read. */
+export type ProcFiles = {
+  readonly entries: () => readonly string[]
+  readonly read: (path: string) => Uint8Array | undefined
+}
+
+const hostProcFiles: ProcFiles = { entries: readProcEntriesSync, read: readProcFileSync }
+
+/** The looks at a process that is still starting, and the wait before each. */
+const startingLooks = 10
+
+const startingWaitMs = 10
+
+const startingWait = Effect.callback<void>(resume => {
+  // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- the process starts in real time, whatever clock the Effect runs on
+  const timer = setTimeout(() => resume(Effect.void), startingWaitMs)
+
+  return Effect.sync(() => clearTimeout(timer))
+})
+
+/** `PF_KTHREAD`, in the flags `/proc/<pid>/stat` gives. */
+const kernelThreadFlag = 0x00200000
+
+/** The processes of `files` whose environment matches any of `markers`. */
+export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Effect.Effect<readonly StepProcess[]> =>
   Effect.gen(function* () {
     if (markers.length === 0) return []
 
@@ -122,45 +147,74 @@ const scanProcMarked = (markers: readonly Marker[]): Effect.Effect<readonly Step
       return { prefix, prefixBytes: Buffer.from(prefix), value: marker.value }
     })
 
-    const entries = readProcEntriesSync()
-
-    if (entries.length === 0) return []
-
     const found: StepProcess[] = []
 
-    for (let index = 0; index < entries.length; index += procChunkSize) {
-      const end = Math.min(index + procChunkSize, entries.length)
+    /** The fields of its `stat` after its command, which is in parentheses and may hold any character. */
+    const statOf = (pid: string) => {
+      const stat = files.read(`/proc/${pid}/stat`)
 
-      for (let cursor = index; cursor < end; cursor += 1) {
-        const pidText = entries[cursor]
+      if (stat === undefined) return undefined
+      const text = new TextDecoder().decode(stat)
 
-        if (pidText === undefined || !/^\d+$/.test(pidText)) continue
-        const environ = readProcFileSync(`/proc/${pidText}/environ`)
+      return text.slice(text.lastIndexOf(')') + 2).split(' ')
+    }
 
-        if (environ === undefined || !compiled.some(({ prefixBytes }) => environ.includes(prefixBytes))) continue
+    const ended = (stat: readonly string[] | undefined) => stat !== undefined && /^[ZX]/.test(stat[0] ?? '')
 
-        const decoded = environEntries(environ)
+    /**
+     * Whether its `exec` is under way: Linux sets `start_code` only after the environment, and the command line before it.
+     * Zombies and kernel threads show none either.
+     */
+    const isStarting = (pid: string) => {
+      const stat = statOf(pid)
 
-        const matched = compiled.some(({ prefix, value }) =>
-          decoded.some(entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value))
-        )
+      return stat !== undefined && stat[23] === '0' && !ended(stat) && (Number(stat[6]) & kernelThreadFlag) === 0
+    }
 
-        if (!matched) continue
+    /** Adds the process if a marker matches; whether it is still starting, so its environment cannot be read yet. */
+    const inspect = (pid: string) => {
+      let environ = files.read(`/proc/${pid}/environ`)
 
-        const stat = readProcFileSync(`/proc/${pidText}/stat`)
+      // Linux shows an empty environment during an `exec`, and for a moment refuses it.
+      if (environ === undefined || environ.length === 0) {
+        if (isStarting(pid)) return true
 
-        if (stat !== undefined) {
-          const statText = new TextDecoder().decode(stat)
-
-          if (/^[ZX]/.test(statText.slice(statText.lastIndexOf(')') + 2))) continue
-        }
-
-        const cmdline = readProcFileSync(`/proc/${pidText}/cmdline`)
-
-        found.push({ pid: Number(pidText), command: cmdline === undefined ? '' : commandLine(cmdline) })
+        // It may have finished starting between the two reads.
+        environ = files.read(`/proc/${pid}/environ`)
       }
 
-      if (end < entries.length) yield* Effect.yieldNow
+      if (environ === undefined) return false
+
+      const bytes = Buffer.from(environ.buffer, environ.byteOffset, environ.byteLength)
+
+      if (!compiled.some(({ prefixBytes }) => bytes.includes(prefixBytes))) return false
+
+      const decoded = environEntries(environ)
+
+      const matched = compiled.some(({ prefix, value }) =>
+        decoded.some(entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value))
+      )
+
+      if (!matched || ended(statOf(pid))) return false
+
+      const cmdline = files.read(`/proc/${pid}/cmdline`)
+
+      found.push({ pid: Number(pid), command: cmdline === undefined ? '' : commandLine(cmdline) })
+
+      return false
+    }
+
+    const pids = files.entries().filter(entry => /^\d+$/.test(entry))
+    let starting: string[] = []
+
+    for (let index = 0; index < pids.length; index += procChunkSize) {
+      if (index > 0) yield* Effect.yieldNow
+      starting.push(...pids.slice(index, index + procChunkSize).filter(inspect))
+    }
+
+    for (let look = 0; look < startingLooks && starting.length > 0; look += 1) {
+      yield* startingWait
+      starting = starting.filter(inspect)
     }
 
     return found
@@ -168,8 +222,8 @@ const scanProcMarked = (markers: readonly Marker[]): Effect.Effect<readonly Step
 
 /** Reads `/proc`; a process whose environment this user may not read is not one of its Steps'. */
 export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessTable => ({
-  marked: marker => scanProcMarked([marker]),
-  markedAny: scanProcMarked,
+  marked: marker => scanProcMarked(hostProcFiles, [marker]),
+  markedAny: markers => scanProcMarked(hostProcFiles, markers),
   signal: signalProcess,
   // The state follows the command name, which is in parentheses and may hold any character.
   alive: pid =>
@@ -411,8 +465,8 @@ export const makeStepProcesses = (
   /** The Docker labels whose removal failed, tried again with each report. */
   const unremoved = new Set<string>()
   let removingAgain = false
-  /** The attempts given a Docker environment, so only their end removes anything from Docker. */
-  const labelling = new Set<string>()
+  /** The attempts given a Docker environment, with their Runner, so only their end removes anything from Docker. */
+  const labelling = new Map<string, string>()
   /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
@@ -506,16 +560,43 @@ export const makeStepProcesses = (
           else unremoved.add(label)
         })
 
+  /** The fiber removing each label a report is trying again. */
+  const removing = new Map<string, Fiber.Fiber<unknown, unknown>>()
+
+  // What a running attempt creates carries its Runner's label too, so that label waits until none runs.
+  const removableNow = (label: string) =>
+    ![...labelling.values()].some(runnerId => stepRunnerDockerLabel(runnerId) === label)
+
+  // Checked and registered with no yield between, so an attempt that starts either stops this removal or is seen here.
+  const removeUnlessUsed = (label: string) =>
+    Effect.withFiber(fiber => {
+      if (!removableNow(label)) return Effect.void
+      removing.set(label, fiber)
+
+      return Effect.ensuring(
+        removeLabelled(label),
+        Effect.sync(() => removing.delete(label))
+      )
+    })
+
+  const stopRemoving = (label: string) =>
+    Effect.suspend(() => {
+      const fiber = removing.get(label)
+
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber)
+    })
+
   // A slow or stopped Docker must not hold up the heartbeat that reports problems.
   const removeAgain = Effect.suspend(() => {
-    if (removingAgain || unremoved.size === 0) return Effect.void
+    if (removingAgain || ![...unremoved].some(removableNow)) return Effect.void
     removingAgain = true
 
-    return Effect.forEach([...unremoved], removeLabelled, { discard: true }).pipe(
-      Effect.ensuring(Effect.sync(() => (removingAgain = false))),
-      Effect.forkDetach,
-      Effect.asVoid
-    )
+    // Each in a fiber of its own, so stopping one leaves the rest to go on.
+    return Effect.forEach(
+      [...unremoved],
+      label => Effect.flatMap(Effect.forkChild(removeUnlessUsed(label)), Fiber.await),
+      { discard: true }
+    ).pipe(Effect.ensuring(Effect.sync(() => (removingAgain = false))), Effect.forkDetach, Effect.asVoid)
   })
 
   const problems = Effect.gen(function* () {
@@ -569,11 +650,17 @@ export const makeStepProcesses = (
     dockerEnvironment: (runnerId, attemptId) =>
       containers === undefined
         ? Effect.succeed({})
-        : Effect.tap(containers.environment(runnerId, attemptId), environment =>
-            Effect.sync(() => {
-              if (Object.keys(environment).length > 0) labelling.add(attemptId)
-            })
-          ),
+        : Effect.gen(function* () {
+            // Before the environment is given, so no removal lists what the attempt creates.
+            labelling.set(attemptId, runnerId)
+            yield* stopRemoving(stepRunnerDockerLabel(runnerId))
+
+            const environment = yield* containers.environment(runnerId, attemptId)
+
+            if (Object.keys(environment).length === 0) labelling.delete(attemptId)
+
+            return environment
+          }),
     reapAttempt: (runnerId, attemptId) =>
       reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)).pipe(
         Effect.tap(() =>

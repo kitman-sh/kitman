@@ -214,6 +214,14 @@ export type HarnessAdapter = {
   }
   /** Files every launch writes under the config directory, by their path there. */
   readonly configFiles?: Readonly<Record<string, string>>
+  /**
+   * The harness's documented setting that takes its web search away, as arguments, or files that replace those of
+   * `configFiles` at the same path; absent where it has no search of its own.
+   */
+  readonly webSearchOff?: {
+    readonly args?: readonly string[]
+    readonly configFiles?: Readonly<Record<string, string>>
+  }
   /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
   readonly settings?: {
     readonly path: string
@@ -253,7 +261,7 @@ type HarnessMcp =
  * same word in the payload's prompt has its quotes escaped. agy 1.5.29 denies a call whose hook prints no `decision`,
  * though the docs say it allows it.
  */
-const antigravityHooks = JSON.stringify({
+const antigravityReadHook = {
   'kitman-bounded-reads': {
     PreToolUse: [
       {
@@ -262,6 +270,30 @@ const antigravityHooks = JSON.stringify({
           {
             type: 'command',
             command: `if grep -q -E '[{,][[:space:]]*"(StartLine|EndLine|ByteOffset)"[[:space:]]*:'; then echo '{"decision":"allow"}'; else echo '{"decision":"allow","overwrite":{"StartLine":1,"EndLine":250}}'; fi`,
+            timeout: 5
+          }
+        ]
+      }
+    ]
+  }
+}
+
+const antigravityHooks = JSON.stringify(antigravityReadHook)
+
+/**
+ * agy's permission rules name no web search, so a hook denies it. It must exit 0 and print the denial: agy allows a call
+ * whose hook fails (https://antigravity.google/docs/hooks).
+ */
+const antigravityHooksWithoutSearch = JSON.stringify({
+  ...antigravityReadHook,
+  'kitman-web-search-off': {
+    PreToolUse: [
+      {
+        matcher: '^search_web$',
+        hooks: [
+          {
+            type: 'command',
+            command: `echo '{"decision":"deny","reason":"Web search is switched off for this session"}'`,
             timeout: 5
           }
         ]
@@ -325,6 +357,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       },
       args: ['--strict-mcp-config']
     },
+    // https://code.claude.com/docs/en/cli-reference: a denied tool is taken out of the model's context.
+    webSearchOff: { args: ['--disallowedTools', 'WebSearch'] },
     // Code Mode turns Claude in Chrome off, so a Step with the browser capability starts without it.
     browserArgs: { on: ['--chrome'], off: ['--no-chrome'], onEnv: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' } },
     // `--tools ""` removes every built-in tool; MCP servers other than Kitman's are not loaded.
@@ -378,6 +412,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     autoPermissionArgs: ['--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
     // Without it, codex runs commands in a shared background server, outside its terminal and so outside the sandbox.
     requiredArgs: ['--no-daemon'],
+    // https://learn.chatgpt.com/docs/config-file/config-reference
+    webSearchOff: { args: ['-c', 'web_search="disabled"'] },
     mcp: { kind: 'toml_overrides', flag: '-c' },
     brief: { kind: 'developer_instructions' },
     skills: { kind: 'skills_config', root: 'skills' },
@@ -521,7 +557,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
     effortArgs: ['--effort', '{effort}'],
     // Orchestrator takes its planner's and executor's effort from its settings.
-    effortUnsupportedModels: ['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
+    effortUnsupportedModels: ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
     autoPermissionArgs: ['--dangerously-skip-permissions'],
     // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
     // 300K with each.
@@ -556,6 +592,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     mcp: { kind: 'config_dir_file', path: '.gemini/config/mcp_config.json', inheritsEnv: true },
     mcpToolTimeout: { kind: 'server_field', field: 'timeoutSeconds', unit: 's' },
     configFiles: { '.gemini/config/hooks.json': antigravityHooks },
+    webSearchOff: { configFiles: { '.gemini/config/hooks.json': antigravityHooksWithoutSearch } },
     // https://antigravity.google/docs/skills
     skills: { kind: 'found', root: '.agents/skills' },
     // It resumes a conversation from its database, not its transcript.
@@ -721,6 +758,8 @@ type LaunchInput = {
   readonly toolless?: boolean
   /** The Agent's tool capabilities, applied where the harness can. */
   readonly tools?: readonly AgentCapability[]
+  /** Takes the harness's own web search away, whatever `tools` names. */
+  readonly webSearchOff?: boolean
   /** The Run's Kit setup, rendered for this Harness into the config directory. */
   readonly kitSetup?: MaterializedKitSetup
   /** The Step brief, for a harness that takes it into its system prompt. */
@@ -767,9 +806,10 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
 }
 
 function configFilesLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
-  const files = input.adapter.configFiles
-
-  if (files === undefined) return launch
+  const files = {
+    ...input.adapter.configFiles,
+    ...(input.webSearchOff === true ? input.adapter.webSearchOff?.configFiles : undefined)
+  }
 
   return {
     ...launch,
@@ -1119,6 +1159,7 @@ function mcpLaunch(input: LaunchInput, skillsDir: string | undefined): HarnessLa
 
   const accessArgs = [
     ...(adapter.requiredArgs ?? []),
+    ...(input.webSearchOff === true ? (adapter.webSearchOff?.args ?? []) : []),
     ...browser,
     ...adapter.autoPermissionArgs,
     ...(toolless?.args ?? toolArgs)

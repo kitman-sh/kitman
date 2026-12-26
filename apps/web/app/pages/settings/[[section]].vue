@@ -19,6 +19,7 @@ import {
   selectedWorkspaceName,
 } from "~~/shared/types/selection-labels";
 import { directoryReadState } from "~/utils/directory-state";
+import { repositoriesOf } from "~/utils/runner-access";
 import { forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, type ForgeSettingsRow, type ForgeTokenDraft } from "~/utils/forge-settings";
 import { settingsGroups, settingsSection } from "~/utils/settings-sections";
 import { NoDefaultRepository, teamDeliveryEdit, type TeamDeliveryDraft } from "~/utils/team-delivery";
@@ -282,6 +283,14 @@ const forgeAddressExample = computed(
 const forgeRows = computed(() =>
   forgeSettingsRows(forgeConnections.data.value ?? [], setup.data.value?.oneClickConnect ?? { github: false, gitlab: false }),
 );
+
+const gitlabRepositories = computed(() => {
+  const connections = forgeConnections.data.value ?? [];
+
+  return new Map(
+    connections.map((connection) => [connection.id, repositoriesOf(connection, connections, repoBindings.data.value)]),
+  );
+});
 
 
 const deliveryDraft = reactive<TeamDeliveryDraft>({
@@ -867,6 +876,14 @@ async function submitAction() {
                         <ConnectGitlab v-else-if="row.action === 'gitlab'" size="sm" />
                         <UButton v-else label="Connect" size="sm" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
                       </div>
+                      <SettingsGitlabRunnerAccess
+                        v-if="row.connection && gitlabRepositories.get(row.connection.id)?.length !== 0"
+                        :workspace-id="selectedWorkspaceId"
+                        :connection="row.connection"
+                        :bindings="gitlabRepositories.get(row.connection.id)"
+                        :bindings-failed="repoBindings.isError.value"
+                        @changed="repoBindings.refetch()"
+                      />
                     </li>
                   </ul>
                   <p class="kitman-settings-note">

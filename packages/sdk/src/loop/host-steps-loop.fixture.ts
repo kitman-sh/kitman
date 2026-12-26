@@ -28,6 +28,9 @@ import {
   nextEvents,
   listMissions,
   getMission,
+  missionStanding,
+  missionWork,
+  moveTargetDate,
   claimMissionPm,
   retryRun,
   pmRunOf,
@@ -44,7 +47,17 @@ import {
   recordProposalRound,
   withdrawMissionProposal,
   startGate,
+  activateMission,
   parkTask,
+  diagnosisGrounds,
+  narrowTask,
+  fileKitmanBug,
+  sendKitmanBug,
+  confirmKitmanBug,
+  blockOnFeedback,
+  unparkTasks,
+  stopIdleRun,
+  proposeLesson,
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
@@ -183,6 +196,9 @@ export const hostStepsLoop = defineLoop({
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         missions: yield* listMissions('missions', { visionId: 'vision' }),
         mission: yield* getMission('mission', 'mission'),
+        missionStood: yield* missionStanding('mission-standing', 'mission'),
+        work: yield* missionWork('mission-work', 'mission'),
+        dateMoved: yield* moveTargetDate('date-moved', { missionId: 'mission', questionId: 'question' }),
         claimed: yield* claimMissionPm('claimed', 'mission', 'child'),
         unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
         recovered: yield* recoverRun('recovered', { missionId: 'mission', runId: 'idle', reason: 'Nothing moved it' }),
@@ -210,7 +226,44 @@ export const hostStepsLoop = defineLoop({
         withdrawn: yield* withdrawMissionProposal('withdraw-proposal', 'vision', 'proposal-1', 'No longer ranked'),
         roundRecorded: yield* recordProposalRound('record-shape', 'vision', '2026-01-01T00:00:00.000Z'),
         gate: yield* startGate('gate', 'mission'),
+        activated: yield* activateMission('activate', 'mission'),
         parked: yield* parkTask('parked', 'task', 'mission'),
+        diagnosis: yield* diagnosisGrounds('diagnosis', 'task', 'mission'),
+        narrowed: yield* narrowTask('narrowed', { taskId: 'task', missionId: 'mission', keep: [] }),
+        idleStopped: yield* stopIdleRun('idle-stopped', {
+          missionId: 'mission',
+          runId: 'idle',
+          reason: 'Nothing moves it'
+        }),
+        lesson: yield* proposeLesson('lesson', {
+          missionId: 'mission',
+          about: 'mission',
+          text: 'Build one export at a time.'
+        }),
+        bugFiled: yield* fileKitmanBug('bug-filed', {
+          missionId: 'mission',
+          taskId: 'task',
+          runIds: ['build-run'],
+          suspectedCause: 'It lost the Output'
+        }),
+        bugSent: yield* sendKitmanBug('bug-sent', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run']
+        }),
+        bugConfirmed: yield* confirmKitmanBug('bug-confirmed', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run'],
+          recommendation: 'Send',
+          reason: 'A Task waits on its fix'
+        }),
+        blocked: yield* blockOnFeedback('blocked', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          feedbackId: 'feedback'
+        }),
+        unparked: yield* unparkTasks('unparked', { missionId: 'mission', blockerTaskId: 'blocker' }),
         backlogReleased: yield* releaseBacklog('backlog-released', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',

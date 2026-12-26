@@ -63,7 +63,7 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
-Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks and commands it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from and a `build` command with its platforms, and exits 1 naming the key path of each error. `--json` prints the resolved value:
 
 ```sh
 kitman validate
@@ -93,7 +93,54 @@ export default defineRepository({
 })
 ```
 
+If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
+
+A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { export: 'scripts/export.sh' },
+  repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }]
+})
+```
+
+Name it as `owner/name`, or `host/owner/name` when the Workspace has that name on two forges. It must be connected to the same Workspace, in a Team your Runner serves; a private Team's repository is only for that Team's own Runs. While that command runs, and for nothing else, git reaches `https://github.com/acme/site.git`, or the same URL on its own forge, with a token for that one repository. Use that HTTPS URL with its `.git` and the owner and name as they are on the forge; git uses no token for any other form. When the Run's base branch lists any repository for a command, Kitman takes the list, and that command, from the repository's default branch, and the command must run at a revision that branch holds. A base branch without the entry, such as an older release branch, gives the command none. `deploy` may then be given only tags the default branch holds. Its Step may set no `env` for it but `KITMAN_DEPLOY_TARGET`. `setup`, `start` and `after-merge` can't have one, since Kitman also runs them for agents and checks. Where Kitman cannot make a GitLab token for the repository, enter one as below, to fetch and also to push for `push`; without it the command fails before it starts.
+
 `kitman validate` checks the file and lists what it gives.
+
+Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
+
+```sh
+printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch
+kitman repo token list platform/api
+kitman repo token remove platform/api --purpose fetch
+```
+
+Older than 19.2, use a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, use a fine-grained personal access token with Code: Download to fetch or Code: Push to push, and with Personal Access Token: Read, so Kitman can check it.
+
+In the web, **Settings → Forges** lists under each GitLab connection how Runners reach its repositories, those without a token first. There whoever may bind the repository enters, replaces or removes a token, and the dialog names the permissions to choose and opens the GitLab page that makes it.
+
+Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
+
+```sh
+printf %s "$TOKEN" | kitman registry add images --host registry.gitlab.com --username <deploy token user name> --path-prefix acme/app --team platform
+kitman registry list --team platform
+kitman registry remove images --team platform
+```
+
+On GitLab, use a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) with `write_registry` and `read_registry`, as GitLab needs both for a push. `--path-prefix` limits the connection to that path and the repositories below it. Before Kitman keeps the credential it logs in at the registry's token endpoint once, asking to push to `--repository`, or else to the path prefix, and refuses a credential that cannot, with the registry's status. Name with `--repository` one you push to when the prefix is a group or an account: GitLab lists a repository from the first time a push to it is allowed.
+
+The registry must issue tokens that say which repository they are for, as GitLab, Docker Hub and Harbor do. Kitman refuses one that does not, such as GitHub's, whose token holds the credential itself.
+
+A repository names the connection its pushes use in its `kitman.config.ts`. Kitman takes the Team's connection of that name, else the Workspace's:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({ sandbox: { registry: 'images' } })
+```
 
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 
@@ -110,7 +157,7 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
-Each `run`, `loop`, `agent`, `verify`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs
 

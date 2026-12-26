@@ -1,5 +1,6 @@
 import { safeFailureSummary } from '@kitman/core'
 import { missionUpdates, runs, taskHistory, tasks, workflowStates } from '@kitman/db'
+import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { actsForOf, readableOf, readableMissionFor, transcriptOf, type Readable } from './cited-proposals'
@@ -26,6 +27,8 @@ export const missionActivityForRun = (
     readonly run: Pick<typeof runs.$inferSelect, 'id' | 'workspaceId' | 'triggerJson'>
     readonly projectId: string
     readonly readableAs: (userId: string, workspaceId: string) => Readable
+    /** Only what every reader of `run` may read, as a PM's Update may post with no person reviewing it. */
+    readonly sharedOnly?: boolean
   }
 ) =>
   Effect.gen(function* () {
@@ -42,6 +45,9 @@ export const missionActivityForRun = (
       .limit(1)
 
     const since = latest?.postedAt ?? undefined
+
+    const shared = (teamId: typeof tasks.teamId | typeof runs.teamId) =>
+      input.sharedOnly === true ? teamReadByEveryReaderOfRun(teamId, input.run.id) : undefined
 
     // ponytail: the newest 50 Runs and 200 Task changes; page through them if a Project moves faster than that.
     const found = yield* db
@@ -61,6 +67,8 @@ export const missionActivityForRun = (
           eq(runs.workspaceId, workspaceId),
           eq(tasks.missionId, project.id),
           ne(runs.id, input.run.id),
+          shared(tasks.teamId),
+          shared(runs.teamId),
           since === undefined ? undefined : gt(runs.updatedAt, since)
         )
       )
@@ -101,6 +109,7 @@ export const missionActivityForRun = (
         and(
           eq(tasks.workspaceId, workspaceId),
           eq(tasks.missionId, project.id),
+          shared(tasks.teamId),
           since === undefined ? undefined : gt(taskHistory.occurredAt, since)
         )
       )

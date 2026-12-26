@@ -14,7 +14,7 @@ import {
   type ForgeProvider,
   type ForgeVerb
 } from 'forges'
-import { BadRequestError, ForbiddenError } from '../http-error'
+import { BadRequestError, ForbiddenError, HttpError } from '../http-error'
 
 export type ForgeCallError = ForgeProviderError | ForbiddenError | BadRequestError
 
@@ -73,6 +73,15 @@ function translate(forge: string, operation: string, write: boolean, cause: unkn
   }
 
   return unreadable(forge, operation, write)
+}
+
+/** A forge that is down or busy fails as unavailable, not as a refusal, so a Runner may still use its own git auth. */
+export const tokenRequestFailure = (request: string, status: number) => {
+  const message = `${request} failed with status ${status}`
+
+  return status === 429 || status >= 500
+    ? new HttpError(503, 'forge_unavailable', message)
+    : new BadRequestError(message)
 }
 
 /** Runs one `forges` call; a write whose answer never arrived is an unknown effect. */

@@ -223,6 +223,8 @@ export type AgentWorkLaunch = Launch & {
   readonly applyChange?: ChangeToApply
   /** The agent may ask nobody: Kitman refuses its every Question with NeedsDecision and fails the Step. */
   readonly questions?: QuestionsPolicy
+  /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
+  readonly steers?: 'leave'
   /** Explicit work domain override for dynamic model routing. */
   readonly domain?: WorkDomain
   /** `io` when left out. */
@@ -637,6 +639,17 @@ const questionsPolicy = (own: QuestionsPolicy | undefined) =>
     return own ?? ((yield* AskingNobody) ? ('refuse' as const) : undefined)
   })
 
+const LeavingSteers = Context.Reference<boolean>('@kitman-sh/sdk/loop/LeavingSteers', {
+  defaultValue: () => false
+})
+
+/**
+ * Runs `effect` with each agent Step in it handed no steers or Corrections, neither in its prompt nor in its live
+ * Session: they wait for the Run's next other agent Step. For a side job of a Loop whose main agent people steer.
+ */
+export const leavingSteers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, LeavingSteers, true)
+
 type AgentWorkSent<Out> = AgentWork<Out> & {
   readonly agent: string
   readonly mergeTarget?: string
@@ -664,6 +677,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
 
     const questions = yield* questionsPolicy(options.questions)
     const inClass = yield* resourceClassSent(options.resourceClass)
+    const leavesSteers = yield* LeavingSteers
 
     yield* launch(
       deferred,
@@ -683,6 +697,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           ...(questions === undefined ? undefined : { questions }),
+          ...(leavesSteers ? { steers: 'leave' as const } : undefined),
           ...(options.domain === undefined ? undefined : { domain: options.domain }),
           ...inClass,
           token

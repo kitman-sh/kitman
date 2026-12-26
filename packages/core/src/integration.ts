@@ -66,6 +66,11 @@ export const ForgeConnection = Schema.Struct({
   webhookActive: Schema.Boolean,
   /** Across every live Repo Binding from this connection, whatever Team owns it: `active` when one has a webhook reaching Kitman, `missing` when Kitman could not make one, `none` otherwise. Only listings carry it. */
   bindingWebhooks: Schema.optionalKey(Schema.Literals(['active', 'missing', 'none'])),
+  /**
+   * Whether a GitLab makes Runners a token for each transfer, as 19.2 and newer do, by the version Kitman last read.
+   * Absent for other forges and until then.
+   */
+  makesRunnerTokens: Schema.optionalKey(Schema.Boolean),
   tls: ForgeTlsPolicy,
   supportEvidence: Schema.Array(ForgeSupportEvidence).check(Schema.isMaxLength(20)),
   expiresAt: Schema.optionalKey(Timestamp),
@@ -137,6 +142,22 @@ export function gitlabTokenPageUrl(host: string) {
   url.searchParams.set('scopes', GitlabTokenScopes.join(','))
 
   return url.toString()
+}
+
+/**
+ * Where a person makes the token they enter for one GitLab project: its access tokens page, or the fine-grained token
+ * page of their own account where GitLab makes those.
+ */
+export function gitlabRepositoryTokenPageUrl(
+  host: string,
+  repository: { readonly owner: string; readonly name: string },
+  fineGrained: boolean
+) {
+  if (fineGrained) return `https://${host}/-/user_settings/personal_access_tokens/granular/new`
+
+  const project = `${repository.owner}/${repository.name}`.split('/').map(encodeURIComponent).join('/')
+
+  return `https://${host}/${project}/-/settings/access_tokens`
 }
 
 export const ForgeRepository = Schema.Struct({

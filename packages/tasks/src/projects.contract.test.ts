@@ -17,6 +17,7 @@ import {
   GateTaskNotInMission,
   InvalidPlannedVersion,
   LeadTransferNotAllowed,
+  TargetDateMoveRefused,
   PlannedVersionNotAllowed,
   MissionNotFound,
   MemberNotInWorkspace,
@@ -197,6 +198,48 @@ contract('Projects through the application services on Postgres', () => {
           .leadId
 
         expect(unledLead).toBe(ada)
+      })
+    )
+
+    it.effect('moves a target date asked about only while it is unchanged, for its lead or an admin', () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+        const { workspaceId, actor, ada } = yield* workspace('Deadlines')
+        const bob = UserId.make(`${workspaceId}-bob`)
+
+        yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+          VALUES (${bob}, 'Bob', ${`${bob}@example.com`}, true, now(), now())`
+        yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+          VALUES (${`${bob}-member`}, ${workspaceId}, ${bob}, 'member', now())`
+
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
+        const pmOf = (person: UserId): Actor => ({ type: 'agent', id: 'run:pm', onBehalfOf: person })
+
+        const { id: projectId } = yield* commands.create({
+          workspaceId,
+          name: 'Launch',
+          targetDate: '2026-12-01',
+          actor
+        })
+
+        const move = (person: UserId, targetDateAsked: string) =>
+          commands.update({
+            workspaceId,
+            projectId,
+            targetDate: '2026-12-20',
+            targetDateAsked,
+            actor: pmOf(person)
+          })
+
+        expect(yield* Effect.flip(move(ada, '2026-11-01'))).toEqual(
+          new TargetDateMoveRefused({ projectId, cause: 'target_date_changed' })
+        )
+        expect(yield* Effect.flip(move(bob, '2026-12-01'))).toEqual(
+          new TargetDateMoveRefused({ projectId, cause: 'not_allowed' })
+        )
+        expect(yield* queries.get({ workspaceId, projectId })).toMatchObject({ targetDate: '2026-12-01' })
+        expect(yield* move(ada, '2026-12-01')).toMatchObject({ targetDate: '2026-12-20' })
       })
     )
 

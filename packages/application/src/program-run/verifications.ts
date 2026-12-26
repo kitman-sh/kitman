@@ -6,6 +6,9 @@ import {
   type RepositoryCheck,
   type SelectedCheck,
   type VerifyTier,
+  type ProjectPlatform,
+  projectPlatformsOf,
+  windowsRunRefusal,
   tierOf,
   wholeCheck,
   type ProfileChecks,
@@ -76,9 +79,11 @@ import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
 import { personalDeployRunnerOnline } from '../run-displays'
 import {
+  recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
   heartbeatLease,
@@ -103,6 +108,7 @@ import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { declaredSecrets, runManifest } from '../loop-catalog'
 
 type Verification = typeof runVerifications.$inferSelect
@@ -118,6 +124,8 @@ export type VerificationClaim = LeasedVerification & {
    * hand it back.
    */
   readonly runsDeployScript: boolean
+  /** The platform its repository's project needs, once known. */
+  readonly projectPlatform?: ProjectPlatform
 }
 
 export interface VerificationsStore {
@@ -206,6 +214,8 @@ export interface VerificationsStore {
     readonly readsProfiles?: boolean
     /** The Runner reports it runs `exclusive` work alone; otherwise it is offered none. */
     readonly isolates?: boolean
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
     /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
     readonly resolveOnly?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
@@ -252,7 +262,7 @@ export interface VerificationsStore {
   readonly resolveChecks: (
     lease: ProgramLease,
     profile: ProfileChecks | undefined
-  ) => Effect.Effect<{ readonly checks: readonly SelectedCheck[] } | { readonly refused: string }, Error>
+  ) => Effect.Effect<CheckSelection, Error>
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -261,11 +271,18 @@ export interface VerificationsStore {
       | {
           readonly status: 'failed' | 'canceled'
           readonly failureSummary: string
+          /** The cause on its own host the Runner found it failed for. */
+          readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
         }
   ) => Effect.Effect<void, Error>
 }
+
+/** The checks a `verify` runs, or why it is refused; `NoChecks` when the base branch declares none and it was given none. */
+type CheckSelection =
+  | { readonly checks: readonly SelectedCheck[] }
+  | { readonly refused: string; readonly failureClass?: 'NoChecks' }
 
 const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
 
@@ -321,7 +338,7 @@ export const selectChecks = (
   checks: readonly RepositoryCheck[],
   request: VerifyRequest,
   source: CheckSource
-): { readonly checks: readonly SelectedCheck[] } | { readonly refused: string } => {
+): CheckSelection => {
   const tier = request.tier ?? 'all'
   const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
 
@@ -396,7 +413,8 @@ export const selectChecks = (
             : `Not a check of ${source}: ${missing.join(', ')}`
           : source === undefined
             ? `${noChecks}; add them to its kitman.config.ts or as conventional tasks`
-            : `${source} declares no checks; add some to its checks`
+            : `${source} declares no checks; add some to its checks`,
+      ...(nothingToRun && checks.length === 0 ? { failureClass: 'NoChecks' as const } : undefined)
     }
 
   const selected = [
@@ -445,6 +463,7 @@ export const offeredVerification = (
     readonly runsCommands?: boolean | undefined
     readonly readsProfiles?: boolean | undefined
     readonly isolates?: boolean | undefined
+    readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
   },
   now: Date
 ) => {
@@ -524,6 +543,15 @@ export const offeredVerification = (
         ),
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
+    exists(
+      q
+        .select({ id: runVerifications.id })
+        .from(runVerifications)
+        .innerJoin(runs, eq(runs.id, runVerifications.runId))
+        .where(
+          and(eq(runVerifications.id, workUnits.id), platformAmong(verificationPlatform, projectPlatformsOf(input)))
+        )
+    ),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
     input.deploys !== true
@@ -583,13 +611,24 @@ export const verificationsStore = ({
           )
 
         const [repository] = yield* tx
-          .select({ defaultTargetBranch: repoBindings.defaultTargetBranch })
+          .select({
+            defaultTargetBranch: repoBindings.defaultTargetBranch,
+            projectPlatform: repoBindings.projectPlatform
+          })
           .from(repoBindings)
           .where(and(eq(repoBindings.id, repoBindingId), eq(repoBindings.workspaceId, run.workspaceId)))
           .limit(1)
 
         if (repository === undefined)
           return yield* new ApplicationError('step_refused', `RepoBinding "${repoBindingId}" is not in the Workspace`)
+
+        const projectPlatform = (elsewhere ? null : run.projectPlatform) ?? repository.projectPlatform
+
+        if (projectPlatform === 'windows') return yield* new ApplicationError('step_refused', windowsRunRefusal)
+
+        // A Run that checks nothing out took no platform at its start.
+        if (!elsewhere && run.projectPlatform === null && projectPlatform !== null)
+          yield* tx.update(runs).set({ projectPlatform }).where(eq(runs.id, run.id))
 
         const baseHead = `origin/${(elsewhere ? null : run.baseBranch) ?? repository.defaultTargetBranch ?? 'HEAD'}`
         const revision = launch.revision ?? run.headRevision ?? baseHead
@@ -852,6 +891,13 @@ export const verificationsStore = ({
                 .where(eq(repoBindings.id, claimed.verification.repoBindingId))
                 .limit(1)
 
+              const [project] = yield* tx
+                .select({ platform: verificationPlatform })
+                .from(runVerifications)
+                .innerJoin(runs, eq(runs.id, runVerifications.runId))
+                .where(eq(runVerifications.id, claimed.verification.id))
+                .limit(1)
+
               if (repoBinding === undefined) return yield* new ApplicationNotFoundError('RepoBinding not found')
 
               const deploys =
@@ -872,7 +918,10 @@ export const verificationsStore = ({
                 ...claimed,
                 repoBinding,
                 baselineBranch: yield* baselineBranchIn(tx, claimed.verification),
-                runsDeployScript
+                runsDeployScript,
+                ...(project === undefined || project.platform === null
+                  ? undefined
+                  : { projectPlatform: project.platform })
               }
             })
           )
@@ -1122,6 +1171,13 @@ export const verificationsStore = ({
         }
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
+
+        if (outcome.status === 'failed' && outcome.hostCause !== undefined)
+          yield* recordHostCauseIn(tx, {
+            workUnitId: verification.id,
+            runnerId: lease.leaseOwnerId,
+            hostCause: outcome.hostCause
+          })
 
         if (outcome.status !== 'completed') {
           const failureSummary = yield* storedFailureSummary(verification.runId, outcome.failureSummary)
@@ -1382,7 +1438,7 @@ const requester = (tx: Transaction, runId: string) =>
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx
     .update(runVerifications)
-    .set({ attempt: verification.attempt + 1, updatedAt: now })
+    .set({ attempt: verification.attempt + 1, repositoriesJson: null, updatedAt: now })
     .where(eq(runVerifications.id, verification.id))
     .returning()
 
@@ -1490,6 +1546,13 @@ const giveBackUnrun = (
 
     if (failure !== undefined) {
       const reason = yield* storedFailureSummary(verification.runId, `${failure}. The last time: ${crashed.reason}`)
+
+      if (crashed.hostCause !== undefined)
+        yield* recordHostCauseIn(tx, {
+          workUnitId: verification.id,
+          runnerId: lease.leaseOwnerId,
+          hostCause: crashed.hostCause
+        })
 
       return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
     }

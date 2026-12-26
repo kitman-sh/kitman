@@ -380,6 +380,7 @@ export const MissionEvents = Context.Reference<{
   readonly gateReady: (event: MissionGateReady) => Effect.Effect<void>
   readonly statusChanged: (event: MissionFieldChanged) => Effect.Effect<void>
   readonly leadChanged: (event: MissionFieldChanged) => Effect.Effect<void>
+  readonly targetDateChanged: (event: MissionFieldChanged) => Effect.Effect<void>
   /** The Vision it serves changed, from and to a Vision's id. */
   readonly visionChanged: (event: MissionFieldChanged) => Effect.Effect<void>
 }>('@kitman/tasks/MissionEvents', {
@@ -388,6 +389,7 @@ export const MissionEvents = Context.Reference<{
     gateReady: () => Effect.void,
     statusChanged: () => Effect.void,
     leadChanged: () => Effect.void,
+    targetDateChanged: () => Effect.void,
     visionChanged: () => Effect.void
   })
 })
@@ -660,6 +662,8 @@ export class LabelRepository extends Context.Service<
     readonly among: (workspaceId: string, labelIds: readonly LabelId[]) => Effect.Effect<readonly Label[]>
     readonly find: (labelId: LabelId) => Effect.Effect<Option.Option<Label>>
     readonly insert: (label: Label) => Effect.Effect<void>
+    /** The Workspace's Label of this one's name, ignoring case; `label` itself, now inserted, when it has none. */
+    readonly ensure: (label: Label) => Effect.Effect<Label>
     readonly update: (label: Label) => Effect.Effect<void>
     /** Removes the Label and takes it off its Tasks. */
     readonly delete: (labelId: LabelId) => Effect.Effect<void>

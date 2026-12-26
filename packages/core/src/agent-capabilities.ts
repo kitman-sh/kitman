@@ -437,7 +437,11 @@ export const KitmanAgentCapabilities = [
         })
       )
     }),
-    output: Schema.Struct({ memoryId: Id, status: Schema.Literal('proposed') }),
+    output: Schema.Struct({
+      /** Absent when an open proposal already says the same. */
+      memoryId: Schema.optionalKey(Id),
+      status: Schema.Literals(['proposed', 'already_proposed'])
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
   },
   {

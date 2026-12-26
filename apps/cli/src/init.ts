@@ -38,6 +38,7 @@ import { installManagedKitman, managedKitmanPath, runningManagedInstall } from '
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
 import { toStoredSession } from './oauth'
+import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
 import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
@@ -49,6 +50,7 @@ type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Err
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
 
 type RunnerServiceSpec = {
+  readonly runnerId: string
   readonly name: string
   /** The systemd slice it runs in, which holds its Step scopes too. */
   readonly slice: string
@@ -449,12 +451,19 @@ const runnerServiceStep = (
     const spec = yield* managedRunnerService(runnerId, apiUrl)
     const service = yield* runnerService(spec)
 
-    if (service === 'unsupported')
+    if (service.state === 'unsupported')
       return yield* step('Runner service', 'skipped', `start it yourself with kitman runner start ${runnerId}`)
 
-    if (service === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+    if (service.state === 'foreign')
+      return yield* step(
+        'Runner service',
+        'skipped',
+        `${foreignRunnerServiceNote(service.file, runnerId)}; remove it and run this again, or start the Runner yourself with kitman runner start ${runnerId}`
+      )
 
-    if (service === 'running') yield* restartRunnerService(spec.name)
+    if (service.state === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+
+    if (service.state === 'running') yield* restartRunnerService(spec.name)
     yield* step('Runner service', change.fresh ? 'set_up' : 'repaired', 'started')
   })
 
@@ -476,6 +485,7 @@ export const managedRunnerService = (runnerId: string, apiUrl: string) =>
     const path = Option.getOrElse(yield* Config.option(Config.String('PATH')), () => '/usr/local/bin:/usr/bin:/bin')
 
     return {
+      runnerId,
       name: runnerServiceName(runnerId),
       slice: runnerSliceName(runnerId),
       command: [kitman, 'runner', 'start', '--runner', runnerId, '--api-url', apiUrl],
@@ -716,6 +726,172 @@ export const runnerServiceLog = (name: string) =>
     return path.join(yield* Config.String('HOME'), 'Library', 'Logs', 'kitman', `${name}.log`)
   })
 
+/** The text of `path`, or `undefined` when there is no such file; fails when it cannot be read. */
+const readIfPresent = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(
+    Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined)
+  )
+
+/** The texts of the systemd unit `file`'s own drop-ins, in the order systemd applies them. */
+const runnerServiceDropIns = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = `${file}.d`
+
+    const names = yield* fs
+      .readDirectory(directory)
+      .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed<string[]>([])))
+
+    const dropIns = names.filter(name => name.endsWith('.conf')).sort()
+    const texts = yield* Effect.forEach(dropIns, name => readIfPresent(path.join(directory, name)))
+
+    return texts.map(text => text ?? '')
+  })
+
+/** A service definition with its drop-ins; the blank line ends a directive that the file before leaves continued. */
+const definitionWithDropIns = (definition: string, dropIns: readonly string[]) => [definition, ...dropIns].join('\n\n')
+
+/**
+ * The user service definition `file`, with a systemd unit's own drop-ins after it, or `undefined` when there is no such
+ * file; fails when any of them cannot be read.
+ */
+export const runnerServiceDefinition = (file: string) =>
+  Effect.gen(function* () {
+    const definition = yield* readIfPresent(file)
+
+    return definition === undefined ? undefined : definitionWithDropIns(definition, yield* runnerServiceDropIns(file))
+  })
+
+/** Whether a drop-in of the systemd unit `file` sets its command, so rewriting `file` would not change what it runs. */
+export const runnerServiceCommandInDropIn = (file: string) =>
+  runnerServiceDropIns(file).pipe(
+    Effect.map(texts => texts.some(text => unitLines(text, ['ExecStart']).some(line => line.assigns))),
+    Effect.orElseSucceed(() => true)
+  )
+
+/** The files the service manager loaded a service from; `held` when it holds a service of that name at all. */
+type LoadedFiles = {
+  readonly held: boolean
+  readonly fragment: string | undefined
+  readonly dropIns: readonly string[]
+}
+
+const startsRunner = (platform: NodeJS.Platform, definition: string, runnerId: string) =>
+  serviceRunnerStart(platform, definition)?.runnerId === runnerId
+
+/** The file Kitman writes Runner `runnerId`'s service to, when what is there is unreadable or does not start it. */
+const foreignInstalledFile = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+    const file = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+
+    const ours = yield* runnerServiceDefinition(file).pipe(
+      Effect.map(definition => definition === undefined || startsRunner(platform, definition, runnerId)),
+      Effect.orElseSucceed(() => false)
+    )
+
+    return ours ? undefined : file
+  })
+
+/**
+ * The file the service manager loaded the service of Runner `runnerId`'s name from, in whichever directory, when it or
+ * a drop-in it loaded is unreadable or gone, or it does not start the Runner; the service's name when it has no file,
+ * as one started with `systemd-run`. One since deleted from where Kitman writes it is not foreign, so that Kitman can
+ * write it again.
+ */
+const foreignLoadedFile = (runnerId: string, loaded: LoadedFiles | undefined) =>
+  Effect.gen(function* () {
+    if (loaded === undefined) return undefined
+    const { fragment, dropIns } = loaded
+
+    if (fragment === undefined) return loaded.held ? runnerServiceName(runnerId) : undefined
+    const { platform } = yield* ServiceManager
+    const installed = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+
+    const ours = yield* Effect.gen(function* () {
+      const definition = yield* readIfPresent(fragment)
+
+      if (definition === undefined) return fragment === installed
+      const texts = (yield* Effect.forEach(dropIns, readIfPresent)).filter(text => text !== undefined)
+
+      return (
+        texts.length === dropIns.length && startsRunner(platform, definitionWithDropIns(definition, texts), runnerId)
+      )
+    }).pipe(Effect.orElseSucceed(() => false))
+
+    return ours ? undefined : fragment
+  })
+
+/**
+ * The file that defines a service of Runner `runnerId`'s name, installed or loaded, that Kitman does not recognise as
+ * starting it, if there is one. Only the installed file is judged when the service manager cannot be asked.
+ */
+export const foreignRunnerServiceFile = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+
+    if (platform !== 'linux' && platform !== 'darwin') return undefined
+    const installed = yield* foreignInstalledFile(runnerId)
+
+    if (installed !== undefined) return installed
+    const name = runnerServiceName(runnerId)
+
+    const loaded: LoadedFiles | undefined =
+      platform === 'darwin'
+        ? yield* loadedLaunchAgent(name).pipe(Effect.orElseSucceed(() => undefined))
+        : yield* loadedRunnerService(name).pipe(Effect.orElseSucceed(() => undefined))
+
+    return yield* foreignLoadedFile(runnerId, loaded)
+  })
+
+/** Whether a systemd drop-in sets `KITMAN_API_URL`, or takes an environment from a file, which is not read. */
+const mayNameControlPlane = (dropIn: string) =>
+  unitLines(dropIn, ['EnvironmentFile']).some(line => line.assigns) ||
+  unitLines(dropIn, ['Environment', 'PassEnvironment']).some(
+    line => line.assigns && line.text.includes('KITMAN_API_URL')
+  )
+
+/**
+ * Whether a drop-in systemd loaded for the unit `file` from outside its own drop-in directory may change its command, or
+ * the control plane when the command, `start`, names none, neither of which `runnerServiceDefinition` then shows; so
+ * too when systemd cannot be asked.
+ */
+export const runnerServiceChangedElsewhere = ({ runnerId, apiUrl }: RunnerStart, file: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return false
+    const { dropIns } = yield* loadedRunnerService(runnerServiceName(runnerId))
+    const elsewhere = dropIns.filter(dropIn => !dropIn.startsWith(`${file}.d/`))
+    const texts = yield* Effect.forEach(elsewhere, readIfPresent)
+
+    return texts.some(
+      text =>
+        text === undefined ||
+        unitLines(text, ['ExecStart']).some(line => line.assigns) ||
+        (apiUrl === undefined && mayNameControlPlane(text))
+    )
+  }).pipe(Effect.orElseSucceed(() => true))
+
+export const foreignRunnerServiceNote = (file: string, runnerId: string) =>
+  `${file} is not a service Kitman recognises as starting Runner ${runnerId}, so it is left as it is`
+
+/**
+ * Restarts Runner `runnerId`'s systemd service from this process, the Runner; not one of its name that Kitman does not
+ * recognise, unless systemd runs this process as it.
+ */
+export const restartOwnRunnerService = (runnerId: string) =>
+  Effect.gen(function* () {
+    const name = runnerServiceName(runnerId)
+
+    const loaded = yield* loadedRunnerService(name)
+
+    const foreign = (yield* foreignInstalledFile(runnerId)) ?? (yield* foreignLoadedFile(runnerId, loaded))
+
+    if (foreign !== undefined && loaded.mainPid !== String(process.pid)) return
+
+    yield* restartRunnerService(name)
+  })
+
 export const restartRunnerService = (name: string) =>
   Effect.gen(function* () {
     const manager = yield* ServiceManager
@@ -763,6 +939,22 @@ const launchdDomain = Effect.gen(function* () {
   return `gui/${(yield* manager.run('id', ['-u'])).trim()}`
 })
 
+/** What launchd has loaded of the user agent `name`: its state and the file it loaded it from; `undefined` when nothing. */
+const loadedLaunchAgent = (name: string) =>
+  Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
+      Effect.map(printed => ({
+        state: /^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded',
+        held: true,
+        fragment: /^\s*path = (.+)$/mu.exec(printed)?.[1]?.trim(),
+        dropIns: []
+      })),
+      Effect.orElseSucceed(() => undefined)
+    )
+  })
+
 /** The state the service manager reports for the user service `name`, or `undefined` off Linux and macOS. */
 export function runnerServiceState(name: string) {
   return Effect.gen(function* () {
@@ -774,11 +966,7 @@ export function runnerServiceState(name: string) {
         Effect.orElseSucceed(() => 'systemd: not running')
       )
 
-    if (manager.platform === 'darwin')
-      return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
-        Effect.map(printed => `launchd: ${/^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded'}`),
-        Effect.orElseSucceed(() => 'launchd: not installed')
-      )
+    if (manager.platform === 'darwin') return `launchd: ${(yield* loadedLaunchAgent(name))?.state ?? 'not installed'}`
 
     return undefined
   })
@@ -838,7 +1026,7 @@ type UnitLine = {
  * The lines of a systemd unit, each with its section and whether it assigns one of `[Service]` `keys`. A line ending
  * in a backslash continues on the next, comment lines inside a continuation do not end it, and a blank line does.
  */
-const unitLines = (definition: string, keys: readonly string[]) => {
+export const unitLines = (definition: string, keys: readonly string[]) => {
   const assignment = new RegExp(`^\\s*(?:${keys.join('|')})\\s*=`, 'u')
   const lines: UnitLine[] = []
   let section = ''
@@ -901,8 +1089,8 @@ const replaceFile = (file: string, content: string) =>
 
 /**
  * What systemd has loaded of the user unit `name`: whether it is active, whether its files changed since, the slice
- * its loaded definition names, the slice it runs in now, the file it loaded it from and its main process. `Slice` changes on a reload; the process moves only on a
- * restart.
+ * its loaded definition names, the slice it runs in now, the files it loaded it from and its main process. `Slice`
+ * changes on a reload; the process moves only on a restart.
  */
 const loadedRunnerService = (name: string) =>
   Effect.gen(function* () {
@@ -910,45 +1098,60 @@ const loadedRunnerService = (name: string) =>
       '--user',
       'show',
       `${name}.service`,
-      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
+      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,DropInPaths,MainPID'
     ])
 
     const property = (key: string) => new RegExp(`^${key}=(.*)$`, 'mu').exec(shown)?.[1]?.trim()
 
     return {
       active: property('ActiveState') === 'active',
+      held: !['inactive', 'failed', '', undefined].includes(property('ActiveState')),
       needsReload: property('NeedDaemonReload') === 'yes',
       slice: property('Slice'),
       runsIn: property('ControlGroup')?.split('/').at(-2),
-      fragment: property('FragmentPath'),
+      fragment: property('FragmentPath') || undefined,
+      // A path may itself hold spaces, but each is absolute.
+      dropIns:
+        property('DropInPaths')
+          ?.split(/ (?=\/)/u)
+          .filter(Boolean) ?? [],
       mainPid: property('MainPID')
     }
   })
 
 /**
- * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it unless it
+ * Whether systemd loaded Runner `runnerId`'s unit from `file`, where Kitman writes it, and `definition`, its text, is
+ * one Kitman wrote and recognises as starting the Runner.
+ */
+const isManagedUnit = (runnerId: string, file: string, definition: string, loaded: LoadedFiles) =>
+  Effect.gen(function* () {
+    if (loaded.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition)) return false
+
+    return ((yield* foreignInstalledFile(runnerId)) ?? (yield* foreignLoadedFile(runnerId, loaded))) === undefined
+  })
+
+/**
+ * Moves Runner `runnerId`'s existing systemd unit into `slice`, changing only its `Slice=` line, and restarts it unless it
  * already runs there. `overridden`: once loaded, it still names another slice, as a drop-in sets it, so it is left
  * as it runs. `enable` also starts it at login. `managedOnly`: `unmanaged`, untouched, unless systemd loaded it from
- * the file Kitman writes and that file is one Kitman wrote.
+ * the file Kitman writes and that file is one Kitman wrote and recognises as starting the Runner.
  */
 export const runnerServiceIntoSlice = (
-  name: string,
+  runnerId: string,
   slice: string,
   options: { readonly enable: boolean; readonly managedOnly?: boolean }
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const rewritten = unitInSlice(definition, slice)
     const changed = rewritten !== definition
     const before = yield* loadedRunnerService(name)
 
-    if (
-      options.managedOnly === true &&
-      (before.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition))
-    )
+    if (options.managedOnly === true && !(yield* isManagedUnit(runnerId, file, definition, before)))
       return 'unmanaged' as const
 
     if (changed) yield* replaceFile(file, rewritten)
@@ -971,23 +1174,23 @@ export const runnerServiceIntoSlice = (
   })
 
 /**
- * Gives the systemd unit `name`, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
+ * Gives Runner `runnerId`'s systemd unit, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
  * it sets none, and reloads it, as it does a unit whose file changed since systemd loaded it; the stop timeout applies
  * from the next stop, so the running Runner is not restarted. A unit that sets one, as a person may, is left as it is.
- * `ownPid`: `unmanaged` unless the unit's main process is this one.
+ * `unmanaged` when Kitman does not recognise it as starting the Runner, or, given `ownPid`, that is not its main process.
  */
-export const runnerServiceStopTimeout = (name: string, options: { readonly ownPid?: number } = {}) =>
+export const runnerServiceStopTimeout = (runnerId: string, options: { readonly ownPid?: number } = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const loaded = yield* loadedRunnerService(name)
 
     if (
-      loaded.fragment !== file ||
-      !/^Description=Kitman Runner\b/mu.test(definition) ||
-      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid))
+      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid)) ||
+      !(yield* isManagedUnit(runnerId, file, definition, loaded))
     )
       return 'unmanaged' as const
 
@@ -1003,13 +1206,19 @@ export const runnerServiceStopTimeout = (name: string, options: { readonly ownPi
 
 /**
  * Writes the service definition, and (re)starts it when the definition changed or it is not running. A stop timeout
- * the unit sets is kept, and one it lacks is added to a running unit with a reload only.
+ * the unit sets is kept, and one it lacks is added to a running unit with a reload only. `foreign`: `file`, of
+ * that name, installed or loaded, is not recognised as starting the Runner, so the service is left as it is.
  */
 export function runnerService(spec: RunnerServiceSpec) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const manager = yield* ServiceManager
+
+    if (manager.platform !== 'linux' && manager.platform !== 'darwin') return { state: 'unsupported' as const }
+    const installed = yield* foreignInstalledFile(spec.runnerId)
+
+    if (installed !== undefined) return { state: 'foreign' as const, file: installed }
 
     const define = (file: string, content: string) =>
       Effect.gen(function* () {
@@ -1021,6 +1230,10 @@ export function runnerService(spec: RunnerServiceSpec) {
       })
 
     if (manager.platform === 'linux') {
+      const loaded = yield* loadedRunnerService(spec.name)
+      const foreign = yield* foreignLoadedFile(spec.runnerId, loaded)
+
+      if (foreign !== undefined) return { state: 'foreign' as const, file: foreign }
       const unit = `${spec.name}.service`
       const file = yield* runnerServiceFile(manager.platform, spec.name)
       const content = systemdUnit(spec)
@@ -1032,18 +1245,14 @@ export function runnerService(spec: RunnerServiceSpec) {
       const wanted = differsOnlyInStopTimeout && setsOtherStopTimeout(existing) ? existing : content
 
       // The stop timeout applies from the next stop, so a running Runner is reloaded for it, not restarted.
-      if (differsOnlyInStopTimeout) {
-        const loaded = yield* loadedRunnerService(spec.name)
+      if (differsOnlyInStopTimeout && loaded.active) {
+        const changed = existing !== wanted
 
-        if (loaded.active) {
-          const changed = existing !== wanted
+        if (changed) yield* replaceFile(file, wanted)
 
-          if (changed) yield* replaceFile(file, wanted)
+        if (changed || loaded.needsReload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
 
-          if (changed || loaded.needsReload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
-
-          return 'running'
-        }
+        return { state: 'running' as const }
       }
 
       const changed = yield* define(file, wanted)
@@ -1052,24 +1261,24 @@ export function runnerService(spec: RunnerServiceSpec) {
       yield* manager.run('systemctl', ['--user', 'enable', unit])
       yield* manager.run('systemctl', ['--user', 'restart', unit])
 
-      return changed ? 'installed' : 'started'
+      return { state: changed ? ('installed' as const) : ('started' as const) }
     }
 
-    if (manager.platform === 'darwin') {
-      const label = launchdLabel(spec.name)
-      const file = yield* runnerServiceFile(manager.platform, spec.name)
-      const log = yield* runnerServiceLog(spec.name)
-      yield* fs.makeDirectory(path.dirname(log), { recursive: true })
-      const changed = yield* define(file, launchdPlist(label, spec, log))
+    const loaded = yield* loadedLaunchAgent(spec.name)
+    const foreign = yield* foreignLoadedFile(spec.runnerId, loaded)
 
-      if (!changed && (yield* runnerServiceState(spec.name)) === 'launchd: running') return 'running'
-      const domain = yield* launchdDomain
-      yield* Effect.ignore(manager.run('launchctl', ['bootout', `${domain}/${label}`]))
-      yield* manager.run('launchctl', ['bootstrap', domain, file])
+    if (foreign !== undefined) return { state: 'foreign' as const, file: foreign }
+    const label = launchdLabel(spec.name)
+    const file = yield* runnerServiceFile(manager.platform, spec.name)
+    const log = yield* runnerServiceLog(spec.name)
+    yield* fs.makeDirectory(path.dirname(log), { recursive: true })
+    const changed = yield* define(file, launchdPlist(label, spec, log))
 
-      return changed ? 'installed' : 'started'
-    }
+    if (!changed && loaded?.state === 'running') return { state: 'running' as const }
+    const domain = yield* launchdDomain
+    yield* Effect.ignore(manager.run('launchctl', ['bootout', `${domain}/${label}`]))
+    yield* manager.run('launchctl', ['bootstrap', domain, file])
 
-    return 'unsupported'
+    return { state: changed ? ('installed' as const) : ('started' as const) }
   })
 }

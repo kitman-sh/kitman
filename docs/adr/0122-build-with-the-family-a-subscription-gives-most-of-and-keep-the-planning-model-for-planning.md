@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-23
+- Amended by: [ADR-0135](0135-review-code-with-sonnet-and-plans-with-opus.md) (Claude Sonnet reviews code, Claude Opus reviews plans, and no review goes to a Google model)
 - Amends: [ADR-0114](0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md) (the shipped order of models per role, the roles it orders them for, and how cross-vendor review reorders them)
 
 ## Context

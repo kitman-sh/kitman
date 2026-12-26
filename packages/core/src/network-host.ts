@@ -20,14 +20,74 @@ export const NetworkHost = Schema.String.check(
 export const networkHostRefused =
   'A network host is localhost, a name with a dot, or *. and a domain of two or more labels, with an optional :port from 1 to 65535; open network is an Agent declaration, not a host'
 
-/** The Team whose agent Steps and checks may reach a host; a repository names its own in kitman.config.ts. */
-export const NetworkHostScope = Schema.Struct({ teamId: Id })
+const splitPort = (entry: string) => {
+  const lowered = entry.toLowerCase()
+  const match = /^(.*):(\d+)$/u.exec(lowered)
+
+  return { name: match?.[1] ?? lowered, port: match?.[2] }
+}
+
+const coversName = (one: string, other: string) => (one.startsWith('*.') ? other.endsWith(one.slice(1)) : other === one)
+
+/** Whether `block` covers all `entry` names: `*.domain` every name under it, and one without a port every port. */
+const covers = (block: string, entry: string) => {
+  const blocked = splitPort(block)
+  const { name, port } = splitPort(entry)
+
+  return (blocked.port === undefined || blocked.port === port) && coversName(blocked.name, name)
+}
+
+/** Whether some address is in both: neither need cover the whole of the other. */
+export const networkHostsOverlap = (one: string, other: string) => {
+  const a = splitPort(one)
+  const b = splitPort(other)
+
+  return (
+    (a.port === undefined || b.port === undefined || a.port === b.port) &&
+    (coversName(a.name, b.name) || coversName(b.name, a.name))
+  )
+}
+
+/** Whether one of `blocked` covers the whole of `entry`. */
+export const isHostBlocked = (blocked: readonly string[], entry: string) => blocked.some(block => covers(block, entry))
+
+/** `hosts` without those `blocked` covers. One it covers only in part stays, for a proxy to refuse that part. */
+export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
+  hosts.filter(host => !isHostBlocked(blocked, host))
+
+/** What a network host does: `allow` adds to what may be reached, and `block` wins over every allowance. */
+export const NetworkHostEffect = Schema.Literals(['allow', 'block'])
+
+export type NetworkHostEffect = (typeof NetworkHostEffect)['Type']
+
+/** A host a Work Unit may not reach, whatever allows it, and whose block it is: the Workspace's when both block it. */
+export const BlockedNetworkHost = Schema.Struct({
+  host: NetworkHost,
+  level: Schema.Literals(['workspace', 'team'])
+})
+
+export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
+
+const WorkspaceLevel = Schema.Literal('workspace')
+
+/**
+ * Whose agent Steps and checks a host applies to: the whole Workspace's, one Team's, or one Run's and its Child Runs'. A
+ * repository names its own in kitman.config.ts. A Run only allows, never blocks.
+ */
+export const NetworkHostScope = Schema.Union([
+  Schema.Struct({ level: WorkspaceLevel }),
+  Schema.Struct({ teamId: Id }),
+  Schema.Struct({ runId: Id })
+])
 
 export type NetworkHostScope = (typeof NetworkHostScope)['Type']
 
+/** Without `teamId` or `runId` it is the Workspace's. */
 export const NetworkHostSummary = Schema.Struct({
   host: NetworkHost,
-  teamId: Id,
+  effect: NetworkHostEffect,
+  teamId: Schema.optionalKey(Id),
+  runId: Schema.optionalKey(Id),
   addedByActorType: ActorType,
   addedByActorId: Schema.String,
   addedAt: Timestamp
@@ -39,7 +99,15 @@ export const NetworkHostList = Schema.Struct({ items: Schema.Array(NetworkHostSu
 
 export type NetworkHostList = (typeof NetworkHostList)['Type']
 
-/** Narrows a listing to a Team's hosts; every host of the Workspace without it. */
-export const NetworkHostQuery = Schema.Struct({ teamId: Schema.optionalKey(Id) })
+/**
+ * Narrows a listing to the hosts of one level and to one effect; without a level, the Workspace's and every Team's, and
+ * without an effect both. A Run's are listed only by its `runId`.
+ */
+export const NetworkHostQuery = Schema.Struct({
+  level: Schema.optionalKey(WorkspaceLevel),
+  teamId: Schema.optionalKey(Id),
+  runId: Schema.optionalKey(Id),
+  effect: Schema.optionalKey(NetworkHostEffect)
+})
 
 export type NetworkHostQuery = (typeof NetworkHostQuery)['Type']
