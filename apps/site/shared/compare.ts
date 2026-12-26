@@ -62,7 +62,7 @@ export const conductorRows: readonly Row[] = [
   {
     topic: 'Agents',
     kitman: {
-      text: 'Claude Code, Pi and OpenCode. Codex and Antigravity too, but not in the default sandbox yet.',
+      text: 'Claude Code and Pi. Codex and Antigravity too, but not in the default sandbox yet.',
       to: '/docs/start/machine'
     },
     other: [
