@@ -58,7 +58,12 @@ export const mediatedMachines = (socket: string) => {
     /** Makes a machine that asks its binding about each TCP connection. With `allowedHosts`, smolvm looks up no other name. */
     create: (
       image: string,
-      options: { readonly allowedHosts?: readonly string[]; readonly diskVolumes?: readonly string[] } = {}
+      options: {
+        readonly allowedHosts?: readonly string[]
+        readonly diskVolumes?: readonly string[]
+        readonly cpus?: number
+        readonly memoryMb?: number
+      } = {}
     ) =>
       made(name =>
         ask(Machine, 'POST', '', {
