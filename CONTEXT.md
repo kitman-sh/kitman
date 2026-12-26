@@ -264,6 +264,24 @@ _Avoid_: Codebase, manifest, repo config
 
 Something a person sees, such as a web app or a desktop window. A repository declares how to bring it up, where to find it and which files affect it under `surfaces` in its Repository Profile. A running Surface belongs to one StepAttempt: the Runner that executes the attempt brings it up from a checkout at a pinned commit, with the definition approved on the target branch, and tears it down when the attempt ends. The attempt is an agent Step's, or a `capture` or `captureBaseline` Step's, whose Runner runs the Surface's capture hook and keeps what it took as [Run Files](#run-file). A Loop needs the `surfaces` capability to have one brought up, and only ever holds a reference to it, never its address or the Secrets that prepare it: those the approved definition names go to its `prepare` hook alone ([ADR-0116](docs/adr/0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)).
 
+## Capture
+
+A picture of one target of a [Surface](#surface), such as a page, in one of its variants, such as a phone width or the dark scheme, kept as a [Run File](#run-file); or the record that the target was missing. A baseline Capture is taken at the settled base head, for comparison with the change's head.
+
+_Avoid_: screenshot (for the domain record), walkthrough (that is a Step's captioned screenshots), snapshot
+
+## Look
+
+The part of a [Build](#build-loop)'s review rounds that captures the [Surfaces](#surface) a change touches, before and after, and judges the after against the before and the Surface's guide. Its findings are review findings; only an objective defect or a breach of the guide blocks, never taste.
+
+_Avoid_: visual review, visual QA, screenshot diff
+
+## UX Patrol Loop
+
+The software-engineering Kit's Loop that walks every page of a [Surface](#surface), or of a deployed address, captures each, and files a Task with its Captures as evidence for each problem it confirms, without refiling one an earlier patrol filed. A Team runs it on a [Schedule](#schedule).
+
+_Avoid_: Patrol (alone), crawler, audit Loop
+
 ## Repository Command
 
 A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Three names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. `build` is not reserved: with `platforms` it is the command that builds and pushes the repository's images for each of them, and without `platforms` it is an ordinary command. A Loop calls checks and Repository Commands by name, never a stack's own tools.
@@ -275,6 +293,12 @@ _Avoid_: verb, script (for the purpose)
 The one status Kitman computes on the server for a Runner, Run, Task, Mission or Release, and for a repository's release standing, which every page, client and decision shows as it is: its kind, the role that decides how it looks, the word a person reads, why in words, since when, the one action a person can take, and the facts behind the words. No client derives a status of its own ([ADR-0117](docs/adr/0117-project-one-status-per-entity-on-the-server.md)).
 
 _Avoid_: health (for a status), display status, computed status
+
+## Narrator
+
+What turns Kitman's domain data into words a person reads: Events into sentences that name people, Tasks and Missions, a run of the same Event into one line, times into relative times, and step paths into named Steps. Raw identifiers, event types and times stay behind _Details_ ([ADR-0118](docs/adr/0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md)).
+
+_Avoid_: formatter, event log (for what a person reads)
 
 ## ForgeConnection
 
