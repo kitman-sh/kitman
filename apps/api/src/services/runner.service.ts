@@ -732,7 +732,6 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: { readonly step: string; readonly proposal: ProposeInput }
   ) => ReturnType<ProgramRunStoreValue['propose']>
-  /** Proposes a Mission PM's lesson as Memory about the Mission or its Vision, for that Memory's reviewers. */
   readonly proposeLesson?: (
     caller: ProgramCaller,
     runnerId: string,

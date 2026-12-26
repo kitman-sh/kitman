@@ -558,15 +558,28 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${refused}. ${reason}` })
   })
 
-/** Proposes the diagnosis's lesson for its reviewers; a refusal is journaled and holds nothing else back. */
+const proposedAs = (step: string, missionId: string, lesson: Lesson) =>
+  proposeLesson(step, { missionId, ...lesson }).pipe(
+    Effect.catchTag('StepFailed', ({ code, reason }) =>
+      Effect.succeed({ status: 'refused' as const, code, why: reason })
+    )
+  )
+
+/**
+ * Proposes the diagnosis's lesson for its reviewers, about the Mission when people who may not read the Mission see its
+ * Vision; a refusal is journaled and holds nothing else back.
+ */
 const propose = (stuck: Stuck, lesson: Lesson) =>
   Effect.gen(function* () {
     const { key, missionId } = stuck
-    const about = lesson.about === 'mission' ? `Mission ${missionId}` : `the Vision of Mission ${missionId}`
+    const first = yield* proposedAs(`lesson:${key}`, missionId, lesson)
+    const narrower = first.status === 'refused' && first.code === 'vision_seen_more_widely'
 
-    const proposed = yield* proposeLesson(`lesson:${key}`, { missionId, ...lesson }).pipe(
-      Effect.catchTag('StepFailed', refused => Effect.succeed({ status: 'refused' as const, why: refused.reason }))
-    )
+    const proposed = narrower
+      ? yield* proposedAs(`lesson_mission:${key}`, missionId, { ...lesson, about: 'mission' })
+      : first
+
+    const about = narrower || lesson.about === 'mission' ? `Mission ${missionId}` : `the Vision of Mission ${missionId}`
 
     switch (proposed.status) {
       case 'proposed':

@@ -355,6 +355,22 @@ describe('a lesson the diagnosis returns', () => {
     expect(requests(ran, 'propose_lesson')).toEqual([{ missionId, ...lesson, about: 'vision' }])
   })
 
+  it('is proposed about the Mission instead when its Vision is seen more widely', async () => {
+    const ran = await learned(
+      { ...lesson, about: 'vision' },
+      { hostSteps: { [`lesson:${again}`]: scriptedFailure('Seen more widely', 'vision_seen_more_widely') } }
+    )
+
+    const [proposed] = actions(ran).filter(action => action.kind.startsWith('lesson_'))
+
+    expect(requests(ran, 'propose_lesson')).toEqual([
+      { missionId, ...lesson, about: 'vision' },
+      { missionId, ...lesson }
+    ])
+    expect(kinds(ran)).toEqual(['handed_on', 'lesson_proposed', 'parked'])
+    expect(proposed?.reason).toContain(`about Mission ${missionId} as Memory`)
+  })
+
   it('is not proposed twice while the first is open, which is journaled with nothing of the open proposal', async () => {
     const first = failedAgain()
     const other = failedBuild({ runId: 'build-2', taskId: 'task-2', attempt: 2, retriedByRunId: 'pm-child-1' })

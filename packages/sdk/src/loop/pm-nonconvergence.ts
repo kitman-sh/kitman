@@ -143,7 +143,6 @@ export const StopIdleRunStep = defineStep({
   double: () => Effect.succeed({ outcome: 'stopped' as const })
 })
 
-/** What a PM learned, in the words of the Memory it becomes, and whether it is about the Mission or its Vision. */
 export const Lesson = Schema.Struct({ text: MemoryContent, about: Schema.Literals(['mission', 'vision']) })
 
 export type Lesson = typeof Lesson.Type
@@ -152,7 +151,6 @@ export const ProposeLessonRequest = Schema.Struct({ missionId: Schema.String, ..
 
 export type ProposeLessonRequest = typeof ProposeLessonRequest.Type
 
-/** `already_proposed`: an open proposal says the same, so nothing was stored; it tells nothing of that proposal. */
 export const LessonProposed = Schema.Union([
   Schema.Struct({ status: Schema.Literal('proposed'), memoryId: Schema.String }),
   Schema.Struct({ status: Schema.Literal('already_proposed') })
@@ -208,9 +206,7 @@ export const stopIdleRun = (name: string, request: typeof StopIdleRunStep.reques
   StopIdleRunStep.step(name, request)
 
 /**
- * Proposes a lesson as Memory about the Mission, or its Vision, for the people who review that Memory; it is never
- * accepted here. While an open proposal about the same subject says the same, nothing is stored and it answers
- * `already_proposed`. The same authority as `stopIdleRun`; a lesson about the Vision of a Mission that serves none
- * fails with `mission_without_vision`, and a subject the Run's Delivery Owner cannot see with `not_found`.
+ * Proposes a lesson as Memory about the Mission, or its Vision, for that Memory's reviewers. About the Vision it fails
+ * with `vision_seen_more_widely` unless everyone who may see the Vision may read this Run and the Mission.
  */
 export const proposeLesson = (name: string, request: ProposeLessonRequest) => ProposeLessonStep.step(name, request)

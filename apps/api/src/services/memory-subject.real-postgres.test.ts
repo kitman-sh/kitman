@@ -6,6 +6,7 @@ import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { Notifications } from '@kitman/tasks/application'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
@@ -107,10 +108,15 @@ const fanout = Layer.effect(
   ).pipe(Effect.map(runtime => LiveEventFanoutService.of(runtime)))
 )
 
+/** Set while no Notification can be stored. */
+let unreachable = false
+
 const recordingNotifications = Notifications.of({
   ...silentNotifications,
   notify: input =>
     Effect.sync(() => {
+      if (unreachable) throw new Error('No Notification can be stored')
+
       if ('deciders' in input) deciders.push({ memoryId: input.subject.id, deciders: input.deciders })
     })
 })
@@ -436,6 +442,8 @@ contract('Memory about a Vision or a Mission on real PostgreSQL', () => {
     Effect.gen(function* () {
       const text = 'Build exports without the PDF library.'
 
+      const recorded: string[] = []
+
       const proposeLesson = as(lead, memories =>
         programProposals({
           // SAFETY: test double; a lesson reads neither forge content nor Proposals.
@@ -443,13 +451,16 @@ contract('Memory about a Vision or a Mission on real PostgreSQL', () => {
           memories,
           // SAFETY: as above.
           proposals: {} as never
-        }).proposeLesson({
-          runId: 'pm-run-1',
-          workspaceId,
-          actsFor: lead.actorId,
-          subject: { missionId: ledMission },
-          text
-        })
+        }).proposeLesson(
+          {
+            runId: 'pm-run-1',
+            workspaceId,
+            actsFor: lead.actorId,
+            subject: { missionId: ledMission },
+            text
+          },
+          (_tx, subject) => Effect.sync(() => void recorded.push(subject.id))
+        )
       )
 
       const proposed = yield* proposeLesson
@@ -470,6 +481,21 @@ contract('Memory about a Vision or a Mission on real PostgreSQL', () => {
         expect.arrayContaining([lead.actorId, owner.actorId, admin.actorId])
       )
       expect(yield* proposeLesson).toEqual({ status: 'already_proposed' })
+      expect(recorded).toEqual([memory?.id])
+    })
+  )
+
+  it.live('stores no proposal whose reviewers cannot be told', () =>
+    Effect.gen(function* () {
+      unreachable = true
+
+      const told = yield* Effect.exit(propose(agent, { missionId: ledMission }, 'Tell its reviewers.'))
+
+      unreachable = false
+
+      expect(Exit.isFailure(told)).toBe(true)
+      expect(yield* waiting('tell its reviewers')).toEqual([])
+      expect((yield* propose(agent, { missionId: ledMission }, 'Tell its reviewers.')).status).toBe('proposed')
     })
   )
 

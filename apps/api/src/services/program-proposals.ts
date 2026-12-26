@@ -1,4 +1,4 @@
-import type { CitedSubject, PmLesson, ProgramRunStoreValue, Readable, TranscriptCitation } from '@kitman/application'
+import type { CitedSubject, ProgramRunStoreValue, Readable, TranscriptCitation } from '@kitman/application'
 import { ProposalSafeString } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -28,6 +28,8 @@ export type ProposeInput =
 
 type Make = Parameters<ProgramRunStoreValue['propose']>[2]
 
+type MakeLesson = Parameters<ProgramRunStoreValue['proposeLesson']>[2]
+
 const human = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
 
 /**
@@ -56,22 +58,21 @@ export const programProposals = (services: {
     (userId: string, workspaceId: string): Readable =>
     scope =>
       services.forgeContent.readable(human(userId), { workspaceId, ...scope }),
-  /** Proposes a PM's lesson as an agent, whose Memory its subject's reviewers always decide. */
-  proposeLesson: ({ runId, workspaceId, actsFor, subject, text }: PmLesson) =>
+  proposeLesson: (({ runId, workspaceId, actsFor, subject, text }, record) =>
     services.memories
-      .propose(loopActor({ id: runId, actsFor }), workspaceId, {
-        ...subject,
-        content: text,
-        sourceType: 'run',
-        sourceId: runId
-      })
+      .propose(
+        loopActor({ id: runId, actsFor }),
+        workspaceId,
+        { ...subject, content: text, sourceType: 'run', sourceId: runId },
+        (tx, memory) => record(tx, { kind: 'memory', id: memory.id })
+      )
       .pipe(
         Effect.map(memory =>
           memory.status === 'already_proposed'
             ? { status: memory.status }
             : { status: 'proposed' as const, memoryId: memory.id }
         )
-      ),
+      )) satisfies MakeLesson,
   make:
     (proposal: ProposeInput): Make =>
     (run, cite) =>

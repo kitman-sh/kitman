@@ -54,8 +54,9 @@ interface MemoryServiceValue {
   readonly proposals: (actor: ActorContext, workspaceId: string) => Effect.Effect<readonly Memory[], Error>
   readonly get: (actor: ActorContext, memoryId: string) => Effect.Effect<Memory, Error>
   /**
-   * `within` runs in the transaction that inserts the Memory. A proposal about a Vision or Mission whose normalized
-   * text an open proposal about it has stores nothing and answers `already_proposed`.
+   * `within` runs, and the reviewers of Memory about a Vision or Mission are told, in the transaction that inserts it.
+   * A proposal about a Vision or Mission whose normalized text an open proposal about it has stores nothing and answers
+   * `already_proposed`.
    */
   readonly propose: (
     actor: ActorContext,
@@ -590,6 +591,17 @@ export const MemoryServiceLive = Layer.effect(
                   }
                 })
 
+                if (subject !== undefined && status === 'proposed' && reviewers !== undefined && reviewers.length > 0)
+                  yield* notifications.notify({
+                    workspaceId,
+                    subject: { kind: 'memory', id: inserted.id },
+                    kind: 'memory_proposed',
+                    deciders: reviewers.map(reviewer => UserId.make(reviewer)),
+                    cause: 'proposed',
+                    payload: { proposalTitle: subject.name },
+                    actor: taskActor(actor)
+                  })
+
                 if (status !== 'accepted') return { result: inserted, events: [proposed] }
 
                 const change = { reason: 'memory_accepted', changedEntityType: 'memory', changedEntityId: inserted.id }
@@ -627,20 +639,7 @@ export const MemoryServiceLive = Layer.effect(
             return memory
           }
 
-          if (subject !== undefined) {
-            if (reviewers !== undefined && reviewers.length > 0)
-              yield* notifications.notify({
-                workspaceId,
-                subject: { kind: 'memory', id: memory.id },
-                kind: 'memory_proposed',
-                deciders: reviewers.map(reviewer => UserId.make(reviewer)),
-                cause: 'proposed',
-                payload: { proposalTitle: subject.name },
-                actor: taskActor(actor)
-              })
-
-            return memory
-          }
+          if (subject !== undefined) return memory
 
           const workspaceReviewers = yield* db
             .select({ userId: members.userId })

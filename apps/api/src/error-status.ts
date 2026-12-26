@@ -151,6 +151,7 @@ const ApplicationBadRequestCodes = new Set([
   'narrow_takes_all',
   'narrow_not_approved',
   'mission_without_vision',
+  'vision_seen_more_widely',
   'split_not_approved',
   'split_not_eligible',
   'split_criteria_unknown',

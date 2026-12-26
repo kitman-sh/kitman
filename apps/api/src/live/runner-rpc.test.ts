@@ -1195,7 +1195,7 @@ describe('Runner RPC group', () => {
             request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
             reaches: [
               'proposeLesson',
-              { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' }
+              { step: 's', missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' }
             ],
             answer: { status: 'proposed', memoryId: 'memory-1' },
             result: { status: 'proposed', memoryId: 'memory-1' }
