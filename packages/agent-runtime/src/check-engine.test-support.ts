@@ -35,6 +35,7 @@ esac
 `
     )
     yield* fs.chmod(`${directory}/bin/mise`, 0o755)
+    yield* fs.symlink(process.execPath, `${directory}/bin/bun`)
     yield* fs.writeFileString(`${directory}/bin/git-lfs`, '#!/bin/sh\n')
     yield* fs.chmod(`${directory}/bin/git-lfs`, 0o755)
 

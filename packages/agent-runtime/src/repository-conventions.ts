@@ -516,6 +516,9 @@ export function lockfileInstalls(rootFiles: readonly string[]): readonly string[
 /** A command that prepares a fresh checkout, in its directory from the checkout's root. */
 export type SetupStep = { readonly command: string; readonly workingDirectory?: string }
 
+/** What installs again when the Bun install `command` left a dependency unlinked; undefined for any other command. */
+export const forcedInstall = (command: string) => (command.startsWith('bun install') ? `${command} --force` : undefined)
+
 const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 
 /** One devcontainer command: a shell line, or an argument list. */

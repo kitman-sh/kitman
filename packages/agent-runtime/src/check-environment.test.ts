@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it, vi } from '@effect/vitest'
-import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
@@ -12,6 +12,7 @@ import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EnvironmentImage, type EngineValue } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
 
 const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
@@ -89,13 +90,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
         { status: 'passed' },
         { status: 'failed' }
       ])
-      // Only a missing directory's message ends its line there, as it is printed.
-
-      const trimmed = decodeJsonStringSync(
-        encodeUnknownJsonStringSync(timeless(inside)).replaceAll('in this checkout\\n', 'in this checkout')
-      )
-
-      expect(trimmed).toEqual(decodeJsonStringSync(encodeUnknownJsonStringSync(timeless(outside))))
+      expect(timeless(inside)).toEqual(timeless(outside))
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -266,6 +261,73 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
         { status: 'passed', tests: { ranDigests: [expect.any(String)] } },
         { status: 'passed' }
       ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep their results when a check does away with the directory for its files', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          { name: 'removes', command: 'rm -rf "$KITMAN_RUN_FILES_DIR"; echo removed' },
+          { name: 'removes-all', command: 'rm -rf "${KITMAN_RUN_FILES_DIR%/files}"; exit 4' },
+          { name: 'closes', command: 'chmod 000 "$KITMAN_RUN_FILES_DIR"' },
+          { name: 'replaces', command: 'rm -rf "$KITMAN_RUN_FILES_DIR"; echo a >"$KITMAN_RUN_FILES_DIR"' },
+          { name: 'blocks', command: 'mkdir "${KITMAN_RUN_FILES_DIR%/files}/listed"' },
+          passing
+        ])
+      )
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'removes', status: 'passed', outputTail: 'removed\n' },
+        { name: 'removes-all', status: 'failed', exitCode: 4 },
+        { name: 'closes', status: 'passed' },
+        { name: 'replaces', status: 'passed' },
+        { name: 'blocks', status: 'passed' },
+        { name: 'test', status: 'passed' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are set up again when a Bun install left a dependency unlinked', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: {}, feature: unlinkedWorkspace(unlinkOnce) })
+      const here = yield* engineRunningHere()
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [resolvesKit]))
+
+      expect(outcome.failureSummary).toBeUndefined()
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'resolves', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fail the Verification, naming the dependency, when installing again leaves it unlinked', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: {}, feature: unlinkedWorkspace(unlinkAlways) })
+      const here = yield* engineRunningHere()
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [resolvesKit]))
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(
+          /`bun install --frozen-lockfile --force` failed.*utils cannot resolve kit/su
+        )
+      })
+      expect(outcome.evidence).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fail the Verification when bun.lock cannot be read after the install', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: {}, feature: unlinkedWorkspace('echo broken >bun.lock') })
+      const here = yield* engineRunningHere()
+
+      expect(yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [resolvesKit]))).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/`reading bun.lock` failed.*bun.lock is not valid JSONC/su)
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

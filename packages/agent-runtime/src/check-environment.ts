@@ -14,7 +14,8 @@ import { CommandFailed, observeCommand, type OutputSink, runCommand, runProcess,
 import { CommandEvent, type CommandSpec, type EngineValue, type EnvironmentImage, GiB } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
-import type { SetupStep } from './repository-conventions'
+import { type HelperScript, helperScriptPath } from './helper-scripts'
+import { forcedInstall, type SetupStep } from './repository-conventions'
 import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
@@ -209,7 +210,7 @@ if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
 
 /** Runs the script $1 in $2, with directories of its own in $3; $4 is what to say when the checkout has no $2. */
 const runScript = `mkdir -p "$3/files" "$3/tmp" || exit 1
-cd -- "$2" 2>/dev/null || { echo "$4"; exit 127; }
+cd -- "$2" 2>/dev/null || { printf %s "$4"; exit 127; }
 exec sh -c "$1"`
 
 /** Prints the numbers of the processes that `$1`, a Work Unit's or check's id, started. */
@@ -234,7 +235,9 @@ const cpuTicks = `${markedProcesses}
   sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null
 done | awk '{ used += $12 + $13 + $14 + $15 } END { print used + 0 }'`
 
-const listFiles = `find "$1/files" -maxdepth 1 -type f -printf '%s %f\\0' >"$1/listed"`
+/** Lists the files a script left; one that removed or closed the directory, or filled the disk, left none. */
+const listFiles = `rm -rf "$1/listed"
+find "$1/files" -mindepth 1 -maxdepth 1 -type f -readable -printf '%s %f\\0' 2>/dev/null >"$1/listed" || :`
 
 /** A file a check leaves is read whole into memory, so a larger one stays behind. */
 const largestFile = 256 * 1024 * 1024
@@ -251,25 +254,66 @@ const installTools = `install_tools() {
   done
 }`
 
+const scripts = `${root}/scripts`
+
+/** What finds the dependencies an install left unlinked, for the checkout's own Bun to run. */
+const linkProbe: readonly HelperScript[] = ['unresolved-dependencies.ts', 'jsonc.ts']
+
+/** Prints what does not resolve in the checkout, with the Bun of the directory $1 but none of its configuration. */
+const findUnresolved = `checkout=$PWD
+unresolved_in() {
+  (cd -- "$1" && exec bun --config=/dev/null ${scripts}/unresolved-dependencies.ts "$checkout")
+}`
+
+/** What failed when `bun.lock` cannot be read for the dependencies it names. */
+export const readingLockfile = 'reading bun.lock'
+
 /**
  * One script that prepares a checkout: the tools that version files name for `directories` and for its own, then
- * `steps`. `failed` gives the command an exit code of the script is of.
+ * `steps`. A Bun install that left a dependency unlinked is forced once, and fails when that leaves it so. `failed`
+ * gives the command an exit code of the script is of, and `commands` is how many it may run.
  */
 export const setupScript = (steps: readonly SetupStep[], directories: readonly string[]) => {
   const all = ['.', ...steps.map(step => step.workingDirectory ?? '.'), ...directories]
 
-  const commands = [
-    { shown: 'mise install', script: `install_tools ${[...new Set(all)].map(quoted).join(' ')}` },
-    ...steps.map(({ command, workingDirectory = '.' }) => ({
-      shown: command,
-      script: `(cd -- ${quoted(workingDirectory)} && exec sh -c ${quoted(command)})`
-    }))
-  ]
+  const endings: string[] = []
+
+  /** `script`, which ends the whole when it fails, with an exit code that stands for `command`. */
+  const orFail = (command: string, script: string) => `${script} || exit ${endings.push(command)}`
+
+  const install = ({ command, workingDirectory = '.' }: SetupStep) => {
+    const directory = quoted(workingDirectory)
+    const running = (it: string) => orFail(it, `(cd -- ${directory} && exec sh -c ${quoted(it)})`)
+    const forced = forcedInstall(command)
+
+    if (forced === undefined) return running(command)
+
+    const find = () =>
+      orFail(readingLockfile, `unresolved=$(unresolved_in ${directory}) || { printf '\\n%s' "$unresolved"; false; }`)
+
+    return [
+      running(command),
+      find(),
+      'if [ -n "$unresolved" ]; then',
+      running(forced),
+      find(),
+      orFail(forced, `[ -z "$unresolved" ] || { printf '\\n%s' "$unresolved"; false; }`),
+      'fi'
+    ].join('\n')
+  }
+
+  const command = [
+    installTools,
+    findUnresolved,
+    orFail('mise install', `install_tools ${[...new Set(all)].map(quoted).join(' ')}`),
+    ...steps.map(install)
+  ].join('\n')
 
   return {
-    command: [installTools, ...commands.map(({ script }, index) => `${script} || exit ${index + 1}`)].join('\n'),
+    command,
+    commands: 1 + steps.length + steps.filter(step => forcedInstall(step.command) !== undefined).length,
     failed: (exitCode: number | undefined) =>
-      commands[(exitCode ?? 0) - 1]?.shown ?? commands.map(({ shown }) => shown).join(' && ')
+      endings[(exitCode ?? 0) - 1] ?? ['mise install', ...steps.map(step => step.command)].join(' && ')
   }
 }
 
@@ -346,6 +390,17 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.map(({ output }) => output)
       )
 
+    const bringLinkProbe = (environment: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* own(environment, 'mkdir -p "$1"', scripts)
+
+        for (const name of linkProbe)
+          yield* lost(
+            engine.writeFile(environment, `${scripts}/${name}`, yield* fs.readFile(yield* helperScriptPath(name)))
+          )
+      })
+
     const bringRepository = (environment: string) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
@@ -405,10 +460,17 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       )
 
       yield* lost(engine.start(id))
+      yield* bringLinkProbe(id)
       yield* bringRepository(id)
 
       return id
     }).pipe(Scope.provide(scope), Effect.cached)
+
+    const readIfThere = (environment: string, path: `/${string}`) =>
+      engine.readFile(environment, path).pipe(
+        Effect.catchTag('EnvironmentFileMissing', () => Effect.undefined),
+        lost
+      )
 
     /** Copies the files a script left to `to`, on this machine; links and directories stay behind. */
     const copyFiles = (environment: string, scratch: `/${string}`, to: string) =>
@@ -416,7 +478,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const fs = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         yield* own(environment, listFiles, scratch)
-        const listed = new TextDecoder().decode(yield* lost(engine.readFile(environment, `${scratch}/listed`)))
+        const listed = new TextDecoder().decode(yield* readIfThere(environment, `${scratch}/listed`))
 
         for (const entry of listed.split('\0')) {
           const [, size, name] = /^(\d+) ([^/]+)$/su.exec(entry) ?? []
@@ -429,10 +491,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           }
 
           // The check's processes are gone, but what else runs there may have taken the file since.
-          const bytes = yield* engine.readFile(environment, `${scratch}/files/${name}`).pipe(
-            Effect.catchTag('EnvironmentFileMissing', () => Effect.undefined),
-            lost
-          )
+          const bytes = yield* readIfThere(environment, `${scratch}/files/${name}`)
 
           if (bytes !== undefined) yield* fs.writeFile(path.join(to, name), bytes)
         }
@@ -448,6 +507,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           yield* own(environment, checkOut, `${root}/git`, checkout, revision)
           checkouts.set(worktree, checkout)
         }).pipe(preparing),
+      // `preparing`: a run has no process on this machine for the Runner to find.
       run: (worktree, call) =>
         Effect.gen(function* () {
           const path = yield* Path.Path
@@ -498,7 +558,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           }
 
           return ran
-          // It has no process on this machine to look for while it runs.
         }).pipe(preparing)
     }
 

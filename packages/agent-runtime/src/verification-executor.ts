@@ -1,5 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- traverses node_modules synchronously without per-package Effect fibers
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import {
   checkTests,
   failedTestOfLine,
@@ -93,7 +91,7 @@ import {
   type CheckHistory,
   type StallBound
 } from './check-stall'
-import { checkEnvironment, setupScript, type CheckEnvironment } from './check-environment'
+import { checkEnvironment, readingLockfile, setupScript, type CheckEnvironment } from './check-environment'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
@@ -135,8 +133,7 @@ import type { EngineFiles } from './environment/engine-files'
 import { setupCommandName } from './environment/reported-size'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
-import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
-import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { stepHerdrCoreEnvironment } from './step-herdr-core'
 import {
@@ -157,8 +154,8 @@ import {
 } from './resource-budget'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
-import { jsonFromJsonc } from './jsonc'
-import { setupSteps, type SetupStep } from './repository-conventions'
+import { forcedInstall, setupSteps, type SetupStep } from './repository-conventions'
+import { unreadableLockfile, unresolvedDependencies } from './unresolved-dependencies'
 import {
   checksSource,
   configProfile,
@@ -973,117 +970,6 @@ class InstallFailed extends Data.TaggedError('InstallFailed')<{ readonly command
   }
 }
 
-const declaredNames = (manifest: JsonValue | undefined, fields: readonly string[]) => {
-  if (!isJsonObject(manifest)) return []
-  const optional = isJsonObject(manifest.optionalDependencies) ? Object.keys(manifest.optionalDependencies) : []
-
-  return fields.flatMap(field => {
-    const declared = manifest[field]
-
-    return isJsonObject(declared) ? Object.keys(declared).filter(name => !optional.includes(name)) : []
-  })
-}
-
-/**
- * What does not resolve, from each workspace `bun.lock` names through every installed package's own dependencies, as
- * `<workspace dir or package> cannot resolve <name>`. Each package resolves from its real path, as Node does, so a link
- * missing inside Bun's isolated store (`node_modules/.bun`) is found too.
- */
-const unresolvedDependencies = (worktree: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const lockfile = path.join(worktree, 'bun.lock')
-
-    if (!(yield* fs.exists(lockfile))) return []
-    const parsed = Option.getOrUndefined(decodeJsonStringOption(jsonFromJsonc(yield* fs.readFileString(lockfile))))
-
-    if (!isJsonObject(parsed))
-      return yield* new InstallFailed({ command: 'reading bun.lock', output: 'bun.lock is not valid JSONC' })
-
-    const workspaces = isJsonObject(parsed.workspaces) ? parsed.workspaces : {}
-    const store = path.join(worktree, 'node_modules', '.bun')
-    const within = (root: string, dir: string) => !path.relative(root, dir).startsWith('..')
-
-    // A clean install links a stored package's dependencies beside it, so Bun's hoisted fallback above doesn't count.
-    const linkedWithin = (dir: string) =>
-      within(store, dir) ? path.join(store, path.relative(store, dir).split(path.sep)[0] ?? '') : worktree
-
-    const located = (start: string, name: string, root: string): string | undefined => {
-      let dir = start
-
-      for (;;) {
-        const candidate = path.join(dir, 'node_modules', name)
-
-        try {
-          if (existsSync(path.join(candidate, 'package.json'))) return realpathSync(candidate)
-        } catch {
-          // Ignore unreadable entries and continue walking upward.
-        }
-
-        const parent = path.dirname(dir)
-
-        if (dir === root || parent === dir || !within(root, parent)) return undefined
-        dir = parent
-      }
-    }
-
-    const manifestAt = (dir: string): JsonValue | undefined => {
-      try {
-        return Option.getOrUndefined(decodeJsonStringOption(readFileSync(path.join(dir, 'package.json'), 'utf8')))
-      } catch {
-        return undefined
-      }
-    }
-
-    const unresolved: string[] = []
-    const visited = new Set<string>()
-    let due: { readonly from: string; readonly label: string; readonly names: readonly string[] }[] = []
-
-    for (const [dir, workspace] of Object.entries(workspaces))
-      due.push({
-        from: path.join(worktree, dir),
-        label: dir === '' ? '.' : dir,
-        names: declaredNames(workspace, ['dependencies', 'devDependencies'])
-      })
-
-    let checked = 0
-
-    while (due.length > 0) {
-      const next: typeof due = []
-
-      for (const { from, label, names } of due) {
-        const root = linkedWithin(from)
-
-        for (const name of names) {
-          const found = located(from, name, root)
-
-          if (found === undefined) {
-            unresolved.push(`${label} cannot resolve ${name}`)
-            continue
-          }
-
-          if (visited.has(found)) continue
-
-          visited.add(found)
-          next.push({
-            from: found,
-            label: name,
-            names: declaredNames(manifestAt(found), ['dependencies'])
-          })
-
-          checked += 1
-
-          if (checked % 256 === 0) yield* Effect.yieldNow
-        }
-      }
-
-      due = next
-    }
-
-    return unresolved.toSorted()
-  })
-
 /**
  * Prepares a fresh checkout, which starts with none of its dependencies: with the repository's `setup` command, or
  * without one with what the checkout's own devcontainer or lockfiles give. A Bun install that left a workspace's
@@ -1117,11 +1003,20 @@ const installStep = <E, R>(
         if (installed.exitCode !== 0)
           return yield* new InstallFailed({ command, output: redactedOutputTail(installed.output, 2_000) })
 
-        return yield* unresolvedDependencies(worktree)
+        const finding = unresolvedDependencies(worktree)
+        let found = finding.next()
+
+        while (found.done !== true) {
+          yield* Effect.yieldNow
+          found = finding.next()
+        }
+
+        return found.value ?? (yield* new InstallFailed({ command: readingLockfile, output: unreadableLockfile }))
       })
 
-    if ((yield* installWith(install)).length === 0 || !install.startsWith('bun install')) return
-    const forced = `${install} --force`
+    const forced = forcedInstall(install)
+
+    if ((yield* installWith(install)).length === 0 || forced === undefined) return
     const unresolved = yield* installWith(forced)
 
     if (unresolved.length > 0) return yield* new InstallFailed({ command: forced, output: unresolved.join('; ') })
@@ -1143,7 +1038,7 @@ const setUp = <E, R>(
     yield* environment.checkOut(worktree)
     const steps = yield* setupSteps(worktree, setup)
 
-    const { command, failed } = setupScript(
+    const { command, commands, failed } = setupScript(
       steps,
       checks.map(check => check.workingDirectory ?? '.')
     )
@@ -1155,7 +1050,7 @@ const setUp = <E, R>(
       command,
       cwd: worktree,
       filesDir,
-      timeout: Duration.times(checkTimeout, steps.length + 1)
+      timeout: Duration.times(checkTimeout, commands)
     })
 
     if (ran.exitCode !== 0)

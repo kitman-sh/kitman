@@ -26,6 +26,7 @@ import { pinnedHarnesses } from '@kitman/agent-runtime/environment/harness-relea
 import { makeHarnesses } from '@kitman/agent-runtime/environment/harnesses'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
+import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
@@ -40,6 +41,7 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
@@ -1649,6 +1651,36 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
             { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
             { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: {},
+            feature: { ...unlinkedWorkspace(unlinkOnce), '.tool-versions': 'bun 1.5.0\n' }
+          })
+
+          const outcome = yield* verify(
+            checkedWork(origin, [
+              { name: 'removes', command: 'rm -rf "$KITMAN_RUN_FILES_DIR"' },
+              { name: 'closes', command: 'chmod 000 "$KITMAN_RUN_FILES_DIR"' },
+              resolvesKit
+            ])
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'removes', status: 'passed' },
+            { name: 'closes', status: 'passed' },
+            { name: 'resolves', status: 'passed' }
           ])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }

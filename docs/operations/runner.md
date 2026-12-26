@@ -371,7 +371,9 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 
 - It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
 - Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
-  devcontainer or lockfiles install.
+  devcontainer or lockfiles install. As in the other sandboxes, a `bun install` that leaves a dependency unlinked is
+  forced once, and the Verification fails when that does not link it.
+- A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
 - It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
   release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures.
