@@ -35,10 +35,11 @@ export const teamDirectoryAtom = Atom.family((workspaceId: string) =>
     .pipe(Atom.withReactivity([teamKeys.list(workspaceId), taskKeys.anyTask(workspaceId)]))
 )
 
+/** A Team; it waits while the id is empty, as before one is chosen. */
 export const teamAtom = Atom.family((workspaceId: string) =>
   Atom.family((teamId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.getTeam(workspaceId, teamId)))
+      .atom(teamId === '' ? Effect.never : withApi(api => api.getTeam(workspaceId, teamId)))
       .pipe(Atom.withReactivity([teamKeys.team(teamId)]))
   )
 )

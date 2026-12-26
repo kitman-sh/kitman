@@ -2146,6 +2146,12 @@ a.kitman-nav-heading:hover {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+
+  /* Without its name, a chip is only its dot. */
+  :is(.kitman-task-row-type, .kitman-task-row-label-chips) .kitman-label-chip {
+    background: none;
+    padding: 0;
+  }
 }
 
 /*

@@ -501,9 +501,8 @@ button.kitman-run-outline-item:hover {
 
 /* Not taken: quieter, and still readable at any depth. */
 .kitman-run-outline-faint {
+  --kitman-ink: var(--kitman-ink-faint);
   --kitman-ink-muted: var(--kitman-ink-faint);
-
-  color: var(--kitman-ink-faint);
 }
 
 .kitman-run-outline-faint .kitman-run-outline-item > .kitman-status-glyph {
