@@ -16,6 +16,7 @@ const row: typeof questions.$inferSelect = {
   taskThreadEntryId: null,
   approvesDeployId: null,
   approvesDeployFilesJson: null,
+  deployFilesQuestionJson: null,
   prompt: 'Is token=abc123 still valid?\nSay which.',
   deferredName: null,
   stepAttemptId: null,

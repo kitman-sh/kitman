@@ -101,7 +101,7 @@ export const DeployRoutes = new Elysia({ tags: ['Deploys'] })
       response: { 200: standardResponse(DeployTargets) },
       detail: {
         description:
-          "A repository's Deploy Targets: those its ordered list names, in that order, then any other with a Deploy or Runners, by name. Each says whether the list names it, the only Runners that deploy to it when it names any, what it runs (the tag and revision of its latest deployed or rolled_back Deploy, and since when), and its latest Deploy. A target runs nothing Kitman knows until its first such Deploy."
+          "A repository's Deploy Targets: those its ordered list names, in that order, then any other with a Deploy or Runners, by name. Each says whether the list names it, the only Runners that deploy to it when it names any, with what each one's machine accepts and what it must accept, the deploy files a person last approved for it, what it runs (the tag and revision of its latest deployed or rolled_back Deploy, and since when), and its latest Deploy. A target runs nothing Kitman knows until its first such Deploy."
       }
     }
   )

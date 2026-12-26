@@ -35,6 +35,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { DeployFileReader } from './deploy-file-reader'
 import { deployedLoop } from './deployed-loop.test-support'
+import { deployTargetsOf } from './deploy-records'
 import { ApplicationError } from './errors'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease, type VerificationClaim } from './program-run.store'
 import { secretKeyringFrom } from './secret-keyring'
@@ -299,7 +300,12 @@ contract('the deploy files of a target that names Runners', () => {
     )
 
   /** Starts the deploy of a tag in a Run of its own. */
-  const deploy = (tag: Tag, target: string = fleet, requestedByUserId?: string) =>
+  const deploy = (
+    tag: Tag,
+    target: string = fleet,
+    requestedByUserId?: string,
+    sets: { readonly env?: Readonly<Record<string, string>>; readonly secrets?: readonly string[] } = {}
+  ) =>
     Effect.gen(function* () {
       const runId = yield* admit(requestedByUserId)
       const lease = yield* programOf(runId)
@@ -308,7 +314,7 @@ contract('the deploy files of a target that names Runners', () => {
         store.startVerification(lease, {
           step: 'deploy',
           deferredName: 'command/deploy',
-          command: { run: 'deploy', args: [tag, 'v1.0.0'], env: { KITMAN_DEPLOY_TARGET: target } }
+          command: { run: 'deploy', args: [tag, 'v1.0.0'], ...sets, env: { ...sets.env, KITMAN_DEPLOY_TARGET: target } }
         })
       )
 
@@ -479,6 +485,30 @@ contract('the deploy files of a target that names Runners', () => {
         )
         expect(asked.prompt).not.toContain('kitman.config.ts')
         expect(asked.prompt).not.toContain('.kitman/deploy')
+        expect(asked.deployFilesQuestionJson).toEqual({
+          target: fleet,
+          tag: 'v1.2.0',
+          scriptTag: 'v1.2.0',
+          approvedTag: 'v1.1.0',
+          files: [
+            {
+              path: 'infra/charts',
+              approved: {
+                tag: 'v1.1.0',
+                status: 'read',
+                hash: 'e'.repeat(40),
+                url: `https://github.com/acme/platform/tree/${commits['v1.1.0']}/infra/charts`
+              },
+              asked: {
+                tag: 'v1.2.0',
+                status: 'read',
+                hash: 'f'.repeat(40),
+                url: `https://github.com/acme/platform/tree/${commits['v1.2.0']}/infra/charts`
+              }
+            }
+          ],
+          adminsReadIt: true
+        })
 
         expect(yield* claimDeploy).toBeUndefined()
         expect((yield* refusal(secretsOf(changed.verificationId))).code).toBe('deploy_not_approved')
@@ -492,6 +522,46 @@ contract('the deploy files of a target that names Runners', () => {
       })
   )
 
+  const targetNow = (target: string) =>
+    Effect.map(
+      withDb(db => db.transaction(tx => deployTargetsOf(tx, { workspaceId, hiddenTeamIds: new Set() }, repoBindingId))),
+      state => state?.targets.find(shown => shown.target === target)
+    )
+
+  it.live(
+    'shows on its target what was approved, by whom and when, and the names a machine must allow its deploys',
+    () =>
+      Effect.gen(function* () {
+        const before = yield* targetNow(fleet)
+        expect(before).not.toHaveProperty('approval')
+        expect(before?.consent).toEqual({ repository: 'github.com/acme/platform', variables: ['FLEET_KEY'] })
+
+        const first = yield* deploy('v1.1.0', fleet, undefined, { env: { REGION: 'eu' } })
+        const asked = yield* openQuestionOf(first.runId)
+        expect(asked.deployFilesQuestionJson).not.toHaveProperty('approvedTag')
+        expect(asked.deployFilesQuestionJson?.files.map(file => [file.path, 'approved' in file])).toEqual([
+          ['.kitman/deploy', false],
+          ['infra/charts', false],
+          ['kitman.config.ts', false]
+        ])
+        yield* run(answer(asked.id, 'Approve'))
+
+        const after = yield* targetNow(fleet)
+        expect(after?.consent?.variables).toEqual(['FLEET_KEY', 'REGION'])
+        expect(after?.approval).toMatchObject({ tag: 'v1.1.0', approvedByUserId: person })
+        expect(after?.approval?.files[0]).toEqual({
+          path: '.kitman/deploy',
+          version: {
+            tag: 'v1.1.0',
+            status: 'read',
+            hash: 'd'.repeat(40),
+            url: `https://github.com/acme/platform/blob/${commits['v1.1.0']}/.kitman/deploy`
+          }
+        })
+        expect(yield* targetNow(canary)).not.toHaveProperty('approval')
+      })
+  )
+
   it.live('names a file added to, and one dropped from, the deploy files', () =>
     Effect.gen(function* () {
       yield* complete((yield* approvedBefore()).claimed)
@@ -501,7 +571,14 @@ contract('the deploy files of a target that names Runners', () => {
         { path: 'infra/values.yaml', status: 'read', kind: 'file', hash: 'a'.repeat(40) }
       ])
 
-      const { prompt } = yield* openQuestionOf((yield* deploy('v1.2.0')).runId)
+      const { prompt, deployFilesQuestionJson } = yield* openQuestionOf((yield* deploy('v1.2.0')).runId)
+      expect(
+        deployFilesQuestionJson?.files.map(({ path, approved, asked }) => [path, approved?.status, asked?.status])
+      ).toEqual([
+        ['.kitman/deploy', 'read', 'absent'],
+        ['infra/charts', 'read', undefined],
+        ['infra/values.yaml', undefined, 'read']
+      ])
       expect(prompt).toMatch(/^- `\.kitman\/deploy`: \[at v1\.1\.0\]\(\S+\), none at v1\.2\.0$/mu)
       expect(prompt).toMatch(/^- `infra\/charts`: no longer a deploy file, \[at v1\.1\.0\]\(\S+\)$/mu)
       expect(prompt).toMatch(/^- `infra\/values\.yaml`: not a deploy file before, \[at v1\.2\.0\]\(\S+\)$/mu)
@@ -518,6 +595,7 @@ contract('the deploy files of a target that names Runners', () => {
       const partial = yield* deploy('v1.2.0')
       const asked = yield* openQuestionOf(partial.runId)
       expect(asked.prompt).toContain('`infra/charts`: Kitman could not read it: `the forge cut its list short`')
+      expect(asked.optionDescriptionsJson?.['Approve']).toContain('the next one asks again')
       expect(yield* claimDeploy).toBeUndefined()
       yield* run(answer(asked.id, 'Approve'))
       yield* complete(yield* claimDeploy)

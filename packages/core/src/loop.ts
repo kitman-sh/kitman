@@ -24,6 +24,7 @@ import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
+import { DeployFilesQuestion } from './deploy-review'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -1395,6 +1396,8 @@ export const Question = Schema.Struct({
   informationOnly: Schema.optionalKey(Schema.Boolean),
   /** The split of the Run's Task that answering `Split` approves, as Kitman checked it. */
   split: Schema.optionalKey(QuestionSplit),
+  /** The deploy files answering `Approve` approves for their Deploy Target; `Refuse` ends the deploy. */
+  deployFiles: Schema.optionalKey(DeployFilesQuestion),
   /** Only a person may answer it: no agent, default or full-auto answer settles it. */
   humanOnly: Schema.optionalKey(Schema.Boolean),
   /** The operation Kitman refused its Step attempt, which made it human-only. */

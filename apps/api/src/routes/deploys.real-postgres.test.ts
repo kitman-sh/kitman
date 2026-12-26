@@ -285,7 +285,12 @@ contract('Deploy routes', () => {
 
       expect(saved.status).toBe(200)
       expect(fleetOf(saved.text)).toEqual([
-        { target: 'fleet', listed: false, runners: [{ id: `${id}-runner`, name: 'fleet-eu' }] }
+        {
+          target: 'fleet',
+          listed: false,
+          runners: [{ id: `${id}-runner`, name: 'fleet-eu', role: 'deploy' }],
+          consent: { repository: 'gitlab.com/acme/open', variables: [] }
+        }
       ])
       expect(fleetOf((yield* call(member.cookie, 'GET', targetsOf('open'))).text)).toEqual(fleetOf(saved.text))
 

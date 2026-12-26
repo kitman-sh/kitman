@@ -1,0 +1,1 @@
+ALTER TABLE "questions" ADD COLUMN "deploy_files_question_json" jsonb;

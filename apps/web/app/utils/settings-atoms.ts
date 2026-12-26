@@ -12,6 +12,7 @@ import type {
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { releasesKey } from './releases'
 import { repositoryConfigLink } from './repository-config'
 
 const scopeOptions = (teamId: string | undefined) => (teamId ? { teamId } : {})
@@ -266,6 +267,14 @@ export const deployTargetsChangeAtom = kitmanRuntime.fn(
     withApi(api => api.setDeployTargets(change.workspaceId, change.repoBindingId, change.targets)).pipe(
       Reactivity.mutation([deployTargetsKey(change.repoBindingId)])
     )
+)
+
+/** Names the only Runners that deploy to a target, by id; none puts it back on personal Runners. */
+export const deployTargetRunnersChangeAtom = kitmanRuntime.fn(
+  (change: RepositoryScope & { readonly target: string; readonly runners: readonly string[] }) =>
+    withApi(api =>
+      api.setDeployTargetRunners(change.workspaceId, change.repoBindingId, change.target, change.runners)
+    ).pipe(Reactivity.mutation([deployTargetsKey(change.repoBindingId), releasesKey(change.workspaceId)]))
 )
 
 export const workspaceStorageAtom = Atom.family((workspaceId: string) =>

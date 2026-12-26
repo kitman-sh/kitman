@@ -999,7 +999,7 @@ a.kitman-nav-heading:hover {
 
 .kitman-settings-empty strong,
 .kitman-settings-list strong,
-.kitman-settings-list span:not([data-slot]) {
+.kitman-settings-list span:not([data-slot], li li *) {
   display: block;
 }
 
@@ -1010,7 +1010,7 @@ a.kitman-nav-heading:hover {
 }
 
 .kitman-settings-empty p,
-.kitman-settings-list span:not([data-slot]) {
+.kitman-settings-list span:not([data-slot], li li *) {
   margin: 0.25rem 0 0;
   color: var(--kitman-ink-muted);
   font-size: 0.75rem;
@@ -1151,7 +1151,7 @@ a.kitman-nav-heading:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.kitman-settings-list li {
+.kitman-settings-list li:where(:not(li li)) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1159,7 +1159,7 @@ a.kitman-nav-heading:hover {
   padding-block: 1rem;
 }
 
-.kitman-settings-list li + li {
+.kitman-settings-list li:where(:not(li li)) + li {
   border-top: 1px solid var(--kitman-border);
 }
 

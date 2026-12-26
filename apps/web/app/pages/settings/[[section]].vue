@@ -1136,6 +1136,7 @@ async function submitAction() {
                 v-if="selectedWorkspaceId"
                 :workspace-id="selectedWorkspaceId"
                 :repo-bindings="repoBindings.data.value ?? []"
+                :can-name-runners="workspaceAdmin"
               />
               <SettingsMergeTurns
                 v-if="selectedWorkspaceId"
