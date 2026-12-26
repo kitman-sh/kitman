@@ -58,6 +58,7 @@ import {
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
+import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
 import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
@@ -657,6 +658,86 @@ EOF`
         `cd ~/repository && OPENAI_API_KEY=${modelKey} ${harnesses[harness.id]?.program} ${args} </dev/null 2>&1`
       )
   }
+})
+
+const loginDirectory = '/opt/codex-login'
+
+/** Settings that send all Codex asks of its maker to `server`. */
+const signedInCodexSettings = (server: string) => `model = "fake-model"
+model_provider = "fake"
+chatgpt_base_url = "${server}/backend-api"
+
+[model_providers.fake]
+name = "Fake"
+base_url = "${server}/v1"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+`
+
+const codexWorked = /\ndone\nexit 0\n$/u
+
+const codexSignedOut = (why: 'already used' | 'revoked') =>
+  new RegExp(`because your refresh token was ${why}\\. Please log out and sign in again\\.\nexit 1\n$`, 'u')
+
+/**
+ * Two Environments with Codex signed in to one fake login, which reach only its server. The login's file is in a
+ * directory both may write, or each has a copy of it. Each has a Codex home of its own, which links to the file.
+ */
+const environmentsWithOneLogin = Effect.fnUntraced(function* (login: 'shared' | 'copied') {
+  const fs = yield* FileSystem.FileSystem
+  const machines = yield* Machines
+  const signIn = fakeSignIn()
+  const { port } = yield* fakeModelServer({ shell: { name: 'exec_command', argument: 'cmd' }, commands: [], signIn })
+  const { address } = yield* egressDeciderTo({ destination: modelAddress, port })
+  const { env, harnesses, mounts } = yield* (yield* runnerHarnesses())(['codex'])
+  const image = yield* kitmanImage
+  const server = `http://${modelAddress}`
+
+  const directoryWithLogin = Effect.gen(function* () {
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-login-' })
+    yield* fs.writeFileString(`${directory}/auth.json`, fakeLoginFile, { mode: 0o600 })
+
+    return directory
+  })
+
+  const environmentWithLogin = Effect.fnUntraced(function* (source: string) {
+    const machine = yield* machines.create(image, {
+      allowedHosts: [],
+      cpus: 2,
+      memoryMb: 2048,
+      env: { ...env, CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${server}/oauth/token` },
+      mounts: [
+        ...mounts.map(mount => ({ ...mount, readonly: true })),
+        { source, target: loginDirectory, readonly: false }
+      ]
+    })
+
+    yield* machines.start(machine, { address, token: 'e'.repeat(64), mediated: true })
+    yield* machines.shell(
+      machine,
+      `mkdir -p ~/.codex && ln -s ${loginDirectory}/auth.json ~/.codex/auth.json
+cat >~/.codex/config.toml <<'EOF'
+${signedInCodexSettings(server)}
+EOF`
+    )
+
+    return {
+      /** What Codex prints when it is given work, and then how it exits. */
+      codex: machines.shell(
+        machine,
+        `${harnesses.codex?.program} exec --skip-git-repo-check 'Say done' </dev/null 2>&1; echo "exit $?"`
+      )
+    }
+  })
+
+  const first = yield* directoryWithLogin
+  const second = login === 'shared' ? first : yield* directoryWithLogin
+
+  const { codex: codexInFirst } = yield* environmentWithLogin(first)
+  const { codex: codexInSecond } = yield* environmentWithLogin(second)
+
+  return { signIn, codexInFirst, codexInSecond }
 })
 
 /** Fills its terminal's screen with the terminal's size, and how many lines were typed with the last in capitals. */
@@ -1286,6 +1367,77 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           }).pipe(Effect.provide(BunServices.layer)),
         { timeout: 900_000 }
       )
+
+    it.effect(
+      'renews one Codex login from two Environments that share its file and take turns, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('shared')
+
+          for (const codex of [codexInFirst, codexInSecond, codexInFirst]) {
+            signIn.expireAccess()
+            expect(yield* codex).toMatch(codexWorked)
+          }
+
+          expect(signIn.renewals).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-1', answer: 'renewed' },
+            { presented: 'fake-refresh-2', answer: 'renewed' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'loses a Codex login that two Environments renew at once from one shared file, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('shared')
+          signIn.expireAccess()
+          signIn.holdRenewalsUntil(2)
+          const atOnce = yield* Effect.all([codexInFirst, codexInSecond], { concurrency: 2 })
+
+          expect(signIn.renewals.slice(0, 2)).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-0', answer: 'refresh_token_reused' }
+          ])
+          // The other one works too if it reads the file after the first has written it.
+          expect(atOnce).toContainEqual(expect.stringMatching(codexWorked))
+
+          signIn.expireAccess()
+
+          for (const codex of [codexInFirst, codexInSecond]) expect(yield* codex).toMatch(codexSignedOut('revoked'))
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'loses a Codex login that two Environments renew from a copy each, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('copied')
+          signIn.expireAccess()
+
+          expect(yield* codexInFirst).toMatch(codexWorked)
+          expect(yield* codexInSecond).toMatch(codexSignedOut('already used'))
+
+          signIn.expireAccess()
+
+          expect(yield* codexInFirst).toMatch(codexSignedOut('revoked'))
+          expect(signIn.renewals).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-0', answer: 'refresh_token_reused' },
+            { presented: 'fake-refresh-1', answer: 'refresh_token_invalidated' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
 
     it.effect(
       'runs a full-screen terminal under herdr-core in an Environment, to attach to, type into, resize and detach from',

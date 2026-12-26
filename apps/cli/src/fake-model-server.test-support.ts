@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
+import type { fakeSignIn } from './fake-sign-in.test-support'
 
 type ToolOutputs = readonly (Schema.Json | undefined)[]
 
@@ -110,14 +111,17 @@ const apiAt = (path: string) => {
 
 /**
  * A model server on this machine that has a Harness run `commands` with `shell`, one a turn, and then ends its work.
- * It speaks OpenAI's Responses and Chat Completions APIs.
+ * It speaks OpenAI's Responses and Chat Completions APIs. With `signIn`, it takes only the access tokens `signIn`
+ * accepts, and has `signIn` answer every other path.
  */
 export const fakeModelServer = Effect.fnUntraced(function* ({
   shell,
-  commands
+  commands,
+  signIn
 }: {
   readonly shell: ShellTool
   readonly commands: readonly string[]
+  readonly signIn?: Pick<ReturnType<typeof fakeSignIn>, 'accepts' | 'answer'>
 }) {
   const requests: ModelRequest[] = []
 
@@ -126,7 +130,9 @@ export const fakeModelServer = Effect.fnUntraced(function* ({
 
     const api = apiAt(url)
 
-    if (api === undefined) return HttpServerResponse.empty({ status: 404 })
+    if (api === undefined) return yield* signIn?.answer ?? Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+
+    if (signIn?.accepts(headers.authorization) === false) return HttpServerResponse.empty({ status: 401 })
     const { tools, toolOutputs } = yield* api.read
     const command = commands[toolOutputs.length]
     requests.push({ authorization: headers.authorization, toolOutputs })
