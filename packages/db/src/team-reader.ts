@@ -90,6 +90,21 @@ export const missionReadByEveryReaderOfRun = readByEveryReaderOfRun(missions, mi
 
 export const visionReadByEveryReaderOfRun = readByEveryReaderOfRun(visions, visionMembers, 'vision_id')
 
+/** Holds when `id` is NULL, or names a row of `table` that is not private or that every member of the private Vision is a member of. */
+const readByEveryReaderOfVision =
+  (table: PgTable, members: PgTable, memberOf: string) => (id: SQL | string, visionId: string) =>
+    sql`((${id})::text IS NULL OR EXISTS (SELECT 1 FROM ${table} AS subject WHERE subject.id = ${id} AND subject.visibility <> 'private') OR (EXISTS (SELECT 1 FROM ${visions} AS audience_vision WHERE audience_vision.id = ${visionId} AND audience_vision.visibility = 'private') AND NOT EXISTS (SELECT 1 FROM ${visionMembers} AS audience_reader WHERE audience_reader.vision_id = ${visionId} AND NOT EXISTS (SELECT 1 FROM ${members} AS subject_member WHERE subject_member.${sql.raw(memberOf)} = ${id} AND subject_member.user_id = audience_reader.user_id))))`
+
+const teamReadByEveryReaderOfVision = readByEveryReaderOfVision(teams, teamMembers, 'team_id')
+
+export const missionReadByEveryReaderOfVision = readByEveryReaderOfVision(missions, missionMembers, 'mission_id')
+
+const visionReadByEveryReaderOfVision = readByEveryReaderOfVision(visions, visionMembers, 'vision_id')
+
+/** Holds when everyone who may see the Vision may read the Run: its Team's, and its Run Context's Mission's and Vision's. */
+export const runReadByEveryReaderOfVision = (runId: string, visionId: string) =>
+  sql`EXISTS (SELECT 1 FROM ${runs} AS read_run WHERE read_run.id = ${runId} AND ${teamReadByEveryReaderOfVision(sql.raw('read_run.team_id'), visionId)} AND ${missionReadByEveryReaderOfVision(sql.raw("(read_run.context_json -> 'mission' ->> 'id')"), visionId)} AND ${visionReadByEveryReaderOfVision(sql.raw("(read_run.context_json -> 'vision' ->> 'id')"), visionId)})`
+
 /** Holds when everyone who may read the Run, or a Run above it, may read Runs of `teamId`. */
 export const teamReadByEveryReaderOfRun = (teamId: AnyPgColumn | SQL, runId: string) =>
   sql`(${teamId} IS NULL OR NOT EXISTS (SELECT 1 FROM ${teams} AS source_team WHERE source_team.id = ${teamId} AND source_team.visibility = 'private') OR ${everyReaderOfRunAndAncestors(runId, userId => sql`EXISTS (SELECT 1 FROM ${teamMembers} AS source_reader WHERE source_reader.team_id = ${teamId} AND source_reader.user_id = ${userId})`)})`

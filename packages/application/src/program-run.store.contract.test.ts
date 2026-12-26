@@ -148,7 +148,7 @@ import { questionFromRow } from './run.service'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
-import type { EventRead, MissionScope, NarrowTaskRequest, ProgramOutcome } from './program-run.store'
+import type { EventRead, MissionScope, NarrowTaskRequest, PmLesson, ProgramOutcome } from './program-run.store'
 import { activatePlannedMissionIn } from './mission-events'
 import { pmPlanPurpose } from './program-run/missions'
 import { runSettledEventIn } from './run-events'
@@ -18643,6 +18643,154 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
               ).toEqual([{ kind: 'related', relatedTaskId: narrowed.splitOff?.taskId }])
+            })
+          )
+
+          it.live(
+            "gives its PM's lesson to propose about the Mission or its Vision, and any other Run's to nobody",
+            () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(drivenMission)
+                const stranger = yield* run(admit())
+                const strangerLease = leaseOf(yield* run(claimRun(stranger.id)))
+                const [mission] = yield* run(withDb(db => db.select().from(missions).where(eq(missions.id, missionId))))
+                const given: PmLesson[] = []
+                const text = 'Build one export at a time.'
+
+                const propose = (about: 'mission' | 'vision', by = lease) =>
+                  withStore(store =>
+                    store.proposeLesson(by, { step: `lesson:${about}`, missionId, about, text }, lesson =>
+                      Effect.sync(() => (given.push(lesson), { status: 'already_proposed' as const }))
+                    )
+                  )
+
+                yield* run(propose('mission'))
+                yield* run(propose('vision'))
+
+                const lesson = {
+                  runId: pm.id,
+                  workspaceId,
+                  actsFor: 'user-1',
+                  text
+                }
+
+                expect(given).toEqual([
+                  { ...lesson, subject: { missionId } },
+                  { ...lesson, subject: { visionId: mission?.visionId } }
+                ])
+                expect(yield* failure(propose('mission', strangerLease))).toBe('not_the_pm')
+
+                yield* run(
+                  withDb(db =>
+                    db.update(missions).set({ visionId: null, pmRunId: pm.id }).where(eq(missions.id, missionId))
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('mission_without_vision')
+                expect(given).toHaveLength(2)
+              })
+          )
+
+          it.live(
+            'proposes a lesson about the Vision only when all who see it may read the Mission and the PM Run',
+            () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(drivenMission)
+                const [mission] = yield* run(withDb(db => db.select().from(missions).where(eq(missions.id, missionId))))
+                const visionId = mission?.visionId ?? ''
+                const other = `${pm.id}-other`
+
+                const propose = (about: 'mission' | 'vision') =>
+                  withStore(store =>
+                    store.proposeLesson(lease, { step: 'lesson', missionId, about, text: 'Keep it apart.' }, () =>
+                      Effect.succeed({ status: 'already_proposed' as const })
+                    )
+                  )
+
+                const answered = { status: 'already_proposed' }
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.insert(users).values({ id: other, name: 'Other', email: `${other}@example.com` })
+                      yield* db.update(missions).set({ visibility: 'private' }).where(eq(missions.id, missionId))
+                      yield* db.insert(missionMembers).values({ missionId, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+                expect(yield* run(propose('mission'))).toEqual(answered)
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(visions).set({ visibility: 'private' }).where(eq(visions.id, visionId))
+                      yield* db.insert(visionMembers).values({ visionId, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+
+                yield* run(withDb(db => db.insert(visionMembers).values({ visionId, userId: other })))
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+
+                yield* run(withDb(db => db.insert(missionMembers).values({ missionId, userId: other })))
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+
+                const hiddenTeam = yield* run(privateTeam('LSN'))
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, pm.id))
+                      yield* db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+
+                yield* run(
+                  withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: other }))
+                )
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+              })
+          )
+
+          it.live('proposes a lesson once for its Step, answering the same Memory when the Step runs again', () =>
+            Effect.gen(function* () {
+              const { lease, missionId } = yield* run(drivenMission)
+              const db = yield* run(withDb(Effect.succeed))
+              const memoryId = createId()
+              let made = 0
+
+              const propose = (step: string) =>
+                withStore(store =>
+                  store.proposeLesson(
+                    lease,
+                    { step, missionId, about: 'mission', text: 'Build one export at a time.' },
+                    (_lesson, record) =>
+                      Effect.gen(function* () {
+                        made += 1
+
+                        if (made > 1) return { status: 'already_proposed' as const }
+
+                        yield* db.transaction(tx => record(tx, { kind: 'memory', id: memoryId }))
+
+                        return { status: 'proposed' as const, memoryId }
+                      })
+                  )
+                )
+
+              expect(yield* run(propose('lesson:1'))).toEqual({ status: 'proposed', memoryId })
+              expect(yield* run(propose('lesson:1'))).toEqual({ status: 'proposed', memoryId })
+              expect(made).toBe(1)
+              expect(yield* run(propose('lesson:2'))).toEqual({ status: 'already_proposed' })
             })
           )
 

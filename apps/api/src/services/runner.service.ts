@@ -9,6 +9,7 @@ import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { ClaimTurn } from '@kitman/core/run-queue'
+import type { LessonProposed } from '@kitman-sh/sdk/program'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
@@ -223,6 +224,7 @@ import {
   type HostEffect,
   type OpenedChangeRequest,
   type ProgramLease,
+  type LessonRequest,
   type ResumedCheckpoint,
   type StepCheckpoint,
   type ClaimedAgentStep,
@@ -730,6 +732,12 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: { readonly step: string; readonly proposal: ProposeInput }
   ) => ReturnType<ProgramRunStoreValue['propose']>
+  readonly proposeLesson?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    lesson: LessonRequest
+  ) => Effect.Effect<LessonProposed, Error>
   /** A Project's activity since its latest Update, read as the person the program's Run acts for. */
   readonly readProject?: (
     caller: ProgramCaller,
@@ -5467,6 +5475,13 @@ export const RunnerServiceLive = Layer.effect(
             proposing.make(request.proposal),
             proposing.readableAs
           )
+        }),
+      proposeLesson: (caller, runnerId, lease, lesson) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Lessons are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.proposeLesson(lease, lesson, proposing.proposeLesson)
         }),
       readProject: (caller, runnerId, lease, projectId) =>
         Effect.gen(function* () {

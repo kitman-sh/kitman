@@ -106,7 +106,7 @@ export const ForgeTokensLive = Layer.effect(
       })
 
     const kept = (
-      q: Pick<typeof db, 'select' | 'delete'>,
+      q: Pick<typeof db, 'select' | 'update' | 'delete'>,
       connection: ConnectionRow,
       binding: RepoBindingRow,
       request: ForgeTokenRequest
@@ -138,15 +138,22 @@ export const ForgeTokensLive = Layer.effect(
         if (row === undefined) return undefined
 
         // Someone may have revoked it at GitLab; while GitLab cannot answer, it is given out unchecked.
-        const usable = yield* Effect.flatMap(gitlabTokens(connection), tokens => tokens.usable(row.externalId)).pipe(
+        const state = yield* Effect.flatMap(gitlabTokens(connection), tokens => tokens.state(row.externalId)).pipe(
           Effect.catchIf(
             error => error instanceof HttpError && error.status >= 500,
-            error => Effect.as(Effect.logWarning('forge_token_check_failed', row.id, error.message), true)
+            error => Effect.as(Effect.logWarning('forge_token_check_failed', row.id, error.message), 'active' as const)
           )
         )
 
-        if (usable) return yield* opened(row.encrypted)
-        yield* q.delete(forgeTokens).where(eq(forgeTokens.id, row.id))
+        if (state === 'active') return yield* opened(row.encrypted)
+
+        // A refused token may still work, so its row stays for the sweep to revoke with its Runner.
+        yield* state === 'gone'
+          ? q.delete(forgeTokens).where(eq(forgeTokens.id, row.id))
+          : q
+              .update(forgeTokens)
+              .set({ revokeTriedAt: toDate(now) })
+              .where(eq(forgeTokens.id, row.id))
 
         return undefined
       })

@@ -1288,7 +1288,7 @@ export const forgeTokens = pgTable(
     externalId: text('external_id').notNull(),
     encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
     expiresAt: timestamp('expires_at').notNull(),
-    /** When Kitman last tried to revoke it and the forge did not agree. */
+    /** When the forge refused to check it or Kitman last failed to revoke it; once set, it is never given out again. */
     revokeTriedAt: timestamp('revoke_tried_at'),
     createdAt: timestamp('created_at').notNull()
   },

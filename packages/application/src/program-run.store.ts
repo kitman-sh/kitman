@@ -79,6 +79,9 @@ export type { MissionStanding, MissionWork } from './program-run/mission-standin
 export type {
   DiagnosisGrounds,
   IdleRunStop,
+  LessonProposal,
+  LessonRequest,
+  PmLesson,
   NarrowTaskRequest,
   PurposedRun,
   TaskNarrowed

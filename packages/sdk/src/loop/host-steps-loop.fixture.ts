@@ -56,6 +56,7 @@ import {
   blockOnFeedback,
   unparkTasks,
   stopIdleRun,
+  proposeLesson,
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
@@ -231,6 +232,11 @@ export const hostStepsLoop = defineLoop({
           missionId: 'mission',
           runId: 'idle',
           reason: 'Nothing moves it'
+        }),
+        lesson: yield* proposeLesson('lesson', {
+          missionId: 'mission',
+          about: 'mission',
+          text: 'Build one export at a time.'
         }),
         bugFiled: yield* fileKitmanBug('bug-filed', {
           missionId: 'mission',
