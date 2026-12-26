@@ -394,6 +394,37 @@ herdr-core nor an Engine, checks no sandbox or KVM, and runs the deploy command 
 It deploys projects of every platform its machine has, macOS ones on a Mac included. Any other named Runner runs a
 `command` Step's `deploy` where its checks run, and a `runDeploy` script on its host.
 
+#### The deploys a machine accepts
+
+A machine runs a deploy to a target that names one of its Runners only once someone on the machine accepted it, whatever
+Kitman sends. `kitman runner deploys accept <repository> <target>` records that, `revoke` takes it back and `list` shows
+what it accepts. `<repository>` names its forge too, as in `github.com/acme/app`, or is an HTTPS or SSH clone address.
+The three ask Kitman nothing, and need no restart: the Runner reads the record before each such deploy. Revoking does not
+stop a deploy that already runs.
+
+- The record is `~/.config/kitman/accepted-deploys.json` (under `$XDG_CONFIG_HOME` when set): forge host, path and target,
+  never Kitman's ids. It holds for every Runner of that user. The Runner accepts nothing while the file does not
+  read, or while another user may change it or its directory.
+- The Runner compares the work's repository, clone address and target with it. A deploy that does not match runs nothing
+  and fails with the reason; Kitman does not offer it again.
+- A Runner with the role `deploy` also refuses every agent Step, check and Loop program it is sent, and a deploy whose
+  environment could make it run something else, such as `LD_PRELOAD` or `BASH_ENV`. The machine remembers the role in
+  `~/.config/kitman/deploy-only-runners/<runner-id>`, so it holds though Kitman later reports none. Delete that file to
+  let the Runner do other work again.
+- Each heartbeat reports what the machine accepts. `kitman runner show` and the Runner's panel show it; nothing in Kitman
+  changes it.
+- A target that names no Runner needs no consent.
+
+`kitman pair <code> --deploy <repository> <target>` joins a machine with the role `deploy` and accepts that deploy in one
+step. The code may be for a new shared Runner, for a Runner that already has the role, or the personal one from **Set up
+your machine**, which registers a Runner beside the one that runs your agents. With `--credential-file`, run
+`kitman runner deploys accept` where the Runner starts instead: in a container, keep the config directory on a volume.
+
+Joining warns when the user can reach a Docker socket whose daemon runs as root. That user is root on the machine, and so
+is every deploy it runs, so Kitman reports no sandbox for a deploy Runner.
+
+**When you update:** a Runner that a Deploy Target already names refuses its deploys until its machine accepts them.
+
 ### Priority and the Runner's slice
 
 Each Runner has its own systemd user slice, `kitman-runner-<runner-id>`, beside the user's `app.slice`. Its unit name is

@@ -203,7 +203,9 @@ export const PairingMint = Schema.Struct({ target: Schema.optionalKey(PairingTar
 /** A code with a target needs the machine's new public key. */
 export const PairingRedeem = Schema.Struct({
   code: Schema.String,
-  publicKey: Schema.optionalKey(RunnerCredentialProvisionInput.fields.publicKey)
+  publicKey: Schema.optionalKey(RunnerCredentialProvisionInput.fields.publicKey),
+  /** The only role the machine joins with: a code for a Runner with another is refused, unspent. */
+  role: RunnerCreate.fields.role
 })
 
 /** The credentials `kitman login` stores, for the person and Workspace the code was minted for. */
@@ -220,7 +222,8 @@ export const PairedRunner = Schema.Struct({
   runnerId: Id,
   workspaceId: Id,
   agentIdentityId: Id,
-  credentialHostId: Id
+  credentialHostId: Id,
+  role: RunnerCreate.fields.role
 })
 
 export const PairingRedemption = Schema.Union([PairingCredentials, PairedRunner])

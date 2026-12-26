@@ -576,6 +576,38 @@ contract('Pairing Codes', () => {
     })
   )
 
+  it.live('gives a new shared Runner the role its machine asks for, and re-pairs none that has another', () =>
+    Effect.gen(function* () {
+      const admin = yield* person('deploy-admin', 'admin')
+      const joined = yield* mint(admin, { kind: 'shared', name: 'fleet-eu' })
+      const deployRunner = yield* redeem({ code: joined.code, publicKey: yield* publicKey, role: 'deploy' })
+
+      if (!('runnerId' in deployRunner)) return expect.fail('a shared-Runner code redeems for a Runner credential')
+
+      expect(deployRunner.role).toBe('deploy')
+      expect(yield* credentialOf(deployRunner.runnerId)).toMatchObject({ role: 'deploy' })
+
+      const plain = yield* mint(admin, { kind: 'shared', name: 'builder' })
+      const builder = yield* redeem({ code: plain.code, publicKey: yield* publicKey })
+
+      if (!('runnerId' in builder)) return expect.fail('a shared-Runner code redeems for a Runner credential')
+
+      expect(builder.role).toBeUndefined()
+      const again = yield* mint(admin, { kind: 'runner', runnerId: builder.runnerId })
+
+      const refused = yield* inApp(
+        Effect.flatMap(PairingService, service =>
+          Effect.flatMap(publicKey, key => service.redeem({ code: again.code, publicKey: key, role: 'deploy' }))
+        ).pipe(Effect.flip)
+      )
+
+      expect(refused).toMatchObject({ status: 400, message: expect.stringContaining('does not have the role deploy') })
+      expect(yield* redeem({ code: again.code, publicKey: yield* publicKey })).toMatchObject({
+        runnerId: builder.runnerId
+      })
+    })
+  )
+
   for (const cleanup of ['succeeds', 'fails'] as const)
     it.live(
       `a retry pairs one Runner after a shared pairing fails having registered it, when removing it ${cleanup}`,

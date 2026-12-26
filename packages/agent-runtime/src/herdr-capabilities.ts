@@ -1,4 +1,5 @@
 import {
+  type AcceptedDeploy,
   runnerDefaultHarness,
   type ProjectPlatform,
   type RepoBinding,
@@ -7,7 +8,7 @@ import {
 } from '@kitman/core'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
-import { hostProjectPlatforms, type SandboxHost } from './sandbox-host'
+import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
 import { harnessesUnsupportedInDocker, harnessesUnsupportedInSrt } from './srt-sandbox'
 
 /** A RepoBinding this Runner probed, and whether it reached the repository the way its clone would. */
@@ -30,6 +31,8 @@ type HerdrRunnerProfile = {
   readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
   readonly harnessesInSrt?: readonly string[]
+  /** The deploys its machine accepts. */
+  readonly acceptedDeploys?: readonly AcceptedDeploy[]
 }
 
 const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker, vm: [] }
@@ -169,6 +172,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,
+    ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,
     command: true,
@@ -177,6 +181,13 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     applyChange: true
   }
 }
+
+/** What a Runner registers with that runs only deploys, on its machine itself. */
+export const deployRunnerCapabilities = () =>
+  herdrRunnerCapabilities({
+    harnesses: { harnesses: [], unavailable: [] },
+    projectPlatforms: deployProjectPlatforms()
+  })
 
 export function assertHerdrRunnerCapability(capabilities: RunnerCapabilities): void {
   if (capabilities.runs?.supported !== true) throw new Error('herdr_runner_capability_mismatch')

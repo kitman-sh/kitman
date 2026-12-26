@@ -7,6 +7,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import { agentCredentialForApi, readAuthStore, sessionForApi } from './auth'
 import { runEffect } from './commands'
+import { acceptedDeploys, isKeptToDeploys, RootDockerSocket } from './accepted-deploys'
 import { readUserConfig } from './config'
 import { ServiceManager } from './init'
 import {
@@ -40,6 +41,7 @@ const fakeRunner = (n: number, body: JsonObject) => ({
   ownership: { kind: 'personal', ownerUserId: 'user-1' },
   teamGrantIds: [],
   name: body.name ?? null,
+  ...(body.role === undefined ? undefined : { role: body.role }),
   status: 'active',
   state: { kind: 'offline' },
   credentialStatus: 'never_provisioned',
@@ -98,7 +100,8 @@ const fakeKitman = (codes: readonly string[], release: ReturnType<typeof runnerR
           runnerId: 'runner-7',
           workspaceId: 'ws-1',
           agentIdentityId: 'agent-7',
-          credentialHostId: 'host-7'
+          credentialHostId: 'host-7',
+          ...(body.role === undefined ? undefined : { role: body.role })
         })
       }
 
@@ -729,6 +732,98 @@ describe('kitman pair', () => {
           expect(yield* exists(`${home}/.config/systemd`)).toBe(false)
           expect(sessionForApi(auth, apiUrl)).toBeUndefined()
           expect(agentCredentialForApi(auth, apiUrl, 'herdr-runner:runner-7')).toBeUndefined()
+        }),
+      env
+    )
+  )
+})
+
+describe('kitman pair --deploy', () => {
+  const app = { host: 'github.com', path: 'acme/app', target: 'production' }
+  const rootDocker = Effect.provideService(RootDockerSocket, Effect.succeed('/var/run/docker.sock'))
+  const noDocker = Effect.provideService(RootDockerSocket, Effect.undefined)
+
+  it.live.each([
+    { code: 'kp_runner_deploys', runnerId: 'runner-7' },
+    { code: 'kp_one', runnerId: 'runner-1' }
+  ])('with $code, joins to deploy only, records what it accepts and says Docker makes it root', ({ code, runnerId }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { services, kitman } = setup([code])
+
+          yield* kitman(['pair', code, '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            rootDocker
+          )
+
+          expect(yield* readJsonFile(`${home}/kitman/accepted-deploys.json`)).toEqual({ version: 1, deploys: [app] })
+          expect(yield* isKeptToDeploys(runnerId)).toBe(true)
+          expect(services.calls).toContain(`systemctl --user restart kitman-runner-${runnerId}.service`)
+
+          const output = yield* logged
+
+          expect(output).toContain('Deploys: set up (accepts github.com/acme/app to production)')
+          expect(output).toContain('can reach the Docker socket /var/run/docker.sock, so it is root on this machine')
+          expect(output).not.toContain('Harness:')
+        }),
+      env
+    )
+  )
+
+  it.live('registers a personal Runner with the role deploy beside the one that runs agents', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one', 'kp_two'])
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+          yield* kitman(['pair', 'kp_two', '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            noDocker
+          )
+
+          expect(api.runners).toMatchObject([
+            { id: 'runner-1', name: 'laptop' },
+            { id: 'runner-2', name: 'laptop', role: 'deploy', capabilities: { harnesses: [], deploy: true } }
+          ])
+          expect(yield* isKeptToDeploys('runner-1')).toBe(false)
+          expect(yield* isKeptToDeploys('runner-2')).toBe(true)
+          expect(yield* logged).not.toContain('Docker socket')
+        }),
+      env
+    )
+  )
+
+  it.live('paired again without --deploy, a machine that only deploys gains no Runner that runs agents', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+
+          yield* kitman(['pair', 'kp_one', '--deploy', 'github.com/acme/app', 'production', '--api-url', apiUrl]).pipe(
+            noDocker
+          )
+          yield* kitman(['pair', '--api-url', apiUrl]).pipe(noDocker)
+
+          expect(api.runners).toHaveLength(1)
+          expect(yield* acceptedDeploys).toEqual([app])
+        }),
+      env
+    )
+  )
+
+  it.live.each([
+    { args: ['--deploy', 'acme/app', 'production'], says: 'with its forge' },
+    { args: ['--deploy', 'github.com/acme/app'], says: 'Name a repository and a Deploy Target' },
+    { args: ['--deploy', 'github.com/acme/app', 'no target'], says: 'is no Deploy Target name' },
+    { args: ['--deploy', 'github.com/acme/app', 'production', '--credential-file', 'r.json'], says: 'where it runs' }
+  ])('refuses $args before it spends the code', ({ args, says }) =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl, ...args]))).toContain(says)
+          expect(api.changes).toEqual([])
         }),
       env
     )

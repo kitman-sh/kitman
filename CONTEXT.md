@@ -985,6 +985,10 @@ A Runner may be registered with the role `deploy`. It then takes only deploys
 to a [Deploy Target](#deploy-target) that names it, runs them on its machine
 itself, and needs no Harness, KVM or sandbox. A Runner without a role takes
 any work, and deploys to a target that names it too, in a slot beside its others.
+Either runs such a deploy only if its machine has recorded, itself, that it
+accepts that repository and target. With the role, the machine refuses all other
+work too, whatever Kitman sends. Kitman shows what a machine accepts and cannot
+change it.
 
 Its owner may attach a `personal` Runner to other Workspaces they are a
 member of. It stays the same Runner, with its Workspace, identity and slots;
