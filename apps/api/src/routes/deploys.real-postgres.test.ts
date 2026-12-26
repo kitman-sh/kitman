@@ -237,10 +237,11 @@ contract('Deploy routes', () => {
 
   it.live("sets and reads a repository's ordered Deploy Targets, only for one the reader may see", () =>
     Effect.gen(function* () {
-      const { insider, member, stranger } = yield* seeded
+      const { insider, member, admin, stranger } = yield* seeded
       const targets = { targets: ['staging', 'production'] }
-      const saved = yield* call(member.cookie, 'PUT', targetsOf('open'), targets)
+      const saved = yield* call(admin.cookie, 'PUT', targetsOf('open'), targets)
 
+      expect((yield* call(member.cookie, 'PUT', targetsOf('open'), targets)).status).toBe(403)
       expect(saved.status).toBe(200)
 
       const read = yield* call(member.cookie, 'GET', targetsOf('open'))
@@ -254,10 +255,10 @@ contract('Deploy routes', () => {
           { target: 'production', listed: true, running: { tag: 'v1.0.0' } }
         ]
       })
-      expect((yield* call(member.cookie, 'PUT', targetsOf('open'), { targets: ['two words'] })).status).toBe(400)
+      expect((yield* call(admin.cookie, 'PUT', targetsOf('open'), { targets: ['two words'] })).status).toBe(400)
 
       expect((yield* call(member.cookie, 'GET', targetsOf('private'))).status).toBe(404)
-      expect((yield* call(member.cookie, 'PUT', targetsOf('private'), targets)).status).toBe(404)
+      expect((yield* call(admin.cookie, 'PUT', targetsOf('private'), targets)).status).toBe(404)
       expect((yield* call(stranger.cookie, 'PUT', targetsOf('open'), targets)).status).toBe(403)
       expect((yield* call(insider.cookie, 'GET', targetsOf('private'))).status).toBe(200)
     })

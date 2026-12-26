@@ -36,7 +36,10 @@ describe('route context parsers', () => {
       },
       reader: { person: 'user-1' }
     },
-    { actor: { actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1', runnerId: 'runner-1' }, reader: undefined },
+    {
+      actor: { actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1', runnerId: 'runner-1' },
+      reader: { person: undefined, runner: 'runner-1' }
+    },
     { actor: { actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1' }, reader: { person: undefined } }
   ] as const)(
     'returns a validated $actor.actorType route identity that reads Teams as $reader',

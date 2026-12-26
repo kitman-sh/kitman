@@ -26,6 +26,7 @@ import { RepoBindingService } from '../services/repo-binding.service'
 import { RepositoryReadinessService } from '../services/repository-readiness.service'
 import { RepoTokens } from '../services/repo-tokens.service'
 import {
+  requireWorkspaceOwnerOrAdminForActor,
   requireTeamContentAccessForActor,
   WorkspaceAccessService,
   canManageWorkspace,
@@ -158,7 +159,7 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
 
       return run(
         Effect.gen(function* () {
-          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
 
           return yield* (yield* RepoBindingService).remove(params.workspaceId, params.repoBindingId)
         })

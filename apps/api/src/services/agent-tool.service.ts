@@ -19,6 +19,8 @@ import {
   type RepoBindingCreate,
   type Task
 } from '@kitman/core'
+import { TeamReader } from '@kitman/db/team-reader'
+import { teamReaderOf } from '../auth/actor-context'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -1320,7 +1322,7 @@ export const AgentToolServiceLive = Layer.effect(
 
           // Every known capability returns above, so validation rejects whatever reaches this point.
           return yield* validateAgentToolArgumentsEffect(capabilityName, args)
-        })
+        }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
     })
   })
 )
