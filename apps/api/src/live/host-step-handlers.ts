@@ -6,6 +6,8 @@ import {
   type HostEffects,
   type OpenedChangeRequest,
   type ProgramRunStoreValue,
+  type RunFileScope,
+  type RunFileStoreValue,
   startedChildPrefix
 } from '@kitman/application'
 import {
@@ -110,12 +112,24 @@ export type HostStepHandlerContext = {
     lease: ProgramLease,
     write: (store: ProgramRunStoreValue) => Effect.Effect<A, Error>
   ) => Effect.Effect<A, RunnerRpcError>
+  /** The Run File store, for the Run the caller's lease holds. */
+  readonly runFilesOf: (
+    clientId: number,
+    lease: ProgramLease
+  ) => Effect.Effect<{ readonly store: RunFileStoreValue; readonly scope: RunFileScope }, RunnerRpcError>
   readonly call: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, RunnerRpcError, R>
   readonly required: <A>(method: A | undefined) => Effect.Effect<A, RunnerRpcError>
 }
 
 /** One handler per host Step the SDK defines; RunHostStep and each older tag reach it. */
-export const hostStepHandlersFor = ({ runners, programCaller, journal, call, required }: HostStepHandlerContext) => {
+export const hostStepHandlersFor = ({
+  runners,
+  programCaller,
+  journal,
+  runFilesOf,
+  call,
+  required
+}: HostStepHandlerContext) => {
   /** Asks the host effects the program's lease may make. */
   const withHostEffects = <A>(
     caller: StepCaller,
@@ -193,6 +207,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           message: `Step "${step}" keeps its file through the Run File procedures`,
           status: 400
         })
+      ),
+    pageSections: ({ file }, { lease, options }) =>
+      Effect.flatMap(runFilesOf(options.clientId, lease), ({ store, scope }) =>
+        call(store.pageSections(scope, { fileId: file.id }))
       ),
     note: ({ artifactId, kind, text }, { lease, step, options }) =>
       journal(options.clientId, lease, store =>

@@ -27,6 +27,7 @@ import {
 import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
+import { testPages, type TestPage } from './test-pages'
 import type {
   ApproveChangeRequestStep,
   ArtifactStep,
@@ -360,6 +361,8 @@ export type TestLoopScript = {
   readonly grant?: readonly LoopCapability[]
   /** The repository's ordered Deploy Targets, which `deployTarget` reads as its `order`; none by default. */
   readonly deployTargets?: readonly string[]
+  /** What `pageSections` reads in each HTML Run File, by the file's id; one left out is no page. */
+  readonly pages?: { readonly [file: string]: TestPage }
   /**
    * The Events `nextEvents` reads, as recorded, each with its `sequence`. A read that finds none returns an empty batch,
    * as when its `until` passes, since no time passes here.
@@ -1294,7 +1297,8 @@ export const testLoopTaking =
 
     const sharedState = new Map<object, unknown>([
       [testRunEvents, runEvents],
-      ...(script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets] as const])
+      ...(script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets] as const]),
+      ...(script.pages === undefined ? [] : [[testPages, new Map(Object.entries(script.pages))] as const])
     ])
 
     const shared: SharedInTestRun = make => {

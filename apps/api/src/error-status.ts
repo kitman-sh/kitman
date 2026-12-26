@@ -115,6 +115,8 @@ const ApplicationBadRequestCodes = new Set([
   'release_plan_unconfirmed',
   'invalid_cursor',
   'run_file_not_text',
+  'run_file_page_too_large',
+  'run_file_page_too_complex',
   'invalid_idempotency_key',
   'invalid_step_key',
   'run_step_required',
@@ -196,6 +198,7 @@ const ApplicationNotFoundCodes = new Set([
   'not_found',
   'loop_not_published',
   'repo_binding_not_found',
+  'run_file_not_found',
   'task_not_found',
   'team_not_found'
 ])

@@ -33,6 +33,12 @@
         "_tag": "Success",
         "value": null
       },
+      "page_sections/page/1": {
+        "_tag": "Success",
+        "value": {
+          "page": false
+        }
+      },
       "create_tasks/tasks/1": {
         "_tag": "Success",
         "value": {
@@ -698,6 +704,9 @@
     "deferreds": {}
   },
   "output": {
+    "page": {
+      "page": false
+    },
     "tasks": {
       "tasks": [
         {
@@ -1164,6 +1173,14 @@
       "name": "comment",
       "kind": "comment",
       "status": "succeeded"
+    },
+    {
+      "name": "page",
+      "kind": "page_sections",
+      "status": "succeeded",
+      "result": {
+        "page": false
+      }
     },
     {
       "name": "tasks",
