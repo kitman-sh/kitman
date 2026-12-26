@@ -1,0 +1,97 @@
+{
+  "title": "Node with pnpm",
+  "repository": "https://github.com/edwinhern/express-typescript",
+  "commit": "983fa0413659cd921c5754b00f7817903eb91364",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise install && pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "seconds": 11,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "pnpm test",
+      "exitCode": 0,
+      "seconds": 4,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 42,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "registry.npmjs.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a package",
+        "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
+      },
+      "neededBy": "install",
+      "failure": "FetchError: request to https://registry.npmjs.org/yaml/-/yaml-2.8.0.tgz failed, reason: read ECONNRESET"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "note: aqua:pnpm/pnpm@10.33.0 was not checked against its version list, which could not be fetched: failed to read GitHub releases of pnpm/pnpm from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it: error …"
+    },
+    {
+      "address": "nodejs.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://nodejs.org/dist/v23.11.1/node-v23.11.1-linux-x64.tar.gz attempt 3 failed after 3.1ms (transient): error sending request; retrying in 2.381429645s"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  could not confirm GitHub release asset https://api.github.com/repos/pnpm/pnpm/releases/assets/380583278 is https://github.com/pnpm/pnpm/releases/download/v10.33.0/pnpm-linux-x64: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install aqua:pnpm/pnpm@10.33.0: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:23.11.1-alpine: failed to resolve source metadata for docker.io/library/node:23.11.1-alpine: failed to do request: Head \"https://registry-1.docker.io/v2/library/node/manifests/23.11.1-alpine\": read tcp 100.96.0.2:58846->198.18.0.2:443: read: connection r…"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:43430->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:23.11.1-alpine: failed to resolve source metadata for docker.io/library/node:23.11.1-alpine: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/49/4…"
+    }
+  ],
+  "notes": []
+}

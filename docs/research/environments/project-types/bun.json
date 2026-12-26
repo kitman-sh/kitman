@@ -1,0 +1,91 @@
+{
+  "title": "Bun",
+  "repository": "https://github.com/BlackHole1/Mewte",
+  "commit": "276d27b9cd9b3c6e25ca877c5ba50795cb911a74",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global bun@1.4.2 && bun install --frozen-lockfile",
+      "exitCode": 0,
+      "seconds": 8,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "bun run test",
+      "exitCode": 0,
+      "seconds": 6,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 31,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "registry.npmjs.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a package",
+        "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
+      },
+      "neededBy": "install",
+      "failure": "error: failed to download enhanced-resolve@5.26.0: ConnectionClosed"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:bun@1.4.2: failed to read GitHub releases of oven-sh/bun from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it: error sending request: client error (Connect): Connection …"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip attempt 1 failed after 5.1ms (transient): error sending request; retrying in 165.831824ms"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:bun@1.4.2: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to do request: Head \"https://registry-1.docker.io/v2/docker/dockerfile/manifests/1\": read tcp 100.96.0.2:48068->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:38426->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/9f/9f6532f13aff6f7b95b5a64912de3a…"
+    }
+  ],
+  "notes": []
+}

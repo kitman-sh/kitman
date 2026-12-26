@@ -1,0 +1,77 @@
+{
+  "title": "Node with npm",
+  "repository": "https://github.com/anvilnine/artifacts",
+  "commit": "2ace81e639cb207bf36fe92bed1b20c8e87eaf04",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global node@22.24.0 && npm ci",
+      "exitCode": 0,
+      "seconds": 7,
+      "refused": [
+        "mise-versions.jdx.dev"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "npm test",
+      "exitCode": 0,
+      "seconds": 37,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 23,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "registry.npmjs.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a package",
+        "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
+      },
+      "neededBy": "install",
+      "failure": "npm error Exit handler never called!"
+    },
+    {
+      "address": "nodejs.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://nodejs.org/dist/index.json attempt 3 failed after 1.6ms (transient): error sending request; retrying in 2.424684943s"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:22-slim: failed to resolve source metadata for docker.io/library/node:22-slim: failed to do request: Head \"https://registry-1.docker.io/v2/library/node/manifests/22-slim\": read tcp 100.96.0.2:41060->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:34040->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:22-slim: failed to resolve source metadata for docker.io/library/node:22-slim: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/ba/baccf1d445c2dd8…"
+    }
+  ],
+  "notes": []
+}

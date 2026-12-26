@@ -1,0 +1,252 @@
+import { expect, test } from 'bun:test'
+import * as Effect from 'effect/Effect'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as FileSystem from 'effect/FileSystem'
+import { findHosts, type StepRun } from './project-type-hosts'
+import { projectTypes, usageDataAddresses } from './project-types'
+import {
+  type AddressFacts,
+  projectTypesDirectory,
+  readResults,
+  type StepName,
+  writePage,
+  writeResult
+} from './project-type-table'
+
+type Needs = Partial<Record<StepName, (reaches: (host: string) => boolean) => boolean>>
+
+const addresses = new Map<string, AddressFacts>([
+  ['registry.test', { class: 'registries and their file hosts' }],
+  ['unused.test', { class: 'registries and their file hosts' }],
+  ['tools.test', { class: 'toolchain downloads' }],
+  ['mirror.test', { class: 'toolchain downloads', uploads: { how: 'anyone may push', source: 'https://mirror.test' } }],
+  ['*.data.test', { class: 'Docker Hub and other public image registries', wildcard: 'one per region' }],
+  ['usage.test', { class: 'usage data' }]
+])
+
+/** Finds the hosts of a project whose steps pass when `needs` says so, and counts its Environments. */
+const find = (
+  needs: Needs,
+  options: { readonly breaks?: (environment: number, step: StepName) => boolean; readonly says?: string } = {}
+) => {
+  const lists: (readonly string[])[] = []
+
+  const fresh = Effect.sync(() => {
+    const environment = lists.push([])
+
+    return {
+      run: (step: StepName, hosts: readonly string[]) =>
+        Effect.sync((): StepRun => {
+          lists[environment - 1] = hosts
+          const contacted: string[] = []
+          const refused: string[] = []
+
+          const reaches = (host: string) => {
+            const listed = hosts.some(
+              entry => entry === host || (entry.startsWith('*.') && host.endsWith(entry.slice(1)))
+            )
+
+            const names = listed ? contacted : refused
+            names.push(host)
+
+            return listed
+          }
+
+          const passed = needs[step]?.(reaches) === true && options.breaks?.(environment, step) !== true
+
+          return {
+            exitCode: passed ? 0 : 1,
+            seconds: 1,
+            contacted,
+            refused,
+            closed: [],
+            output: passed ? 'ok' : (options.says ?? 'failed: reset')
+          }
+        })
+    }
+  })
+
+  return findHosts({
+    steps: (['install', 'test', 'build'] as const).filter(step => needs[step] !== undefined),
+    startWith: ['registry.test', 'unused.test'],
+    addresses,
+    fresh
+  }).pipe(
+    Effect.scoped,
+    Effect.map(found => ({ ...found, lists }))
+  )
+}
+
+test('keeps an address only with the step that fails without it, and runs last with those alone', () =>
+  Effect.runPromise(
+    find({
+      install: reaches => reaches('registry.test') && reaches('tools.test'),
+      test: () => true,
+      build: reaches => reaches('eu.data.test')
+    })
+  ).then(({ needed, steps, lists }) => {
+    expect(needed.map(({ address, step }) => [address, step])).toEqual([
+      ['registry.test', 'install'],
+      ['tools.test', 'install'],
+      ['*.data.test', 'build']
+    ])
+    expect(steps.map(({ step, exitCode }) => [step, exitCode])).toEqual([
+      ['install', 0],
+      ['test', 0],
+      ['build', 0]
+    ])
+    expect(lists.at(-1)).toEqual(['registry.test', 'tools.test', '*.data.test'])
+  }))
+
+test('of two addresses that each will do, drops the one that takes uploads', () =>
+  Effect.runPromise(
+    find({
+      install: reaches => {
+        const mirror = reaches('mirror.test')
+        const tools = reaches('tools.test')
+
+        return mirror || tools
+      }
+    })
+  ).then(({ needed, steps }) => {
+    expect(needed.map(({ address }) => address)).toEqual(['tools.test'])
+    expect(steps[0]?.refused).toEqual(['mirror.test'])
+  }))
+
+test('never opens an address for usage data, and lists that it was refused', () =>
+  Effect.runPromise(find({ install: reaches => reaches('registry.test') && (reaches('usage.test') || true) })).then(
+    ({ steps, lists }) => {
+      expect(steps[0]?.refused).toEqual(['usage.test'])
+      expect(lists.flat()).not.toContain('usage.test')
+    }
+  ))
+
+test('keeps what a step says that fails with nothing left to open, and still runs the next', () =>
+  Effect.runPromise(
+    find({ install: reaches => reaches('registry.test'), test: () => false, build: reaches => reaches('tools.test') })
+  ).then(({ needed, steps }) => {
+    expect(needed.map(({ address, step }) => [address, step])).toEqual([
+      ['registry.test', 'install'],
+      ['tools.test', 'build']
+    ])
+    expect(steps.map(({ exitCode }) => exitCode)).toEqual([0, 1, 0])
+  }))
+
+test.each([
+  [
+    'the last failure that names the address, without the query of its URL',
+    'ERROR: Get "https://tools.test/a?Signature=abc&Id=1": reset\nretrying tools.test\nERROR: gave up\nbye',
+    'ERROR: Get "https://tools.test/a": reset'
+  ],
+  [
+    'no failure of another address that ends the same',
+    'GET https://tools.test/a failed\nGET https://api.tools.test/a failed',
+    'GET https://tools.test/a failed'
+  ],
+  [
+    'the closed connection when no failure names the address, and no URL alone',
+    'error: failed to download a: ConnectionClosed\nhttps://tools.test/assertion-error.tgz\nerror: see the log',
+    'error: failed to download a: ConnectionClosed'
+  ],
+  [
+    'the first failure when none is of a connection',
+    'npm error Exit\nnpm error A complete log is elsewhere',
+    'npm error Exit'
+  ]
+])('quotes %s', (_, says, failure) =>
+  Effect.runPromise(find({ install: reaches => reaches('tools.test') }, { says })).then(({ needed }) => {
+    expect(needed[0]?.failure).toBe(failure)
+  })
+)
+
+test('runs nothing after an install that cannot pass', () =>
+  Effect.runPromise(find({ install: () => false, test: () => true })).then(({ steps }) => {
+    expect(steps.map(({ step }) => step)).toEqual(['install'])
+  }))
+
+test('does not take a failure for a need when the address was not refused', () =>
+  Effect.runPromise(
+    Effect.flip(
+      find(
+        {
+          install: reaches => reaches('registry.test'),
+          test: () => true
+        },
+        { breaks: (environment, step) => environment > 1 && step === 'test' }
+      )
+    )
+  ).then(({ message }) => {
+    expect(message).toContain('test')
+  }))
+
+test('names every address without a class before it spends time on them', () =>
+  Effect.runPromise(
+    Effect.flip(find({ install: reaches => reaches('new-a.test'), test: reaches => reaches('new-b.test') }))
+  ).then(({ message }) => {
+    expect(message).toContain('new-a.test, new-b.test')
+  }))
+
+test('the page is the one its files give, and has every type', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const page = yield* fs.readFileString(`${projectTypesDirectory}/project-types.md`)
+    yield* fs.copy(`${projectTypesDirectory}/project-types`, `${directory}/project-types`)
+    yield* writePage(directory, usageDataAddresses)
+
+    expect(yield* fs.readFileString(`${directory}/project-types.md`)).toBe(page)
+
+    for (const { title } of projectTypes.values()) expect(page).toContain(`## ${title}\n`)
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+
+test('a page marks uploads, wildcards and usage data, and says why a step cannot pass', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    yield* writeResult(directory, 'example', {
+      title: 'Example',
+      repository: 'https://github.com/example/example',
+      commit: 'c0ffee',
+      date: '2026-12-26',
+      image: 'sha256:1',
+      engine: 'smolvm 1.0.0',
+      architecture: 'x64',
+      cpus: 2,
+      memoryMib: 4096,
+      steps: [
+        { step: 'install', command: 'install', exitCode: 0, seconds: 3, refused: ['usage.test'] },
+        {
+          step: 'test',
+          command: 'a | b',
+          exitCode: 1,
+          seconds: 2,
+          cannot: 'no browser',
+          refused: [],
+          closed: ['a (no_name)']
+        }
+      ],
+      addresses: [
+        {
+          address: '*.push.test',
+          class: 'registries and their file hosts',
+          wildcard: 'one per region',
+          uploads: { how: 'anyone may push', source: 'https://push.test/docs' },
+          neededBy: 'install',
+          failure: 'reset'
+        }
+      ],
+      notes: ['A note.']
+    })
+    yield* writePage(directory, ['usage.test'])
+    const page = yield* fs.readFileString(`${directory}/project-types.md`)
+
+    expect(yield* readResults(directory)).toHaveLength(1)
+    expect(page).toContain('| Example | passes, 3 s | cannot pass | not run | `*.push.test` (uploads) |')
+    expect(page).toContain(
+      '| `*.push.test` | registries and their file hosts | install | `reset` | **takes uploads**: [anyone may push](https://push.test/docs); wildcard: one per region |'
+    )
+    expect(page).toContain('The test step cannot pass. It says: `no browser`')
+    expect(page).toContain('`usage.test` in install (**usage data**)')
+    expect(page).toContain('closed these in test, for the reason given: a (no_name).')
+    expect(page).toContain('- A note.')
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
