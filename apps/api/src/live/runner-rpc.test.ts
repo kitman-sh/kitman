@@ -5,7 +5,8 @@ import {
   EffectUnconfirmedError,
   servedProtocolVersions,
   type HostEffects,
-  type ProgramRunStoreValue
+  type ProgramRunStoreValue,
+  type RunFileStoreValue
 } from '@kitman/application'
 import type { Runner, WorkUnit } from '@kitman/core'
 import {
@@ -723,6 +724,12 @@ describe('Runner RPC group', () => {
             result: { artifactId: 'artifact-1' }
           },
           file: { request: { path: 'out.png' }, refused: 'host_step_runner_local' },
+          pageSections: {
+            request: { file: { runFile: 'file-1' } },
+            reaches: ['pageSections', { fileId: 'file-1' }],
+            answer: { page: true, ids: ['list', 'list'], changed: ['list'] },
+            result: { page: true, ids: ['list', 'list'], changed: ['list'] }
+          },
           note: {
             request: { text: 'n', artifactId: 'artifact-1', kind: 'blocker' },
             reaches: ['recordNote', { step: 's', text: 'n', artifactId: 'artifact-1', kind: 'blocker' }],
@@ -1467,7 +1474,9 @@ describe('Runner RPC group', () => {
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.
-          authorizeProgramLease: () => Effect.succeed(recorder() as never)
+          authorizeProgramLease: () => Effect.succeed(recorder() as never),
+          // SAFETY: as above.
+          runFiles: () => Effect.succeed({ store: recorder(), scope: {} } as never)
         })
 
         const client = yield* harness.client
@@ -1527,7 +1536,11 @@ describe('Runner RPC group', () => {
     { hostStep: 'handOn', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
     { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
-    { hostStep: 'passTurn', code: 'question_not_open', status: 409 }
+    { hostStep: 'passTurn', code: 'question_not_open', status: 409 },
+    { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
+    { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
+    { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
+    { hostStep: 'pageSections', code: 'run_file_page_too_complex', status: 400 }
   ] as const)(
     'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
     ({ hostStep, code, status }) =>
@@ -1571,9 +1584,13 @@ describe('Runner RPC group', () => {
           passTurn: () => Effect.fail(refusal)
         }
 
+        const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
+
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
-          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue),
+          // SAFETY: a store double; this call reaches only pageSections.
+          runFiles: () => Effect.succeed({ store: files, scope: {} } as never)
         })
 
         const client = yield* harness.client
@@ -1585,6 +1602,7 @@ describe('Runner RPC group', () => {
               step: 's',
               hostStep,
               request: {
+                file: { runFile: 'file-1' },
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',
@@ -1605,11 +1623,12 @@ describe('Runner RPC group', () => {
           programHeaders
         )
 
-        expect({ code: refused.code, status: refused.status, refused: refusedStep(refused) }).toEqual({
-          code,
-          status,
-          refused: true
-        })
+        expect({
+          code: refused.code,
+          message: refused.message,
+          status: refused.status,
+          refused: refusedStep(refused)
+        }).toEqual({ code, message: 'refused', status, refused: true })
       }).pipe(Effect.scoped)
   )
 

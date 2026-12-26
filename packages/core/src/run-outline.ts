@@ -1590,6 +1590,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     write_back: ['writeBack'],
     artifact: ['artifact'],
     file: ['file'],
+    page_sections: ['pageSections'],
     note: ['note'],
     comment: ['comment'],
     create_tasks: ['createTasks', 'alertTask', 'followUp', 'splitOff'],

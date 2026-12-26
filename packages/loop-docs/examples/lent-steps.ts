@@ -11,11 +11,13 @@ import {
   file,
   green,
   isLevel,
+  pageSections,
   recordDeploy,
   releasesOn,
   runContext,
   runDeploy,
-  StepFailed
+  StepFailed,
+  type RunFile
 } from '@kitman-sh/sdk/loop'
 import { opened, rallied } from '@kitman-sh/software-engineering'
 
@@ -63,6 +65,19 @@ export const screenshot = Effect.gen(function* () {
   yield* artifact('review', { kind: 'review', title: 'Review', text: 'The layout is fixed.', files: [after] })
   // #endregion
 })
+
+export const missingScreens = (design: { readonly page: RunFile; readonly screens: readonly string[] }) =>
+  Effect.gen(function* () {
+    // #region page-sections
+    const sections = yield* pageSections('sections', { file: design.page })
+
+    if (!sections.page) return yield* new StepFailed({ step: 'sections', reason: 'The design is not an HTML file' })
+
+    const missing = design.screens.filter(screen => !sections.ids.includes(screen))
+    // #endregion
+
+    return missing
+  })
 
 export const deployOnce = (tag: string) =>
   Effect.gen(function* () {
