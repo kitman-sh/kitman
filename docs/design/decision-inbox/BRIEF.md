@@ -3,9 +3,10 @@
 - Date: 2026-12-19
 - Agreed by: the Workspace owner, in a design session with Claude (and agy sparring on Look)
 - For: two Plan Runs, Mission A first, then Mission B
-- Design: [`index.html`](index.html), an interactive Decision Inbox whose decisions are this design's choices, with before screenshots and after mock-ups at desktop, tablet and phone width
-- Evidence: [`audit/REPORT.md`](audit/REPORT.md) (UX audit of kitman.sh, 2026-12-19), [`audit/crops/`](audit/crops/), [`audit/screenshots/`](audit/screenshots/)
+- Design: [`index.html`](index.html), an interactive Decision Inbox whose decisions are this design's choices, with after mock-ups at desktop, tablet and phone width
+- Evidence: [`audit/REPORT.md`](audit/REPORT.md) (UX audit of kitman.sh, 2026-12-19). The report, the mock-up and some Tasks name files under `audit/crops/` and `audit/screenshots/`: they show a private Workspace and are not in this repository, so read what the caption or the finding says about them
 - Rulebook change: [`DESIGN.md.patch`](DESIGN.md.patch), applied by Mission A's first Task
+- Updated: 2026-12-26, for [Kitman's new look](#kitmans-new-look)
 
 Every decision in this brief is settled. Where `index.html` offers options, use the option the review chose (see "Review choices" at the end); where none is recorded, use the one marked Recommended.
 
@@ -22,6 +23,17 @@ The findings are not 80 bugs. They are symptoms of five missing pieces:
 5. **The factory**: Build never looks at what it rendered, so agent-written explanations and apologies ship.
 
 The Inbox also fails its job: 508 notifications, 347 of them one Runner. The Decision Inbox replaces it: a ranked queue of only the decisions that need a person, each composed by the agent that asks, with PMs answering everything they can.
+
+## Kitman's new look
+
+Kitman got its own look on 2026-12-26, after this design was agreed. What the design decides about layout, words and behaviour did not change; what it looks like did. `index.html` and `DESIGN.md.patch` show the new look, and where a Task, the audit or a mock-up says otherwise, this is right:
+
+- **Where the look comes from**: [`brand-spec.md`](../../../brand-spec.md), `packages/brand` (colours, the dog, the wordmark) and [`apps/web/DESIGN.md`](../../../apps/web/DESIGN.md). Build with the app's tokens and components, never with colours read from the mock-up.
+- **Colours have jobs**: coral is what waits for you, and only that; butter is what Kitman would pick (_Recommended_) and a Team's badge; mint is where you are and what is running; ink is words and the one solid button. Nothing is told apart by hue alone.
+- **Missions** have four colours that say nothing else (`--kitman-mission-1` to `-4`), for the meter, the bar before a decision and the caught-up chart. A fifth Mission, and a decision without one, are grey with the name beside it.
+- **Kitman, the dog**, is on the screen at most once: on the asker's question with the ball in its mouth while the decision waits for you, and asleep when you are caught up. It leaves a phone's screen to the decision.
+- **The count, the dot after _Inbox_ and the ball in the browser tab** follow the decisions that need you, not unread notifications.
+- **Addresses**: the app is served at `/` in development and below `/app` in production (`NUXT_APP_BASE_URL`). Links go through the router or `useAppAddress`, never through a path written from the root.
 
 ## Vision and Missions
 
