@@ -1284,6 +1284,7 @@ const fakeRunnerRpc = (
       resumeCheckpoint: () => Effect.undefined,
       settledCheckpoints: Effect.succeed([]),
       forgetCheckpoints: () => Effect.void,
+      commandRepositories: unexpected('commandRepositories'),
       forgeAccess: () => Effect.undefined,
       repositoryFetchAccess: () => Effect.undefined,
       checkpointCleanupAccess: () => Effect.undefined,

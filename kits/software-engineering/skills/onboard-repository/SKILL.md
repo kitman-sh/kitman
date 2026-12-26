@@ -36,7 +36,7 @@ Each check must be fast and deterministic and must not change the checkout: no `
 
 ## 3. Write `kitman.config.ts` only for what tasks cannot say
 
-Tasks cannot give a check a working directory other than the task runner's, Secrets, a pipeline or `readsTarget` flag, a `tier` or `affected` command, a `start` command's `url`, standing constraints, network hosts or Postgres services. Write a `kitman.config.ts` only when the repository needs one of those:
+Tasks cannot give a check a working directory other than the task runner's, Secrets, a pipeline or `readsTarget` flag, a `tier` or `affected` command, a `start` command's `url`, standing constraints, network hosts, further repositories a command uses or Postgres services. Write a `kitman.config.ts` only when the repository needs one of those:
 
 ```ts
 import { defineRepository } from '@kitman-sh/sdk/repository'

@@ -25,13 +25,19 @@ type ConnectionRow = typeof integrations.$inferSelect
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
 /** Whose transfers a token is for, and what they do; without a `purpose`, for a Runner that does not say. */
-export type ForgeTokenRequest = { readonly runnerId: string; readonly purpose?: ForgeAccessPurpose | undefined }
+export type ForgeTokenRequest = {
+  readonly runnerId: string
+  readonly purpose?: ForgeAccessPurpose | undefined
+  /** Refuses the request where only the connection's own token would serve it. */
+  readonly narrowOnly?: boolean
+}
 
 interface ForgeTokensValue {
   /**
    * The token a Runner's git transfers of the binding's repository use. For GitLab: the one a person entered for that
    * project and purpose, else one a GitLab of 19.2 or newer makes, else the request fails, naming the command that
-   * enters one. An older GitLab's own connection token goes to a Runner only in the 30 days after its people were told.
+   * enters one. An older GitLab's own connection token goes to a Runner only in the 30 days after its people were told,
+   * and never for a `narrowOnly` request.
    * GitLab emails its user about each token made and each revoked, always, so a Runner's transfers share one Kitman made
    * until it expires, at the next midnight UTC.
    */
@@ -258,7 +264,7 @@ export const ForgeTokensLive = Layer.effect(
         if (shared !== undefined) return shared
 
         if (yield* makesTokens(connection)) return yield* made(connection, binding, request)
-        const until = yield* graceEndsAt(connection)
+        const until = request.narrowOnly === true ? null : yield* graceEndsAt(connection)
 
         if (until !== null && until > (yield* currentDate)) return (yield* connections.access(connection)).token
         const repository = `${binding.owner}/${binding.name}`
@@ -305,6 +311,13 @@ export const ForgeTokensLive = Layer.effect(
       forRunner: (connection, binding, request) =>
         Effect.gen(function* () {
           if (connection.provider === 'gitlab') return yield* forGitlabRunner(connection, binding, request)
+
+          if (request.narrowOnly === true && forgeConnectionSettings(connection).authKind !== 'github_app')
+            return yield* new HttpError(
+              400,
+              'forge_token_missing',
+              `Kitman cannot make a token for ${binding.owner}/${binding.name} alone at ${binding.host}`
+            )
 
           const { token } = yield* connections.access(
             connection,

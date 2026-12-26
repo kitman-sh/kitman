@@ -48,6 +48,7 @@ export const kitmanErrorClasses = [
   'CodeModeExecutionError',
   'CodexAppServerFailed',
   'CommandFailed',
+  'CommandRepositoryRefused',
   'CompressionError',
   'ConfigLockHeld',
   'Conflict',

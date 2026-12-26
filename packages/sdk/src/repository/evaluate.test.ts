@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -500,6 +501,81 @@ describe('evaluateRepositoryConfig', () => {
       })
 
       expect(error.reason).toMatch(/commands\.seed/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('further repositories', () => {
+  const evaluated = (body: string, files: Readonly<Record<string, string>> = {}) =>
+    checkout({ 'kitman.config.ts': `${sdkImport}export default defineRepository(${body})`, ...files }).pipe(
+      Effect.flatMap(root => evaluateRepositoryConfig(root, 'kitman.config.ts'))
+    )
+
+  it.live('names the repositories one command may read or push to', () =>
+    Effect.gen(function* () {
+      const repositories = [
+        { repository: 'acme/site', access: 'push', command: 'export' },
+        { repository: 'gitlab.com/acme/tools/lint', access: 'read', command: 'deploy' }
+      ]
+
+      const profile = yield* evaluated(
+        `{ commands: { export: 'make export', deploy: 'make deploy' }, repositories: ${encodeUnknownJsonStringSync(repositories)} }`
+      )
+
+      expect(profile.repositories).toEqual(repositories)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes a command the config inherits, and its own entry over an inherited one', () =>
+    Effect.gen(function* () {
+      const profile = yield* evaluated(
+        "{ extends: ['./shared'], repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }] }",
+        {
+          'shared/kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { export: 'make export' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }, { repository: 'acme/docs', access: 'push', command: 'export' }] })`
+        }
+      )
+
+      expect(profile.repositories).toEqual([
+        { repository: 'acme/site', access: 'read', command: 'export' },
+        { repository: 'acme/docs', access: 'push', command: 'export' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'a command the config does not define',
+      "{ commands: { build: 'make' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: acme\/site names the command export, which the config does not define/u
+    ],
+    [
+      'a check in place of a command',
+      "{ checks: { test: 'make test' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'test' }] }",
+      /names the command test, which the config does not define/u
+    ],
+    [
+      'a command agent Steps and checks run',
+      "{ commands: { setup: 'make setup' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'setup' }] }",
+      /repositories\[0\]\.command: Kitman runs setup for agent Steps and checks/u
+    ],
+    [
+      'the same repository twice for one command',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }, { repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: names acme\/site for export twice/u
+    ],
+    [
+      'a URL',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'https://github.com/acme/site.git', access: 'read', command: 'export' }] }",
+      /repositories\[0\]\.repository: Expected owner\/name/u
+    ],
+    [
+      'another access',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'write', command: 'export' }] }",
+      /repositories\[0\]\.access: Expected "read" \| "push"/u
+    ]
+  ])('refuses %s', ([, body, reason]) =>
+    Effect.gen(function* () {
+      expect((yield* Effect.flip(evaluated(body))).message).toMatch(reason)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

@@ -102,11 +102,33 @@ describe('kitman validate', () => {
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },
             network: {},
+            repositories: {},
             settings: {},
             services: {},
             sandbox: {}
           }
         })
+      })
+    )
+  )
+
+  it.live('prints the further repositories of each command with the config each comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig(
+            "{ extends: ['./shared'], repositories: [{ repository: 'acme/Site', access: 'push', command: 'export' }] }"
+          ),
+          'shared/kitman.config.ts': repositoryConfig(
+            "{ commands: { export: 'make export' }, repositories: [{ repository: 'acme/docs', access: 'read', command: 'export' }] }"
+          )
+        })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain('acme/Site  push for export  from kitman.config.ts')
+        expect(output).toContain('acme/docs  read for export  from shared/kitman.config.ts')
       })
     )
   )

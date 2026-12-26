@@ -155,7 +155,7 @@ export const profileChecks = (read: ReadRepository) =>
   })
 
 /** Where a Run's Repository Profile is read: the head of its base branch, `baseline`, or the default branch's. */
-type ProfileSource = {
+export type ProfileSource = {
   readonly runId: string
   readonly id: string
   readonly baseline?: string | undefined
@@ -168,6 +168,36 @@ export type ReadAt = { readonly branch: string; readonly revision?: string }
 export const remoteBranch = (revision: string) =>
   revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
 
+/** The Repository Profile at `baseRevision`, the head of `branch`, read in a clean checkout of its own. */
+export const profileAtHeadOf = (
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  branch: string,
+  baseRevision: string | undefined
+) =>
+  Effect.scoped(
+    Effect.flatMap(
+      checkouts.checkout(
+        {
+          runId: source.runId,
+          id: `${source.id}-profile`,
+          ...(baseRevision === undefined ? undefined : { baseRevision })
+        },
+        source.repoBinding,
+        undefined,
+        { seed: false, removeOnClose: true }
+      ),
+      worktree =>
+        Effect.all({
+          read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
+          at: runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']).pipe(
+            Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
+            Effect.orElseSucceed((): ReadAt => ({ branch }))
+          )
+        })
+    )
+  )
+
 /**
  * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone, with where it was
  * read; without a `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
@@ -176,29 +206,7 @@ export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckout
   Effect.gen(function* () {
     const defaultBranch = source.repoBinding.defaultTargetBranch
 
-    const readAt = (branch: string, baseRevision?: string) =>
-      Effect.scoped(
-        Effect.flatMap(
-          checkouts.checkout(
-            {
-              runId: source.runId,
-              id: `${source.id}-profile`,
-              ...(baseRevision === undefined ? undefined : { baseRevision })
-            },
-            source.repoBinding,
-            undefined,
-            { seed: false, removeOnClose: true }
-          ),
-          worktree =>
-            Effect.all({
-              read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
-              at: runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']).pipe(
-                Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
-                Effect.orElseSucceed((): ReadAt => ({ branch }))
-              )
-            })
-        )
-      )
+    const readAt = (branch: string, baseRevision?: string) => profileAtHeadOf(source, checkouts, branch, baseRevision)
 
     const atBase = yield* Effect.exit(
       readAt(source.baseline === undefined ? defaultBranch : remoteBranch(source.baseline), source.baseline)
@@ -309,6 +317,10 @@ export const profileNetwork = (profile: RepositoryProfile) => [
   ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
 ]
 
+/** The further repositories a `kitman.config.ts` lists for the command `name`; conventional tasks list none. */
+export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
+  (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
+
 /** The work with `network` added to the hosts Kitman allowed it. */
 export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
   work: W,
@@ -387,6 +399,9 @@ export const repositoryCommand = (read: Option.Option<ReadRepository>, name: str
   Effect.gen(function* () {
     return Option.isNone(read) ? undefined : yield* profileCommand(read.value, name)
   })
+
+/** A Repository Command's command line, and the directory from the checkout's root it runs in. */
+export type RepositoryCommandLine = NonNullable<Effect.Success<ReturnType<typeof repositoryCommand>>>
 
 /** The repository's `setup` command, which prepares any checkout in its place; none leaves each checkout to its own. */
 export const setupCommand = (read: Option.Option<ReadRepository>) =>
