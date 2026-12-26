@@ -1344,6 +1344,32 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       { timeout: 900_000 }
     )
 
+    it.effect(
+      'EXPLORE agy',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['antigravity'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const agy = given.harnesses.antigravity?.program
+          for (const script of [
+            `${agy} --version`,
+            `${agy} login --status; echo "exit $?"; ls -laR ~/.gemini ~/.config 2>&1 | head -40; env | cut -d= -f1`,
+            `echo '{' >/tmp/broken.json; time ${agy} --settings /tmp/broken.json -p hello </dev/null`,
+            `echo '{"colorScheme":"nonsense"}' >/tmp/enum.json; ${agy} --settings /tmp/enum.json -p hello </dev/null`,
+            `echo '{}' >/tmp/valid.json; time timeout 20 ${agy} --settings /tmp/valid.json -p hello </dev/null`,
+            `echo '{"colorScheme":"dark"}' >/tmp/valid2.json; timeout 90 ${agy} --settings /tmp/valid2.json -p hello </dev/null`,
+            `${agy} --settings /tmp/broken.json --version`,
+            'curl -sS -m 5 https://example.com'
+          ]) {
+            const { output, exit } = yield* shell(`{ ${script}; } 2>&1`)
+            console.log('>>>', script, '\n', output.replaceAll(/\?[^\s]*/gu, '?…'), JSON.stringify(exit))
+          }
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
     for (const harness of harnessesUnderTest)
       it.effect(
         `has ${pinnedHarnesses[harness.id].name} ${pinnedHarnesses[harness.id].current.version} fix a failing test in an Environment with an API key and a fake model`,
