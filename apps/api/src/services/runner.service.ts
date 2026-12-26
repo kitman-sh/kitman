@@ -75,6 +75,8 @@ import {
   redactCredentials,
   redactDurableSurface,
   type ForgeAccessPurpose,
+  type FurtherRepository,
+  type HeldRepository,
   type HeldConstraints,
   type ProfileChecks,
   type ProfileConstraints,
@@ -608,8 +610,14 @@ export interface RunnerServiceValue {
   readonly forgeAccess?: (
     actor: ActorContext,
     runnerId: string,
-    request: { readonly lease: ProgramLease; readonly purpose: ForgeAccessPurpose }
+    request: { readonly lease: ProgramLease; readonly purpose: ForgeAccessPurpose; readonly repository?: string }
   ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /** Records the further repositories the held command may use, from the Repository Profile its Runner read. */
+  readonly commandRepositories?: (
+    actor: ActorContext,
+    runnerId: string,
+    request: { readonly lease: ProgramLease; readonly repositories: readonly FurtherRepository[] }
+  ) => Effect.Effect<readonly HeldRepository[], Error>
   /**
    * A git credential that only reads a RepoBinding the Runner may serve, a removed one only while `settledCheckpoints`
    * has one there for it; a refusal is audited.
@@ -2944,6 +2952,13 @@ export const RunnerServiceLive = Layer.effect(
       | { readonly workUnitId: string; readonly leaseId: string }
       | { readonly repoBindingId: string }
 
+    type ForgeAccessAsked = {
+      readonly subject: ForgeAccessSubject
+      readonly purpose: ForgeAccessPurpose
+      /** One of a command's further repositories, which only a token for it alone serves. */
+      readonly repository?: string | undefined
+    }
+
     const subjectWorkspaceId = (subject: ForgeAccessSubject) =>
       'workUnitId' in subject
         ? Effect.map(workUnitOf(storableText(subject.workUnitId)), unit => unit?.runWorkspaceId)
@@ -2960,7 +2975,7 @@ export const RunnerServiceLive = Layer.effect(
     const auditForgeRefusal = (
       actor: ActorContext,
       runner: RunnerRow,
-      refused: { readonly subject: ForgeAccessSubject; readonly purpose: ForgeAccessPurpose; readonly refusal: Error }
+      refused: ForgeAccessAsked & { readonly refusal: Error }
     ) =>
       Effect.gen(function* () {
         const workspaceId = yield* subjectWorkspaceId(refused.subject)
@@ -2978,6 +2993,7 @@ export const RunnerServiceLive = Layer.effect(
               ? { workUnitId: auditableId(refused.subject.workUnitId) }
               : { repoBindingId: auditableId(refused.subject.repoBindingId) }),
             purpose: refused.purpose,
+            ...(refused.repository === undefined ? undefined : { repository: auditableId(refused.repository) }),
             reason:
               'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
           }
@@ -2992,7 +3008,7 @@ export const RunnerServiceLive = Layer.effect(
     const auditedForgeAccess = (
       actor: ActorContext,
       runnerId: string,
-      asked: { readonly subject: ForgeAccessSubject; readonly purpose: ForgeAccessPurpose },
+      asked: ForgeAccessAsked,
       allowed: (runner: RunnerRow) => Effect.Effect<typeof repoBindings.$inferSelect, Error>
     ) =>
       Effect.gen(function* () {
@@ -3003,8 +3019,14 @@ export const RunnerServiceLive = Layer.effect(
           Effect.flatMap(binding =>
             bindingCredential(binding, {
               runnerId: runner.id,
-              purpose: asked.purpose
+              purpose: asked.purpose,
+              ...(asked.repository === undefined ? undefined : { narrowOnly: true })
             })
+          ),
+          Effect.filterOrFail(
+            credential => credential !== undefined || asked.repository === undefined,
+            () =>
+              new ApplicationError('capability_denied', `No connection of this Workspace reaches ${asked.repository}`)
           ),
           Effect.tapError(refusal =>
             errorStatus(refusal) >= 500 ? Effect.void : auditForgeRefusal(actor, runner, { ...asked, refusal })
@@ -5324,14 +5346,14 @@ export const RunnerServiceLive = Layer.effect(
             return repoBinding
           })
         ),
-      forgeAccess: (actor, runnerId, { lease, purpose }) =>
+      forgeAccess: (actor, runnerId, { lease, purpose, repository }) =>
         Effect.gen(function* () {
           if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
 
           return yield* auditedForgeAccess(
             actor,
             runnerId,
-            { subject: { workUnitId: lease.workUnitId, leaseId: lease.leaseId }, purpose },
+            { subject: { workUnitId: lease.workUnitId, leaseId: lease.leaseId }, purpose, repository },
             runner =>
               Effect.gen(function* () {
                 // PostgreSQL text holds no NUL, so such a lease is held by no Runner.
@@ -5339,8 +5361,16 @@ export const RunnerServiceLive = Layer.effect(
                   return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
                 yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
-                return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
+                return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose, repository)
               })
+          )
+        }),
+      commandRepositories: (actor, runnerId, { lease, repositories }) =>
+        Effect.gen(function* () {
+          const { programs, runner } = yield* authorizedVerificationLease(actor, runnerId, lease)
+
+          return yield* programs.commandRepositories({ ...lease, leaseOwnerId: runner.id }, repositories, binding =>
+            Effect.map(bindingForgeConnection(db, binding), connection => connection !== undefined)
           )
         }),
       settledCheckpoints: (actor, runnerId) =>

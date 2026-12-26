@@ -2172,7 +2172,7 @@ describe('conductor', () => {
 
     it('leaves a change to kitman.config.ts for a person in full auto, saying why, and merges nothing', async () => {
       const gate =
-        "It changes kitman.config.ts, the repository's gate in kitman.config.ts, which can give checks Secrets and widen the network: only a person approves it, even in full auto"
+        "It changes kitman.config.ts, the repository's gate in kitman.config.ts, which can give checks Secrets, widen the network and let commands use further repositories: only a person approves it, even in full auto"
 
       const run = await Effect.runPromise(
         conductorOn([green(before)], {

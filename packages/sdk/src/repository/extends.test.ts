@@ -269,6 +269,7 @@ describe('extends', () => {
           'From git.': 'github:acme/presets/go#v2.1.0'
         },
         network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
+        repositories: {},
         settings: { signOff: 'kitman.config.ts' },
         services: { postgres: 'kitman.config.ts' },
         sandbox: { registry: 'shared/kitman.config.ts' }
