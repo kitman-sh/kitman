@@ -51,6 +51,10 @@
     "keeps a herdr-core terminal in an Environment through a restart of the machine's herdr-core, to attach to and type into again",
     "keeps a herdr-core terminal in an Environment through a restart of the Engine, to attach to and type into again",
     "keeps a herdr-core terminal in an Environment through a pause of its VM, to attach to and type into again",
+    "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
+    "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
+    "leaves no Environment after a Verification that is cancelled, or whose check times out",
+    "runs a Verification's next check after one that ends the Environment's Docker",
     "answers from a VM started from saved state in under 5 s"
   ]
 }

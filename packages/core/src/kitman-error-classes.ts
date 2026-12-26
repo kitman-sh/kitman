@@ -36,6 +36,7 @@ export const kitmanErrorClasses = [
   'ChangeRequestClosed',
   'ChangesWanted',
   'CheckDockerUnavailable',
+  'CheckEnvironmentLost',
   'CheckFailed',
   'CheckPostgresUnavailable',
   'CheckStalled',
