@@ -195,6 +195,15 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
   const config = useRuntimeConfig()
   const queryClient = useQueryClient()
 
+  /** A repository's `runnerAccess` follows its forge's connection. */
+  const forgeConnectionsChanged = async () => {
+    await Promise.all(
+      ['forge-connections', 'repo-bindings'].map(read =>
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', read, context.workspaceId.value] })
+      )
+    )
+  }
+
   return {
     forgeConnect: useMutation<ForgeConnection, Error, ForgeTokenConnect>({
       mutationFn: async input =>
@@ -208,10 +217,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
             body: JSON.stringify(input)
           }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     forgeTest: useMutation<ForgeConnection, Error, string>({
       mutationFn: async connectionId =>
@@ -220,10 +226,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
           `${config.public.kitmanApiBaseUrl}/v1/workspaces/${context.workspaceId.value}/forge-connections/${connectionId}/test`,
           { method: 'POST', credentials: 'include' }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     forgeDisconnect: useMutation<ForgeConnection, Error, string>({
       mutationFn: async connectionId =>
@@ -232,10 +235,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
           `${config.public.kitmanApiBaseUrl}/v1/workspaces/${context.workspaceId.value}/forge-connections/${connectionId}`,
           { method: 'DELETE', credentials: 'include' }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     workspace: useWorkspaceUpdateMutation(context.workspaceId),
     inviteMember: useMutation<unknown, Error, SettingsMemberInvite>({
