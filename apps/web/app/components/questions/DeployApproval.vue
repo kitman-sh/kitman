@@ -44,7 +44,7 @@ const change = ({ approved, asked }: DeployFileChange) => {
       These files are not as a person last approved them, at {{ deploy.approvedTag }}. They decide what the deploy runs.
     </p>
     <ul class="grid gap-2" aria-label="Deploy files to approve">
-      <li v-for="file in deploy.files" :key="file.path" class="grid min-w-0 gap-1 rounded border border-default px-3 py-2" data-deploy-file>
+      <li v-for="file in deploy.files" :key="file.path" class="grid min-w-0 gap-1 rounded-md border border-default px-3 py-2" data-deploy-file>
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-1">
           <span class="min-w-0 flex-1 basis-48 font-mono [overflow-wrap:anywhere]">{{ file.path }}</span>
           <DeployFileLink v-if="file.approved" :path="file.path" :version="file.approved" prefix="Approved" />

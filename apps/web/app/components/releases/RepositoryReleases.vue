@@ -174,7 +174,7 @@ useSeoMeta({ title: () => (repository.value === undefined ? 'Releases' : `Releas
                 </li>
               </ul>
               <details v-if="release.notes !== '' || release.changeRequests.length > 0">
-                <summary class="cursor-pointer text-sm text-(--kitman-primary)">What is in {{ release.tag }}</summary>
+                <summary class="cursor-pointer text-sm text-link">What is in {{ release.tag }}</summary>
                 <div class="mt-2 grid gap-3">
                   <ReleaseContents :change-requests="release.changeRequests" :label="release.tag" />
                   <MarkdownText v-if="release.notes !== ''" :text="release.notes" />

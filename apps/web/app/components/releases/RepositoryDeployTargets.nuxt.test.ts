@@ -191,7 +191,7 @@ enableAutoUnmount(afterEach)
 describe("a repository's Deploy Targets view", () => {
   test('shows each target in its order with the Release it runs and since when', async () => {
     const wrapper = await mountPage()
-    const targets = wrapper.findAll('ol[aria-label="Deploy Targets"] > li')
+    const targets = wrapper.findAll('[aria-labelledby="deploy-targets-heading"] > ol > li')
 
     expect(wrapper.find('h1').text()).toBe('acme/platform')
     expect(targets.map(target => target.attributes('data-target'))).toEqual(['staging', 'production', 'eu'])
@@ -302,6 +302,6 @@ describe("a repository's Deploy Targets view", () => {
     for (const row of production.findAll('[data-waiting] > div, [aria-label="Deploys to production"] li'))
       expect(row.classes()).toContain('flex-wrap')
 
-    expect(production.find('h2').classes()).toContain('[overflow-wrap:anywhere]')
+    expect(production.find('h3').classes()).toContain('[overflow-wrap:anywhere]')
   })
 })
