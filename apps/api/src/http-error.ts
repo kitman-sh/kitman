@@ -1,5 +1,6 @@
 import { ApplicationError } from '@kitman/application'
 import * as Data from 'effect/Data'
+import { withoutParams } from './logged-failure'
 
 export class HttpError extends Data.Error<{
   readonly status: number
@@ -17,11 +18,11 @@ export class InternalError extends Data.TaggedError('InternalError')<{
   readonly cause?: unknown
 }> {}
 
-/** Keeps HTTP, application and internal errors; wraps anything else in an InternalError. */
+/** Keeps HTTP, application and internal errors; wraps anything else in an InternalError, whose message has no query values. */
 export function toApiError<Cause>(cause: Cause): HttpError | ApplicationError | InternalError {
   if (cause instanceof HttpError || cause instanceof ApplicationError || cause instanceof InternalError) return cause
 
-  return new InternalError({ message: cause instanceof Error ? cause.message : String(cause), cause })
+  return new InternalError({ message: withoutParams(cause instanceof Error ? cause.message : String(cause)), cause })
 }
 
 type OperationalErrorDetails = {

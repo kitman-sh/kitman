@@ -33,6 +33,7 @@ import { domainError, errorStatus, oversightError, validationMessage, validation
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
 import { clientAddress } from './infra/client-address'
 import type { AppConfigValue } from './infra/config'
+import { loggedFailure } from './logged-failure'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { createRunnerWebSocketHandlers } from './live/runner-rpc'
 import { decodePathSlashes } from './raw-query'
@@ -422,8 +423,8 @@ function buildApp<R>(
           'request.id': safeRequestId,
           status_class: statusClass(status),
           error_type: error instanceof Error ? error.name : 'unknown',
-          // A server error is otherwise invisible after the fact; the log redacts what the message carries.
-          ...(status >= 500 && error instanceof Error ? { error_message: error.message } : undefined)
+          // A server error is otherwise invisible after the fact.
+          ...(status >= 500 ? { error_message: loggedFailure(error) } : undefined)
         },
         requestState?.span
       )
@@ -437,7 +438,7 @@ function buildApp<R>(
               operation,
               status,
               error_type: error instanceof Error ? error.name : 'unknown',
-              ...(error instanceof Error ? { error_message: error.message } : undefined)
+              error_message: loggedFailure(error)
             })
           )
         )
