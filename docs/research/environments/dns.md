@@ -61,8 +61,9 @@ the results on single clients are the ones to rely on.
 ## Wildcard entries
 
 With `*.example.com` listed, `curl https://data-in-a-label-0123456789.example.com/` made the decider look that whole name
-up on the machine. The connection failed, but the lookup had left. Such a name goes to the machine's resolver and the
-listed domain's name servers, not to a domain the program picks.
+up on the machine. The connection failed, but the lookup had left. Such a name should go to the machine's resolver and the
+listed domain's name servers, which was not traced. That matters most where outsiders can hold names under the listed
+domain: the lookup of a subdomain that is delegated to them reaches their name servers.
 
 Kitman's [`egress-proxy.ts`](../../../packages/agent-runtime/src/egress-proxy.ts) takes any depth of subdomain for such an
 entry, and [`harness-adapters.ts`](../../../packages/agent-runtime/src/harness-adapters.ts) lists `*.anthropic.com`,
@@ -91,8 +92,8 @@ connection each.
 With the filter a refused name does show as a failed lookup: `curl` exits 6. But it has two traps, and by its source it
 takes wildcards too, so it would leak the same way; that was not run.
 
-- **An entry also admits subdomains.** With `example.com` listed, a lookup of `data-sub.example.com` went out. `=github.com`
-  kept `data-sub.github.com` in ([`host_pattern.rs`][pattern]).
+- **An entry also admits subdomains.** With `example.com` listed, a lookup of `data-sub.example.com` went out. A leading `=`
+  makes an entry match that exact host alone: `=github.com` kept `data-sub.github.com` in ([`host_pattern.rs`][pattern]).
 - **It may not use the machine's resolver.** Where `/etc/resolv.conf` links into `/run`, as with systemd-resolved, lookups
   went to `1.1.1.1` and `8.8.8.8`. With smolvm's Landlock turned off they went to `127.0.0.53`.
 
@@ -100,17 +101,18 @@ takes wildcards too, so it would leak the same way; that was not run.
 
 [`engine-http.ts`](../../../packages/agent-runtime/src/environment/engine-http.ts) sends `allowedCidrs: []` and no
 `allowedHosts`. A VM made with those network settings reports its network as off, yet its lookup of an unlisted name went
-out to `1.1.1.1`. Sending `allowedHosts: []` closes that, and does not have to wait for `egress-decide`.
+out to `1.1.1.1`. With `allowedHosts: []` added to those settings, a VM tried by hand got NXDOMAIN and nothing was recorded.
+That change does not have to wait for `egress-decide`.
 
 ## The repeatable test
 
 `bun run test:environments` has the case "keeps a VM's lookups inside once smolvm's own resolver is closed", in
 [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It runs the Engine as its service in a network where
-every address is the machine itself, and records each DNS query sent there to port 53, over UDP or TCP. A VM with
+every address is the machine itself, and records each DNS query sent there to port 53. A VM with
 `allowedHosts: []` asks its own resolver, its gateway, `1.1.1.1` and `8.8.8.8` for an unlisted name, over UDP: it gets
 NXDOMAIN each time, and nothing is recorded. A VM without a name list asks the same, and its lookup is recorded.
 
-The case covers smolvm's closed resolver. The resolver inside, the decider and the five clients are not in the suite: they
+The case covers smolvm's closed resolver over UDP; no query over TCP is made. The resolver inside, the decider and the five clients are not in the suite: they
 were measured by hand, and `egress-decide` builds them. The case needs KVM, Docker and unprivileged user namespaces, and is
 skipped without them, so Kitman's own checks may not run it: a person runs `bun run test:environments` before a merge.
 
