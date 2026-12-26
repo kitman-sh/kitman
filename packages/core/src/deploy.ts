@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Timestamp } from './common'
+import { DeployFilesApproval } from './deploy-review'
 import { isString, type JsonValue } from './runtime-type'
 
 export const deployEvent = 'deploy'
@@ -98,9 +99,28 @@ export const DeployTargetRunning = Schema.Struct({
 export type DeployTargetRunning = typeof DeployTargetRunning.Type
 
 /** A Runner a Deploy Target names; its name is its id once Kitman no longer has the Runner. */
-export const DeployTargetRunner = Schema.Struct({ id: Schema.String, name: Schema.String })
+export const DeployTargetRunner = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  /** `deploy` for a Runner that takes only deploys; absent for one that takes any work. */
+  role: Schema.optionalKey(Schema.Literal('deploy')),
+  /** The variables its machine accepts the target's deploys with, as it last reported; absent until it accepts them. */
+  accepts: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Set for one removed, or that no longer serves the repository, which gets none of its deploys. */
+  outOfReach: Schema.optionalKey(Schema.Literal(true))
+})
 
 export type DeployTargetRunner = typeof DeployTargetRunner.Type
+
+/** What the machine of each Runner a Deploy Target names must accept, itself, before it runs the target's deploys. */
+export const DeployTargetConsent = Schema.Struct({
+  /** The repository with its forge, such as `github.com/acme/app`. */
+  repository: Schema.String,
+  /** What its deploys set beside their target: its Secrets the reader may see, and what its newest deploy's Loop set. */
+  variables: Schema.Array(Schema.String)
+})
+
+export type DeployTargetConsent = typeof DeployTargetConsent.Type
 
 export const DeployTargetState = Schema.Struct({
   target: Schema.String,
@@ -108,6 +128,10 @@ export const DeployTargetState = Schema.Struct({
   listed: Schema.Boolean,
   /** The only Runners that deploy to it; absent when it names none, where its Run's requester's personal Runner does. */
   runners: Schema.optionalKey(Schema.Array(DeployTargetRunner)),
+  /** Absent when it names no Runners, or no machine can accept a repository or target of its name. */
+  consent: Schema.optionalKey(DeployTargetConsent),
+  /** The deploy files last approved for it; absent until a person approved some. */
+  approval: Schema.optionalKey(DeployFilesApproval),
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** Its latest Deploy, whatever its status. */

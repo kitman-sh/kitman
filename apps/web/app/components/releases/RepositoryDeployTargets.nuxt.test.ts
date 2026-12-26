@@ -1,11 +1,16 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { Deploy, DeployStatus, DeployTargetsView, Release } from '@kitman/core'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { ref } from 'vue'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import RepositoryDeployTargets from './RepositoryDeployTargets.vue'
+
+mockNuxtImport('useRunScopeLive', () => () => ref(false))
+
+mockNuxtImport('useActorName', () => () => (id: string) => (id === 'user-ada' ? 'Ada' : 'someone'))
 
 const release = (tag: string, publishedAt: string): Release => ({
   id: `release-${tag}`,
@@ -54,6 +59,28 @@ const view: DeployTargetsView = {
     {
       target: 'production',
       listed: true,
+      runners: [
+        { id: 'runner-eu', name: 'fleet-eu', role: 'deploy', accepts: ['NPM_TOKEN'] },
+        { id: 'runner-us', name: 'fleet-us' }
+      ],
+      consent: { repository: 'gitlab.com/acme/platform', variables: ['NPM_TOKEN'] },
+      approval: {
+        tag: 'v1.2.0',
+        approvedByUserId: 'user-ada',
+        approvedAt: '2026-11-20T10:30:00.000Z',
+        files: [
+          {
+            path: '.kitman/deploy',
+            version: {
+              tag: 'v1.2.0',
+              status: 'read',
+              hash: 'a'.repeat(40),
+              url: 'https://gitlab.com/acme/platform/-/blob/abc/.kitman/deploy'
+            }
+          },
+          { path: 'infra/charts', version: { tag: 'v1.2.0', status: 'unread', reason: 'the forge cut its list short' } }
+        ]
+      },
       running: { tag: 'v1.2.0', since: '2026-11-20T11:00:00.000Z' },
       runningRelease: release('v1.2.0', '2026-11-20T10:00:00.000Z'),
       waiting: [
@@ -171,6 +198,26 @@ describe("a repository's Deploy Targets view", () => {
     expect(targets[1]?.find('[data-running]').text()).toContain(`Runs v1.2.0 since ${time('2026-11-20T11:00:00.000Z')}`)
     expect(targets[2]?.find('[data-running]').text()).toContain('Runs nothing Kitman knows of yet')
     expect(targets[2]?.text()).toContain('Not listed')
+  })
+
+  test('shows who deploys to a target, what their machines accept, and the deploy files a person approved', async () => {
+    const wrapper = await mountPage()
+    const production = wrapper.get('[data-target="production"]')
+
+    expect(production.get('[data-runner="runner-eu"]').text()).toContain('It may set NPM_TOKEN')
+    expect(production.get('[data-runner="runner-us"] [data-command]').text()).toBe(
+      'kitman runner deploys accept gitlab.com/acme/platform production --allow NPM_TOKEN'
+    )
+    expect(production.get('[data-approved-by]').text()).toBe(
+      `Approved by Ada on ${time('2026-11-20T10:30:00.000Z')}, at v1.2.0`
+    )
+
+    const files = production.findAll('[data-approved-file]')
+
+    expect(files[0]?.get('a').attributes('href')).toBe('https://gitlab.com/acme/platform/-/blob/abc/.kitman/deploy')
+    expect(files[1]?.text()).toContain('could not be read, the forge cut its list short')
+    expect(wrapper.get('[data-target="staging"]').text()).toContain('from the personal Runner of whoever starts it')
+    expect(wrapper.get('[data-target="staging"]').find('[data-approved-by]').exists()).toBe(false)
   })
 
   test('lists the Releases that have not reached a target, with their ChangeRequests and Tasks', async () => {
