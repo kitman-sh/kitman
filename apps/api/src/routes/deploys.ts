@@ -1,14 +1,26 @@
-import { KitmanDb, deployTargetsOf, listDeploys, setDeployTargetsIn } from '@kitman/application'
-import { DeployList, DeployTargetName, DeployTargets, DeployTargetsUpdate } from '@kitman/core'
+import {
+  KitmanDb,
+  deployTargetsOf,
+  listDeploys,
+  setDeployTargetRunnersIn,
+  setDeployTargetsIn
+} from '@kitman/application'
+import {
+  DeployList,
+  DeployTargetName,
+  DeployTargetRunnersUpdate,
+  DeployTargets,
+  DeployTargetsUpdate
+} from '@kitman/core'
 import { Numeric, standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
-import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { requireWorkspaceOwnerOrAdminForActor, WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type DeployRouteContext = {
@@ -89,7 +101,7 @@ export const DeployRoutes = new Elysia({ tags: ['Deploys'] })
       response: { 200: standardResponse(DeployTargets) },
       detail: {
         description:
-          "A repository's Deploy Targets: those its ordered list names, in that order, then any other a Deploy named, by name. Each says whether the list names it, what it runs (the tag and revision of its latest deployed or rolled_back Deploy, and since when), and its latest Deploy. A target runs nothing Kitman knows until its first such Deploy."
+          "A repository's Deploy Targets: those its ordered list names, in that order, then any other with a Deploy or Runners, by name. Each says whether the list names it, the only Runners that deploy to it when it names any, what it runs (the tag and revision of its latest deployed or rolled_back Deploy, and since when), and its latest Deploy. A target runs nothing Kitman knows until its first such Deploy."
       }
     }
   )
@@ -117,6 +129,39 @@ export const DeployRoutes = new Elysia({ tags: ['Deploys'] })
       detail: {
         description:
           "Sets a repository's ordered list of Deploy Targets, such as staging then production, which views and promotion read; a name given twice counts once. A Deploy may still name a target the list leaves out."
+      }
+    }
+  )
+  .put(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/deploy-target-runners',
+    ({ params, body, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
+          const reader = yield* readerOf(actor, params.workspaceId)
+
+          const set = {
+            repoBindingId: params.repoBindingId,
+            target: body.target,
+            runnerIds: body.runners,
+            userId: teamReaderOf(actor)?.person
+          }
+
+          return yield* found(
+            yield* KitmanDb.use(db => db.transaction(tx => setDeployTargetRunnersIn(tx, reader, set)))
+          )
+        })
+      )
+    },
+    {
+      params: standard(repositoryParams),
+      body: standard(DeployTargetRunnersUpdate),
+      response: { 200: standardResponse(DeployTargets) },
+      detail: {
+        description:
+          "Names, as a Workspace owner or admin, the only Runners that deploy to one of a repository's Deploy Targets, by id, whoever starts the Run; each runs one such deploy at a time beside its other work, and a target one deploy at a time. None named, and the personal Runner of whoever started the Run deploys to it. A Runner must be of the Workspace and serve the repository, and a personal one is named only by its owner unless its role is deploy."
       }
     }
   )

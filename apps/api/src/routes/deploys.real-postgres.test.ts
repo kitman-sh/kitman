@@ -5,7 +5,17 @@ import { createId } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { deploys, members, organizations, repoBindings, teamMembers, teams } from '@kitman/db'
+import {
+  agentHosts,
+  agents,
+  deploys,
+  members,
+  organizations,
+  repoBindings,
+  runners,
+  teamMembers,
+  teams
+} from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -84,6 +94,7 @@ const seeded = Effect.runSync(
       const insider = yield* signUp('insider')
       const member = yield* signUp('member')
       const stranger = yield* signUp('stranger')
+      const admin = yield* signUp('admin')
       const now = toDate(wallClockMillis())
 
       yield* inApp(
@@ -92,11 +103,11 @@ const seeded = Effect.runSync(
 
           yield* db.insert(organizations).values({ id, name: id, slug: id, createdAt: now })
           yield* db.insert(members).values(
-            [insider, member].map(person => ({
+            [insider, member, admin].map(person => ({
               id: createId(),
               organizationId: id,
               userId: person.userId,
-              role: 'member',
+              role: person === admin ? 'admin' : 'member',
               createdAt: now
             }))
           )
@@ -111,6 +122,38 @@ const seeded = Effect.runSync(
           yield* db
             .insert(teamMembers)
             .values({ id: createId(), teamId: `${id}-private`, userId: insider.userId, createdAt: now })
+
+          yield* db.insert(agentHosts).values({ id: `${id}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values({
+            id: `${id}-agent`,
+            name: 'runner',
+            hostId: `${id}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runners).values({
+            id: `${id}-runner`,
+            workspaceId: id,
+            agentIdentityId: `${id}-agent`,
+            scopeKind: 'workspace',
+            teamAccessMode: 'all',
+            name: 'fleet-eu',
+            role: 'deploy',
+            status: 'active',
+            capabilitiesJson: {
+              harnesses: [],
+              configWriters: [],
+              sandboxBackends: [],
+              deliveryTools: [],
+              bun: { available: true },
+              secretProviderTypes: [],
+              resourceLimits: {}
+            },
+            createdAt: now,
+            updatedAt: now
+          })
 
           for (const [name, teamId] of [
             ['open', null],
@@ -145,7 +188,7 @@ const seeded = Effect.runSync(
         })
       )
 
-      return { insider, member, stranger }
+      return { insider, member, stranger, admin }
     })
   )
 )
@@ -217,6 +260,36 @@ contract('Deploy routes', () => {
       expect((yield* call(member.cookie, 'PUT', targetsOf('private'), targets)).status).toBe(404)
       expect((yield* call(stranger.cookie, 'PUT', targetsOf('open'), targets)).status).toBe(403)
       expect((yield* call(insider.cookie, 'GET', targetsOf('private'))).status).toBe(200)
+    })
+  )
+
+  it.live("names a Deploy Target's Runners for a Workspace owner or admin only", () =>
+    Effect.gen(function* () {
+      const { member, stranger, admin } = yield* seeded
+      const path = `repo-bindings/${id}-open-repo/deploy-target-runners`
+      const named = { target: 'fleet', runners: [`${id}-runner`] }
+
+      const fleetOf = (text: string) =>
+        // SAFETY: the route answers with DeployTargets.
+        (decodeJsonStringSync(text) as { targets: { target: string }[] }).targets.filter(
+          target => target.target === 'fleet'
+        )
+
+      expect((yield* call(member.cookie, 'PUT', path, named)).status).toBe(403)
+      expect((yield* call(stranger.cookie, 'PUT', path, named)).status).toBe(403)
+      expect((yield* call(admin.cookie, 'PUT', path, { target: 'fleet', runners: ['another-runner'] })).status).toBe(
+        400
+      )
+
+      const saved = yield* call(admin.cookie, 'PUT', path, named)
+
+      expect(saved.status).toBe(200)
+      expect(fleetOf(saved.text)).toEqual([
+        { target: 'fleet', listed: false, runners: [{ id: `${id}-runner`, name: 'fleet-eu' }] }
+      ])
+      expect(fleetOf((yield* call(member.cookie, 'GET', targetsOf('open'))).text)).toEqual(fleetOf(saved.text))
+
+      expect(fleetOf((yield* call(admin.cookie, 'PUT', path, { target: 'fleet', runners: [] })).text)).toEqual([])
     })
   )
 

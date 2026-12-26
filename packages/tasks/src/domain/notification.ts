@@ -68,19 +68,14 @@ export const actionKinds = NotificationKind.literals.filter(kind => actions[kind
 /** The kinds a Task's subscribers hear. */
 export type TaskNews = 'commented' | 'state_changed' | 'run_progress' | 'change_request_update'
 
-type RunOutcome =
-  | 'run_failed'
-  | 'review_ready'
-  | 'no_runner'
-  | 'run_finished'
-  | 'drift_unresolved'
-  | 'start_blocked'
-  | 'idea_drafted'
+type RunOutcome = 'run_failed' | 'review_ready' | 'run_finished' | 'drift_unresolved' | 'start_blocked' | 'idea_drafted'
 
 /** A cause of Notifications, with the people it concerns. */
 export type NotificationCause = { readonly actor?: Actor } & (
   | { readonly kind: 'question_waiting'; readonly deliveryOwner?: UserId; readonly assignee?: UserId }
   | { readonly kind: RunOutcome; readonly deliveryOwner?: UserId }
+  /** `recipients` in place of the Delivery Owner, when others can bring a Runner online. */
+  | { readonly kind: 'no_runner'; readonly deliveryOwner?: UserId; readonly recipients?: readonly UserId[] }
   | { readonly kind: 'proposal_waiting' | 'memory_proposed' | 'approval_waiting'; readonly deciders: readonly UserId[] }
   | { readonly kind: 'assigned'; readonly assignee: UserId }
   | { readonly kind: 'mentioned'; readonly mentioned: readonly UserId[] }
@@ -114,6 +109,8 @@ const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
     case 'runner_problem':
     case 'forge_tokens_needed':
       return cause.recipients
+    case 'no_runner':
+      return cause.recipients ?? [cause.deliveryOwner]
     case 'delivery_conflicted':
       return [cause.lead]
     case 'question_rating':

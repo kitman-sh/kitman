@@ -2024,6 +2024,61 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release targets names, by name or id, and clears the Runners of a Deploy Target', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const sets: unknown[] = []
+        const eu = { ...runner(), id: 'runner-eu', name: 'fleet-eu' }
+        const twins = ['twin-1', 'twin-2'].map(id => ({ ...runner(), id, name: 'twin' }))
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({ items: [{ id: 'repo-1', owner: 'acme', name: 'platform' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/runners')) return Response.json({ items: [eu, ...twins] })
+
+          // SAFETY: the one request with a body sets the Runners.
+          const { body } = withBody(init) as { body?: { target: string; runners: string[] } }
+
+          if (init?.method !== 'PUT' || !url.endsWith('/repo-bindings/repo-1/deploy-target-runners'))
+            return new Response(null, { status: 404 })
+          sets.push(body)
+          const named = (body?.runners ?? []).map(id => ({ id, name: id === eu.id ? eu.name : id }))
+
+          return Response.json({
+            repoBindingId: 'repo-1',
+            repository: 'acme/platform',
+            order: ['production'],
+            targets: [{ target: 'production', listed: true, ...(named.length === 0 ? undefined : { runners: named }) }]
+          })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const setting = (...args: string[]) =>
+          run(['release', 'targets', 'acme/platform', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* setting('production', '--runners', 'fleet-eu, runner-unlisted')
+        expect(yield* logged).toContain('production  deployed to only by fleet-eu, runner-unlisted')
+        yield* setting('production', '--runners', 'none')
+        expect(yield* logged).toContain('production  names no Runners')
+
+        expect(sets).toEqual([
+          { target: 'production', runners: ['runner-eu', 'runner-unlisted'] },
+          { target: 'production', runners: [] }
+        ])
+
+        expect(yield* failureMessage(setting('production', '--runners', 'twin'))).toContain('twin-1, twin-2')
+        expect(yield* failureMessage(setting('production', '--runners', ','))).toContain('at least one Runner')
+        expect(yield* failureMessage(setting('--runners', 'fleet-eu'))).toContain('<repository> <target>')
+        expect(sets).toHaveLength(2)
+      })
+    )
+  )
+
   it.live('land reads and sets where delivery lands for the Workspace, a Team and a Project', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3346,6 +3401,45 @@ describe('CLI commands', () => {
         expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
           'runner holds clear requires --harness <harness>'
         )
+      })
+    )
+  )
+
+  it.live('runner register takes the role deploy, and no other', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const bodies: unknown[] = []
+
+        const fetch = fakeFetch((_input, init) => {
+          bodies.push(jsonBody(init))
+
+          return Response.json({ runner: runner({ role: 'deploy' }) })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const register = (role: string) =>
+          run(
+            [
+              'runner',
+              'register',
+              'fleet-eu',
+              '--backend',
+              'herdr',
+              '--role',
+              role,
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+        yield* register('deploy')
+        expect(bodies).toMatchObject([
+          { name: 'fleet-eu', role: 'deploy', capabilities: { harnesses: [], deploy: true } }
+        ])
+        expect(yield* failureMessage(register('build'))).toContain('--role must be deploy')
       })
     )
   )

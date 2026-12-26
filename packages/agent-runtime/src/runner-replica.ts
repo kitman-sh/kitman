@@ -122,7 +122,21 @@ export const failedWhenUnrun =
   }
 
 /** What a claim asks of the control plane: work for a slot of its pool, less what the options hold back. */
-export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly'>
+export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly'>
+
+/** The one slot a replica runs deploys in to targets that name its Runner. */
+const deploySlot = 'deploy-1'
+
+/** `work` is a deploy claimed beside the slots, for a target that names this Runner. */
+export const isNamedDeploy = (work: WorkUnit) => work.kind === 'verification' && work.lease.capacitySlot === deploySlot
+
+/** Work claimed apart from a replica's slots: `resolveRevisions` Steps, or deploys to targets that name the Runner. */
+type BesideSlots = 'resolve' | 'deploy'
+
+const askedBeside = {
+  resolve: { resolveOnly: true },
+  deploy: { deployOnly: true }
+} satisfies Record<BesideSlots, Partial<ClaimOptions>>
 
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
@@ -887,6 +901,8 @@ export function superviseReplica(
     readonly permits?: ComputePermits
     /** Also claims `resolveRevisions` Steps, several at a time, outside its slots. */
     readonly resolvesBesideSlots?: boolean
+    /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
+    readonly deploysBesideSlots?: boolean
   } & (
     | {
         /** A fixed set of slots of `pool`, `io` when left out. */
@@ -1012,13 +1028,13 @@ export function superviseReplica(
     }
   }
 
-  const resolveControl = (path: ClaimPath): RunnerReplicaControl => ({
+  const besideControl = (path: ClaimPath, beside: BesideSlots): RunnerReplicaControl => ({
     ...path.control,
     claim: (idempotencyKey, options) =>
-      Effect.map(claimThrough(path, idempotencyKey, { ...options, resolveOnly: true }), ({ claimed }) => claimed)
+      Effect.map(claimThrough(path, idempotencyKey, { ...options, ...askedBeside[beside] }), ({ claimed }) => claimed)
   })
 
-  const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, resolves = false) =>
+  const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, beside?: BesideSlots) =>
     Effect.gen(function* () {
       let idleIterations = 0
       // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
@@ -1036,11 +1052,12 @@ export function superviseReplica(
         const claims = yield* overlappingClaims<SentClaim, Error>(lateLease(control))
         const path: ClaimPath = { control, pool, gate, demand, claims }
 
-        const claiming = resolves
-          ? resolveControl(path)
-          : signals !== undefined && woken
-            ? wokenControl(path, signals)
-            : gatedControl(path)
+        const claiming =
+          beside !== undefined
+            ? besideControl(path, beside)
+            : signals !== undefined && woken
+              ? wokenControl(path, signals)
+              : gatedControl(path)
 
         const exit = yield* Effect.exit(
           runReplica(claiming, input.executor, signals, pool).pipe(
@@ -1138,11 +1155,11 @@ export function superviseReplica(
   function slotsOnDemand({
     concurrency,
     pool,
-    resolves = false
+    beside
   }: {
     readonly concurrency: Effect.Effect<number>
     readonly pool: ResourcePool
-    readonly resolves?: boolean
+    readonly beside?: BesideSlots
   }) {
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1167,7 +1184,7 @@ export function superviseReplica(
 
           yield* FiberSet.run(
             fibers,
-            runSlot(`${resolves ? 'resolve' : pool}-${index + 1}`, pool, slotDemand(index), resolves).pipe(
+            runSlot(`${beside ?? pool}-${index + 1}`, pool, slotDemand(index), beside).pipe(
               Effect.ensuring(Effect.sync(() => started.delete(index)))
             )
           )
@@ -1261,11 +1278,16 @@ export function superviseReplica(
             slotCount => Math.max(MinResolvesAtOnce, slotCount)
           ),
           pool: 'io',
-          resolves: true
+          beside: 'resolve'
         })
       : Effect.void
 
-  return Effect.all([replicaHeartbeat, slots, resolving], {
+  const deploying =
+    input.deploysBesideSlots === true
+      ? slotsOnDemand({ concurrency: Effect.succeed(1), pool: 'io', beside: 'deploy' })
+      : Effect.void
+
+  return Effect.all([replicaHeartbeat, slots, resolving, deploying], {
     concurrency: 'unbounded',
     discard: true
   }).pipe(Effect.andThen(Effect.never))

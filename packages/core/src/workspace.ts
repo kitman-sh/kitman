@@ -192,7 +192,8 @@ export const PairingTarget = Schema.Union([
     name: RunnerCreate.fields.name,
     labels: RunnerCreate.fields.labels,
     ownership: Schema.optionalKey(Schema.Union([RunnerOwnership.members[0], RunnerOwnership.members[1]])),
-    teamId: RunnerCreate.fields.teamId
+    teamId: RunnerCreate.fields.teamId,
+    role: RunnerCreate.fields.role
   }),
   Schema.Struct({ kind: Schema.Literal('runner'), runnerId: Id })
 ])

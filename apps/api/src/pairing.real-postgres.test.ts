@@ -220,6 +220,7 @@ const credentialOf = (runnerId: string) =>
           name: runners.name,
           labels: runners.labels,
           scopeKind: runners.scopeKind,
+          role: runners.role,
           agentIdentityId: runners.agentIdentityId,
           credentialHostId: runners.credentialHostId,
           agentStatus: betterAuthAgents.status,
@@ -539,7 +540,7 @@ contract('Pairing Codes', () => {
       })
   )
 
-  it.live('pairs a shared Runner for selected Teams with the Team its code names', () =>
+  it.live('pairs a shared Runner for selected Teams with the Team and role its code names', () =>
     Effect.gen(function* () {
       const admin = yield* person('grant-admin', 'admin')
       const teamId = `${id}-team`
@@ -555,7 +556,8 @@ contract('Pairing Codes', () => {
         kind: 'shared',
         name: 'app-builder',
         ownership: { kind: 'workspace', teamAccess: 'selected' },
-        teamId
+        teamId,
+        role: 'deploy'
       })
 
       const paired = yield* redeem({ code: minted.code, publicKey: yield* publicKey })
@@ -570,6 +572,7 @@ contract('Pairing Codes', () => {
       )
 
       expect(grants.items.map(grant => grant.teamId)).toEqual([teamId])
+      expect(yield* credentialOf(paired.runnerId)).toMatchObject({ role: 'deploy' })
     })
   )
 

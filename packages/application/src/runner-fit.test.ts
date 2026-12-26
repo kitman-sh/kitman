@@ -175,7 +175,8 @@ describe('why no online Runner can run a Work Unit', () => {
     profile: false,
     resourceClass: 'compute' as const,
     requestedByUserId: null,
-    verificationPlatform: null
+    verificationPlatform: null,
+    namedDeploy: null
   }
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
@@ -261,6 +262,31 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
       "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
+  })
+
+  test('a deploy to a target that names Runners waits for one of those, whichever Teams they serve', () => {
+    const named = verificationNeed({
+      ...verification,
+      namedDeploy: { target: 'fleet', runners: [{ id: 'bob-laptop', name: 'bob-laptop' }] }
+    })
+
+    const able = { deploy: true, deployBesideSlots: true, profile: true }
+
+    expect(unrunnable([personal('ada', able)], teamless, named)?.why).toBe(
+      'only the Runners Deploy Target "fleet" names deploy to it, and none is online: "bob-laptop"'
+    )
+    expect(unrunnable([personal('bob', able)], teamless, named)).toBeUndefined()
+    expect(unrunnable([personal('bob', { deploy: true, profile: true })], teamless, named)?.why).toContain(
+      'Runner "bob-laptop"'
+    )
+  })
+
+  test('a Runner with the role `deploy` runs nothing but deploys, so other work never waits for it', () => {
+    const machine: OnlineRunner = { ...personal('ada', { profile: true, command: true }), role: 'deploy' }
+    const command = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, command: true })
+
+    expect(servesRun([machine], teamless)).toBe(false)
+    expect(ableRunners([machine], { ...teamless, heldIn: null }, command)).toEqual([])
   })
 
   test('a shared Runner without docker cannot run an open Loop, where a personal Runner can', () => {

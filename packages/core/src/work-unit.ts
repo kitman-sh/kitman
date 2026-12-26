@@ -774,7 +774,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
-  resolveOnly: Schema.optionalKey(Schema.Boolean)
+  resolveOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
+  deployOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */

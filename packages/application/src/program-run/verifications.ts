@@ -40,7 +40,7 @@ import {
   type WorkUnitFailureClass
 } from '@kitman/core'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
-import type { ClaimTurn } from '@kitman/core/run-queue'
+import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
@@ -59,6 +59,7 @@ import {
   desc,
   eq,
   exists,
+  getTableColumns,
   gt,
   inArray,
   isNotNull,
@@ -81,7 +82,9 @@ import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
-import { personalDeployRunnerOnline } from '../run-displays'
+import { deployHeldUp, deployLostBefore, isNamedDeploy, namedDeploy, namedDeployClaimLock } from '../named-deploys'
+import { workspaceAdminsOf } from '../runner-people'
+import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
   recordHostCauseIn,
   type ProgramLease,
@@ -120,8 +123,8 @@ export type VerificationClaim = LeasedVerification & {
   /** The branch the Run's checks are compared with; the default branch when null. */
   readonly baselineBranch: string | null
   /**
-   * The claimant is the Run owner's personal Runner, so it runs a deploy's script, or the `deploy` command, rather than
-   * hand it back.
+   * The claimant is the Run owner's personal Runner, or one the Deploy Target names, so it runs a deploy's script, or the
+   * `deploy` command, rather than hand it back.
    */
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
@@ -129,6 +132,11 @@ export type VerificationClaim = LeasedVerification & {
 }
 
 export interface VerificationsStore {
+  /**
+   * Tells the Workspace's owners and admins of each deploy that waits while none of the Runners its target names is
+   * online, once each: also one whose Runners went offline, or that its target named, since it was launched.
+   */
+  readonly noticeWaitingDeploys: (now?: Date) => Effect.Effect<void, Error>
   /**
    * Launches a program's `verify` Step as a verification Work Unit, whose Runner selects the checks it names from the
    * base branch's Repository Profile; a replay gets back the one it launched.
@@ -218,6 +226,8 @@ export interface VerificationsStore {
     readonly projectPlatforms?: readonly ProjectPlatform[]
     /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
     readonly resolveOnly?: boolean
+    /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
+    readonly deployOnly?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -440,10 +450,7 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
-/** Leaves a cut-off Runner time to stop its deploy. */
-const deployLossGraceMillis = 30_000
-
-const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, toDate(now.getTime() - deployLossGraceMillis))
+const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
@@ -452,11 +459,14 @@ export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach & {
     readonly runnerId: string
+    readonly runnerReplicaId?: string | undefined
+    readonly capacitySlot?: string | undefined
     readonly personalOwnerUserId?: string | undefined
     readonly pool?: ResourcePool | undefined
     readonly measures?: boolean | undefined
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
+    readonly deployOnly?: boolean | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -483,16 +493,14 @@ export const offeredVerification = (
 
   const foundDeployCommand = deployCommandWhere(isNotNull(runVerifications.deployScriptFoundAt))
 
-  return and(
+  const claimable = and(
     sql`${workUnits.kind} = 'verification'`,
     sql`${workUnits.status} = 'active'`,
-    inPool(input.pool),
-    reachedWorkUnit(q, input, false),
     claimableRun(q, workUnits.runId, input),
-    unpausedRun(workUnits.runId),
-    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
-    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    unpausedRun(workUnits.runId)
+  )
+
+  const supported = and(
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
     input.measures === true
       ? undefined
@@ -541,8 +549,6 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
         ),
-    // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
-    input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
     exists(
       q
         .select({ id: runVerifications.id })
@@ -552,13 +558,36 @@ export const offeredVerification = (
           and(eq(runVerifications.id, workUnits.id), platformAmong(verificationPlatform, projectPlatformsOf(input)))
         )
     ),
+    input.deploys === true ? undefined : notExists(deployWhere())
+  )
+
+  // Its target's naming the Runner stands in for the Teams it serves and for who started the Run.
+  if (input.deployOnly === true)
+    return and(
+      claimable,
+      eq(workUnits.workspaceId, input.workspaceId),
+      isNamedDeploy(workUnits.id, input.runnerId),
+      or(isNull(workUnits.leaseExpiresAt), deployLost(now)),
+      not(deployHeldUp(workUnits.id, input, now)),
+      supported
+    )
+
+  return and(
+    claimable,
+    inPool(input.pool),
+    reachedWorkUnit(q, input, false),
+    not(isNamedDeploy(workUnits.id)),
+    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
+    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    supported,
+    // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
+    input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
-    input.deploys !== true
-      ? notExists(deployWhere())
-      : input.personalOwnerUserId === undefined
-        ? notExists(foundDeploy)
-        : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
+    input.personalOwnerUserId === undefined
+      ? notExists(foundDeploy)
+      : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
     // Likewise for the `deploy` command: any Runner may find it missing, and only the owner's runs one found.
     input.personalOwnerUserId === undefined
       ? notExists(foundDeployCommand)
@@ -572,6 +601,28 @@ export const verificationsStore = ({
   storedFailureSummary,
   redactorFor
 }: StoreContext): VerificationsStore => ({
+  noticeWaitingDeploys: candidateNow =>
+    Effect.gen(function* () {
+      const now = candidateNow ?? (yield* currentDate)
+
+      const waiting = yield* db
+        .select({ id: workUnits.id })
+        .from(workUnits)
+        .innerJoin(runs, eq(runs.id, workUnits.runId))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+            isNull(workUnits.leaseId),
+            eq(runs.status, 'running'),
+            unpausedRun(workUnits.runId),
+            isNamedDeploy(workUnits.id)
+          )
+        )
+
+      yield* Effect.forEach(waiting, ({ id }) => db.transaction(tx => noticeIfNamedRunnersOffline(tx, id, now)), {
+        discard: true
+      })
+    }).pipe(noticed),
   startVerification: (lease, launch) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -689,6 +740,7 @@ export const verificationsStore = ({
                 ? command
                 : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
           })
+          yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, yield* currentDate))
 
           return { verificationId }
         }
@@ -727,6 +779,7 @@ export const verificationsStore = ({
             ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
             ...(launch.train === undefined ? undefined : { trainJson: launch.train })
           })
+          yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, yield* currentDate))
 
           return { verificationId }
         }
@@ -808,7 +861,7 @@ export const verificationsStore = ({
       })
     ),
   claimVerification: input =>
-    input.teamIds.length === 0 && !reachesEveryTeam(input) && input.attached !== true
+    input.teamIds.length === 0 && !reachesEveryTeam(input) && input.attached !== true && input.deployOnly !== true
       ? Effect.undefined
       : Effect.gen(function* () {
           const now = input.now ?? (yield* currentDate)
@@ -840,14 +893,17 @@ export const verificationsStore = ({
               const { held, offered } = yield* heldOrOffered(tx, input, now, {
                 held: Effect.suspend(() => Effect.map(leased().where(heldWhere).limit(1), ([unit]) => unit)),
                 offered: turn =>
-                  Effect.map(
-                    leased()
+                  Effect.gen(function* () {
+                    if (input.deployOnly === true) yield* tx.execute(namedDeployClaimLock(input.workspaceId))
+
+                    const [unit] = yield* leased()
                       .where(offeredWhere(tx))
                       .orderBy(...claimOrderBy(now, turn))
                       .for('update', { skipLocked: true })
-                      .limit(1),
-                    ([unit]) => unit
-                  )
+                      .limit(1)
+
+                    return unit
+                  })
               })
 
               const candidate = held ?? offered
@@ -906,8 +962,9 @@ export const verificationsStore = ({
 
               const runsDeployScript =
                 deploys &&
-                input.personalOwnerUserId !== undefined &&
-                (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId
+                (input.deployOnly === true ||
+                  (input.personalOwnerUserId !== undefined &&
+                    (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId))
 
               if (runsDeployScript)
                 yield* noticed(
@@ -1396,12 +1453,54 @@ export const requireVerificationLease = (tx: Transaction, lease: ProgramLease) =
 
 const deployWaitCause = (verificationId: string) => `deploy:${verificationId}`
 
+const namedDeployOf = (tx: Transaction, verificationId: string) =>
+  Effect.map(
+    tx.select({ named: namedDeploy }).from(runVerifications).where(eq(runVerifications.id, verificationId)).limit(1),
+    ([row]) => row?.named ?? undefined
+  )
+
+/** Tells the Workspace's owners and admins, who name a target's Runners, when a deploy waits and none of them is online. */
+const noticeIfNamedRunnersOffline = (tx: Transaction, verificationId: string, now: Date) =>
+  Effect.gen(function* () {
+    const named = yield* namedDeployOf(tx, verificationId)
+
+    if (named === undefined) return
+
+    const runnerIds = named.runners.map(runner => runner.id)
+
+    if (yield* anyRunnerOnline(tx, runnerIds, now)) return
+
+    const [run] = yield* tx
+      .select(getTableColumns(runs))
+      .from(runs)
+      .innerJoin(runVerifications, eq(runVerifications.runId, runs.id))
+      .where(eq(runVerifications.id, verificationId))
+      .limit(1)
+
+    if (run === undefined) return
+
+    yield* notify(tx, {
+      run,
+      kind: 'no_runner',
+      cause: deployWaitCause(verificationId),
+      shown: `no Runner that deploys to ${named.target}`,
+      reason: `It waits to deploy: ${namedRunnersOfflineWords(
+        named.target,
+        named.runners.map(runner => runner.name)
+      )}.`,
+      recipients: yield* workspaceAdminsOf(tx, run.workspaceId)
+    })
+  })
+
 /**
  * Tells the Run's owner when a found deploy script or `deploy` command waits for their personal Runner, and none online
  * can run it.
  */
 const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now: Date) =>
   Effect.gen(function* () {
+    if ((yield* namedDeployOf(tx, verification.id)) !== undefined)
+      return yield* noticeIfNamedRunnersOffline(tx, verification.id, now)
+
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
     const owner = run === undefined ? undefined : deliveryOwnerOf(run)
 
@@ -1453,7 +1552,7 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
         sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
         lapsedLease(now),
         // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
-        or(sql`(${isDeployCommand}) IS NOT TRUE`, deployLost(now))
+        or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now))
       )
     )
     .orderBy(asc(runVerifications.id))

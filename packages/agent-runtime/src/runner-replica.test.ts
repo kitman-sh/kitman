@@ -13,6 +13,7 @@ import { Canceled, LeaseRevoked, Steer, WorkAvailable } from '@kitman/live/rpc/r
 import {
   controlFailureKind,
   failedWhenUnrun,
+  isNamedDeploy,
   makeReplicaSignals,
   computePermits,
   RunnerReplicaCancellation,
@@ -2741,6 +2742,70 @@ describe('replica signals', () => {
       ).pipe(Effect.provide(TestClock.layer()))
     })
   )
+
+  describe('deploying beside its slots', () => {
+    // SAFETY: partial WorkUnit fixtures, as above.
+    const unit = (id: string, slot: string) =>
+      ({ ...work, id, kind: 'verification', lease: { ...work.lease, capacitySlot: slot } }) as WorkUnit
+
+    it.effect.each([
+      { slots: 1, held: ['compute-1:check'] },
+      { slots: 0, held: [] }
+    ])('claims one named deploy at a time with $slots slots, all of them taken', ({ slots, held }) =>
+      Effect.gen(function* () {
+        const claims: string[] = []
+        const checks = ['check', 'queued']
+        const deploys = ['deploy-a', 'deploy-b']
+        const first = yield* Deferred.make<void>()
+
+        const control = (slot: string) =>
+          ({
+            ...idleControl([])(slot),
+            claim: (_idempotencyKey, options) =>
+              Effect.sync(() => {
+                const queued = options.deployOnly === true ? deploys : options.pool === 'compute' ? checks : []
+                const id = queued.shift()
+
+                if (id === undefined) return {}
+                claims.push(`${slot}:${id}`)
+
+                return { workUnit: unit(id, slot) }
+              }),
+            complete: () => Effect.void
+          }) satisfies RunnerReplicaControl
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed({ io: 0, compute: slots }),
+                permits: computePermits(Effect.succeed(1)),
+                deploysBesideSlots: true,
+                control,
+                executor: {
+                  execute: claimed =>
+                    claimed.id === 'deploy-a'
+                      ? Effect.as(Deferred.await(first), { status: 'completed' as const })
+                      : Effect.never
+                }
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+            expect(claims.toSorted()).toEqual([...held, 'deploy-1:deploy-a'])
+
+            yield* Deferred.succeed(first, undefined)
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+            expect(claims.toSorted()).toEqual([...held, 'deploy-1:deploy-a', 'deploy-1:deploy-b'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it('tells a named deploy by the slot it was claimed for', () => {
+      expect(isNamedDeploy(unit('deploy', 'deploy-1'))).toBe(true)
+      expect(isNamedDeploy(unit('check', 'compute-1'))).toBe(false)
+    })
+  })
 
   describe('resolving revisions beside its slots', () => {
     /** Kitman's claims over `queued`: a slot is never offered a resolve, and the claim beside the slots nothing else. */

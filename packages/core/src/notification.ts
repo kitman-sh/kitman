@@ -112,7 +112,7 @@ export const NotificationPayload = Schema.Struct({
   ),
   moreRepositories: Schema.optionalKey(Schema.Int),
   endsAt: Schema.optionalKey(Timestamp),
-  /** Why a Mission's PM passed a Question on to its person. */
+  /** Why a Mission's PM passed a Question on to its person, or which Runners a Run waits for. */
   reason: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Id)
@@ -337,7 +337,11 @@ export const renderNotification = (notification: {
         link: payload.changeRequestUrl ?? runLink
       }
     case 'no_runner':
-      return { title: `${loop} is waiting for a Runner`, body: about('No eligible Runner is online.'), link: runLink }
+      return {
+        title: `${loop} is waiting for a Runner`,
+        body: about(payload.reason ?? 'No eligible Runner is online.'),
+        link: runLink
+      }
     case 'run_finished':
       return { title: `${loop} finished`, body: about('The Run completed.'), link: runLink }
     case 'drift_unresolved':

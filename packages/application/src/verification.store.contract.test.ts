@@ -1649,6 +1649,211 @@ contract('Evidence against Postgres', () => {
       })
   )
 
+  it.live("tells the Workspace's admins, by name, that none of the Runners a deploy's target names is online", () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
+      const machine = createId()
+      const target = createId()
+      const now = toDate(wallClockMillis())
+      const people = ['owner', 'admin', 'member'].map(role => ({ role, id: `${machine}-${role}` }))
+
+      const query = <A, E>(work: (db: Effect.Success<typeof KitmanDb>) => Effect.Effect<A, E>) =>
+        run(Effect.flatMap(KitmanDb, work))
+
+      yield* query(db =>
+        Effect.gen(function* () {
+          yield* db
+            .insert(users)
+            .values(people.map(person => ({ id: person.id, name: person.role, email: `${person.id}@example.com` })))
+          yield* db.insert(members).values(
+            people.map(person => ({
+              id: person.id,
+              organizationId: workspaceId,
+              userId: person.id,
+              role: person.role,
+              createdAt: now
+            }))
+          )
+          yield* db.insert(agents).values({
+            id: `${machine}-agent`,
+            name: 'machine',
+            hostId: `${id}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            metadata: encodeJsonStringSync({ workspaceId, runnerId: machine }),
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runners).values({
+            id: machine,
+            workspaceId,
+            agentIdentityId: `${machine}-agent`,
+            scopeKind: 'workspace',
+            teamAccessMode: 'all',
+            name: 'fleet-eu',
+            role: 'deploy',
+            status: 'active',
+            capabilitiesJson: {
+              harnesses: [],
+              configWriters: [],
+              sandboxBackends: [],
+              deliveryTools: [],
+              bun: { available: true },
+              secretProviderTypes: [],
+              resourceLimits: {},
+              deploy: true,
+              command: true,
+              profile: true,
+              deployBesideSlots: true
+            },
+            lastHeartbeatAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runnerReplicas).values({
+            id: `${machine}-replica`,
+            workspaceId,
+            runnerId: machine,
+            name: `${machine}-replica`,
+            status: 'active',
+            healthStatus: 'healthy',
+            drainState: 'accepting',
+            capacityJson: {},
+            lastHeartbeatAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db
+            .update(repoBindings)
+            .set({ deployTargetRunnersJson: { [target]: [machine] } })
+            .where(eq(repoBindings.id, commandRepoBindingId))
+        })
+      )
+
+      const online = (status: 'active' | 'disabled') =>
+        query(db => db.update(runners).set({ status }).where(eq(runners.id, machine)))
+
+      const sweep = run(Effect.flatMap(ProgramRunStore, store => store.noticeWaitingDeploys()))
+
+      const notices = query(db =>
+        db
+          .select({
+            recipient: notifications.recipientUserId,
+            payload: notifications.payloadJson,
+            resolvedAt: notifications.resolvedAt
+          })
+          .from(notifications)
+          .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.kind, 'no_runner')))
+      )
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'deploy',
+            deferredName: 'command/deploy',
+            command: { run: 'deploy', args: ['v1.2.0'], env: { KITMAN_DEPLOY_TARGET: target } }
+          })
+        )
+      )
+      yield* sweep
+      expect(yield* notices).toEqual([])
+
+      yield* online('disabled')
+      yield* sweep
+      yield* sweep
+      const told = (yield* notices).filter(notice => people.some(person => person.id === notice.recipient))
+
+      expect(told.map(notice => notice.recipient).sort()).toEqual([`${machine}-admin`, `${machine}-owner`])
+
+      for (const notice of told) expect(notice.payload).toMatchObject({ reason: expect.stringContaining('"fleet-eu"') })
+      expect((yield* notices).map(notice => notice.recipient)).not.toContain(`${machine}-member`)
+
+      yield* online('active')
+
+      const claimed = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.claimVerification({
+            workspaceId,
+            teamIds: [teamId],
+            runnerId: machine,
+            runnerReplicaId: `${machine}-replica`,
+            capacitySlot: 'deploy-1',
+            pool: 'io',
+            idempotencyKey: createId(),
+            measures: true,
+            deploys: true,
+            runsCommands: true,
+            readsProfiles: true,
+            deployOnly: true
+          })
+        )
+      )
+
+      expect(claimed).toMatchObject({ runsDeployScript: true, verification: { runId: admitted.id } })
+      expect((yield* notices).every(notice => notice.resolvedAt !== null)).toBe(true)
+
+      yield* query(db =>
+        db.update(repoBindings).set({ deployTargetRunnersJson: {} }).where(eq(repoBindings.id, commandRepoBindingId))
+      )
+    })
+  )
+
+  it.live('tells them when the deploy starts while none is online, and once each', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
+      const target = createId()
+      const admin = `${target}-admin`
+
+      const bound = (byTarget: Readonly<Record<string, readonly string[]>>) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(repoBindings)
+              .set({ deployTargetRunnersJson: byTarget })
+              .where(eq(repoBindings.id, commandRepoBindingId))
+          )
+        )
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* db.insert(users).values({ id: admin, name: 'Admin', email: `${admin}@example.com` })
+            yield* db.insert(members).values({
+              id: admin,
+              organizationId: workspaceId,
+              userId: admin,
+              role: 'admin',
+              createdAt: toDate(wallClockMillis())
+            })
+          })
+        )
+      )
+      yield* bound({ [target]: ['a-removed-runner'] })
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'deploy',
+            deferredName: 'command/deploy',
+            command: { run: 'deploy', args: ['v1.2.0'], env: { KITMAN_DEPLOY_TARGET: target } }
+          })
+        )
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.noticeWaitingDeploys()))
+
+      const told = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ payload: notifications.payloadJson })
+            .from(notifications)
+            .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.recipientUserId, admin)))
+        )
+      )
+
+      expect(told).toMatchObject([{ payload: { reason: expect.stringContaining('"a-removed-runner"') } }])
+      yield* bound({})
+    })
+  )
+
   it.live('runs agent-suggested checks, labelled as such, only on a repository with no checks', () =>
     Effect.gen(function* () {
       const suggested = [{ name: 'test', command: 'bun test' }]

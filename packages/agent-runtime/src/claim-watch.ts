@@ -54,12 +54,14 @@ export const loggedClaim = <E, R>(capacitySlot: string, claim: Effect.Effect<Wor
     return result
   })
 
-/** What a claim looks for: work of its slot's pool, or a `resolveRevisions` Step, which takes no slot. */
-type Sought = ResourcePool | 'resolve'
+/** What a claim looks for: work of its slot's pool, or a `resolveRevisions` Step or named deploy, which take no slot. */
+type Sought = ResourcePool | 'resolve' | 'deploy'
 
 /** What new work a claim looks for; none for one that only takes back a lease. */
 const soughtBy = (options: ClaimOptions): Sought | undefined => {
   if (options.heldOnly === true) return undefined
+
+  if (options.deployOnly === true) return 'deploy'
 
   return options.resolveOnly === true ? 'resolve' : options.pool
 }
@@ -84,7 +86,12 @@ const unwatched = (): SoughtWatch => ({
  * Units, so it stays open for each pool until a claim for that pool finds none: a granted claim only restarts the wait.
  */
 export const claimWatch = (workSignalled: Effect.Effect<number>): ClaimWatch => {
-  const watches: Record<Sought, SoughtWatch> = { io: unwatched(), compute: unwatched(), resolve: unwatched() }
+  const watches: Record<Sought, SoughtWatch> = {
+    io: unwatched(),
+    compute: unwatched(),
+    resolve: unwatched(),
+    deploy: unwatched()
+  }
 
   const observe = (now: number, signalled: number) => {
     for (const watch of Object.values(watches)) {

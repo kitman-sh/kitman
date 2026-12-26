@@ -1,0 +1,110 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "baba8a23-4a6b-4032-a0be-6d27fe4f6f95",
+  "prevIds": [
+    "56ea064c-930a-4e3c-9305-4c7621533c5e"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "deploy_target_runners_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.deploy_target_runners_json",
+        "n|col|public.repo_bindings.deploy_target_runners_json",
+        "e|col|public.repo_bindings.deploy_target_runners_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "role"
+      ],
+      "writes": [
+        "s|col|public.runners.role",
+        "n|col|public.runners.role",
+        "e|col|public.runners.role"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "runners"
+      ],
+      "writes": [
+        "s|ck|public.runners.runners_role_check",
+        "n|ck|public.runners.runners_role_check",
+        "e|ck|public.runners.runners_role_check",
+        "n|con|public.runners.runners_role_check"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runners.role"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "deploy_target_runners_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "runners_role_check",
+        "value": "\"role\" IN ('deploy')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

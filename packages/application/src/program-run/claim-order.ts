@@ -21,6 +21,7 @@ import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent
 import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
+  asksBesideSlots,
   claimOrderBy,
   claimOverdueRecorded,
   claimOverdueSince,
@@ -88,7 +89,7 @@ export interface WorkWaitingOnRunner {
   readonly why: string
 }
 
-type VerificationCapability = Exclude<RunnerCapability, 'applyChange'>
+type VerificationCapability = Exclude<RunnerCapability, 'applyChange' | 'deployBesideSlots'>
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
@@ -156,7 +157,8 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step. Claim by it with `claimInOrder`.
+   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. Claim by it with
+   * `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -165,6 +167,8 @@ export interface ClaimOrderStore {
         readonly idempotencyKey: string
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
+        readonly deployOnly?: boolean | undefined
+        readonly capacitySlot?: string | undefined
       }
   ) => Effect.Effect<ClaimOrder, Error>
   /**
@@ -247,7 +251,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const turn = yield* replicaClaimTurn(db, input.runnerReplicaId, input.pool)
 
-      if (input.resolveOnly === true)
+      if (asksBesideSlots(input))
         return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([

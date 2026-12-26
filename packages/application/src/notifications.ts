@@ -79,7 +79,9 @@ export const notify = (
     readonly changeRequestId?: string
     /** The one person a Question, or the rating of one, is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
-    /** Why a Mission's PM passed the Question on. */
+    /** The people a `no_runner` concerns in place of the Delivery Owner, who may not read the Run's Task: it goes unnamed. */
+    readonly recipients?: readonly string[]
+    /** Why a Mission's PM passed the Question on, or which Runners the Run waits for. */
     readonly reason?: string
   }
 ) =>
@@ -96,7 +98,7 @@ export const notify = (
     if (!workspaceNotificationPreferences(workspace?.metadata)[notificationPreferenceOf(input.kind)]) return
 
     const [task] =
-      run.taskId === null
+      run.taskId === null || input.recipients !== undefined
         ? []
         : yield* tx
             .select({ taskKey: tasks.taskKey, title: tasks.title, assigneeId: tasks.assigneeId })
@@ -152,6 +154,13 @@ export const notify = (
       return input.addressee === undefined
         ? undefined
         : yield* notifications.notify({ ...about, kind: input.kind, rater: UserId.make(input.addressee) })
+
+    if (input.kind === 'no_runner' && input.recipients !== undefined)
+      return yield* notifications.notify({
+        ...about,
+        kind: input.kind,
+        recipients: input.recipients.map(userId => UserId.make(userId))
+      })
 
     const fromPm = pushEventOf(input.kind) !== undefined && (yield* fromPmIn(tx, run))
 
