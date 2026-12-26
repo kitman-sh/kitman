@@ -1,6 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
+import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
@@ -16,7 +17,9 @@ import {
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
+import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
+import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
@@ -27,10 +30,13 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import { createSocket } from 'node:dgram'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
+import { createServer as createHttpsServer } from 'node:https'
 import { deciderAnswer, egressDecider } from './egress-decider.test-support'
 import { CliError } from './errors'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { engineUnit, freePort } from './runner-engine'
+import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
 /** From a mirror of Docker Hub, which refuses many pulls. */
 const images = {
@@ -182,6 +188,92 @@ const startedMachine = Effect.gen(function* () {
   const { pid, mediationMachineId } = yield* machines.start(machine, binding('a'))
 
   return { machines, machine, pid, mediationMachineId, binding, flows }
+})
+
+const reference = 'secret://team/PLANTED_TOKEN'
+
+const planted = 'kitman-planted-value-hook-9d3c'
+
+const secretHost = 'allowed.test'
+
+const otherHost = 'other.test'
+
+/** An address nothing answers on, so only the hook can reach the upstream for the VM. */
+const dialledAddress = '192.0.2.10'
+
+/** Makes BusyBox `wget` connect well over 100 ms before it sends its ClientHello, as it can on a busy machine. */
+const delayClientHello = `mv /usr/bin/ssl_client /usr/bin/ssl_client.real
+printf '#!/bin/sh\\nsleep 0.5\\nexec /usr/bin/ssl_client.real "$@"\\n' >/usr/bin/ssl_client
+chmod +x /usr/bin/ssl_client`
+
+/** A VM behind Kitman's secret proxy, and an HTTPS server the network allows as `secretHost` and `otherHost`. */
+const machineBehindSecretProxy = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const { image } = yield* EngineUnderTest
+  const machines = yield* Machines
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-hook-' })
+  const key = `${directory}/key.pem`
+  const cert = `${directory}/cert.pem`
+  const names = `subjectAltName=DNS:${secretHost},DNS:${otherHost}`
+
+  const request = 'req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=kitman-test'.split(' ')
+  yield* runCommand('openssl', [...request, '-addext', names, '-keyout', key, '-out', cert])
+
+  const upstreamCA = yield* fs.readFileString(cert)
+  const received: { readonly host: string | undefined; readonly authorization: string | undefined }[] = []
+
+  const upstream = yield* listening(
+    createHttpsServer({ key: yield* fs.readFileString(key), cert: upstreamCA }, ({ headers }, response) => {
+      received.push({ host: headers.host, authorization: headers.authorization })
+      response.end('reached')
+    })
+  )
+
+  const port = yield* portOf(upstream)
+  const registryFile = `${directory}/registry.json`
+  writeSecretRegistry(registryFile, { [reference]: { value: planted, hosts: [secretHost] } })
+
+  const proxy = yield* startDockerSecretProxy({
+    registryFile,
+    socket: `${directory}/proxy.sock`,
+    network: { hosts: [`${secretHost}:${port}`, `${otherHost}:${port}`] },
+    blockedHosts: [],
+    upstreamCA,
+    // The upstream listens on this machine's loopback, which the proxy otherwise never reaches.
+    addressGuard: {
+      allowedDomains: ['127.0.0.1'],
+      resolve: (_name, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }])
+    }
+  })
+
+  const token = 'c'.repeat(64)
+  const { address, flows } = yield* secretProxyDecider({ proxy: proxy.socket, token })
+  const machine = yield* machines.create(image)
+  yield* machines.start(machine, { address, token, mediated: true })
+
+  // The bundle starts with the proxy's own CA; the whole of it is too long for one argument.
+  const [proxyCa] = (yield* fs.readFileString(proxy.trustBundle)).split(/(?<=-----END CERTIFICATE-----)/u)
+
+  yield* machines.shell(
+    machine,
+    `echo '${proxyCa}' >>/etc/ssl/certs/ca-certificates.crt
+echo '${dialledAddress} ${secretHost} ${otherHost}' >>/etc/hosts`
+  )
+
+  return {
+    destination: `${dialledAddress}:${port}`,
+    flows,
+    received,
+    authority: (host: string) => `${host}:${port}`,
+    /** What a request from the VM to `host` prints, with `authorization` if given. */
+    get: (host: string, authorization?: string) =>
+      machines.shell(
+        machine,
+        `wget -T 20 -qO- ${authorization === undefined ? '' : `--header 'Authorization: ${authorization}'`} https://${host}:${port}/ 2>&1 || :`
+      ),
+    delayClientHello: machines.shell(machine, delayClientHello),
+    refusals: fs.readFileString(secretRefusalLog(registryFile)).pipe(Effect.map(parseSecretRefusals))
+  }
 })
 
 /** A UDP port of this machine, and what arrives there. */
@@ -467,6 +559,42 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         expect(received).toEqual([])
         expect(flows).toEqual([])
       })
+    )
+
+    it.effect("swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy", () =>
+      Effect.gen(function* () {
+        const { authority, delayClientHello, destination, flows, get, received } = yield* machineBehindSecretProxy
+        const swapped = { host: authority(secretHost), authorization: `Bearer ${planted}` }
+        const redirected = { protocol: 'SMOLMEG2', destination }
+
+        expect(yield* get(secretHost, `Bearer ${reference}`)).toBe('reached')
+
+        // The Engine then asks before the VM has named a server.
+        yield* delayClientHello
+        expect(yield* get(secretHost, `Bearer ${reference}`)).toBe('reached')
+
+        expect(received).toEqual([swapped, swapped])
+        expect(flows).toMatchObject([redirected, redirected])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy",
+      () =>
+        Effect.gen(function* () {
+          const { authority, destination, flows, get, received, refusals } = yield* machineBehindSecretProxy
+
+          expect(yield* get(otherHost, `Bearer ${reference}`)).toContain('403 Forbidden')
+          expect(received).toEqual([])
+          expect(yield* refusals).toEqual([
+            { reference, host: otherHost, reason: `The Secret may be sent only to ${secretHost}.` }
+          ])
+
+          // The host itself is allowed.
+          expect(yield* get(otherHost)).toBe('reached')
+          expect(received).toEqual([{ host: authority(otherHost), authorization: undefined }])
+          expect(flows).toMatchObject([{ destination }, { destination }])
+        }).pipe(Effect.provide(BunServices.layer))
     )
 
     // A machine busy with every other test can take longer, so only `test:environments` measures it.

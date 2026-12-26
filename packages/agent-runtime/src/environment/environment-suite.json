@@ -4,7 +4,7 @@
     "x64": "60bd4643109cc05b4fd0dac786981dfaac569dbd435dd00103e46164b50ccce4",
     "arm64": "0ead8f9b567c4f066a8b775a79cee39ecafe03d405fbeadcf2224a5f9beef829"
   },
-  "date": "2026-12-25",
+  "date": "2026-12-26",
   "architecture": "x64",
   "cases": [
     "runs a command and gives its whole output and exit code",
@@ -19,6 +19,7 @@
     "pauses and resumes an Environment, whose processor time never falls",
     "fails with EnvironmentLost once the VM is gone",
     "says that a command the VM took down with it was killed, once the Environment starts again",
+    "passes the check of a machine for VMs",
     "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
     "measures the memory and processor time a program in an Environment uses",
     "runs `docker run` inside an Environment",
@@ -27,6 +28,8 @@
     "resumes a paused VM with its egress binding, files and processes after a restart of its server",
     "names the VM and its parent for each mediated connection",
     "refuses UDP from a mediated VM",
+    "swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy",
+    "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy",
     "answers from a VM started from saved state in under 5 s"
   ]
 }
