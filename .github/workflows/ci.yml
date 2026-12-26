@@ -3,11 +3,12 @@
 # Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
 # request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
 # member reads it first, then pushes its branch here.
+#
+# Nothing runs on master itself: the merge queue checks the very commit that becomes master's head, and a Release takes
+# that as its proof. A push past the queue has no checks here, and the Release runs the repository's own.
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
   merge_group:
 
@@ -21,7 +22,7 @@ concurrency:
 jobs:
   # Everything but the Vitest suite, which is most of the work and runs beside this in shards.
   checks:
-    if: github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env: &platform-env
@@ -47,7 +48,7 @@ jobs:
       - run: bun scripts/code-mode-smoke.ts
 
   tests:
-    if: github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -68,7 +69,7 @@ jobs:
   # The one name the merge rules wait for. It always runs: a required check that is skipped counts as passed, and
   # GitHub skips a job whose `needs` failed.
   platform:
-    if: always() && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
     needs: [checks, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -81,7 +82,7 @@ jobs:
 
   # The desktop app is a Rust crate, outside the Bun workspace that the jobs above check.
   desktop:
-    if: github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
