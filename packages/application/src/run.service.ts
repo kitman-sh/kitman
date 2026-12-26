@@ -332,7 +332,8 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             recommendation: redactCredentials(row.pmRecommendation),
             reason: redactCredentials(row.pmReason),
             ...(row.askedByRunId === null ? undefined : { askedByRunId: row.askedByRunId }),
-            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId })
+            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId }),
+            ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
     ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),

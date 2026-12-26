@@ -2479,6 +2479,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'rateQuestion',
+    parameters: ['questionId', 'input'],
+    namespacePath: ['questions', 'rate'],
+    tags: ['runs'],
+    summary:
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
+  },
+  {
     name: 'listRunActions',
     parameters: ['runId'],
     namespacePath: ['runs', 'actions'],

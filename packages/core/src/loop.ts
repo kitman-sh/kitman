@@ -1350,7 +1350,9 @@ export const PmQuestion = Schema.Struct({
   /** The PM's own Run that asked it. */
   askedByRunId: Schema.optionalKey(Id),
   /** The PM Run that handed a work Run's Question on to a person with this recommendation. */
-  handedOnByRunId: Schema.optionalKey(Id)
+  handedOnByRunId: Schema.optionalKey(Id),
+  /** Its addressee's rating once answered: whether it was theirs to decide. */
+  mine: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The PM Run that answered a work Run's Question, and why. */
@@ -2060,6 +2062,11 @@ export const RunAnswer = Schema.Struct({
 })
 
 export type RunAnswer = (typeof RunAnswer)['Type']
+
+/** Whether an answered PM interruption was its addressee's to decide. */
+export const QuestionRating = Schema.Struct({ mine: Schema.Boolean })
+
+export type QuestionRating = (typeof QuestionRating)['Type']
 
 export const RunActionKinds = ['offer', 'stop', 'pause', 'resume'] as const
 

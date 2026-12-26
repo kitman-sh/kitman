@@ -44,7 +44,8 @@ describe('a Mission page', () => {
             unreportedAttempts: 0,
             releasedTasks: 0,
             perTask: 'none yet'
-          }
+          },
+          interruptions: { asked: 0, rated: 0, mine: 0 }
         })
 
       return Response.json({ items: [] })
