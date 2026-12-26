@@ -99,7 +99,9 @@ describe('warmBases', () => {
         })
 
         expect(yield* manager.cowSupported).toBe(false)
-        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: repoDir, revision: rev1 })).toBe(false)
+        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: repoDir, trunk: 'refs/heads/main' })).toBe(
+          false
+        )
 
         const seeded = yield* manager.seedWorktree({
           repository: repoDir,
@@ -153,7 +155,9 @@ describe('warmBases', () => {
           maxBasesPerRepo: 2
         })
 
-        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: seedWt, revision: rev1 })).toBe(true)
+        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: seedWt, trunk: 'refs/heads/main' })).toBe(
+          true
+        )
 
         // Seed rev2 (same lockfile -> exact match).
         const wt2 = `${root}/runs/run-2/a1`
@@ -195,11 +199,11 @@ describe('warmBases', () => {
         expect(yield* fs.readFileString(`${wt3}/node_modules/pkg/index.js`)).toBe('module.exports = 42\n')
 
         // Save base for rev3, then a 3rd lockfile rev4 -> LRU cap of 2 evicts the oldest base.
-        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: wt3, revision: rev3 })).toBe(true)
+        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: wt3, trunk: 'refs/heads/main' })).toBe(true)
         expect((yield* manager.listRepoBases('repo-1')).length).toBe(2)
 
         yield* fs.writeFileString(`${wt3}/bun.lock`, 'lock-v3\n')
-        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: wt3, revision: rev3 })).toBe(true)
+        expect(yield* manager.saveBase({ repoBindingId: 'repo-1', worktree: wt3, trunk: 'refs/heads/main' })).toBe(true)
         expect((yield* manager.listRepoBases('repo-1')).length).toBe(2)
 
         // evictOldest removes one base at a time.
@@ -217,6 +221,59 @@ describe('warmBases', () => {
     ).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.effect('keeps what an unmerged branch installed out of every later checkout', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-wb-merged-' })
+        const repoDir = `${root}/repo`
+
+        yield* initRepo(repoDir)
+
+        const manager = warmBases({ basesDir: `${root}/bases`, runsDir: `${root}/runs` })
+
+        if (!(yield* manager.cowSupported)) return
+        const branch = `${root}/runs/branch/a1`
+
+        yield* git(repoDir, ['worktree', 'add', '-b', 'branch', branch])
+        yield* settleCheckout(branch)
+        yield* fs.writeFileString(`${branch}/src.ts`, 'export const v = 2\n')
+        yield* git(branch, ['commit', '--all', '-m', 'unmerged'])
+
+        const save = manager.saveBase({ repoBindingId: 'repo-1', worktree: branch, trunk: 'refs/heads/main' })
+
+        expect(yield* save).toBe(false)
+        expect(yield* manager.listRepoBases('repo-1')).toEqual([])
+
+        yield* git(repoDir, ['merge', '--quiet', 'branch'])
+
+        expect(yield* save).toBe(true)
+      })
+    ).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect('neither uses nor keeps a base that does not say merged code installed it', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-wb-older-' })
+        const base = `${root}/bases/repo-1/hash-1`
+
+        yield* fs.makeDirectory(`${base}/tree`, { recursive: true })
+        yield* fs.writeFileString(
+          `${base}/meta.json`,
+          '{"repoBindingId":"repo-1","lockfileHash":"hash-1","revision":"aaa","setupKey":"default","createdAt":1000,"lastUsedAt":1000}'
+        )
+
+        const manager = warmBases({ basesDir: `${root}/bases`, runsDir: `${root}/runs` })
+
+        expect(yield* manager.listRepoBases('repo-1')).toEqual([])
+        yield* manager.clearUnusable
+        expect(yield* fs.exists(base)).toBe(false)
+      })
+    ).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.effect('clears leftover staging directories and prunes stale bases by age', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -229,7 +286,7 @@ describe('warmBases', () => {
         yield* fs.makeDirectory(`${basesDir}/repo-1/hash-old/tree`, { recursive: true })
         yield* fs.writeFileString(
           `${basesDir}/repo-1/hash-old/meta.json`,
-          '{"repoBindingId":"repo-1","lockfileHash":"hash-old","revision":"aaa","setupKey":"default","createdAt":1000,"lastUsedAt":1000}'
+          '{"repoBindingId":"repo-1","lockfileHash":"hash-old","revision":"aaa","merged":true,"setupKey":"default","createdAt":1000,"lastUsedAt":1000}'
         )
 
         const now = 1_000_000
@@ -237,7 +294,7 @@ describe('warmBases', () => {
         yield* fs.makeDirectory(`${basesDir}/repo-1/hash-new/tree`, { recursive: true })
         yield* fs.writeFileString(
           `${basesDir}/repo-1/hash-new/meta.json`,
-          `{"repoBindingId":"repo-1","lockfileHash":"hash-new","revision":"bbb","setupKey":"default","createdAt":${now - 1_000},"lastUsedAt":${now - 1_000}}`
+          `{"repoBindingId":"repo-1","lockfileHash":"hash-new","revision":"bbb","merged":true,"setupKey":"default","createdAt":${now - 1_000},"lastUsedAt":${now - 1_000}}`
         )
 
         const manager = warmBases({

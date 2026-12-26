@@ -36,6 +36,8 @@ const WarmBaseMetadataSchema = Schema.Struct({
   repoBindingId: Schema.String,
   lockfileHash: Schema.String,
   revision: Schema.String,
+  /** Whether merged code installed it; a base an older Runner saved does not say, and is not used. */
+  merged: Schema.Literal(true),
   setupKey: Schema.String,
   createdAt: Schema.Finite,
   lastUsedAt: Schema.Finite
@@ -451,12 +453,14 @@ export const warmBases = (input: {
 
   /**
    * Saves a freshly-installed `worktree` as a warm base for `(repoBindingId, lockfileHash)` via atomic CoW clone,
-   * then enforces the per-repo LRU cap.
+   * then enforces the per-repo LRU cap. Later Runs of any branch start from it, so only a commit `trunk` holds is saved:
+   * what an unmerged branch installs stays in its own checkout.
    */
   const saveBase = (options: {
     readonly repoBindingId: string
     readonly worktree: string
-    readonly revision: string
+    /** The ref of the default branch, as last fetched. */
+    readonly trunk: string
     readonly setupKey?: string
   }) =>
     withRepoLock(options.repoBindingId)(
@@ -468,6 +472,16 @@ export const warmBases = (input: {
         const lockfileHash = yield* lockfileHashInWorktree(options.worktree)
 
         if (lockfileHash === undefined) return false
+
+        const git = gitAt(options.worktree)
+
+        const revision = yield* git('merge-base', '--is-ancestor', 'HEAD', options.trunk).pipe(
+          Effect.andThen(git('rev-parse', 'HEAD')),
+          Effect.map(head => head.trim()),
+          Effect.orElseSucceed(() => undefined)
+        )
+
+        if (revision === undefined) return false
 
         const repoDir = path.join(input.basesDir, options.repoBindingId)
         const targetDir = path.join(repoDir, lockfileHash)
@@ -500,7 +514,8 @@ export const warmBases = (input: {
           const meta: WarmBaseMetadata = {
             repoBindingId: options.repoBindingId,
             lockfileHash,
-            revision: options.revision,
+            revision,
+            merged: true,
             setupKey,
             createdAt: now,
             lastUsedAt: now
@@ -556,8 +571,8 @@ export const warmBases = (input: {
     }
   })
 
-  /** Removes leftover `.staging-*` directories from interrupted warm-base saves; call at startup. */
-  const clearStaging = Effect.gen(function* () {
+  /** Removes what interrupted saves left and the bases this Runner does not read; call at startup. */
+  const clearUnusable = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
@@ -570,13 +585,15 @@ export const warmBases = (input: {
       const entries = yield* fs.readDirectory(repoDir).pipe(Effect.orElseSucceed((): readonly string[] => []))
 
       for (const entry of entries) {
-        if (entry.startsWith(stagingPrefix))
+        if (inUse.has(baseKey(repo, entry))) continue
+
+        if (entry.startsWith(stagingPrefix) || (yield* readBaseMeta(repo, entry)) === undefined)
           yield* Effect.ignore(fs.remove(path.join(repoDir, entry), { recursive: true, force: true }))
       }
     }
   })
 
-  /** Prunes unused warm bases whose `lastUsedAt` is older than `maxAgeMs`, plus leftover staging directories. */
+  /** Prunes unused warm bases whose `lastUsedAt` is older than `maxAgeMs`, plus what no Runner can use. */
   const pruneStale = (maxAgeMs = DefaultWarmBaseMaxAgeMs, now?: number) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -584,7 +601,7 @@ export const warmBases = (input: {
       const all = yield* listAllBases
       let removed = 0
 
-      yield* clearStaging
+      yield* clearUnusable
 
       for (const base of all) {
         if (inUse.has(baseKey(base.meta.repoBindingId, base.meta.lockfileHash))) continue
@@ -605,7 +622,7 @@ export const warmBases = (input: {
     seedWorktree,
     saveBase,
     evictOldest,
-    clearStaging,
+    clearUnusable,
     pruneStale
   }
 }

@@ -65,7 +65,7 @@ export type ApprovedCommand = {
 }
 
 /** The full ref: git takes a tag named `origin/<branch>` before the branch. */
-const headRef = (branch: string) => `refs/remotes/origin/${branch}`
+export const headRef = (branch: string) => `refs/remotes/origin/${branch}`
 
 /**
  * What the default branch approves for the command `name`, for which the Run's base branch lists `listed`: a Run can be

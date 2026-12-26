@@ -97,6 +97,7 @@ import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
+  headRef,
   openCommandRepositories,
   requireMerged,
   requireNoProgramEnvironment,
@@ -1375,7 +1376,7 @@ const runChecks = <E, R>(
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
   setup: SetupStep | undefined,
-  warmBase?: { readonly repoBindingId: string; readonly checkouts: RunCheckouts }
+  warmBase?: { readonly repoBindingId: string; readonly trunk: string; readonly checkouts: RunCheckouts }
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1391,19 +1392,10 @@ const runChecks = <E, R>(
     if (!exactSeeded) {
       yield* installIn(worktree, run, setup)
 
-      if (warmBase !== undefined) {
-        yield* Effect.gen(function* () {
-          const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
-
-          if (revision !== '')
-            yield* warmBase.checkouts.warmBases.saveBase({
-              repoBindingId: warmBase.repoBindingId,
-              worktree,
-              revision,
-              setupKey
-            })
-        }).pipe(preparing, Effect.ignore)
-      }
+      if (warmBase !== undefined)
+        yield* warmBase.checkouts.warmBases
+          .saveBase({ repoBindingId: warmBase.repoBindingId, worktree, trunk: warmBase.trunk, setupKey })
+          .pipe(preparing, Effect.ignore)
     }
 
     const postgres = yield* startedCheckPostgres(worktree, services, run, due)
@@ -3234,7 +3226,11 @@ export const verificationExecutor =
                   : { ...call, env: { KITMAN_BASE_REVISION: baselineRevision, ...call.env } }
               )
 
-            const warmBaseContext = { repoBindingId: work.repoBinding.id, checkouts }
+            const warmBaseContext = {
+              repoBindingId: work.repoBinding.id,
+              trunk: headRef(work.repoBinding.defaultTargetBranch),
+              checkouts
+            }
 
             const firstHead = yield* runChecks(
               head,

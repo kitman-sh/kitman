@@ -658,7 +658,7 @@ export const runCheckouts = (
       const fs = yield* FileSystem.FileSystem
       const scratchDir = `${rootDir}/scratch`
 
-      yield* bases.clearStaging
+      yield* bases.clearUnusable
 
       if (!(yield* fs.exists(scratchDir))) return
 
