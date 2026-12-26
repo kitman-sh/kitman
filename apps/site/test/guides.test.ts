@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, test } from 'vitest'
 import { parseGuide } from '../server/docs/parse-guide'
-import { docsGroupOf, docsOrder, type DocsPage, ways } from '../shared/docs'
+import { docsIndex } from '../../mcp/src/docs/docs-index.generated'
+import { docsAddress, docsGroupOf, docsOrder, type DocsPage, ways } from '../shared/docs'
 import { appPages, site } from '../shared/site'
 import { sitePages } from '../site-pages'
 
@@ -134,9 +135,12 @@ describe('links', () => {
       return written.includes(path) || existsSync(new URL(`../public${path}`, import.meta.url))
         ? []
         : [`${link} is not there`]
-    const guide = path === '/docs' ? guides.get('') : guides.get(path.replace(/^\/docs\//u, ''))
 
-    if (path.startsWith('/docs') && guide !== undefined) {
+    // A page of its own, not the list of guides that agents read there.
+    if (path === '/docs') return anchor === undefined ? [] : [`${link} has no headings`]
+    const guide = guides.get(path.replace(/^\/docs\//u, ''))
+
+    if (path.startsWith('/docs/') && guide !== undefined) {
       const ids = everyElement(guide.page.body).map(([, attributes]) => attributes.id)
 
       return anchor === undefined || ids.includes(anchor) ? [] : [`${link} has no such heading`]
@@ -161,6 +165,13 @@ describe('links', () => {
         })
       )
     ).toEqual([])
+  })
+
+  test('in what the docs search finds lead somewhere, anchors included', () => {
+    const links = docsIndex.flatMap(section => docsAddress(section) ?? [])
+
+    expect(links.length).toBeGreaterThan(docsOrder.length)
+    expect(links.filter(inside).flatMap(broken)).toEqual([])
   })
 
   test('in the pages lead somewhere, anchors included', () => {

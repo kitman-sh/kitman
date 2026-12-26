@@ -15,6 +15,10 @@ the logo and Kitman itself belong to the whole brand: read the
 sister: fun at the edges, quick and clear in the middle. A screen with real work
 on it is calm, and never louder for being on brand.
 
+| By day                                       | By night                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------- |
+| ![The Inbox, on white](design/inbox-day.png) | ![A Run with a Question, and Kitman on it](design/run-night.png) |
+
 `app/app.config.ts` supplies Nuxt UI semantic aliases and component defaults.
 `app/assets/css/main.css` contains only foundation tokens and shell primitives.
 Do not create a second component library or use raw palette utilities in product

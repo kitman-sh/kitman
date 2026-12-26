@@ -168,7 +168,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "index#tricks",
     "level": 2,
     "link": "https://kitman.sh/docs#tricks",
-    "text": "## Tricks\n\n- [Build](/docs/loops/build): Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.\n- [Plan](/docs/loops/plan): Turns a goal into Tasks small enough to build, in the right order.\n- [Research](/docs/loops/research): Answers a question from the source, and shows you where it looked.\n- [Firewatch](/docs/loops/firewatch): An alert fires. It finds the cause, and offers the fix.\n- [All 23 Loops](/docs/loops): Everything Kitman knows how to do. Start one by hand, on a schedule, or from an event."
+    "text": "## Tricks\n\n- [Build](/docs/loops/build): Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.\n- [Plan](/docs/loops/plan): Turns a goal into Tasks small enough to build, in the right order.\n- [Research](/docs/loops/research): Answers a question from the source, and shows you where it looked.\n- [Firewatch](/docs/loops/firewatch): An alert fires. It finds the cause, and offers the fix.\n- [All 23 Loops](/docs/loops): Every trick Kitman knows. Start one by hand, on a schedule, or from an event."
   },
   {
     "title": "Kitman docs › Teach it",
@@ -777,7 +777,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops",
     "level": 1,
     "link": "https://kitman.sh/docs/loops",
-    "text": "Everything Kitman knows how to do. Start one by hand, on a schedule, or from an event.\n\nA Loop is a program that gets one kind of work done. These come with Kitman. [Teach it yours](/docs/teach/first-loop)."
+    "text": "Every trick Kitman knows. Start one by hand, on a schedule, or from an event.\n\nA Loop is a program that gets one kind of work done. These come with Kitman. [Teach it yours](/docs/teach/first-loop)."
   },
   {
     "title": "All 23 Loops › Change the code",

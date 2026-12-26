@@ -26,7 +26,7 @@ description: Short guides first, then every detail.
 - [Plan](/docs/loops/plan): Turns a goal into Tasks small enough to build, in the right order.
 - [Research](/docs/loops/research): Answers a question from the source, and shows you where it looked.
 - [Firewatch](/docs/loops/firewatch): An alert fires. It finds the cause, and offers the fix.
-- [All 23 Loops](/docs/loops): Everything Kitman knows how to do. Start one by hand, on a schedule, or from an event.
+- [All 23 Loops](/docs/loops): Every trick Kitman knows. Start one by hand, on a schedule, or from an event.
 
 ## Teach it
 

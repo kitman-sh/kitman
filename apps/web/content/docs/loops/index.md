@@ -1,6 +1,6 @@
 ---
 title: All 23 Loops
-description: Everything Kitman knows how to do. Start one by hand, on a schedule, or from an event.
+description: Every trick Kitman knows. Start one by hand, on a schedule, or from an event.
 ---
 
 # All 23 Loops

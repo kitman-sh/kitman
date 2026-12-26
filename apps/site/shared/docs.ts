@@ -39,6 +39,14 @@ export const docsGroupOf = (path: string) =>
   docsGroups.find(group => group.pages.some(page => page.path === path)) ??
   docsGroups.find(group => path.startsWith(`${group.pages.at(-1)?.path}/`))
 
+/** Where something the docs search found is. The list of guides is nowhere of its own: every docs page has it beside the text. */
+export const docsAddress = ({ path, link }: { readonly path: string; readonly link: string }) => {
+  if (path.split('#')[0] === 'index') return undefined
+
+  // The SDK's types are in the repository; the guides are here.
+  return path.startsWith('sdk/') ? link : `/docs/${path}`
+}
+
 /** The ways to use Kitman a guide can show side by side. */
 export const ways = [
   { id: 'web', text: 'Web' },

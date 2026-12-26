@@ -1,4 +1,4 @@
-import { docsGroupOf } from '#shared/docs'
+import { docsAddress, docsGroupOf } from '#shared/docs'
 
 export type DocsHit = {
   readonly title: string
@@ -13,18 +13,17 @@ const search = async (query: string, limit: number): Promise<readonly DocsHit[]>
   if (query.trim() === '') return []
   const { searchDocs } = await import('@kitman/mcp/docs')
 
-  return searchDocs({ query, limit }).items.map(({ title, path, link, excerpt }) => {
-    const page = path.split('#')[0] ?? path
-    const [guide = title, heading] = title.split(' › ')
+  return searchDocs({ query, limit: Infinity })
+    .items.flatMap(({ title, path, link, excerpt }) => {
+      const to = docsAddress({ path, link })
 
-    return {
-      title: heading ?? guide,
-      part: heading === undefined ? (docsGroupOf(page)?.title ?? 'Docs') : guide,
-      // The SDK's types are in the repository; the guides are here.
-      to: page.startsWith('sdk/') ? link : path === 'index' ? '/docs' : `/docs/${path}`,
-      text: excerpt
-    }
-  })
+      if (to === undefined) return []
+      const [guide = title, heading] = title.split(' › ')
+      const part = heading === undefined ? (docsGroupOf(path)?.title ?? 'Docs') : guide
+
+      return [{ title: heading ?? guide, part, to, text: excerpt }]
+    })
+    .slice(0, limit)
 }
 
 /** What someone types and what it finds, with one hit chosen by the arrow keys. */
