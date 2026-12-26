@@ -1,6 +1,6 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, test } from 'vitest'
-import Guide from './[slug].vue'
+import Guide from './[...path].vue'
 
 describe('a docs guide', () => {
   test('renders its Markdown, with an id on each heading that a docs search link names', async () => {
@@ -17,5 +17,20 @@ describe('a docs guide', () => {
     expect(wrapper.get('h1').text()).toBe('Kitman CLI')
     expect(wrapper.find('a[href^="/docs/"]').exists()).toBe(false)
     expect(wrapper.find('a[href="/knowledge/docs/kits"]').exists()).toBe(true)
+  })
+
+  test('keeps the links between guides below the path the app is served at', async () => {
+    const app = useRuntimeConfig().app
+    const { baseURL } = app
+    app.baseURL = '/app/'
+
+    try {
+      const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/cli' })
+
+      expect(wrapper.find('.kitman-guide a[href="/app/knowledge/docs/kits"]').exists()).toBe(true)
+      expect(wrapper.find('.kitman-guide a[href^="/knowledge/"]').exists()).toBe(false)
+    } finally {
+      app.baseURL = baseURL
+    }
   })
 })

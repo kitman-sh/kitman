@@ -17,7 +17,7 @@ import { ApplicationError } from '@kitman/application'
 import { createApp, maxRequestBodySize } from './app'
 import { postOAuthConsent, type BrowserPost } from './routes/auth-pages'
 import { AgentBindings } from './auth/agent-actor'
-import { BetterAuthService, createAgentAuthOnExecute } from './auth/auth'
+import { BetterAuthService, ClientAddressHeader, createAgentAuthOnExecute } from './auth/auth'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { inProcessRpcSockets } from './live/rpc-websocket.fixture'
 import { ForbiddenError, NotFoundError } from './http-error'
@@ -185,6 +185,30 @@ describe('Kitman API app shell', () => {
           commit: 'f8f0e4cd'
         })
       )
+    })
+  )
+
+  it.effect("gives Better Auth the client's own address, whatever the client says it is", () =>
+    Effect.gen(function* () {
+      const app = yield* createTestApp({
+        auth: {
+          handler: (request: Request) =>
+            request.text().then(body => new Response(`${request.headers.get(ClientAddressHeader)} ${body}`)),
+          api: {}
+        }
+      })
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/v1/auth/sign-in/social', {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '192.0.2.1, 203.0.113.5', [ClientAddressHeader]: '192.0.2.99' },
+            body: 'the body'
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => response.text())).toBe('203.0.113.5 the body')
     })
   )
 

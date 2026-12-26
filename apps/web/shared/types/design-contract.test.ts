@@ -20,7 +20,7 @@ const routeStyleFiles = [
 const pageFiles = [
   'inbox/index.vue',
   'index.vue',
-  'knowledge/docs/[slug].vue',
+  'knowledge/docs/[...path].vue',
   'knowledge/docs/index.vue',
   'knowledge/index.vue',
   'login.vue',
