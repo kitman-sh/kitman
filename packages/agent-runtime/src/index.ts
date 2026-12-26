@@ -24,6 +24,8 @@ export * from './herdr-core-agent-backend'
 
 export * from './runner-slice'
 
+export * from './step-herdr-core'
+
 export * from './step-processes'
 
 export * from './checks-under-way'

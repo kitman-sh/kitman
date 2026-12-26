@@ -654,11 +654,25 @@ however it ends, the Runner stops every process it started, including one whose 
 starts. What the setup command started, such as a service the checks use, is stopped once the Verification or
 `kitman verify run` ends. A `kitman verify run` outside a Runner finds these processes by their environment alone. A
 Runner that starts again after a crash finds what its checks left only through their scopes, so without a systemd user
-manager those processes stay.
+manager those processes stay, except the checks' herdr-core servers, which it finds as below.
 
 herdr-core runs its core and terminal holders as systemd services, outside the scope of whoever starts them, but they
 keep that caller's environment. So a herdr-core session an agent starts for itself, such as one to try a Runner by hand,
 is stopped with its programs by the environment.
+
+Each Step and check has a herdr-core session of its own, so `herdr-core server stop` in one ends neither the Runner's
+terminals nor its owner's. `HC_SESSION` is `kitman-step-<runner>-<id>`: the first 8 hex digits of the sha256 of the
+Runner's id, and the first 12 of the StepAttempt's, Work Unit's or check's. `HC_SOCKET`, which would win over it, is
+blank. No server runs in it until something there uses herdr-core. When the attempt or check ends, the Runner runs
+`herdr-core server stop` in that session before it stops the processes, which also ends programs the environment does not
+find, and again after, as a process may have started a server meanwhile. It then removes the session's directory in
+`${XDG_STATE_HOME:-~/.local/state}/herdr-core`. A Runner that starts again after a crash does the same for every session
+named for it, which it finds in that directory and in `$XDG_RUNTIME_DIR/herdr-core`. A server that will not stop is logged
+as `step_herdr_core_left`, with its session. A `kitman verify run` names its sessions for the Runner whose Step it runs in.
+Outside a Step it names them for none, so the servers its checks started stay if it is killed.
+
+A process that unsets `HC_SESSION` still reaches the default session. A personal Runner ignores an `HC_SESSION` it
+inherits and uses the default session, except inside a Step or check, where it uses the session that Step or check has.
 
 A Step's temp files go with its attempt's config directory, `kitman-harness-*` in the Runner's temp directory: Claude
 Code keeps its own, otherwise `/tmp/claude-<uid>/<workspace>`, there through `CLAUDE_CODE_TMPDIR`. Kitman MCP's Code

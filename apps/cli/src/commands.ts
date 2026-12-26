@@ -157,7 +157,8 @@ import type {
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
-  StepScopes
+  StepScopes,
+  WorkProcesses
 } from '@kitman/agent-runtime'
 import {
   KitmanClientError,
@@ -3337,6 +3338,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
+      stepHerdrCores,
       workspaceRetention,
       ensureRunnerDataDir,
       openWorkspacePackageCache,
@@ -3609,7 +3611,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostDocker = stepContainers.checkEnvironment
 
-    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
+    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, {
+      scopes,
+      containers: stepContainers,
+      herdrCores: yield* stepHerdrCores
+    })
+
     const reapedAttempts = new Set<string>()
 
     const stepProcesses: typeof stepProcessesBase = {
@@ -3620,7 +3627,10 @@ function startCanonicalHerdrRunnerCommand(input: {
           .pipe(Effect.tap(() => Effect.sync(() => void reapedAttempts.add(attemptId))))
     }
 
-    const reapProcesses = (id: string) => Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, id))
+    const workProcesses: WorkProcesses = {
+      runnerId: input.runnerId,
+      reap: id => Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, id))
+    }
 
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
@@ -4086,7 +4096,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
-              reapProcesses,
+              processes: workProcesses,
               sandbox: projectPlatform => {
                 const active = checkSandbox(projectPlatform)
 
@@ -4390,7 +4400,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
-                verificationSystemdScope
+                verificationSystemdScope,
+                workProcesses
               )(work, worktree, command, args, setup)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
@@ -4540,7 +4551,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
-              reapProcesses,
+              processes: workProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
                 rpc
@@ -4758,7 +4769,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
-                  : Effect.suspend(() => (reapedAttempts.delete(work.id) ? Effect.void : reapProcesses(work.id))),
+                  : Effect.suspend(() => (reapedAttempts.delete(work.id) ? Effect.void : workProcesses.reap(work.id))),
               checksRunning: work => checksRunning(work.id)
             },
             signals
