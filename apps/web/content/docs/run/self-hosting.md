@@ -136,15 +136,16 @@ You also need Postgres with pgvector (Kitman runs on 18), and a place for files:
 
 Give `api`, `worker` and `migrate` the same settings. Each can also be a file of that name in `/run/secrets`:
 
-| Variable                           | What it is                                                        |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| `POSTGRES_URL`                     | The database                                                      |
-| `BETTER_AUTH_URL`                  | The API's public address                                          |
-| `BETTER_AUTH_SECRET`               | At least 32 random characters                                     |
-| `KITMAN_WEB_URL`                   | The app's public address                                          |
-| `CORS_ORIGINS`                     | The app's origin, such as `https://kitman.example.com`            |
-| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps: 32 or more random characters   |
-| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says |
+| Variable                           | What it is                                                         |
+| ---------------------------------- | ------------------------------------------------------------------ |
+| `POSTGRES_URL`                     | The database                                                       |
+| `BETTER_AUTH_URL`                  | The API's public address                                           |
+| `BETTER_AUTH_SECRET`               | At least 32 random characters                                      |
+| `KITMAN_WEB_URL`                   | The app's public address                                           |
+| `CORS_ORIGINS`                     | The app's origin, such as `https://kitman.example.com`             |
+| `KITMAN_CREDENTIAL_ENCRYPTION_KEY` | Encrypts the credentials it keeps: 32 or more random characters    |
+| `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says  |
+| `KITMAN_METRICS_TOKEN`             | Who may read `/v1/metrics`: without it, anyone who reaches the API |
 
 And `web` its own:
 

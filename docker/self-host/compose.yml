@@ -39,7 +39,8 @@ services:
         keep KITMAN_METRICS_TOKEN "$$(random)"
         keep POSTGRES_PASSWORD "$$(random | tr -d '+/=')"
         keep POSTGRES_URL "postgres://kitman:$$(cat POSTGRES_PASSWORD)@postgres:5432/kitman"
-        chown 1000:1000 ./* /data/files
+        # All of it: files put back from a backup still belong to whoever made it.
+        chown -R 1000:1000 ./* /data/files
         # Postgres reads it as a user of its own.
         chmod 444 POSTGRES_PASSWORD
     volumes:
