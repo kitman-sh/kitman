@@ -1,6 +1,6 @@
 import { Resvg } from '@resvg/resvg-js'
 import { $ } from 'bun'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { iconFiles, logoFiles } from '../src/logo'
 
@@ -70,10 +70,17 @@ for (const [file, content] of Object.entries(files)) {
   writeFileSync(target, content)
 }
 
+const logos = path.join(root, 'logos')
+
+const zipped = [...Object.keys(logoFiles).map(name => `${name}.svg`), 'kitman-icon.png']
+
+// A zip keeps its files' dates, so one fixed date makes the same logos the same zip.
+const date = new Date('2026-12-26T12:00:00Z')
+
+for (const file of zipped) utimesSync(path.join(logos, file), date, date)
+
 const zip = path.join(root, 'apps/site/public/brand/kitman-brand.zip')
 
 rmSync(zip, { force: true })
 
-await $`zip -q -X ${zip} ${Object.keys(logoFiles).map(name => `${name}.svg`)} kitman-icon.png`.cwd(
-  path.join(root, 'logos')
-)
+await $`zip -q -X ${zip} ${zipped}`.cwd(logos).env({ ...process.env, TZ: 'UTC' })
