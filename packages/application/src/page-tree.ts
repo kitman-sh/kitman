@@ -8,14 +8,13 @@ import {
   type TreeAdapter,
   type TreeAdapterTypeMap
 } from 'parse5'
+import { sha256Hasher } from '@kitman/core/crypto'
 
 type ElementNode = {
   readonly tagName: string
   readonly namespace: html.NS
   /** Those the page's reader asked for, and those parse5 asks for again. */
   readonly attributes: Token.Attribute[]
-  /** What parse5 compares a formatting element's attributes by. */
-  readonly comparable: Token.Attribute[] | undefined
   parent: ElementNode | undefined
   previous: ElementNode | undefined
   next: ElementNode | undefined
@@ -40,16 +39,10 @@ type PageTreeTypes = TreeAdapterTypeMap<
   ElementNode
 >
 
-const elementNode = (
-  tagName: string,
-  namespace = html.NS.HTML,
-  attributes: Token.Attribute[] = [],
-  comparable?: Token.Attribute[]
-): ElementNode => ({
+const elementNode = (tagName: string, namespace = html.NS.HTML, attributes: Token.Attribute[] = []): ElementNode => ({
   tagName,
   namespace,
   attributes,
-  comparable,
   parent: undefined,
   previous: undefined,
   next: undefined,
@@ -127,6 +120,46 @@ const doctypeLength = 1024
 /** parse5 exports its tokenizer's states as types only. */
 const characterReferenceState = 71
 
+/** Whether to keep an attribute of a tag. */
+type Keeps = (tagName: string, attribute: string) => boolean
+
+/** The elements parse5 opens again where a page misnests them, except for a fourth with the same attributes. */
+const formattingTags = new Set([
+  'a',
+  'b',
+  'big',
+  'code',
+  'em',
+  'font',
+  'i',
+  'nobr',
+  's',
+  'small',
+  'strike',
+  'strong',
+  'tt',
+  'u'
+])
+
+/** With one of these, a `font` in SVG or MathML ends it. */
+const fontAttributes = new Set(['color', 'face', 'size'])
+
+/**
+ * What a formatting element's attributes come down to: the names that matter, and one that stands for them all, equal
+ * when they are in any order. parse5 sorts and joins them each time it opens the element again, however long they are.
+ */
+const shortened = (attributes: readonly Token.Attribute[], keeps: (attribute: string) => boolean) => {
+  const all = sha256Hasher()
+
+  // parse5 replaces every null, so none is in a name or value.
+  for (const pair of attributes.map(({ name, value }) => `${name}\0${value}\0`).sort()) all.update(pair)
+
+  return [
+    ...attributes.flatMap(({ name }) => (keeps(name) || fontAttributes.has(name) ? [{ name, value: '' }] : [])),
+    { name: all.digest('hex'), value: '' }
+  ]
+}
+
 /** Joins a string built with `+=`, which Bun holds at some 33 bytes a character. A regex has to; `charCodeAt` need not. */
 const flat = (text: string) => (/[^]/u.test(text) ? text : '')
 
@@ -138,13 +171,15 @@ const startOf = (text: string | null) => (text === null ? null : flat(text).slic
  */
 class BoundedTokenizer extends Tokenizer {
   readonly #on: PageTreeWatch
+  readonly #keeps: Keeps
   readonly #attributeNames = new Set<string>()
   #attributeValue = ''
   #textTokens = 0
   #hasText = false
 
-  constructor(options: TokenizerOptions, handler: TokenHandler, on: PageTreeWatch) {
+  constructor(options: TokenizerOptions, handler: TokenHandler, keeps: Keeps, on: PageTreeWatch) {
     super(options, handler)
+    this.#keeps = keeps
     this.#on = on
     // parse5 would drop text inside a reference that stands for two characters, and misplace the second.
     this.preprocessor.bufferWaterline = Infinity
@@ -230,7 +265,14 @@ class BoundedTokenizer extends Tokenizer {
     this.#endAttribute()
     this.#attributeNames.clear()
 
-    if (this.currentToken !== null && 'tagName' in this.currentToken) this.#on.named(this.currentToken.tagName.length)
+    const token = this.currentToken
+
+    if (token !== null && 'tagName' in token) {
+      this.#on.named(token.tagName.length)
+
+      if (token.attrs.length > 0 && formattingTags.has(token.tagName))
+        token.attrs = shortened(token.attrs, attribute => this.#keeps(token.tagName, attribute))
+    }
 
     // The next tag's slices must not settle this one's last value again.
     this.currentAttr = { name: '', value: '' }
@@ -247,7 +289,7 @@ class BoundedTokenizer extends Tokenizer {
    * Keeps only the text that can change the tree. Between two tags that is the first character that is no space, and
    * before it the first two spaces, since a `pre` skips a line feed, and three tokens, since a null can part them.
    */
-  #keeps(type: Token.CharacterToken['type']) {
+  #keepsText(type: Token.CharacterToken['type']) {
     if (this.#hasText) return false
 
     if (this.currentCharacterToken?.type === type) {
@@ -266,12 +308,12 @@ class BoundedTokenizer extends Tokenizer {
   }
 
   protected override _emitCodePoint(codePoint: number) {
-    if (this.#keeps(characterType(codePoint))) super._emitCodePoint(codePoint)
+    if (this.#keepsText(characterType(codePoint))) super._emitCodePoint(codePoint)
   }
 
   /** What parse5 emits this way is never a space or a null. */
   protected override _emitChars(characters: string, offset?: number) {
-    if (this.#keeps(Token.TokenType.CHARACTER)) super._emitChars(characters, offset)
+    if (this.#keepsText(Token.TokenType.CHARACTER)) super._emitChars(characters, offset)
   }
 }
 
@@ -282,54 +324,16 @@ const characterType = (codePoint: number): Token.CharacterToken['type'] => {
   return [9, 10, 12, 13, 32].includes(codePoint) ? Token.TokenType.WHITESPACE_CHARACTER : Token.TokenType.CHARACTER
 }
 
-/** The elements parse5 opens again where a page misnests them, except for a fourth with the same attributes. */
-const formattingTags = new Set([
-  'a',
-  'b',
-  'big',
-  'code',
-  'em',
-  'font',
-  'i',
-  'nobr',
-  's',
-  'small',
-  'strike',
-  'strong',
-  'tt',
-  'u'
-])
-
-/** One attribute standing for all of a tag's, equal when they are in any order. */
-const comparableAttribute = (attributes: readonly Token.Attribute[]): Token.Attribute => ({
-  name: '',
-  // parse5 replaces every null, so none is in a name or value.
-  value: attributes
-    .map(({ name, value }) => `${name}\0${value}`)
-    .sort()
-    .join('\0')
-})
-
-/** Parses HTML as a browser does, keeping its elements with the attributes `keeps` names, and neither text nor comments. */
-export const pageTree = (keeps: (tagName: string, attribute: string) => boolean, on: PageTreeWatch) => {
+/**
+ * Parses HTML as a browser does, keeping its elements with the attributes `keeps` names, and neither text nor comments. A
+ * formatting element, such as `b` or `a`, keeps no attribute's value.
+ */
+export const pageTree = (keeps: Keeps, on: PageTreeWatch) => {
   const document = elementNode('#document')
   const comment = elementNode('#comment')
   let mode = html.DOCUMENT_MODE.NO_QUIRKS
   let elements = 0
   let depth = 0
-
-  /** By the tag's own attributes, which parse5 passes again for each element it opens again. */
-  const comparables = new WeakMap<readonly Token.Attribute[], Token.Attribute[]>()
-
-  const comparableOf = (attributes: readonly Token.Attribute[]) => {
-    const known = comparables.get(attributes)
-
-    if (known !== undefined) return known
-    const comparable = [comparableAttribute(attributes)]
-    comparables.set(attributes, comparable)
-
-    return comparable
-  }
 
   const adapter: TreeAdapter<PageTreeTypes> = {
     createDocument: () => document,
@@ -342,8 +346,7 @@ export const pageTree = (keeps: (tagName: string, attribute: string) => boolean,
         tagName,
         namespace,
         // parse5 tells by `encoding` whether MathML holds HTML.
-        attributes.filter(({ name }) => name === 'encoding' || keeps(tagName, name)),
-        formattingTags.has(tagName) && attributes.length > 0 ? comparableOf(attributes) : undefined
+        attributes.filter(({ name }) => name === 'encoding' || keeps(tagName, name))
       )
     },
     createCommentNode: () => comment,
@@ -368,7 +371,7 @@ export const pageTree = (keeps: (tagName: string, attribute: string) => boolean,
     getDocumentMode: () => mode,
     getTagName: element => element.tagName,
     getNamespaceURI: element => element.namespace,
-    getAttrList: element => element.comparable ?? element.attributes,
+    getAttrList: element => element.attributes,
     getParentNode: node => node.parent ?? null,
     getFirstChild: parent => parent.firstChild ?? null,
     getChildNodes: childrenOf,
@@ -394,7 +397,7 @@ export const pageTree = (keeps: (tagName: string, attribute: string) => boolean,
   }
 
   const parser = new Parser({ treeAdapter: adapter })
-  const tokenizer = new BoundedTokenizer(parser.options, parser, on)
+  const tokenizer = new BoundedTokenizer(parser.options, parser, keeps, on)
 
   // The parser switches its tokenizer's state for scripts, styles and the like.
   parser.tokenizer = tokenizer

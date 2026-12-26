@@ -226,6 +226,19 @@ describe('readPageSections', () => {
     })
   )
 
+  it.effect('moves a formatting element with a long value again and again without reading it again', () =>
+    Effect.gen(function* () {
+      const misnested = `y${'<div>'.repeat(480)}${'</b>'.repeat(60)}${'</div>'.repeat(480)}`
+
+      // Minutes when each move sorts and joins the value again, and a moment when it does not.
+      const page = yield* read(
+        `<section id="a"><i><i><i><b data-changed x="${'x'.repeat(4 * 1024 * 1024)}">${misnested.repeat(40)}</section>`
+      )
+
+      expect(page).toEqual({ ids: ['a'], changed: ['a'] })
+    })
+  )
+
   it.effect('reads the markup after a reference for two characters, wherever in the page it is', () =>
     Effect.gen(function* () {
       for (let spaces = 3_000; spaces < 5_200; spaces += 50) {
