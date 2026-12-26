@@ -1,5 +1,9 @@
 import {
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  type FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  type PreparedBug,
   FeedbackResolve,
   type FeedbackDraft,
   SentFeedbackListQuery,
@@ -59,13 +63,21 @@ export type AgentToolDispatchOutput =
   | SentFeedback
   | FeedbackResolution
   | FeedbackDraft
+  | PreparedBug
+  | FeedbackConfirmQuestion
 
 /** Public operations hosted Code Mode reaches by name, with the arguments their SDK descriptors take. */
 const feedbackOperationArguments = {
   listFeedback: Schema.Struct({ workspaceId: Schema.String, options: Schema.optionalKey(SentFeedbackListQuery) }),
   getFeedback: Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String }),
   resolveFeedback: Schema.Struct({ taskId: Schema.String, input: FeedbackResolve }),
-  draftFeedbackIdea: Schema.Struct({ workspaceId: Schema.String, input: FeedbackDraftIdea })
+  draftFeedbackIdea: Schema.Struct({ workspaceId: Schema.String, input: FeedbackDraftIdea }),
+  prepareFeedbackBug: Schema.Struct({ workspaceId: Schema.String, input: FeedbackBugPrepare }),
+  confirmFeedbackQuestion: Schema.Struct({
+    workspaceId: Schema.String,
+    draftId: Schema.String,
+    input: FeedbackConfirmRequest
+  })
 }
 
 const feedbackOperationArgumentsOf = <Name extends keyof typeof feedbackOperationArguments, ArgsType>(
@@ -1071,6 +1083,18 @@ export const AgentToolServiceLive = Layer.effect(
             const input = yield* feedbackOperationArgumentsOf('draftFeedbackIdea', args)
 
             return yield* kitmanFeedback.draftIdea(actor, input.workspaceId, input.input)
+          }
+
+          if (capabilityName === 'prepareFeedbackBug') {
+            const input = yield* feedbackOperationArgumentsOf('prepareFeedbackBug', args)
+
+            return yield* kitmanFeedback.prepareBug(actor, input.workspaceId, input.input)
+          }
+
+          if (capabilityName === 'confirmFeedbackQuestion') {
+            const input = yield* feedbackOperationArgumentsOf('confirmFeedbackQuestion', args)
+
+            return yield* kitmanFeedback.confirmQuestion(actor, input.workspaceId, input.draftId, input.input)
           }
 
           if (capabilityName === 'resolveFeedback') {

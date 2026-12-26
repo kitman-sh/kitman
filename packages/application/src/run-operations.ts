@@ -160,6 +160,7 @@ import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { lockParent } from './program-run/shared'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
+import { sendOption } from './feedback-confirm-questions'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
 import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
@@ -1611,6 +1612,20 @@ export const RunOperationsLive = Layer.effect(
         )
         .orderBy(asc(questions.createdAt))
 
+    const feedbackConfirmsAnsweredBy = (runId: string, personId: string) =>
+      db
+        .select()
+        .from(questions)
+        .where(
+          and(
+            eq(questions.runId, runId),
+            ne(questions.status, 'open'),
+            isNotNull(questions.confirmsFeedbackDraftId),
+            sql`${questions.answerJson}->>'answeredByUserId' = ${personId}`
+          )
+        )
+        .orderBy(desc(questions.createdAt))
+
     const taskFor = (input: {
       readonly workspaceId: string
       readonly key?: string
@@ -2648,13 +2663,39 @@ export const RunOperationsLive = Layer.effect(
         }),
       answer: input =>
         Effect.gen(function* () {
-          yield* refuseClosed(yield* runRow(input.runId))
+          const run = yield* runRow(input.runId)
           const open = yield* openQuestions(input.runId)
 
-          const matching =
-            input.question === undefined
-              ? open
-              : open.filter(question => question.id === input.question || question.stepKey === input.question)
+          const named = (question: typeof questions.$inferSelect) =>
+            question.id === input.question || question.stepKey === input.question
+
+          const matching = input.question === undefined ? open : open.filter(named)
+
+          // Read after the open ones, so a Question settled between the two reads is still found here.
+          const confirmed = (yield* feedbackConfirmsAnsweredBy(input.runId, input.answeredByUserId)).filter(
+            question => input.question === undefined || named(question)
+          )
+
+          // A retry settles no Question opened since; a repeated Send returns its Feedback, even once the Run is closed.
+          const replayed =
+            confirmed.find(question => question.answerJson?.idempotencyKey === input.idempotencyKey) ??
+            (matching.length === 0 && input.value === sendOption
+              ? confirmed.find(question => question.answerJson?.value === sendOption)
+              : undefined)
+
+          if (replayed !== undefined) {
+            const question = questionFromRow(replayed)
+            yield* input.authorize(question)
+
+            return yield* store.answerQuestion({
+              questionId: question.id,
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              idempotencyKey: input.idempotencyKey
+            })
+          }
+
+          yield* refuseClosed(run)
 
           if (matching.length === 0)
             return yield* new ApplicationError(

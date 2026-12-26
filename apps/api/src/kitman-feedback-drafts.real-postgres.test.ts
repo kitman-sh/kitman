@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
-import { FeedbackDraft } from '@kitman/core/kitman-feedback'
+import { FeedbackConfirmQuestion, FeedbackDraft, PreparedBug } from '@kitman/core/kitman-feedback'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -13,7 +13,8 @@ import {
   tasks,
   teamMembers,
   teams,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
@@ -30,6 +31,7 @@ import type { ActorContext } from './auth/actor-context'
 import { AppConfig, AppConfigLive } from './infra/config'
 import { AppLayer } from './layer'
 import { AgentToolService } from './services/agent-tool.service'
+import { ProgramRunStore } from '@kitman/application'
 import { KitmanFeedbackService } from './services/kitman-feedback.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -121,14 +123,18 @@ const db = <A, E>(change: (db: KitmanDb['Service']) => Effect.Effect<A, E>) => i
 
 const statusOf = <A, E>(effect: Effect.Effect<A, E>) => Effect.flip(effect)
 
+const agentRunner = `${id}-runner`
+
 const agent: ActorContext = {
   actorType: 'agent',
   actorId: `${id}-agent`,
   agentId: `${id}-agent`,
-  runnerId: `${id}-runner`,
+  runnerId: agentRunner,
   workspaceId: senderWorkspace,
   activeWorkspaceId: senderWorkspace
 }
+
+const otherRunnerAgent: ActorContext = { ...agent, runnerId: `${id}-other-runner` }
 
 const standaloneAgent: ActorContext = {
   actorType: 'agent',
@@ -170,51 +176,89 @@ const draftNotices = (userId: string) =>
 
 const draftRun = createId()
 
+const failedRun = createId()
+
+const seeded = Effect.runSync(
+  Effect.cached(
+    Effect.gen(function* () {
+      const now = toDate(wallClockMillis())
+
+      yield* db(d =>
+        Effect.gen(function* () {
+          yield* d.insert(organizations).values([
+            { id: kitmanWorkspace, name: 'Kitman', slug: kitmanWorkspace, createdAt: now },
+            { id: senderWorkspace, name: 'Sender', slug: senderWorkspace, createdAt: now }
+          ])
+          yield* d
+            .insert(users)
+            .values([ada, tess, bo].map(user => ({ id: user, name: user, email: `${user}@example.test` })))
+          yield* d.insert(members).values([
+            { id: `${ada}-member`, organizationId: senderWorkspace, userId: ada, role: 'member', createdAt: now },
+            { id: `${tess}-member`, organizationId: senderWorkspace, userId: tess, role: 'member', createdAt: now },
+            { id: `${bo}-member`, organizationId: senderWorkspace, userId: bo, role: 'owner', createdAt: now }
+          ])
+          yield* seedTeam(d, { workspaceId: kitmanWorkspace, teamId: kitmanTeam, key: 'KFD' })
+          yield* seedTeam(d, { workspaceId: senderWorkspace, teamId: privateTeam, key: 'KFQ' })
+          yield* d.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+          yield* d.insert(teamMembers).values([
+            { id: `${ada}-team`, teamId: privateTeam, userId: ada, createdAt: now },
+            { id: `${tess}-team`, teamId: privateTeam, userId: tess, createdAt: now }
+          ])
+          yield* d.insert(runs).values({
+            id: draftRun,
+            workspaceId: senderWorkspace,
+            teamId: privateTeam,
+            loopId: 'build',
+            resourceVersion: 1,
+            claimable: false,
+            status: 'running',
+            // SAFETY: drafting reads only the Run's requester from its trigger.
+            triggerJson: { metadata: { requestedByUserId: ada } } as never,
+            // SAFETY: drafting never reads the Run's state.
+            stateJson: {} as never,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* d.insert(runs).values({
+            id: failedRun,
+            workspaceId: senderWorkspace,
+            teamId: privateTeam,
+            loopId: 'build',
+            resourceVersion: 1,
+            claimable: false,
+            status: 'failed',
+            // SAFETY: evidence reads no trigger.
+            triggerJson: { metadata: { requestedByUserId: ada } } as never,
+            // SAFETY: evidence never reads the Run's state.
+            stateJson: {} as never,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: now
+          })
+          // The agent's Runner executes the drafting Run's Step.
+          yield* d.insert(workUnits).values({
+            id: createId(),
+            workspaceId: senderWorkspace,
+            teamId: privateTeam,
+            runId: draftRun,
+            kind: 'agent_step',
+            leaseOwnerId: agentRunner,
+            leaseId: createId(),
+            fencingToken: '1',
+            leaseExpiresAt: toDate(wallClockMillis() + 3_600_000)
+          })
+        })
+      )
+    })
+  )
+)
+
 contract("An agent's idea drafts on real PostgreSQL", () => {
   it.effect(
     'keeps an agent idea as a local draft that only people who may read its Run read, edit, discard or send as their own',
     () =>
       Effect.gen(function* () {
-        const now = toDate(wallClockMillis())
-
-        yield* db(d =>
-          Effect.gen(function* () {
-            yield* d.insert(organizations).values([
-              { id: kitmanWorkspace, name: 'Kitman', slug: kitmanWorkspace, createdAt: now },
-              { id: senderWorkspace, name: 'Sender', slug: senderWorkspace, createdAt: now }
-            ])
-            yield* d
-              .insert(users)
-              .values([ada, tess, bo].map(user => ({ id: user, name: user, email: `${user}@example.test` })))
-            yield* d.insert(members).values([
-              { id: `${ada}-member`, organizationId: senderWorkspace, userId: ada, role: 'member', createdAt: now },
-              { id: `${tess}-member`, organizationId: senderWorkspace, userId: tess, role: 'member', createdAt: now },
-              { id: `${bo}-member`, organizationId: senderWorkspace, userId: bo, role: 'owner', createdAt: now }
-            ])
-            yield* seedTeam(d, { workspaceId: kitmanWorkspace, teamId: kitmanTeam, key: 'KFD' })
-            yield* seedTeam(d, { workspaceId: senderWorkspace, teamId: privateTeam, key: 'KFQ' })
-            yield* d.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
-            yield* d.insert(teamMembers).values([
-              { id: `${ada}-team`, teamId: privateTeam, userId: ada, createdAt: now },
-              { id: `${tess}-team`, teamId: privateTeam, userId: tess, createdAt: now }
-            ])
-            yield* d.insert(runs).values({
-              id: draftRun,
-              workspaceId: senderWorkspace,
-              teamId: privateTeam,
-              loopId: 'build',
-              resourceVersion: 1,
-              claimable: false,
-              status: 'running',
-              // SAFETY: drafting reads only the Run's requester from its trigger.
-              triggerJson: { metadata: { requestedByUserId: ada } } as never,
-              // SAFETY: drafting never reads the Run's state.
-              stateJson: {} as never,
-              createdAt: now,
-              updatedAt: now
-            })
-          })
-        )
+        yield* seeded
 
         const draft = yield* Effect.flatMap(
           dispatch(agent, 'draftFeedbackIdea', {
@@ -351,5 +395,82 @@ contract("An agent's idea drafts on real PostgreSQL", () => {
           yield* db(d => d.select().from(feedbackDrafts).where(eq(feedbackDrafts.workspaceId, senderWorkspace)))
         ).toHaveLength(1)
       })
+  )
+
+  it.effect('files a bug an agent prepared as the person who answers Send to its Question, once', () =>
+    Effect.gen(function* () {
+      yield* seeded
+
+      const before = (yield* filedFeedback).length
+
+      const prepared = yield* Effect.flatMap(
+        dispatch(agent, 'prepareFeedbackBug', {
+          workspaceId: senderWorkspace,
+          input: { runIds: [failedRun], runId: draftRun }
+        }),
+        Schema.decodeUnknownEffect(PreparedBug)
+      )
+
+      expect(prepared).toMatchObject({
+        kind: 'bug',
+        runId: draftRun,
+        payload: {
+          kind: 'bug',
+          evidence: { kitmanVersion: '0.12.3', failures: [{ runId: failedRun }] },
+          kitmanVersion: '0.12.3',
+          hosting: 'cloud'
+        }
+      })
+      expect(yield* db(d => d.select().from(feedbackDrafts).where(eq(feedbackDrafts.id, prepared.id)))).toMatchObject([
+        { kind: 'bug', text: '', payload: prepared.payload, sentFeedbackId: null }
+      ])
+      expect(yield* filedFeedback).toHaveLength(before)
+
+      const draftId = prepared.id
+
+      expect(
+        (yield* statusOf(
+          service(f =>
+            f.prepareBug({ actorType: 'human', actorId: ada, userId: ada }, senderWorkspace, {
+              runIds: [failedRun],
+              runId: draftRun
+            })
+          )
+        )).message
+      ).toContain('agents prepare one for a person')
+      expect(
+        yield* statusOf(service(f => f.confirmQuestion(otherRunnerAgent, senderWorkspace, draftId, { to: ada })))
+      ).toMatchObject({ status: 403, message: expect.stringContaining('executing the Run') })
+      // A prepared bug is no idea draft.
+      expect((yield* as(ada).listFeedbackDrafts(senderWorkspace)).items).toEqual([])
+      expect(
+        yield* statusOf(service(f => f.confirmQuestion(agent, senderWorkspace, createId(), { to: ada })))
+      ).toMatchObject({ status: 404 })
+      expect(
+        yield* statusOf(service(f => f.confirmQuestion(agent, senderWorkspace, draftId, { to: bo })))
+      ).toMatchObject({ code: 'question_addressee_refused', message: expect.stringContaining('cannot see Run') })
+
+      const asked = yield* Effect.flatMap(
+        dispatch(agent, 'confirmFeedbackQuestion', { workspaceId: senderWorkspace, draftId, input: { to: ada } }),
+        Schema.decodeUnknownEffect(FeedbackConfirmQuestion)
+      )
+
+      expect(asked.draftId).toBe(draftId)
+      const { questionId } = asked
+
+      const answer = (key: string) =>
+        inApp(
+          Effect.flatMap(ProgramRunStore, programs =>
+            programs.answerQuestion({ questionId, value: 'Send', answeredByUserId: ada, idempotencyKey: key })
+          )
+        )
+
+      const answered = yield* answer(createId())
+      expect(yield* answer(createId())).toMatchObject({ answer: { feedbackId: answered.answer?.feedbackId } })
+
+      const filed = (yield* filedFeedback).filter(row => row.id === answered.answer?.feedbackId)
+      expect(filed).toMatchObject([{ kind: 'bug', senderType: 'person', senderId: ada, payload: prepared.payload }])
+      expect(yield* filedFeedback).toHaveLength(before + 1)
+    })
   )
 })
