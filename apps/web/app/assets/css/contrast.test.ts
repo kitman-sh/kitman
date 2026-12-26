@@ -46,13 +46,13 @@ const statusRoles = ['live', 'attention', 'warning', 'error', 'success', 'stoppe
 
 const textPairs = [
   ...['ink', 'ink-muted', 'ink-faint'].flatMap(ink => surfaces.map(surface => [ink, surface] as const)),
+  ...[...statusRoles, 'link'].flatMap(role => surfaces.map(surface => [role, surface] as const)),
+  ...statusRoles.map(role => [role, `${role}-soft`] as const),
+  ['ink', 'primary-soft'] as const,
   ['on-primary', 'primary'] as const
 ]
 
-const uiPairs = [
-  ...[...statusRoles, 'primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const)),
-  ...statusRoles.map(role => [role, `${role}-soft`] as const)
-]
+const uiPairs = [...['primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const))]
 
 describe.each([
   ['light', tokenSet(':root')],
