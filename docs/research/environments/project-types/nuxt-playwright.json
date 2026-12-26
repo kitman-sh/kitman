@@ -1,0 +1,94 @@
+{
+  "title": "Nuxt with browser tests (Playwright)",
+  "repository": "https://github.com/mohammedwahba2/nuxt-playwright",
+  "commit": "50914306237df7a49806e7f81d44f99619ba98ad",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global node@22.24.0 && npm ci",
+      "exitCode": 0,
+      "seconds": 74,
+      "refused": [
+        "mise-versions.jdx.dev"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "docker run --rm --ipc=host --volume \"$PWD:/work\" --workdir /work mcr.microsoft.com/playwright:v1.60.0-noble npm test",
+      "exitCode": 0,
+      "seconds": 105,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 60,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "registry.npmjs.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a package",
+        "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
+      },
+      "neededBy": "install",
+      "failure": "npm error network request to https://registry.npmjs.org/@parcel/watcher-wasm/-/watcher-wasm-2.5.6.tgz failed, reason: read ECONNRESET"
+    },
+    {
+      "address": "nodejs.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://nodejs.org/dist/index.json attempt 3 failed after 6.3ms (transient): error sending request; retrying in 3.293107129s"
+    },
+    {
+      "address": "mcr.microsoft.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "test",
+      "failure": "docker: Error response from daemon: failed to resolve reference \"mcr.microsoft.com/playwright:v1.60.0-noble\": failed to do request: Head \"https://mcr.microsoft.com/v2/playwright/manifests/v1.60.0-noble\": read tcp 100.96.0.2:57806->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "*.data.mcr.microsoft.com",
+      "class": "Docker Hub and other public image registries",
+      "wildcard": "the image layers come from a host per region, and [Microsoft asks for the wildcard](https://github.com/microsoft/ContainerRegistry/blob/eb98065e3b860d9cc87c6ab8613fc13662d07557/docs/client-firewall-rules.md)",
+      "neededBy": "test",
+      "failure": "docker: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://westeurope.data.mcr.microsoft.com/42012bb2682a4d76ba7fa17a9d9a9162-qb2vm9uiex//docker/registry/v2/blobs/sha256/ab/ab853f51b03036cd52e74771c2dd07ee1471c408645048e928af67db6beae6d7/data\": read tcp 100.96.0.2:36524-…"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:20-alpine: failed to resolve source metadata for docker.io/library/node:20-alpine: failed to do request: Head \"https://registry-1.docker.io/v2/library/node/manifests/20-alpine\": read tcp 100.96.0.2:59612->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:52408->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: node:20-alpine: failed to resolve source metadata for docker.io/library/node:20-alpine: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/11/11cedc39e66…"
+    }
+  ],
+  "notes": [
+    "The test runs in Playwright's own container, on the Docker in the VM, with all four of the project's browser settings: Chromium, Firefox, WebKit and a mobile Chromium.",
+    "Without that container the test cannot pass in this image. Measured by hand on 2026-12-26 with Chromium alone, installed by `npx playwright install chromium`: its 7 browser tests failed, as the image lacks 19 shared libraries the browser needs, the first being `libglib-2.0.so.0`, and nothing was refused. `npx playwright install-deps chromium` cannot add them: `sudo: a password is required`.",
+    "That install failed without `cdn.playwright.dev` (toolchain downloads) and without `storage.googleapis.com` (toolchain downloads, **takes uploads**: [anyone with an account can upload to a bucket](https://cloud.google.com/storage/docs/uploading-objects)), so installing browsers in the VM would add both. They are not in the table, as the container needs neither."
+  ]
+}
