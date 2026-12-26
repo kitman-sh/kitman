@@ -1142,30 +1142,33 @@ describe('pm-mission and a partial Build', () => {
     it.each([
       ['Done', 'task_done', 'task-done'],
       ['canceled', 'task_canceled', 'task-canceled']
-    ] as const)('asks nothing and never moves its Task once that is %s, and records why', async (_state, why, cause) => {
-      const ran = await run({
-        recordedEvents: [reviewPartial(), completed()],
-        hostSteps: { 'standing_partial:review-1:1': { needed: false, why } }
-      })
+    ] as const)(
+      'asks nothing and never moves its Task once that is %s, and records why',
+      async (_state, why, cause) => {
+        const ran = await run({
+          recordedEvents: [reviewPartial(), completed()],
+          hostSteps: { 'standing_partial:review-1:1': { needed: false, why } }
+        })
 
-      expect(Exit.isSuccess(ran.result)).toBe(true)
-      expect(ran.openedQuestions).toEqual([])
-      expect(pmActions(ran)).toEqual([])
-      expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
-      expect(actions(ran.journal.activities)).toEqual([
-        {
-          kind: 'not_needed',
-          subject: { type: 'run', id: 'review-1' },
-          fact: {
+        expect(Exit.isSuccess(ran.result)).toBe(true)
+        expect(ran.openedQuestions).toEqual([])
+        expect(pmActions(ran)).toEqual([])
+        expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
+        expect(actions(ran.journal.activities)).toEqual([
+          {
             kind: 'not_needed',
-            runId: 'review-1',
-            taskId: 'task-1',
-            ended: { kind: 'partial', summary },
-            cause: { kind: cause }
+            subject: { type: 'run', id: 'review-1' },
+            fact: {
+              kind: 'not_needed',
+              runId: 'review-1',
+              taskId: 'task-1',
+              ended: { kind: 'partial', summary },
+              cause: { kind: cause }
+            }
           }
-        }
-      ])
-    })
+        ])
+      }
+    )
 
     it.each([
       [{ needed: true }],
