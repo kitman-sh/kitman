@@ -108,7 +108,7 @@ describe('a GitLab token for one project', () => {
     })
   )
 
-  it.effect('is usable while GitLab says it is active, and not once GitLab no longer has it', () =>
+  it.effect('is usable while GitLab says it is active, and not once GitLab no longer has it or refuses to say', () =>
     Effect.gen(function* () {
       const state = (id: string, status: number, body: JsonObject) =>
         documented('GET', `https://gitlab.com/api/v4/personal_access_tokens/${id}`, status, body)
@@ -117,12 +117,22 @@ describe('a GitLab token for one project', () => {
         state('2001', 200, { id: 2001, active: true }),
         state('2001', 200, { id: 2001, active: false }),
         state('2001', 404, { message: '404 Not found' }),
+        state('2001', 401, { message: '401 Unauthorized' }),
+        state('2001', 403, { message: '403 Forbidden' }),
+        state('2001', 429, { message: 'busy' }),
         state('2001', 500, { message: 'down' })
       ])
 
       const usable = gitlabProjectTokens(provider).usable('2001')
 
-      expect([yield* usable, yield* usable, yield* usable]).toEqual([true, false, false])
+      expect([yield* usable, yield* usable, yield* usable, yield* usable, yield* usable]).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false
+      ])
+      expect(yield* Effect.flip(usable)).toMatchObject({ status: 503 })
       expect(yield* Effect.flip(usable)).toMatchObject({ status: 503 })
     })
   )

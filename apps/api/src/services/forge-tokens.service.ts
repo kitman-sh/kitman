@@ -137,9 +137,12 @@ export const ForgeTokensLive = Layer.effect(
 
         if (row === undefined) return undefined
 
-        // Someone may have revoked it at GitLab; one GitLab cannot be asked about is given out.
+        // Someone may have revoked it at GitLab; while GitLab cannot answer, it is given out unchecked.
         const usable = yield* Effect.flatMap(gitlabTokens(connection), tokens => tokens.usable(row.externalId)).pipe(
-          Effect.catch(error => Effect.as(Effect.logWarning('forge_token_check_failed', row.id, error.message), true))
+          Effect.catchIf(
+            error => error instanceof HttpError && error.status >= 500,
+            error => Effect.as(Effect.logWarning('forge_token_check_failed', row.id, error.message), true)
+          )
         )
 
         if (usable) return yield* opened(row.encrypted)
@@ -344,7 +347,6 @@ export const ForgeTokensLive = Layer.effect(
       revokeEnded: Effect.gen(function* () {
         const now = (yield* currentDate).getTime()
 
-        // Revoking an expired token would only send its user another email.
         yield* db.delete(forgeTokens).where(lt(forgeTokens.expiresAt, toDate(now - expiredEverywhereMs)))
 
         const rows = yield* db
@@ -354,7 +356,6 @@ export const ForgeTokensLive = Layer.effect(
           .where(
             and(
               runnerRemoved,
-              gt(forgeTokens.expiresAt, toDate(now)),
               or(isNull(forgeTokens.revokeTriedAt), lt(forgeTokens.revokeTriedAt, toDate(now - revokeRetryMs)))
             )
           )
