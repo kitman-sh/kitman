@@ -1,3 +1,4 @@
+import { closedNetwork } from '@kitman/agent-runtime/environment/engine-http'
 import { EngineConnectionFailed, requestEngine } from '@kitman/agent-runtime/environment/engine-request'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
@@ -59,6 +60,7 @@ export const mediatedMachines = (socket: string) => {
       image: string,
       options: {
         readonly allowedHosts?: readonly string[]
+        readonly diskVolumes?: readonly string[]
         readonly cpus?: number
         readonly memoryMb?: number
         readonly mounts?: readonly { readonly source: string; readonly target: string; readonly readonly: true }[]
@@ -74,7 +76,7 @@ export const mediatedMachines = (socket: string) => {
           network: true,
           networkBackend: 'virtio-net',
           allowedCidrs: [],
-          egressRules: [{ transport: 'tcp', action: 'redirect' }],
+          egressRules: [...closedNetwork.egressRules, { transport: 'tcp', action: 'redirect' }],
           ...options
         })
       ),

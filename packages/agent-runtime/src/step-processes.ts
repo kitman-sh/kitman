@@ -13,6 +13,7 @@ import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { optionalEnv } from './env'
 import { cpuWeight } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import {
@@ -22,6 +23,7 @@ import {
   type StepContainers
 } from './step-containers'
 import { inheritedEnvironment } from './srt-sandbox'
+import { stepHerdrCoreEnvironment, stepHerdrCores, type StepHerdrCores } from './step-herdr-core'
 
 /**
  * Lists, `:`-separated and innermost last, the StepAttempts that started a process. Every process an agent starts
@@ -47,21 +49,29 @@ const listing = (outer: string | undefined, id: string) => {
   return [...ids, id].join(listSeparator)
 }
 
-/** What a StepAttempt's terminal is given so its processes can be found once it ends. */
+/** What a StepAttempt's terminal is given so its processes can be found, and its herdr-core stopped, once it ends. */
 export const stepProcessEnvironment = (
   runnerId: string,
   attemptId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
 ) => ({
   [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
-  [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
+  [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId),
+  ...stepHerdrCoreEnvironment(runnerId, attemptId)
 })
 
-/** What a Work Unit's command is given so its processes can be found once the Work Unit, or its check, ends. */
+/**
+ * What a Work Unit's command is given so its processes can be found, and its herdr-core stopped, once the Work Unit, or
+ * its check, ends.
+ */
 export const workUnitProcessEnvironment = (
+  runnerId: string,
   workUnitId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
-) => ({ [workUnitVariable]: listing(outer[workUnitVariable], workUnitId) })
+) => ({
+  [workUnitVariable]: listing(outer[workUnitVariable], workUnitId),
+  ...stepHerdrCoreEnvironment(runnerId, workUnitId)
+})
 
 const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
 
@@ -436,13 +446,16 @@ export type StepProcessesValue = {
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /**
-   * Stops every process the attempt, or the Work Unit or check of that id, started and removes what it created through
-   * Docker; the processes left.
+   * Stops the herdr-core and every process the attempt, or the Work Unit or check of that id, started and removes what
+   * it created through Docker; the processes left.
    */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
   readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
-  /** Stops every process any attempt of `runnerId` started, and removes what they created through Docker, as after a crash. */
+  /**
+   * Stops the herdr-cores and every process any attempt, Work Unit or check of `runnerId` started, and removes what they
+   * created through Docker, as after a crash.
+   */
   readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
   /**
    * The Runner Problem for the processes still running that could not be stopped, killing them again first. Starts
@@ -456,12 +469,14 @@ export const makeStepProcesses = (
   options: {
     readonly scopes?: StepScopes | undefined
     readonly containers?: StepContainers | undefined
+    /** Ends the programs in an attempt's herdr-core whose own environment and scope name no attempt. */
+    readonly herdrCores?: StepHerdrCores
     readonly termGraceMs?: number
     readonly killGraceMs?: number
     readonly pollMs?: number
   } = {}
 ): StepProcessesValue => {
-  const { scopes, containers } = options
+  const { scopes, containers, herdrCores } = options
   /** The Docker labels whose removal failed, tried again with each report. */
   const unremoved = new Set<string>()
   let removingAgain = false
@@ -643,6 +658,15 @@ export const makeStepProcesses = (
       scopes === undefined ? none : scopes.processes(runnerId, attemptId)
     )
 
+  /** `reaping` between the two: a process it stops can start a server again. */
+  const withoutHerdrCores = <A>(reaping: Effect.Effect<A>, runnerId: string, id?: string) =>
+    herdrCores === undefined
+      ? reaping
+      : Effect.andThen(
+          herdrCores.stop(runnerId, id),
+          Effect.tap(reaping, () => herdrCores.remove(runnerId, id))
+        )
+
   return {
     scoped: scopes !== undefined,
     contain: (runnerId, attemptId, argv, pool) =>
@@ -662,7 +686,7 @@ export const makeStepProcesses = (
             return environment
           }),
     reapAttempt: (runnerId, attemptId) =>
-      reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)).pipe(
+      withoutHerdrCores(reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)), runnerId, attemptId).pipe(
         Effect.tap(() =>
           labelling.delete(attemptId) ? removeLabelled(stepAttemptDockerLabel(attemptId)) : Effect.void
         )
@@ -670,25 +694,36 @@ export const makeStepProcesses = (
     attemptRunning: (runnerId, attemptId) =>
       Effect.map(Effect.flatMap(attemptProcesses(runnerId, attemptId), running), alive => alive.length > 0),
     reapRunner: runnerId =>
-      reap(
-        `runner ${runnerId}`,
-        finding(
-          [{ name: stepRunnerVariable, value: runnerId }],
-          scopes === undefined ? none : scopes.processes(runnerId)
-        )
+      withoutHerdrCores(
+        reap(
+          `runner ${runnerId}`,
+          finding(
+            [{ name: stepRunnerVariable, value: runnerId }],
+            scopes === undefined ? none : scopes.processes(runnerId)
+          )
+        ),
+        runnerId
       ).pipe(Effect.tap(() => removeLabelled(stepRunnerDockerLabel(runnerId)))),
     problems
   }
 }
 
-/** Stops every process the Work Unit or check of an id started, including one reparented away from it. */
-export type ReapProcesses = (id: string) => Effect.Effect<void>
+/** How what Work Units and checks start is named for a Runner, and stopped by that name. */
+export type WorkProcesses = {
+  readonly runnerId: string
+  /** Stops every process the Work Unit or check of an id started, including one reparented away from it. */
+  readonly reap: (id: string) => Effect.Effect<void>
+}
 
-/** Finds the processes by their environment alone, as where no Runner gives the systemd scopes it runs them in. */
-export const reapByEnvironment = Effect.map(systemProcessTable, (table): ReapProcesses => {
-  const processes = makeStepProcesses(table)
+/**
+ * Finds the processes by their environment alone, as where no Runner gives the systemd scopes it runs them in. Inside a
+ * Step they are its Runner's, which stops their herdr-cores if this process is killed.
+ */
+export const workProcessesByEnvironment = Effect.gen(function* () {
+  const processes = makeStepProcesses(yield* systemProcessTable, { herdrCores: yield* stepHerdrCores })
+  const runnerId = (yield* optionalEnv(stepRunnerVariable))?.split(listSeparator).at(-1) ?? ''
 
-  return id => Effect.asVoid(processes.reapAttempt('', id))
+  return { runnerId, reap: id => Effect.asVoid(processes.reapAttempt(runnerId, id)) } satisfies WorkProcesses
 })
 
 /**
@@ -719,7 +754,9 @@ export class StepProcesses extends Context.Service<StepProcesses, StepProcessesV
 /** Stops what Steps left in this host's process table, finding them by their environment alone. */
 export const stepProcessesLayer = Layer.effect(
   StepProcesses,
-  Effect.map(systemProcessTable, table => makeStepProcesses(table))
+  Effect.gen(function* () {
+    return makeStepProcesses(yield* systemProcessTable, { herdrCores: yield* stepHerdrCores })
+  })
 )
 
 /** Stops what Steps left, running each attempt in a systemd scope where the host has one. */
@@ -728,6 +765,10 @@ export const systemStepProcessesLayer = Layer.effect(
   Effect.gen(function* () {
     const table = yield* systemProcessTable
 
-    return makeStepProcesses(table, { scopes: yield* systemdScopes, containers: yield* dockerStepContainers() })
+    return makeStepProcesses(table, {
+      scopes: yield* systemdScopes,
+      containers: yield* dockerStepContainers(),
+      herdrCores: yield* stepHerdrCores
+    })
   })
 )

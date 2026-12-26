@@ -1,6 +1,13 @@
 #!/bin/sh
-# Runs Docker for as long as the Environment runs.
+# Answers the Environment's name lookups, and runs Docker, for as long as the Environment runs.
 set -eu
+
+# Not an address of 127.0.0.0/8: Docker gives its containers public resolvers in place of one.
+ip address replace 198.18.0.1/32 dev lo
+dnsmasq --conf-file=/etc/kitman/dnsmasq.conf
+# smolvm writes its own resolver over the image's file at the first start, and at each command unless it finds a link.
+ln -sf kitman/resolv.conf /etc/resolv.conf.next
+mv -fT /etc/resolv.conf.next /etc/resolv.conf
 
 # Left by a VM that ended without stopping Docker, whose pid another process may have now.
 rm -f /run/docker.pid /run/docker/containerd/containerd.pid

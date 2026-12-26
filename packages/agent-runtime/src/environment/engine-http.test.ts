@@ -328,7 +328,7 @@ describe('the Engine over its socket', () => {
 // The wrapper that commands run in reads Linux's /proc.
 describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine over its socket', () => {
   it.live(
-    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, only read-only mounts, and no network',
+    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, only read-only mounts, and no network it may reach, by name or over UDP',
     () =>
       Effect.gen(function* () {
         const stub = yield* servedStub('keng-')
@@ -347,6 +347,8 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
           memoryMb: 3072,
           networkBackend: 'virtio-net',
           allowedCidrs: [],
+          allowedHosts: [],
+          egressRules: [{ transport: 'udp', action: 'deny' }],
           diskVolumes: ['/var/lib/docker'],
           mounts: [{ source: '/srv/harness', target: '/opt/harness', readonly: true }],
           env: { UPDATES: 'off' }

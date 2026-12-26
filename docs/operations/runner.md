@@ -140,7 +140,7 @@ Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
 A project that names no image gets Kitman's own: Debian stable with Docker Engine,
-buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+buildx and Compose, git, Git LFS, mise, curl and a resolver for [Egress](#egress), and no project toolchain. Work in
 it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
 mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
 tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
@@ -185,6 +185,67 @@ Nothing starts a Step's Environment yet, so today only the test suite uses them.
 A version that `kitman` no longer pins is deleted once no Environment has it mounted,
 when the Runner next unpacks something. A Runner from a checkout mounts the `kitman`
 at `harnesses/kitman-build`; without one, the error gives the command that builds it.
+
+#### Egress
+
+`kitman egress serve --runner <runner> --port <port>` is the program that decides
+every connection out of a Runner's Environments. Nothing starts it or sends an
+Environment through it yet. It listens on `127.0.0.1` only, where the Engine asks
+it about each TCP connection, and either refuses the connection or carries it
+itself; it never lets the Engine connect directly.
+
+- **The name decides.** Egress reads it from the TLS server name or the HTTP
+  `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
+  host. A blocked host is refused even where it is also allowed. Egress looks an
+  allowed name up on this machine and connects to what it finds, at the port the
+  program dialled. The address the program dialled is ignored.
+- **It decides once for each connection**, by the first name in it. A later request
+  on the same connection, or a `Host` inside TLS, is not seen.
+- **A change of policy closes connections.** An open connection that the new policy
+  refuses is closed and logged like any other refusal, as are all of a VM's when its
+  policy is removed.
+- **A name with an underscore is refused** as `no_name`, also below a wildcard.
+- **Private addresses are refused**, also for an allowed name: private networks,
+  loopback, link-local, cloud metadata, this machine's own addresses and its Docker
+  networks.
+- **A wildcard lets a name out.** With `*.example.com` allowed, a program can put
+  data in a name below it, which this machine then looks up
+  ([research](../research/environments/dns.md#wildcard-entries)). List exact hosts
+  where you can.
+- **UDP is refused** by the Engine's own rules, so HTTP/3 does not work.
+
+It keeps its files in `egress/<runner-id>` of the Runner's data directory, which
+only the Runner's user can open:
+
+- `control.sock`: where the Runner gives and removes the policy of each VM: its
+  allowed hosts, its blocked hosts with the level that blocks each, and whose work
+  is in it. A VM without a policy reaches nothing.
+- `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
+  read is logged as `egress_policy_unreadable`, and its VM reaches nothing.
+- `token`: what the Engine shows with each connection. Running VMs hold the token
+  and the port, so keep both over a restart.
+
+Each refusal is one line of JSON, with no content of the connection:
+
+```json
+{ "event": "egress_refused", "vm": "…", "host": "example.com", "port": 443, "reason": "not_allowed" }
+```
+
+| `reason`                                  | Why                                                                     |
+| ----------------------------------------- | ----------------------------------------------------------------------- |
+| `not_allowed`                             | the host is not listed, or not at that port                             |
+| `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                       |
+| `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
+| `private_address`                         | every address of the host is one of those above                         |
+| `not_found`, `unreachable`                | the host has no address, or none that answers                           |
+| `unknown_vm`                              | the VM has no policy                                                    |
+| `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                     |
+
+Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
+a resolver in the Environment, so looking a name up sends nothing out. A program
+whose host is refused sees a reset or closed connection, not a failed lookup. An
+image a project names itself has no such resolver, and the Engine's own is closed, so
+every lookup in it fails and its programs cannot reach a listed host by name.
 
 #### Access to KVM
 
@@ -687,11 +748,25 @@ however it ends, the Runner stops every process it started, including one whose 
 starts. What the setup command started, such as a service the checks use, is stopped once the Verification or
 `kitman verify run` ends. A `kitman verify run` outside a Runner finds these processes by their environment alone. A
 Runner that starts again after a crash finds what its checks left only through their scopes, so without a systemd user
-manager those processes stay.
+manager those processes stay, except the checks' herdr-core servers, which it finds as below.
 
 herdr-core runs its core and terminal holders as systemd services, outside the scope of whoever starts them, but they
 keep that caller's environment. So a herdr-core session an agent starts for itself, such as one to try a Runner by hand,
 is stopped with its programs by the environment.
+
+Each Step and check has a herdr-core session of its own, so `herdr-core server stop` in one ends neither the Runner's
+terminals nor its owner's. `HC_SESSION` is `kitman-step-<runner>-<id>`: the first 8 hex digits of the sha256 of the
+Runner's id, and the first 12 of the StepAttempt's, Work Unit's or check's. `HC_SOCKET`, which would win over it, is
+blank. No server runs in it until something there uses herdr-core. When the attempt or check ends, the Runner runs
+`herdr-core server stop` in that session before it stops the processes, which also ends programs the environment does not
+find, and again after, as a process may have started a server meanwhile. It then removes the session's directory in
+`${XDG_STATE_HOME:-~/.local/state}/herdr-core`. A Runner that starts again after a crash does the same for every session
+named for it, which it finds in that directory and in `$XDG_RUNTIME_DIR/herdr-core`. A server that will not stop is logged
+as `step_herdr_core_left`, with its session. A `kitman verify run` names its sessions for the Runner whose Step it runs in.
+Outside a Step it names them for none, so the servers its checks started stay if it is killed.
+
+A process that unsets `HC_SESSION` still reaches the default session. A personal Runner ignores an `HC_SESSION` it
+inherits and uses the default session, except inside a Step or check, where it uses the session that Step or check has.
 
 A Step's temp files go with its attempt's config directory, `kitman-harness-*` in the Runner's temp directory: Claude
 Code keeps its own, otherwise `/tmp/claude-<uid>/<workspace>`, there through `CLAUDE_CODE_TMPDIR`. Kitman MCP's Code

@@ -5,7 +5,7 @@ FROM debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e
 
 # mise's Node.js needs libatomic1 and libstdc++6 to run.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git git-lfs iptables libatomic1 libstdc++6 sudo \
+  && apt-get install -y --no-install-recommends ca-certificates curl dnsmasq-base git git-lfs iproute2 iptables libatomic1 libstdc++6 sudo \
   && rm -rf /var/lib/apt/lists/* \
   && git lfs install --system --skip-repo
 
@@ -31,7 +31,8 @@ RUN case "$TARGETARCH" in \
   && chmod 755 /usr/local/bin/mise
 
 RUN useradd --create-home --uid 1000 --user-group --groups docker --shell /bin/bash kitman \
-  && mkdir /etc/mise
+  && mkdir /etc/kitman /etc/mise
+COPY --chmod=644 dnsmasq.conf resolv.conf /etc/kitman/
 COPY --chmod=644 mise.toml /etc/mise/config.toml
 COPY --chmod=644 mise-shims.sh /etc/profile.d/mise-shims.sh
 COPY --chmod=440 sudoers /etc/sudoers.d/kitman-environment
