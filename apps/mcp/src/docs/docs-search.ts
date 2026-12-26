@@ -141,6 +141,7 @@ export function searchDocs(input: { readonly query: string; readonly limit?: num
 
     const asked =
       named.has(exportName(section).toLowerCase()) || terms(section.title).join(' ') === terms(whole).join(' ')
+
     const weight = asked ? ExactNameWeight : 1
 
     return matched === 0 ? [] : [{ section, score: score * weight * (matched / queryTerms.length) }]
