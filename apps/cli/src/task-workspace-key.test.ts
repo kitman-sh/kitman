@@ -13,10 +13,10 @@ const doo69Id = '01a27ae5-60aa-77dd-9a1e-8a4a6e70c880'
 
 const doo69 = {
   id: doo69Id,
-  key: 'DOO-69',
-  taskKey: 'DOO-69',
-  workspaceId: 'ws-dookz',
-  teamId: 'team-dookz',
+  key: 'GLO-69',
+  taskKey: 'GLO-69',
+  workspaceId: 'ws-globex',
+  teamId: 'team-globex',
   number: 69,
   title: 'Design source files',
   state: { id: 'state-1', name: 'Todo', category: 'unstarted', color: '#888888' },
@@ -32,8 +32,8 @@ const doo69 = {
 
 const pendingAsset = {
   id: 'asset-1',
-  workspaceId: 'ws-dookz',
-  teamId: 'team-dookz',
+  workspaceId: 'ws-globex',
+  teamId: 'team-globex',
   taskId: doo69Id,
   filename: 'design.md',
   contentType: 'application/octet-stream',
@@ -67,15 +67,15 @@ const signedStorage = (init: RequestInit | undefined) => {
 }
 
 /** The API as prod answered it: a bare key is not found on /tasks, but the Workspace's Task route resolves it. */
-const dookzApi = (storage: (init: RequestInit | undefined) => Response = signedStorage) =>
+const globexApi = (storage: (init: RequestInit | undefined) => Response = signedStorage) =>
   fakeFetch((url, init) => {
     if (url === presignedUrl) return storage(init)
 
     const route = `${init?.method ?? 'GET'} ${new URL(url).pathname}`
 
     if (
-      route === 'GET /v1/workspaces/ws-dookz/tasks/DOO-69' ||
-      route === `GET /v1/workspaces/ws-dookz/tasks/${doo69Id}`
+      route === 'GET /v1/workspaces/ws-globex/tasks/GLO-69' ||
+      route === `GET /v1/workspaces/ws-globex/tasks/${doo69Id}`
     )
       return Response.json(doo69)
 
@@ -98,21 +98,21 @@ const dookzApi = (storage: (init: RequestInit | undefined) => Response = signedS
     return Response.json({ error: { message: 'Task not found' } }, { status: 404 })
   })
 
-const inDookzProject = (root: string) =>
+const inGlobexProject = (root: string) =>
   Effect.gen(function* () {
     yield* chdirScoped(root)
     yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
     yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'ws-home', activeTeamId: 'team-home' })
-    yield* writeUserConfig({ activeWorkspaceId: 'ws-dookz' }, join(root, '.kitman/config.json'))
+    yield* writeUserConfig({ activeWorkspaceId: 'ws-globex' }, join(root, '.kitman/config.json'))
   })
 
 describe('KIT-925 task commands in a directory whose config names a Workspace', () => {
   it.live('task show resolves a key of the configured Workspace', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        yield* inDookzProject(root)
+        yield* inGlobexProject(root)
 
-        const failure = yield* failureMessage(runEffect(['task', 'show', 'DOO-69']).pipe(withFetch(dookzApi())))
+        const failure = yield* failureMessage(runEffect(['task', 'show', 'GLO-69']).pipe(withFetch(globexApi())))
 
         expect(failure).toBeUndefined()
         expect(yield* logged).toContain('Design source files')
@@ -123,9 +123,9 @@ describe('KIT-925 task commands in a directory whose config names a Workspace', 
   it.live('task show resolves a lowercase key of the configured Workspace', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        yield* inDookzProject(root)
+        yield* inGlobexProject(root)
 
-        const failure = yield* failureMessage(runEffect(['task', 'show', 'doo-69']).pipe(withFetch(dookzApi())))
+        const failure = yield* failureMessage(runEffect(['task', 'show', 'glo-69']).pipe(withFetch(globexApi())))
 
         expect(failure).toBeUndefined()
         expect(yield* logged).toContain('Design source files')
@@ -136,12 +136,12 @@ describe('KIT-925 task commands in a directory whose config names a Workspace', 
   it.live('task upload-asset sends the content type and length its URL was signed with', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        yield* inDookzProject(root)
+        yield* inGlobexProject(root)
         const sourcePath = join(root, 'design.md')
         yield* writeText(sourcePath, 'design')
 
         const failure = yield* failureMessage(
-          runEffect(['task', 'upload-asset', doo69Id, sourcePath]).pipe(withFetch(dookzApi()))
+          runEffect(['task', 'upload-asset', doo69Id, sourcePath]).pipe(withFetch(globexApi()))
         )
 
         expect(failure).toBeUndefined()
@@ -153,12 +153,12 @@ describe('KIT-925 task commands in a directory whose config names a Workspace', 
   it.live('task upload-asset resolves a key of the configured Workspace', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        yield* inDookzProject(root)
+        yield* inGlobexProject(root)
         const sourcePath = join(root, 'design.md')
         yield* writeText(sourcePath, 'design')
 
         const failure = yield* failureMessage(
-          runEffect(['task', 'upload-asset', 'DOO-69', sourcePath]).pipe(withFetch(dookzApi()))
+          runEffect(['task', 'upload-asset', 'GLO-69', sourcePath]).pipe(withFetch(globexApi()))
         )
 
         expect(failure).toBeUndefined()
@@ -170,13 +170,13 @@ describe('KIT-925 task commands in a directory whose config names a Workspace', 
   it.live('task upload-asset says why storage refused the upload', () =>
     cliTest(root =>
       Effect.gen(function* () {
-        yield* inDookzProject(root)
+        yield* inGlobexProject(root)
         const sourcePath = join(root, 'design.md')
         yield* writeText(sourcePath, 'design')
 
         const failure = yield* failureMessage(
           runEffect(['task', 'upload-asset', doo69Id, sourcePath]).pipe(
-            withFetch(dookzApi(() => missingSignedHeader('x-amz-checksum-sha256')))
+            withFetch(globexApi(() => missingSignedHeader('x-amz-checksum-sha256')))
           )
         )
 

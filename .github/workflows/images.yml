@@ -1,7 +1,7 @@
 # Builds the container images for a release tag, for amd64 and arm64, smokes them on both, and only then publishes them
 # to ghcr.io/kitman-sh under the tag. A deploy that waits for the tag so never gets images that failed.
 #
-# Only a release tag starts it, and only maintainers can push one, so no outside code runs here.
+# Only a release tag starts it, and only a commit on master is released: every job needs the one that checks that.
 name: Images
 
 on:
@@ -16,9 +16,21 @@ concurrency:
   group: images-${{ github.ref }}
 
 jobs:
+  released-from-master:
+    if: github.repository == 'kitman-sh/kitman'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+
   # First, because the Runner binaries in the api image name it by its digest.
   environment:
-    if: github.repository == 'kitman-sh/kitman'
+    needs: released-from-master
     runs-on: ubuntu-24.04
     outputs:
       image: ${{ steps.publish.outputs.image }}

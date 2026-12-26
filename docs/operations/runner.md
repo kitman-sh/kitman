@@ -632,7 +632,7 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run
-whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "mk-desktop" is
+whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "build-box" is
 online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host
 CPU, CPU PSI some=31.0%)`.
 
@@ -950,7 +950,7 @@ srt also refuses Unix sockets, which keeps the agent from the SSH agent, the doc
 the host's loopback, so a database on the host is out of reach. Tests that need those cannot run in a Step, nor in
 a check in srt.
 
-On mk-desktop (12 cores, under load), Kitman's own checks in srt with a check's policy and `github.com` added, against
+On a 12-core Linux Runner under load, Kitman's own checks in srt with a check's policy and `github.com` added, against
 the host, warm caches: `bun install` 2 s, `bun run lint` 9 s both ways, `bun run typecheck` 22 s both ways and
 `bun run test` 46 s both ways, all passing. In srt the real herdr-core, installed Pi and installed Codex tests skip, and
 without `github.com` the npm-release tests fail to fetch their pinned Kit sources.
