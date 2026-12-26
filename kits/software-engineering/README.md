@@ -13,4 +13,4 @@ kitman loop fork build acme-build
 - [Its Loops](https://kitman.sh/docs/loops)
 - [Your first Loop](https://kitman.sh/docs/teach/first-loop)
 
-Source-available under the [O'Saasy License](LICENSE.md). The skills it includes keep their authors' licenses, beside each one.
+Source-available under the [O'Saasy License](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md). The skills it includes keep their authors' licenses, beside each one.

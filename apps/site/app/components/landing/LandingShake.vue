@@ -6,7 +6,7 @@ const paw = ref(false)
 
 let back: ReturnType<typeof setTimeout> | undefined
 
-const approve = () => {
+const merge = () => {
   merged.value = true
   clearTimeout(back)
   back = setTimeout(() => {
@@ -29,7 +29,7 @@ const checks = [
     <div class="wrap section halves">
       <div class="stack words">
         <h2 class="display shout">Shake<BallDot color="var(--white)" /></h2>
-        <p class="says">You approve, it merges. Every pull request shows what was checked, and what wasn’t.</p>
+        <p class="says">You say merge, it merges. Every pull request shows what was checked, and what wasn’t.</p>
       </div>
       <div class="desk">
         <div :class="['partner', { hop: merged, paw: paw || merged }]">
@@ -47,13 +47,13 @@ const checks = [
             v-if="!merged"
             type="button"
             class="button"
-            @click="approve"
+            @click="merge"
             @pointerenter="paw = true"
             @pointerleave="paw = false"
             @focus="paw = true"
             @blur="paw = false"
           >
-            Approve
+            Merge
           </button>
           <p v-else class="landed" role="status"><span class="stamp">Merged</span></p>
         </div>

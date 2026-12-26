@@ -29,7 +29,7 @@ Your Runs wait until it's back.
 
 ## Keep your desktop fast
 
-In the background, a Runner only uses CPU nobody else wants:
+On Linux, a Runner in the background only uses CPU nobody else wants:
 
 ```sh
 kitman runner settings <runner> --priority background
@@ -47,7 +47,7 @@ The same settings are on the Runner's page in the web, with a history of who cha
 
 ## One for the team
 
-A Workspace admin can pair a shared Runner, on a server or in a cluster: **Agents → Runners → Pair a shared Runner**. In a container, keep its credential in a file:
+A Workspace admin can pair a shared Runner, on a server or in a cluster: **Runners → Shared Runner**. In a container, keep its credential in a file:
 
 ```sh
 kitman pair <code> --credential-file /run/kitman/runner.json

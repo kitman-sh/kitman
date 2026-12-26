@@ -15,9 +15,9 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 
 - [Build](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.
 - [Errand](/docs/loops/errand) A small change by one agent, with no review rally. You look it over.
-- [Tidy](/docs/loops/tidy) Finds the cleanup worth most, and opens it as one pull request.
+- [Tidy](/docs/loops/tidy) Finds the cleanup worth most. Say so, and it opens it as one pull request.
 - [Hillclimb](/docs/loops/hillclimb) Makes a number better, one proven step at a time.
-- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and explains the rest.
+- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green.
 
 ::
 
@@ -49,7 +49,7 @@ A Loop is a program that gets one kind of work done. These come with Kitman. [Te
 ::cards
 
 - [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.
-- [Release set](/docs/loops/release-set) Releases several repositories together, or none of them.
+- [Release set](/docs/loops/release-set) Releases several repositories together. None is tagged until every one is ready.
 - [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away.
 
 ::

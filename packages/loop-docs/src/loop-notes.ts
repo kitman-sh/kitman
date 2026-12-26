@@ -61,7 +61,7 @@ export const loopNotes: NotesByLoop = {
   },
   tidy: {
     trick: 'Groom',
-    says: 'Finds the cleanup worth most, and opens it as one pull request.',
+    says: 'Finds the cleanup worth most. Say so, and it opens it as one pull request.',
     web: run,
     terminal: ['kitman run start tidy "the API package"'],
     agent: 'Start a Kitman Tidy on the API package.',
@@ -78,7 +78,7 @@ export const loopNotes: NotesByLoop = {
   },
   sweep: {
     trick: 'Herd',
-    says: 'Rounds up the dependency bot’s updates into one pull request, and explains the rest.',
+    says: 'Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green.',
     web: run,
     terminal: ['kitman run start sweep'],
     agent: 'Start a Kitman Sweep.'
@@ -162,7 +162,7 @@ export const loopNotes: NotesByLoop = {
     outputs: ['status', 'reason', 'tag', 'url', 'changeRequests']
   },
   'release-set': {
-    says: 'Releases several repositories together, or none of them.',
+    says: 'Releases several repositories together. None is tagged until every one is ready.',
     web: 'Set **together** under Input Defaults on the Mission. It starts when the Mission is done.',
     terminal: ["kitman loop input release-set --mission 'Single sign-on' together=true"],
     agent: 'Release the Single sign-on Mission’s repositories together.'
@@ -210,7 +210,7 @@ export const loopNotes: NotesByLoop = {
   },
   'mission-update': {
     says: 'Drafts a Mission’s next update from what really happened.',
-    web: 'Open **Loops**, find it, and press **Run**. The draft lands in your Inbox.',
+    web: 'Open **Loops**, find it, and press **Run**. The draft lands in the Inbox of the Mission’s lead.',
     terminal: ['kitman run start mission-update --input missionId=<mission-id>'],
     agent: 'Draft the Single sign-on Mission’s next update.'
   }

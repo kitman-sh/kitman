@@ -1,6 +1,6 @@
 ---
 title: Tidy
-description: Finds the cleanup worth most, and opens it as one pull request.
+description: Finds the cleanup worth most. Say so, and it opens it as one pull request.
 trick: Groom
 ---
 

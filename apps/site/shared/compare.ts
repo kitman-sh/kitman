@@ -78,7 +78,7 @@ export const conductorRows: readonly Row[] = [
     kitman: { text: 'Your checks run, and other agents review it.', to: '/docs/use/review' },
     other: [
       {
-        text: 'Checks, comments and todos, next to the diff.',
+        text: 'Checks, comments and todos, next to the diff. Ask, and an agent reviews it, fixes the pipeline and merges.',
         source: `${conductor}/docs/guides/review-and-merge`,
         from: 'Review and merge'
       }
@@ -158,7 +158,7 @@ export const vibeStory: readonly (Claim & { readonly day: string })[] = [
   },
   {
     day: '29 November',
-    text: 'The hosted cloud is gone from the app, with its boards and issues. Local workspaces stay.',
+    text: 'The hosted cloud is gone, with its boards and issues. Local workspaces stay. You can host the boards yourself.',
     source: `${vibeRepo}/releases/tag/v0.1.47.1795936102`,
     from: 'Release 0.1.47'
   },
@@ -172,6 +172,11 @@ export const vibeStory: readonly (Claim & { readonly day: string })[] = [
 
 export const stayWithVibe: readonly Claim[] = [
   { text: 'You want no account.', source: `${vibe}/docs/getting-started`, from: 'Getting started' },
+  {
+    text: 'You’re happy to host your boards yourself.',
+    source: `${vibe}/docs/self-hosting/overview`,
+    from: 'Self-hosting'
+  },
   {
     text: 'You want your app’s preview, with devtools, next to the agent.',
     source: `${vibe}/docs/browser-testing`,
@@ -192,7 +197,7 @@ export const stayWithVibe: readonly Claim[] = [
 ]
 
 export const leaveVibe: readonly Ours[] = [
-  { text: 'You want your board back, for the whole team.', to: '/docs/use/tasks' },
+  { text: 'You want a hosted board again, for the whole team.', to: '/docs/use/tasks' },
   { text: 'You want to throw a Task and get a pull request back.', to: '/docs/start/first-fetch' },
   { text: 'You want other agents to review before you do.', to: '/docs/use/review' },
   { text: 'You want a sandbox on by default.', to: '/docs/run/sandbox' },

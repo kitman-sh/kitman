@@ -13,7 +13,7 @@ description: Drafts a Mission’s next update from what really happened.
 
 #web
 
-Open **Loops**, find it, and press **Run**. The draft lands in your Inbox.
+Open **Loops**, find it, and press **Run**. The draft lands in the Inbox of the Mission’s lead.
 
 #terminal
 

@@ -3,11 +3,11 @@
 const tricks = [
   { trick: 'Dig', loop: 'Research', says: 'Answers a question, with sources.', field: 'mint' },
   { trick: 'Guard', loop: 'Firewatch', says: 'An alert fires. It finds the cause and offers the fix.', field: 'blush' },
-  { trick: 'Groom', loop: 'Tidy', says: 'Finds the cleanup worth most, and opens it.', field: 'butter' },
+  { trick: 'Groom', loop: 'Tidy', says: 'Finds the cleanup worth most. Say so, and it’s done.', field: 'butter' },
   { trick: 'Race', loop: 'Hillclimb', says: 'Makes a number better, one proven step at a time.', field: 'ink' },
   { trick: 'Herd', loop: 'Sweep', says: 'Rounds up dependency updates into one pull request.', field: 'ink' },
   { trick: 'Roll over', loop: 'Revert', says: 'Takes a merged change back out.', field: 'butter' },
-  { trick: 'Sniff', loop: 'Review', says: 'Two reviewers read every change.', field: 'blush' },
+  { trick: 'Sniff', loop: 'Review', says: 'Two reviewers read a change and write one review.', field: 'blush' },
   { trick: 'Dream', loop: 'Hindsight', says: 'Sleeps on last week’s runs. Wakes up with lessons.', field: 'mint' }
 ] as const
 </script>

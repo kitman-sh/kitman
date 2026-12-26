@@ -24,7 +24,7 @@ Copy the command Kitman shows you. Paste it into a terminal on Linux or macOS. G
 kitman pair <pairing code>
 ```
 
-The code works once, for 10 minutes. More in [Set up your machine](/docs/start/machine).
+The code works once, for 10 minutes. Then give it what [Linux](/docs/start/machine#on-linux) or [a Mac](/docs/start/machine#on-a-mac) needs for the sandbox.
 
 ## Throw a task
 
@@ -87,29 +87,27 @@ Your agent waits with `wait_run`, and asks you right in the chat.
 
 ## Merge
 
+Other agents reviewed it, and your checks are green. Now it asks you: **Merge now?** Read the pull request first. It says what was checked, and what wasn't.
+
 ::ways
 
 #web
 
-Open the [Review queue](/docs/use/review), read what was checked, and press **A** to approve.
+Press **Merge** in your [Inbox](/docs/use/inbox).
 
 #terminal
 
-See what's waiting, then approve it:
-
 ```sh
-kitman inbox --unread
-```
-
-```sh
-kitman cr approve <url>
+kitman run answer <run> "Merge"
 ```
 
 #agent
 
-Agents can't approve for you. Read the pull request, then approve it on GitHub, GitLab or in Kitman.
+Your agent asks you in the chat. Say merge.
 
 ::
+
+No answer for an hour? Then it leaves the pull request to you. Merge it where you always do.
 
 Good throw. Now do it with something bigger:
 

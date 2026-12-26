@@ -5,7 +5,7 @@ description: One command turns your laptop, or a machine in the corner, into the
 
 # Set up your machine
 
-In the web, open **Set up your machine** and copy the command. Paste it into a terminal on Linux or macOS. SSH is fine too.
+Kitman shows you a command while you set up. Later it's under **Runners → Pair a machine**. Paste it into a terminal on Linux or macOS. SSH is fine too.
 
 Got the CLI already?
 
@@ -26,7 +26,7 @@ It asks nothing and opens no browser. It:
 
 ## Your agents
 
-A Runner uses the agents you already have, with your own logins. Log in to one, then restart the Runner.
+A Runner uses the agents you already have, with your own logins.
 
 | Agent       | Command  |
 | ----------- | -------- |
@@ -35,7 +35,48 @@ A Runner uses the agents you already have, with your own logins. Log in to one, 
 | Pi          | `pi`     |
 | Antigravity | `agy`    |
 
-On Linux, sandboxed Claude Code needs `ANTHROPIC_API_KEY`, or a token from `claude setup-token` in `CLAUDE_CODE_OAUTH_TOKEN`, in the Runner's environment. Codex and Antigravity don't run in the default sandbox yet. [Runners](/docs/runner-operations#harnesses) has the details.
+Logged in to a new one? Restart the Runner, and it finds it:
+
+```sh
+kitman runner restart <runner>
+```
+
+Codex and Antigravity don't run in the default [sandbox](/docs/run/sandbox) yet. [Runners](/docs/runner-operations#harnesses) has the details.
+
+## On Linux
+
+Two more things. The sandbox needs these packages, whatever your distribution calls them:
+
+```sh
+sudo apt install bubblewrap socat ripgrep
+```
+
+And it hides your Claude login, so give Claude Code a token of its own:
+
+```sh
+claude setup-token
+```
+
+```sh
+systemctl --user edit kitman-runner-<runner id>
+```
+
+Add these two lines, then restart the Runner:
+
+```ini
+[Service]
+Environment=CLAUDE_CODE_OAUTH_TOKEN=<the token>
+```
+
+An API key works the same way, as `ANTHROPIC_API_KEY`.
+
+## On a Mac
+
+The sandbox needs one package. Your Claude login works as it is.
+
+```sh
+brew install ripgrep
+```
 
 ## Something off?
 
@@ -43,7 +84,7 @@ On Linux, sandboxed Claude Code needs `ANTHROPIC_API_KEY`, or a token from `clau
 kitman runner doctor
 ```
 
-It names each Runner here, the agents it found, and what the others lack.
+It names each Runner here with its id, the agents it found, and what the others lack.
 
 To repair a machine or a checkout, run this in a repository. It fixes only what's missing:
 

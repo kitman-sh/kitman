@@ -46,6 +46,8 @@ Set these first:
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
+Feedback about Kitman goes to kitman.sh. `KITMAN_FEEDBACK_INTAKE_URL=none` keeps it with you.
+
 ## Sign-in
 
 Register an OAuth app on GitHub or GitLab and give the API its id and secret. [Sign-in and one-click forges](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md) has every field to fill in, also for **Connect GitHub**.

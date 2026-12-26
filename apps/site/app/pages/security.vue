@@ -10,7 +10,7 @@ const home = {
   title: 'Stays home',
   items: [
     { what: 'Your checkouts', says: 'Agents work on your machine. So do your checks.' },
-    { what: 'Your keys', says: 'Agents can’t read SSH keys, GPG keys, keyrings or browser profiles.' },
+    { what: 'Your keys', says: 'Agents can’t read SSH keys, GPG keys or browser profiles.' },
     { what: 'Your agent’s login', says: 'Kitman never copies, swaps or renews a Claude subscription login.' },
     { what: 'The rest of your home directory', says: 'Hidden from agents, apart from the tools on its path.' }
   ]
@@ -23,7 +23,7 @@ const out = {
     { what: 'To your model provider', says: 'What the agent reads and writes. You chose the agent and the login.' },
     {
       what: 'To Kitman',
-      says: 'What the agent said and did, with the files it read or changed. That can hold source code. Results, logs and screenshots too.'
+      says: 'What the agent said and did, with the files it read or changed. That can hold source code. Results, logs and screenshots too, and a copy of the session to resume from.'
     }
   ]
 } as const
@@ -49,10 +49,13 @@ const out = {
             It’s on from the start. An agent reaches Kitman, its model, package registries, your git host and the hosts
             you allow. Blocks win over everything.
           </p>
-          <p>Nobody can switch it off from the web. That takes a setting on your own machine.</p>
+          <p>
+            Nobody can switch it off from the web. That takes a setting on your own machine. Switch it off, and an agent
+            can do anything you can, as you. Antigravity only runs that way.
+          </p>
           <p>
             <b>Know this:</b> give a Runner a Claude token, and the agent can read that token. An Anthropic API key it
-            can use, but not read.
+            can use, but not read. On a Mac, Claude Code signs in from your Keychain, and the agent can reach that login.
           </p>
           <NuxtLink to="/docs/run/sandbox" class="more">What the sandbox stops<SiteIcon name="arrow" /></NuxtLink>
         </div>
@@ -65,7 +68,7 @@ const out = {
             <li>Each is encrypted with a key of its own.</li>
             <li>Each names the hosts it may go to.</li>
             <li>In the default sandbox, the agent holds a stand-in. The real value is swapped in outside.</li>
-            <li>Their values are cut from what Kitman keeps of a session.</li>
+            <li>Their values are cut from the transcript Kitman shows.</li>
           </ul>
         </div>
       </section>
@@ -73,8 +76,8 @@ const out = {
         <h2>Who decides</h2>
         <div>
           <p>
-            An agent can’t approve its own work, open the network or turn on full auto. Those take a person. Kitman
-            keeps an audit trail.
+            In the sandbox, an agent can’t approve its own work, open the network or turn on full auto. Those take a
+            person. Kitman keeps an audit trail.
           </p>
         </div>
       </section>

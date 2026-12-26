@@ -10,4 +10,4 @@ kitman kit add @kitman-sh/go-to-market
 
 - [Kits](https://kitman.sh/docs/kits)
 
-Source-available under the [O'Saasy License](LICENSE.md). The skills it includes keep their authors' licenses, beside each one.
+Source-available under the [O'Saasy License](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md). The skills it includes keep their authors' licenses, beside each one.

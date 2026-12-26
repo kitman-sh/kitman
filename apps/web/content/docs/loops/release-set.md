@@ -1,6 +1,6 @@
 ---
 title: Release set
-description: Releases several repositories together, or none of them.
+description: Releases several repositories together. None is tagged until every one is ready.
 ---
 
 # Release set

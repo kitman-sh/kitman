@@ -10,7 +10,7 @@ trick: Guard
 
 ## How it runs
 
-An alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again is noted there, not investigated twice.
+An alert comes in. Firewatch finds its Bug Task, or makes one. The same alert again within six hours is noted there, not investigated twice.
 
 An agent looks for the cause and writes it on the Task, with its sources and how sure it is. When the fix is in code, it offers a [Build](/docs/loops/build).
 
@@ -70,7 +70,7 @@ kitman loop input firewatch --team OPS autoFix=true
 | `alert` | The alert as the monitoring Connection received it. |
 | `repoBindingId` | Where a fix is built; the Team's default repository when left out. |
 | `windowHours` | How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. |
-| `autoFix` | Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |
+| `autoFix` | Starts a fix when nobody answers within an hour, if the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it. |
 
 In a terminal, each is `--input <name>=<value>`. `kitman loop input firewatch` sets one for every Run.
 

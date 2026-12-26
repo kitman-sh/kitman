@@ -17,4 +17,4 @@ kitman inbox
 - [Your first fetch](https://kitman.sh/docs/start/first-fetch)
 - [Every command](https://kitman.sh/docs/cli)
 
-It runs on [Bun](https://bun.sh), on Linux and macOS. Source-available under the [O'Saasy License](LICENSE.md).
+It runs on [Bun](https://bun.sh), on Linux and macOS. Source-available under the [O'Saasy License](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md).

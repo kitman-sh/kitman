@@ -11,7 +11,7 @@ Agents run in a sandbox from the start. You don't turn it on.
 
 An agent, and the code it writes, can't read:
 
-- your SSH keys, GPG keys and keyrings
+- your SSH keys and GPG keys
 - your Kitman login and registry tokens
 - your browser profiles
 - tokens you exported in your shell
@@ -28,7 +28,7 @@ Your home directory is hidden, apart from the tools on its path and the agent's 
 - the hosts you allow
 
 > [!WARNING]
-> An agent can use its own login. If you give the Runner a Claude token from `claude setup-token`, the agent can read it. An `ANTHROPIC_API_KEY` it can use, but not read.
+> An agent can use its own login. If you give the Runner a Claude token from `claude setup-token`, the agent can read it. An `ANTHROPIC_API_KEY` it can use, but not read. On a Mac, Claude Code signs in from your Keychain, and the agent can reach that login.
 
 ## Allow a host
 
@@ -60,7 +60,7 @@ kitman policy block webSearch --workspace
 | -------- | ------------------------------------------------------------------- |
 | `srt`    | The default. The operating system's own sandbox, on Linux and macOS |
 | `docker` | A container for each Step                                           |
-| `host`   | None. You must say so on the machine itself                         |
+| `host`   | None. An agent can do anything you can, as you                      |
 
 ```sh
 kitman runner settings <runner> --sandbox docker
@@ -70,7 +70,7 @@ Nobody can switch your sandbox off from the web. That takes a setting on your ow
 
 ## What doesn't fit yet
 
-- Codex and Antigravity don't run in `srt`.
+- Codex and Antigravity don't run in `srt`. Antigravity only runs on `host`.
 - Tests that need Docker or a database on your machine can't reach them. A Postgres is [one line of config](/docs/reference/config#a-database-for-tests).
 
 More in [the sandbox, in full](/docs/runner-operations#the-sandbox).

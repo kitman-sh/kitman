@@ -11,7 +11,7 @@ description: A Loop is plain TypeScript. An agent fixes, another reviews, you sa
 kitman init --kit acme-kit
 ```
 
-You get a Kit with an example Loop, its test, and a pipeline that deploys it.
+You get a Kit with an example Loop, its test, and a GitLab pipeline that deploys it.
 
 ## Write it
 
@@ -62,6 +62,17 @@ export default defineLoop({
 - Each `yield*` is a Step. Kitman remembers what a Step gave, so a Run that stops goes on from there.
 - `output` is the shape an agent must answer in. Kitman checks it.
 - `agents` says who does what. The names are [Agents](/docs/teach/agents).
+
+A Loop counts once its Kit lists it:
+
+```ts [kitman.config.ts]
+import { defineKit } from '@kitman-sh/sdk/loop'
+import secondOpinion from './loops/second-opinion'
+
+export default defineKit({
+  loops: [secondOpinion]
+})
+```
 
 ## Test it
 
@@ -114,7 +125,11 @@ kitman deploy --plan
 kitman deploy
 ```
 
-Now anyone in your Workspace can start it, on the web or with `kitman run start second-opinion`.
+Now anyone in your Workspace can start it, on the web or in a terminal:
+
+```sh
+kitman run start second-opinion "the empty list crash"
+```
 
 ## Start from one that works
 

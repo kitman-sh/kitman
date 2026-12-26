@@ -60,4 +60,4 @@ Then `kitman deploy`, and anyone in your Workspace can start it.
 - [Every Step there is](https://kitman.sh/docs/reference/sdk)
 - [Set up a repository with `kitman.config.ts`](https://kitman.sh/docs/reference/config)
 
-Source-available under the [O'Saasy License](LICENSE.md).
+Source-available under the [O'Saasy License](https://github.com/kitman-sh/kitman/blob/master/LICENSE.md).

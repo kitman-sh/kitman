@@ -113,6 +113,7 @@ describe('docs read', () => {
       path: 'loop-operations#agents-and-effort'
     })
     expect(readDoc({ path: 'https://kitman.sh/docs' })).toMatchObject({ path: 'index' })
+    expect(readDoc({ path: 'getting-started#set-up-your-machine' })).toMatchObject({ path: 'start/first-fetch' })
     expect(readDoc({ path: 'https://kitman.sh/docs/loops' })).toMatchObject({ path: 'loops' })
     expect(readDoc({ path: '/docs/runner-operations#herdr-core' })).toMatchObject({
       path: 'runner-operations#herdr-core'

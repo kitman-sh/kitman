@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest'
-import { plainGuide } from './plain-guide'
+import { guidePath, plainGuide } from './plain-guide'
+
+describe('where a guide is', () => {
+  test('follows one that moved, from any of its sections, and leaves the rest', () => {
+    expect(guidePath('getting-started')).toBe('start/first-fetch')
+    expect(guidePath('getting-started#sign-in')).toBe('start/first-fetch')
+    expect(guidePath('kits#forking-a-shipped-loop')).toBe('kits#forking-a-shipped-loop')
+  })
+})
 
 describe('a guide as plain Markdown', () => {
   test('shows each way under its own label', () => {

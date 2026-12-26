@@ -1,3 +1,4 @@
+import { movedGuides } from '@kitman/core/plain-guide'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -88,12 +89,25 @@ describe('documentation', () => {
 
   test('links between the web docs and their heading anchors resolve', () => {
     const broken = webDocs.flatMap(path =>
-      [...read(path).matchAll(/\]\((?:\/docs\/([a-z/-]+))?(?:#([a-z0-9-]+))?\)/gu)].flatMap(([link, guide, anchor]) =>
-        unresolved(guide === undefined ? path : guideFile(guide), anchor) ? [`${path}: ${link}`] : []
-      )
+      [...read(path).matchAll(/\]\((?!https?:)([^)\s]*)\)/gu)].flatMap(([link, target = '']) => {
+        const guide = /^(?:\/docs\/(?<page>[a-z/-]+))?(?:#(?<anchor>[a-z0-9-]+))?$/u.exec(target)?.groups
+        const { page, anchor } = guide ?? {}
+
+        return guide === undefined || unresolved(page === undefined ? path : guideFile(page), anchor)
+          ? [`${path}: ${link}`]
+          : []
+      })
     )
 
     expect(broken).toEqual([])
+  })
+
+  test('a guide that moved leads to one that exists', () => {
+    const stillThere = [...movedGuides].flatMap(([from, to]) =>
+      existsSync(guideFile(from)) || !existsSync(guideFile(to)) ? [from] : []
+    )
+
+    expect(stillThere).toEqual([])
   })
 
   test('relative links in the operator docs and their heading anchors resolve', () => {

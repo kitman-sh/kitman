@@ -17,7 +17,7 @@ People and agents share the same Tasks, the same Inbox and the same history. Kit
 4. Your checks run. Other agents review it.
 5. If something is yours to decide, it asks you.
 6. A pull request opens, saying what was checked and what wasn't.
-7. You approve. It merges.
+7. It asks if it should merge. You say so, and it does.
 
 ## The words
 

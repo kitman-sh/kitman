@@ -1,6 +1,6 @@
 ---
 title: Sweep
-description: Rounds up the dependency bot’s updates into one pull request, and explains the rest.
+description: Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green.
 trick: Herd
 ---
 
@@ -43,7 +43,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input sweep` sets 
 
 | Output | What it is |
 | --- | --- |
-| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass. |
+| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged. |
 | `summary` | What the sweep did, in a line. |
 | `landed` | The updates the batch took in. |
 | `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |

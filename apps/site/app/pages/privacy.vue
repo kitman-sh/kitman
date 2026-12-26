@@ -62,6 +62,7 @@ const who = runBy(legal)
             Your git host and your model provider get what you send them through Kitman. You have your own deal with
             them.
           </p>
+          <p>Turn on notifications, and your browser’s maker delivers them.</p>
           <template v-if="processors">
             <p>These handle data for us:</p>
             <ul>
@@ -74,8 +75,11 @@ const who = runBy(legal)
         </div>
       </section>
       <section>
-        <h2>When Kitman breaks</h2>
+        <h2>What you tell us</h2>
         <div>
+          <p>
+            Feedback reaches us as you wrote it, with who sent it. We keep it, also when the Workspace is deleted.
+          </p>
           <p>
             Your agents can tell us about a bug in Kitman: its version, the kind of error and which Run it was. No code,
             no prompts, no Secrets. You can turn that off in Settings.
@@ -88,6 +92,10 @@ const who = runBy(legal)
           <p>
             What an agent said and did stays as long as its Run. An admin can set fewer days, for that and for the files
             it saved.
+          </p>
+          <p>
+            To resume a Run, we also keep a copy of the whole session: until the Run is done, or for 14 days after it
+            failed. The setting doesn’t shorten that.
           </p>
           <p>
             An owner can delete a Workspace in Settings. Its data goes, and its files follow. It can’t be undone. The
@@ -105,7 +113,7 @@ const who = runBy(legal)
       <section>
         <h2>Or keep it all</h2>
         <div>
-          <p>Host Kitman yourself, and all of this stays with you.</p>
+          <p>Host Kitman yourself, and all of this stays with you. Feedback still comes to us, until you turn that off.</p>
           <NuxtLink to="/docs/run/self-hosting" class="more">Host it yourself<SiteIcon name="arrow" /></NuxtLink>
         </div>
       </section>
