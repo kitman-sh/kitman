@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { NotificationProjectSubject, NotificationProjectUpdateSubject } from './mission-persisted-values'
+import { repoTokenSetCommand } from './repo-binding'
 import type { WorkspaceNotificationPreferences } from './workspace'
 import { cannotStartWords } from './start-needs'
 import { TaskStateCategories } from './task'
@@ -27,6 +28,7 @@ export const NotificationKinds = [
   'delivery_conflicted',
   'idea_drafted',
   'gate_ready',
+  'forge_tokens_needed',
   'question_rating'
 ] as const
 
@@ -54,11 +56,15 @@ const notificationTextKeys = [
   'fix',
   'branch',
   'base',
-  'reason'
+  'reason',
+  'host'
 ] as const
 
 /** The most files a delivery conflict's Notification names; `moreFiles` counts the rest. */
 export const NotificationFilesLength = 100
+
+/** The most repositories a Notification names; `moreRepositories` counts the rest. */
+export const NotificationRepositoriesLength = 100
 
 const NotificationFile = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))
 
@@ -99,6 +105,13 @@ export const NotificationPayload = Schema.Struct({
   /** The files a delivery conflict is on, each whole, and how many more it is on than these. */
   files: Schema.optionalKey(Schema.Array(NotificationFile).check(Schema.isMaxLength(NotificationFilesLength))),
   moreFiles: Schema.optionalKey(Schema.Int),
+  /** A forge's host, the repositories there that need tokens and how many more, and when Runners stop without them. */
+  host: Schema.optionalKey(NotificationText),
+  repositories: Schema.optionalKey(
+    Schema.Array(NotificationText).check(Schema.isMaxLength(NotificationRepositoriesLength))
+  ),
+  moreRepositories: Schema.optionalKey(Schema.Int),
+  endsAt: Schema.optionalKey(Timestamp),
   /** Why a Mission's PM passed a Question on to its person. */
   reason: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
@@ -122,6 +135,8 @@ export const readableNotificationPayload = (payload: NotificationPayload): Notif
 
   if (payload.missing !== undefined) clipped.missing = payload.missing.map(clipText)
 
+  if (payload.repositories !== undefined) clipped.repositories = payload.repositories.map(clipText)
+
   if (payload.files !== undefined) {
     const named = payload.files.filter(file => file.length > 0)
     const files = named.slice(0, NotificationFilesLength).map(file => file.slice(0, 1024))
@@ -144,7 +159,8 @@ export const NotificationSubject = Schema.Struct({
     Schema.Literal('mcp_approval'),
     NotificationProjectUpdateSubject,
     Schema.Literal('runner'),
-    NotificationProjectSubject
+    NotificationProjectSubject,
+    Schema.Literal('forge_connection')
   ]),
   id: Id
 })
@@ -239,6 +255,28 @@ const deliveryConflictWords = (loop: string, payload: NotificationPayload) => {
   return payload.files.length === 0
     ? `${loop} could not settle it, and merging it in named no files.`
     : `${loop} could not settle it. It conflicts on ${payload.files.join(', ')}${more}.`
+}
+
+const forgeTokensNeededWords = (payload: NotificationPayload) => {
+  const named = payload.repositories ?? []
+  const more = payload.moreRepositories ?? 0
+
+  const repositories = [
+    ...named,
+    ...(more === 0 ? [] : [`${more} ${named.length === 0 ? '' : 'more '}you may not see here`])
+  ].join(', ')
+
+  const day =
+    payload.endsAt === undefined
+      ? '30 days from now'
+      : new Date(payload.endsAt).toLocaleDateString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC'
+        })
+
+  return `Kitman cannot make tokens there, so each repository needs one for fetch and one for push: ${repositories}. Until ${day} Runners still get the connection's own token; after that a transfer without one fails. Enter each with ${repoTokenSetCommand('<repository>', 'fetch|push')}.`
 }
 
 export const renderNotification = (notification: {
@@ -384,6 +422,12 @@ export const renderNotification = (notification: {
         title: `Gate ready: ${payload.projectName ?? 'a Mission'}`,
         body: 'Every other Task of the Mission is released, so its gate Task can start.',
         link: `/missions/${encodeURIComponent(payload.projectId ?? subject.id)}`
+      }
+    case 'forge_tokens_needed':
+      return {
+        title: `Runners need tokens for ${payload.host ?? 'a GitLab connection'}`,
+        body: forgeTokensNeededWords(payload),
+        link: '/settings/forges'
       }
     case 'question_rating':
       return {
