@@ -8,6 +8,10 @@ const root = path.resolve(import.meta.dirname, '../../..')
 
 const png = (svg: string, width: number) => new Resvg(svg, { fitTo: { mode: 'width', value: width } }).render().asPng()
 
+/** Raw pixels, for the desktop app's tray, which draws the count into them. */
+const rgba = (svg: string, width: number) =>
+  Buffer.from(new Resvg(svg, { fitTo: { mode: 'width', value: width } }).render().pixels)
+
 /** An .ico file: a directory of the PNGs, then the PNGs. */
 const ico = (svg: string, sizes: readonly number[]) => {
   const images = sizes.map(size => ({ size, data: png(svg, size) }))
@@ -55,7 +59,8 @@ const files = {
   'apps/web/public/icons/kitman-192.png': png(logoFiles['kitman-icon'], 192),
   'apps/web/public/icons/kitman-512.png': png(logoFiles['kitman-icon'], 512),
   'apps/web/public/icons/kitman-maskable-512.png': png(iconFiles.maskable, 512),
-  'apps/web/public/icons/kitman-badge-96.png': png(iconFiles.badge, 96)
+  'apps/web/public/icons/kitman-badge-96.png': png(iconFiles.badge, 96),
+  'apps/desktop/icons/tray-32.rgba': rgba(iconFiles.tab, 32)
 }
 
 for (const [file, content] of Object.entries(files)) {
