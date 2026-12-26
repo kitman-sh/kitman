@@ -34,6 +34,9 @@ const targetOf = (alias: VerificationAlias) =>
 /** The Deploy Target of `run_verifications`, which is a deploy. */
 export const deployTargetRead = targetOf('run_verifications')
 
+/** The verification `run_verifications` is a deploy, whatever its target. */
+export const isDeployVerification = isDeployOf('run_verifications')
+
 /** The verification `run_verifications` is a deploy to `target`. */
 export const deploysTo = (target: string) =>
   sql<boolean>`(${isDeployOf('run_verifications')} AND ${targetOf('run_verifications')} = ${target})`

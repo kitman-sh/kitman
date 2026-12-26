@@ -6541,6 +6541,9 @@
           "revision": {
             "type": "string"
           },
+          "scriptTag": {
+            "type": "string"
+          },
           "status": {
             "type": "string",
             "enum": ["deployed", "failed", "rolled_back", "rollback_failed"]

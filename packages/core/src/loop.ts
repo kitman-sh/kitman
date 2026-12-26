@@ -30,6 +30,7 @@ import { ConversationGrant } from './conversation'
 import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
+import { DeployFilesQuestion } from './deploy-review'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -1404,6 +1405,8 @@ export const Question = Schema.Struct({
   informationOnly: Schema.optionalKey(Schema.Boolean),
   /** The split of the Run's Task that answering `Split` approves, as Kitman checked it. */
   split: Schema.optionalKey(QuestionSplit),
+  /** The deploy files answering `Approve` approves for their Deploy Target; `Refuse` ends the deploy. */
+  deployFiles: Schema.optionalKey(DeployFilesQuestion),
   /** Only a person may answer it: no agent, default or full-auto answer settles it. */
   humanOnly: Schema.optionalKey(Schema.Boolean),
   /** The operation Kitman refused its Step attempt, which made it human-only. */

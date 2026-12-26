@@ -1168,6 +1168,8 @@ export const deployTargetsView = (db: Transaction, reader: ReleaseReader, repoBi
       target: target.target,
       listed: target.listed,
       ...(target.runners === undefined ? undefined : { runners: target.runners }),
+      ...(target.consent === undefined ? undefined : { consent: target.consent }),
+      ...(target.approval === undefined ? undefined : { approval: target.approval }),
       ...(target.running === undefined ? undefined : { running: target.running }),
       ...(runningRelease === undefined ? undefined : { runningRelease: show(runningRelease) }),
       waiting: waiting.slice(0, targetViewLimit).map(row => {

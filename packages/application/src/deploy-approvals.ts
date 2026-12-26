@@ -5,7 +5,9 @@ import {
   deployTargetVariable,
   type DeployFile,
   type DeployFiles,
-  type ForgeKind,
+  type DeployFileChange,
+  type DeployFilesQuestion,
+  type DeployFileVersion,
   type ReleasedTag
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
@@ -17,6 +19,7 @@ import * as Option from 'effect/Option'
 import { approveOption } from './approval-decision'
 import { isWorkspaceAdminIn } from './approval-questions'
 import type { DeployFileReader } from './deploy-file-reader'
+import { shownDeployFile, visibleText } from './deploy-file-versions'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { approvedDeploy, awaitsDeployApproval } from './named-deploys'
 import { deployApprovalCause, notify, readersOf, resolveDeployApprovalWait } from './notifications'
@@ -72,31 +75,8 @@ export const readDeployFilesAt = (
 const deployTargetOf = ({ commandJson }: Pick<Verification, 'commandJson'>) =>
   commandJson?.env?.[deployTargetVariable] || defaultDeployTarget
 
-/** A path segment in a Markdown link, where a parenthesis would end it. */
-const linkSegment = (segment: string) => encodeURIComponent(segment).replaceAll('(', '%28').replaceAll(')', '%29')
-
-/** A forge's page for a file or directory at a commit; undefined where Kitman does not know its addresses. */
-const forgePage = (
-  { provider, host, owner, name }: Pick<RepoBindingRow, 'host' | 'owner' | 'name'> & { readonly provider: string },
-  revision: string,
-  { path, kind }: Extract<DeployFile, { status: 'read' }>
-) => {
-  const page = `https://${host}/${owner}/${name}`
-  const view = kind === 'directory' ? 'tree' : 'blob'
-  const at = `${revision}/${path.split('/').map(linkSegment).join('/')}`
-
-  return new Map<string, string>([
-    ['github', `${page}/${view}/${at}`],
-    ['gitlab', `${page}/-/${view}/${at}`],
-    ['gitee', `${page}/${view}/${at}`],
-    ['forgejo', `${page}/src/commit/${at}`],
-    ['gitea', `${page}/src/commit/${at}`],
-    ['bitbucket', `${page}/src/${at}`]
-  ] satisfies [ForgeKind, string][]).get(provider)
-}
-
-/** Text a repository controls as a code span: on one line, with nothing that ends the span or cannot be seen. */
-const shown = (text: string) => `\`${text.replace(/[`\s\p{C}]+/gu, ' ').slice(0, 300)}\``
+/** Text a repository controls as a code span, with nothing that ends it. */
+const shown = (text: string) => `\`${visibleText(text.replaceAll('`', ' '))}\``
 
 /** A tag, which a repository controls, with nothing Markdown reads. */
 const tagText = (tag: string) => tag.replace(/[\\`*_[\]()<>!|~]/gu, '\\$&')
@@ -108,64 +88,86 @@ const isSameFile = (left: DeployFile, right: DeployFile) =>
 
 type Approved = Pick<typeof deployApprovals.$inferSelect, 'tag' | 'revision' | 'filesJson'>
 
-/** A line for each file that is not as it was last approved, linking both versions. */
-const changedLines = (binding: RepoBindingRow, approved: Approved | undefined, now: DeployFiles) => {
-  const version = (at: ReleasedTag, file: DeployFile | undefined) => {
-    if (file === undefined) return undefined
-
-    if (file.status === 'absent') return `none at ${tagText(at.tag)}`
-
-    if (file.status === 'unread') return `unread at ${tagText(at.tag)}`
-    const page = forgePage(binding, at.revision, file)
-
-    return page === undefined ? `${file.hash.slice(0, 12)} at ${tagText(at.tag)}` : `[at ${tagText(at.tag)}](${page})`
-  }
-
+/** What a person is asked to approve: each file that is not as it was last approved, at both tags. */
+const questionOf = (
+  binding: RepoBindingRow,
+  deploy: { readonly target: string; readonly tag: string },
+  approved: Approved | undefined,
+  now: DeployFiles,
+  adminsReadIt: boolean
+): DeployFilesQuestion => {
   const before = new Map(approved?.filesJson.map(file => [file.path, file]))
   const after = new Map(now.files.map(file => [file.path, file]))
 
-  return [...new Set([...after.keys(), ...before.keys()])].toSorted().flatMap(path => {
+  const files = [...new Set([...after.keys(), ...before.keys()])].toSorted().flatMap((path): DeployFileChange[] => {
     const [was, is] = [before.get(path), after.get(path)]
 
     if (was !== undefined && is !== undefined && isSameFile(was, is)) return []
 
-    const change =
-      is?.status === 'unread'
-        ? `Kitman could not read it: ${shown(is.reason)}`
-        : is === undefined
-          ? 'no longer a deploy file'
-          : approved !== undefined && was === undefined
-            ? 'not a deploy file before'
-            : undefined
-
-    const versions = [
-      ...(approved === undefined ? [] : [version(approved, was)]),
-      is?.status === 'unread' ? undefined : version(now, is)
-    ].filter(part => part !== undefined)
-
-    return [`- ${shown(path)}: ${[...(change === undefined ? [] : [change]), ...versions].join(', ')}`]
+    return [
+      {
+        path: visibleText(path),
+        ...(approved === undefined || was === undefined
+          ? undefined
+          : { approved: shownDeployFile(binding, approved, was) }),
+        ...(is === undefined ? undefined : { asked: shownDeployFile(binding, now, is) })
+      }
+    ]
   })
+
+  return {
+    target: deploy.target,
+    tag: visibleText(deploy.tag),
+    scriptTag: visibleText(now.tag),
+    ...(approved === undefined ? undefined : { approvedTag: visibleText(approved.tag) }),
+    files,
+    adminsReadIt
+  }
 }
 
-const promptOf = (
-  binding: RepoBindingRow,
-  deploy: { readonly target: string; readonly deployed: string },
-  approved: Approved | undefined,
-  files: DeployFiles,
-  adminsReadIt: boolean
-) => {
-  const { target } = deploy
-  const [deployed, script] = [tagText(deploy.deployed), tagText(files.tag)]
+const versionText = (version: DeployFileVersion) => {
+  const tag = tagText(version.tag)
+
+  if (version.status === 'absent') return `none at ${tag}`
+
+  if (version.status === 'unread') return `unread at ${tag}`
+
+  return version.url === undefined ? `${version.hash.slice(0, 12)} at ${tag}` : `[at ${tag}](${version.url})`
+}
+
+/** A line for a changed file, linking both versions. */
+const changedLine = ({ path, approved, asked }: DeployFileChange, isFirst: boolean) => {
+  const change =
+    asked?.status === 'unread'
+      ? `Kitman could not read it: ${shown(asked.reason)}`
+      : asked === undefined
+        ? 'no longer a deploy file'
+        : !isFirst && approved === undefined
+          ? 'not a deploy file before'
+          : undefined
+
+  const parts = [
+    change,
+    approved === undefined ? undefined : versionText(approved),
+    asked === undefined || asked.status === 'unread' ? undefined : versionText(asked)
+  ]
+
+  return `- ${shown(path)}: ${parts.filter(part => part !== undefined).join(', ')}`
+}
+
+/** The Question in words, for wherever its `deployFiles` are not shown. */
+const promptOf = ({ target, tag, scriptTag, approvedTag, files, adminsReadIt }: DeployFilesQuestion) => {
+  const [deployed, script] = [tagText(tag), tagText(scriptTag)]
   const runs = script === deployed ? deployed : `${deployed}, with the deploy script of ${script}`
 
   const why =
-    approved === undefined
+    approvedTag === undefined
       ? `No person has approved the deploy files of ${target} yet. These are the files at ${script} that decide what its deploy runs:`
-      : `These deploy files of ${target} are not as a person last approved them, at ${tagText(approved.tag)}:`
+      : `These deploy files of ${target} are not as a person last approved them, at ${tagText(approvedTag)}:`
 
   return [
     why,
-    changedLines(binding, approved, files).join('\n'),
+    files.map(file => changedLine(file, approvedTag === undefined)).join('\n'),
     ...(adminsReadIt
       ? []
       : [
@@ -235,10 +237,12 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
 
     const admins = yield* workspaceAdminsOf(tx, run.workspaceId)
     const adminsReadIt = (yield* readersOf(tx, run.id, admins)).length > 0
+    const question = questionOf(binding, { target, tag: released.deployed.tag }, approved, files, adminsReadIt)
+    const isUnread = question.files.some(({ asked }) => asked?.status === 'unread')
     const id = createId()
     const deferredName = `deploy-approval/${id}`
 
-    const [question] = yield* tx
+    const [asked] = yield* tx
       .insert(questions)
       .values({
         id,
@@ -248,25 +252,28 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
         stepKey: verification.step,
         waitId: `${run.id}:${deferredName}`,
         deferredName,
-        prompt: promptOf(binding, { target, deployed: released.deployed.tag }, approved, files, adminsReadIt),
+        prompt: promptOf(question),
         options: [approveOption, refuseOption],
         optionDescriptionsJson: {
-          [approveOption]: `Runs this deploy with the Secrets of ${target}, and later ones without asking while these files stay as they are`,
+          [approveOption]: isUnread
+            ? `Runs this deploy alone with the Secrets of ${target}, and the next one asks again`
+            : `Runs this deploy with the Secrets of ${target}, and later ones without asking while these files stay as they are`,
           [refuseOption]: 'Runs nothing, and the Deploy ends not deployed'
         },
         humanOnly: true,
         approvesDeployId: verification.id,
         approvesDeployFilesJson: files,
+        deployFilesQuestionJson: question,
         // Those who name a target's Runners.
         responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true }
       })
       .returning()
 
-    if (question === undefined) return
+    if (asked === undefined) return
 
-    yield* runQuestionAskedIn(tx, run, { id, name: question.stepKey, humanOnly: true, at: now })
+    yield* runQuestionAskedIn(tx, run, { id, name: asked.stepKey, humanOnly: true, at: now })
 
-    const waiting = { run, kind: 'question_waiting', cause: question.waitId, shown: question.stepKey } as const
+    const waiting = { run, kind: 'question_waiting', cause: asked.waitId, shown: asked.stepKey } as const
 
     if (adminsReadIt)
       return yield* Effect.forEach(admins, addressee => notify(tx, { ...waiting, addressee }), { discard: true })

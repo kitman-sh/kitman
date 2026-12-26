@@ -6,7 +6,9 @@ import {
   type WorkUnit
 } from '@kitman/core'
 import {
-  AcceptedDeploy,
+  acceptableDeploy,
+  acceptDeployCommand,
+  type AcceptedDeploy,
   deployTargetVariable,
   DeployVariableName,
   isCloneAddressOf,
@@ -17,8 +19,6 @@ import { redactCredentials } from '@kitman/core/redaction'
 import * as Schema from 'effect/Schema'
 import { repositoryUrl } from './repo-materializer'
 import { isNamedDeploy } from './runner-replica'
-
-const isAcceptable = Schema.is(AcceptedDeploy)
 
 const isVariableName = Schema.is(DeployVariableName)
 
@@ -77,15 +77,10 @@ export const deployRefusal = (
 
   const { repoBinding } = work
 
-  const asked = {
-    host: repoBinding.host.toLowerCase(),
-    path: `${repoBinding.owner}/${repoBinding.name}`,
-    target: deploy.env?.[deployTargetVariable] || defaultDeployTarget
-  }
-
   // Only words that cannot carry another command go into the one a person may paste.
-  if (!isAcceptable(asked))
-    return 'This machine refused a deploy whose repository or Deploy Target has an invalid name.'
+  const asked = acceptableDeploy(repoBinding, deploy.env?.[deployTargetVariable] || defaultDeployTarget)
+
+  if (asked === undefined) return 'This machine refused a deploy whose repository or Deploy Target has an invalid name.'
 
   const named = `${repositoryOnForgeText(asked)} to ${asked.target}`
   const variables = variablesOf(deploy)
@@ -96,8 +91,14 @@ export const deployRefusal = (
   const accepted = machine.accepted.find(other => isSameDeploy(other, asked))
   const unnamed = variables.filter(name => accepted?.variables?.includes(name) !== true)
   const names = unnamed.join(',')
-  const allow = names === '' ? '' : ` --allow ${names.length > namesMax ? '<name>,<name>' : names}`
-  const toAccept = `run \`kitman runner deploys accept ${repositoryOnForgeText(asked)} ${asked.target}${allow}\` on it.`
+
+  const command = acceptDeployCommand({
+    repository: repositoryOnForgeText(asked),
+    target: asked.target,
+    variables: names.length > namesMax ? ['<name>', '<name>'] : unnamed
+  })
+
+  const toAccept = `run \`${command}\` on it.`
 
   const readFirst =
     names === ''

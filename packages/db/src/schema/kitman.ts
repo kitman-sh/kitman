@@ -120,6 +120,7 @@ import type {
   TaskMemberCapability,
   TaskMemberRole,
   QuestionSplit,
+  DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
   SkippedChoice,
@@ -2782,6 +2783,8 @@ export const questions = pgTable(
     /** Answering `Approve` approves these deploy files for the target of this deploy, a verification; `Refuse` ends it. */
     approvesDeployId: text('approves_deploy_id'),
     approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
+    /** What it shows of them, with the versions last approved, which its answer replaces; null for one asked before it was kept. */
+    deployFilesQuestionJson: jsonb('deploy_files_question_json').$type<DeployFilesQuestion>(),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
