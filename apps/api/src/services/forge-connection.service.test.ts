@@ -14,6 +14,7 @@ import {
   forgeApiBase,
   forgeCapabilities,
   forgeProviderAccess,
+  toConnection,
   validateProviderAuth
 } from './forge-connection.service'
 import { forgeFetch, forgeHttpClient, forgeJson, HostResolver, withForgeTls } from './forge-http'
@@ -48,6 +49,31 @@ describe('bindingWebhooks', () => {
         { connectionId: 'fc-1', status: 'active' }
       ])
     ).toBe('active')
+  })
+})
+
+describe('toConnection', () => {
+  const row = (makesRunnerTokens: boolean | null): typeof integrations.$inferSelect => ({
+    id: 'fc-1',
+    workspaceId: 'workspace-1',
+    provider: 'gitlab',
+    connectionKey: '7',
+    status: 'connected',
+    encryptedCredentialsJson: null,
+    settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' },
+    connectedAt: null,
+    disconnectedAt: null,
+    makesRunnerTokens,
+    runnerTokenNoticeDue: false,
+    runnerTokenGraceEndsAt: null,
+    createdAt: toDate(0),
+    updatedAt: toDate(0)
+  })
+
+  test('says whether a GitLab makes Runners tokens only once its version was read', () => {
+    expect(toConnection(row(true)).makesRunnerTokens).toBe(true)
+    expect(toConnection(row(false)).makesRunnerTokens).toBe(false)
+    expect(toConnection(row(null))).not.toHaveProperty('makesRunnerTokens')
   })
 })
 

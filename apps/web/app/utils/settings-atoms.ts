@@ -1,6 +1,13 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanClientError } from '@kitman-sh/sdk/effect'
-import type { DeployBindingCreate, NetworkHostEffect, NetworkHostScope, RepositoryReadiness } from '@kitman/core'
+import type {
+  DeployBindingCreate,
+  NetworkHostEffect,
+  NetworkHostScope,
+  RepositoryReadiness,
+  RepoTokenPurpose,
+  RepoTokenSummary
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -193,6 +200,52 @@ export const networkHostChangeAtom = kitmanRuntime.fn(
         : api.removeNetworkHost(change.workspaceId, change.host, at)
     ).pipe(Reactivity.mutation([networkHostsKey(change.workspaceId)]))
   }
+)
+
+const repoTokensKey = (workspaceId: string) => `workspace:${workspaceId}:repo-tokens`
+
+/**
+ * The tokens entered for each of the repositories whose ids `repoBindingIds` joins with commas, never their values;
+ * undefined for one that could not be read.
+ */
+export const repoTokensAtom = Atom.family((workspaceId: string) =>
+  Atom.family((repoBindingIds: string) =>
+    kitmanRuntime
+      .atom(
+        withApi(api =>
+          Effect.map(
+            Effect.forEach(
+              repoBindingIds.split(',').filter(id => id !== ''),
+              id =>
+                api.listRepoTokens(workspaceId, id).pipe(
+                  Effect.map(({ items }): readonly RepoTokenSummary[] | undefined => items),
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.map(items => [id, items] as const)
+                ),
+              { concurrency: 8 }
+            ),
+            read => new Map(read)
+          )
+        )
+      )
+      .pipe(Atom.withReactivity([repoTokensKey(workspaceId)]))
+  )
+)
+
+type RepoTokenChange = RepositoryScope & { readonly purpose: RepoTokenPurpose } & (
+    | { readonly kind: 'set'; readonly token: string }
+    | { readonly kind: 'remove' }
+  )
+
+/** Enters or removes a repository's token; each forge connection has its own, so one's write never cancels another's. */
+export const repoTokenChangeAtom = Atom.family((_connectionId: string) =>
+  kitmanRuntime.fn((change: RepoTokenChange) =>
+    withApi<unknown, KitmanClientError>(api =>
+      change.kind === 'set'
+        ? api.setRepoToken(change.workspaceId, change.repoBindingId, change.purpose, { token: change.token })
+        : api.removeRepoToken(change.workspaceId, change.repoBindingId, change.purpose)
+    ).pipe(Reactivity.mutation([repoTokensKey(change.workspaceId)]))
+  )
 )
 
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */

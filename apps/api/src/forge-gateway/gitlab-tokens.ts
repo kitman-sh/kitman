@@ -1,4 +1,10 @@
-import type { ForgeAccessPurpose, RepoTokenPurpose } from '@kitman/core'
+import {
+  enteredTokenNeeds,
+  type ForgeAccessPurpose,
+  gitlabPermissionLabels,
+  gitlabTokenReadsItself,
+  type RepoTokenPurpose
+} from '@kitman/core'
 import { parseDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -10,29 +16,6 @@ import { tokenRequestFailure } from './errors'
 const firstVersion = { major: 19, minor: 2 }
 
 const permissions = { fetch: 'download_code', push: 'push_code' } as const satisfies Record<ForgeAccessPurpose, string>
-
-/** What a token a person enters must hold, for each purpose. */
-const enteredTokenNeeds = {
-  fetch: { permissions: [permissions.fetch], scope: 'read_repository' },
-  push: { permissions: [permissions.push], scope: 'write_repository' },
-  // Older GitLab limits no token to what an agent may do.
-  agent: {
-    permissions: ['read_project', permissions.fetch, 'read_merge_request', 'create_work_item'],
-    scope: undefined
-  }
-} as const satisfies Record<RepoTokenPurpose, { permissions: readonly string[]; scope: string | undefined }>
-
-/** The one permission on its person's account a token needs, for GitLab to tell it what it may do. */
-const readsItself = 'read_personal_access_token'
-
-/** Each permission as GitLab's token page names it. */
-const permissionLabels = {
-  download_code: 'Code: Download',
-  push_code: 'Code: Push',
-  read_project: 'Project: Read',
-  read_merge_request: 'Merge Request: Read',
-  create_work_item: 'Work Item: Create'
-} as const
 
 const dayMs = 86_400_000
 
@@ -320,7 +303,7 @@ export const checkEnteredToken = (
 
     const onAccount = (scopes ?? [])
       .flatMap(scope => (scope.access === 'user' ? scope.permissions : []))
-      .filter(permission => permission !== readsItself)
+      .filter(permission => permission !== gitlabTokenReadsItself.permission)
 
     // Some of these make further tokens, which reach whatever the person does.
     if (onAccount.length > 0)
@@ -338,7 +321,7 @@ export const checkEnteredToken = (
 
     if (missing.length > 0)
       return yield* new BadRequestError(
-        `This token lacks ${missing.map(permission => permissionLabels[permission]).join(', ')}. A token for ${purpose} needs it on ${fullName}`
+        `This token lacks ${missing.map(permission => gitlabPermissionLabels[permission]).join(', ')}. A token for ${purpose} needs it on ${fullName}`
       )
 
     return { expiresAt }

@@ -106,7 +106,8 @@ GitLab's status and names the command that enters a token instead.
 
 ### Where Kitman cannot make a token
 
-A GitLab older than 19.2, or one that refuses to make a token, needs one entered for each repository and purpose:
+A GitLab older than 19.2, or one that refuses to make a token, needs one entered for each repository and purpose, under
+**Settings → Forges** or with the CLI:
 
 ```sh
 printf %s "$TOKEN" | kitman repo token set <owner/name> --purpose fetch

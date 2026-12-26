@@ -57,6 +57,34 @@ export const RepoTokenPurpose = Schema.Literals(RepoTokenPurposes)
 
 export type RepoTokenPurpose = (typeof RepoTokenPurpose)['Type']
 
+/** Each permission of a fine-grained GitLab token that a purpose needs, as GitLab's token page names it. */
+export const gitlabPermissionLabels = {
+  download_code: 'Code: Download',
+  push_code: 'Code: Push',
+  read_project: 'Project: Read',
+  read_merge_request: 'Merge Request: Read',
+  create_work_item: 'Work Item: Create'
+} as const
+
+/** The one permission on its person's account a fine-grained token needs, for GitLab to tell it what it may do. */
+export const gitlabTokenReadsItself = {
+  permission: 'read_personal_access_token',
+  label: 'Personal Access Token: Read'
+} as const
+
+/**
+ * What an entered token must hold for each purpose: the `permissions` of a fine-grained token, from GitLab 19.2, or the
+ * `scope` of a project access token on an older one, which limits no token to what an agent may do.
+ */
+export const enteredTokenNeeds = {
+  fetch: { permissions: ['download_code'], scope: 'read_repository' },
+  push: { permissions: ['push_code'], scope: 'write_repository' },
+  agent: { permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item'], scope: undefined }
+} as const satisfies Record<
+  RepoTokenPurpose,
+  { permissions: readonly (keyof typeof gitlabPermissionLabels)[]; scope: string | undefined }
+>
+
 /** The command that enters a repository's token, as a person runs it. */
 export const repoTokenSetCommand = (repository: string, purpose: string) =>
   `<command> | kitman repo token set ${repository} --purpose ${purpose}`
