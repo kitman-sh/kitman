@@ -33,6 +33,7 @@ import {
   unsettledIds,
   withoutOutput
 } from './change-request-body'
+import { Conclusion, conclusionClaims, revisedConclusionGuidance } from './conclusion'
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
@@ -130,7 +131,9 @@ const rally = {
   /** The rounds that could not merge the target in, since the last one that could. */
   conflicts: Schema.Array(Schema.String),
   /** The reproducing check as last bound, when the rally was given one. */
-  reproducing: Schema.optionalKey(SuggestedCheck)
+  reproducing: Schema.optionalKey(SuggestedCheck),
+  /** The conclusion as last revised, when the rally was given one. */
+  conclusion: Schema.optionalKey(Conclusion)
 }
 
 /** Nothing blocks. */
@@ -192,6 +195,10 @@ const given = {
   reproducing: Schema.optional(SuggestedCheck).annotate({
     description:
       "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up."
+  }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description:
+      "An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has."
   }),
   fixer: Schema.String.annotate({
     description: "The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in."
@@ -374,7 +381,8 @@ export const reviewed = step('reviewed', {
         deliveredBy,
         outOfScopeFindings = [],
         answeredCriteria,
-        judgedCriteria
+        judgedCriteria,
+        conclusion
       } = payload
 
       // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
@@ -433,7 +441,7 @@ export const reviewed = step('reviewed', {
             ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
             ...(outcome === undefined ? undefined : { outcome }),
             ...checked,
-            claims
+            claims: conclusion === undefined ? claims : [...claims, ...conclusionClaims(conclusion)]
           })
 
           return {
@@ -515,8 +523,20 @@ export class Fixed extends Schema.TaggedClass<Fixed>()('Fixed', {
   claims: Schema.Array(Schema.String),
   rebuttals: Schema.Array(Rebuttal),
   /** The reproducing check re-bound by the fixer, as its test was renamed or moved. */
-  reproducing: Schema.optionalKey(SuggestedCheck)
+  reproducing: Schema.optionalKey(SuggestedCheck),
+  /** The conclusion as the fix changed it. */
+  conclusion: Schema.optionalKey(Conclusion)
 }) {}
+
+const ConcludingFix = {
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'The whole conclusion, when your fix changed it or its sources; left out otherwise.'
+  })
+}
+
+const ConcludingFixOrRebuttal = Schema.Struct({ ...FixOrRebuttal.fields, ...ConcludingFix })
+
+const ConcludingFixOnly = Schema.Struct({ ...FixOnly.fields, ...ConcludingFix })
 
 const Rebound = {
   reproducing: Schema.optional(Rebinding).annotate({
@@ -530,10 +550,11 @@ export const fixed = step('fixed', {
     fixer: given.fixer,
     prompt: Schema.String,
     rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' }),
-    reproducing: given.reproducing
+    reproducing: given.reproducing,
+    conclusion: given.conclusion
   },
   success: Fixed,
-  run: ({ fixer, prompt, rebuts, reproducing }) =>
+  run: ({ fixer, prompt, rebuts, reproducing, conclusion }) =>
     Effect.gen(function* () {
       const fix = agent(fixer)
 
@@ -563,11 +584,22 @@ export const fixed = step('fixed', {
         return new Fixed({ claims, rebuttals, ...(check === undefined ? undefined : { reproducing: check }) })
       }
 
-      const { claims, rebuttals } = rebuts
-        ? yield* fix('fix', { prompt, output: FixOrRebuttal })
-        : yield* Effect.as(fix('fix', { prompt, output: FixOnly }), { claims: [], rebuttals: [] })
+      const told = conclusion === undefined ? prompt : `${prompt}\n\n${revisedConclusionGuidance(conclusion)}`
 
-      return new Fixed({ claims, rebuttals })
+      const answered: Pick<Fixed, 'claims' | 'rebuttals'> & { readonly conclusion?: Conclusion | undefined } = rebuts
+        ? yield* fix('fix', {
+            prompt: told,
+            output: conclusion === undefined ? FixOrRebuttal : ConcludingFixOrRebuttal
+          })
+        : {
+            claims: [],
+            rebuttals: [],
+            ...(yield* fix('fix', { prompt: told, output: conclusion === undefined ? FixOnly : ConcludingFixOnly }))
+          }
+
+      const { claims, rebuttals, conclusion: revised } = answered
+
+      return new Fixed({ claims, rebuttals, ...(revised === undefined ? undefined : { conclusion: revised }) })
     })
 })
 
@@ -620,7 +652,7 @@ export const rallied = step('rallied', {
       let previous: readonly string[] | undefined
       let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
       const shown: ShownFailure[] = []
-      let { reproducing, extra } = payload
+      let { reproducing, extra, conclusion } = payload
 
       // A re-bound reproducing check runs on every head after, in place of the one it re-binds.
       const rebind = (check: Check) => {
@@ -633,6 +665,7 @@ export const rallied = step('rallied', {
           ...payload,
           extra,
           reproducing,
+          conclusion,
           round,
           claims: [...claims],
           rebuttals,
@@ -673,7 +706,8 @@ export const rallied = step('rallied', {
             conflicts,
             outOfScope,
             blockingCounts,
-            ...(reproducing === undefined ? undefined : { reproducing })
+            ...(reproducing === undefined ? undefined : { reproducing }),
+            ...(conclusion === undefined ? undefined : { conclusion })
           })
         }
 
@@ -730,7 +764,8 @@ export const rallied = step('rallied', {
             conflicts,
             outOfScope,
             blockingCounts,
-            ...(reproducing === undefined ? undefined : { reproducing })
+            ...(reproducing === undefined ? undefined : { reproducing }),
+            ...(conclusion === undefined ? undefined : { conclusion })
           }
 
           switch (decision.reason) {
@@ -751,10 +786,13 @@ export const rallied = step('rallied', {
           fixer: payload.fixer,
           prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
           rebuts: fixesOpen,
-          reproducing
+          reproducing,
+          conclusion
         })
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)
+
+        conclusion = fix.conclusion ?? conclusion
 
         verified = afterFix === undefined ? undefined : (yield* afterFixed({ afterFix })).head
         claims.push(

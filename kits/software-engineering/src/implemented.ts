@@ -11,6 +11,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
+import { Conclusion, conclusionGuidance } from './conclusion'
 import { caseOf, numberedCases } from './out-of-scope'
 import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck, setUpWith } from './reproducing-test'
 import { splitOffTo, TaskSplitEntry } from './task-split'
@@ -34,6 +35,8 @@ const Change = Schema.Struct({
   documented: Schema.optional(Schema.Array(SuggestedCheck)),
   /** The check that rolls a migration back; Kitman runs it on every head. */
   rollback: Schema.optional(SuggestedCheck),
+  /** What an investigation found, with its sources; required for that Outcome. */
+  conclusion: Schema.optional(Conclusion),
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
   /** Checks to run when the base branch declares none: those the change adds, or from its package scripts or CI config. */
@@ -64,7 +67,7 @@ const outcomeGuidance = {
   feature: 'Deliver the whole scope; review checks it was met.',
   bug: 'Your failing test is already in place: make it pass.',
   refactor: "Keep behaviour exactly as it is; the repository's checks must pass before and after.",
-  investigation: 'Investigate and report what you found, with its sources.',
+  investigation: `Investigate, and make the change to the repository the work asks for, such as a research note. ${conclusionGuidance}`,
   docs: `Name, in \`documented\`, a check for each command you documented that runs exactly it. ${proofGuidance}`,
   migration: `Name, in \`rollback\`, the check that rolls the migration back. ${proofGuidance}`,
   performance: 'Make it faster without changing behaviour.'
@@ -88,6 +91,8 @@ const namedChecksGuidance =
   'Name in `checks` the commands that test, lint and typecheck it: the checks your change adds, each by the command that runs it, such as `mise run test`, or else the commands of its package scripts or CI config. Give each a `name` of letters, digits, `.`, `_`, `:` and `-` only, such as `unit-tests`; Kitman runs them and labels them as suggested by you.'
 
 const checksGuidance = `Kitman reads a repository's checks at the base branch, as it was before your change. If it declared none there, in a kitman.config.ts or as conventional tasks, Kitman runs only the ones you name, even when your change adds the repository's first checks. ${namedChecksGuidance}`
+
+const conclusionPrompt = `You gave no conclusion for this investigation. Change nothing in the workspace. ${conclusionGuidance}`
 
 const checksPrompt = [
   'The base branch declares no checks, in a kitman.config.ts or as conventional tasks, and you named none in `checks`, so Kitman has nothing to verify your change with. Kitman does not read the checks your change adds until it is merged.',
@@ -241,6 +246,24 @@ const runnableProofs = (
     }
   })
 
+const Concluded = Schema.Struct({ conclusion: Conclusion })
+
+/** An investigation's conclusion, asked for once more when the implementer gave none; no other Outcome has one. */
+const concluded = (outcome: LoopOutcome | undefined, given: Conclusion | undefined, domain: WorkDomain | undefined) => {
+  if (outcome !== 'investigation') return Effect.undefined
+
+  return given === undefined
+    ? Effect.map(
+        implementer('conclusion', {
+          prompt: conclusionPrompt,
+          output: Concluded,
+          ...(domain === undefined ? undefined : { domain })
+        }),
+        answer => answer.conclusion
+      )
+    : Effect.succeed(given)
+}
+
 const NamedChecks = Schema.Struct({ checks: Schema.Array(SuggestedCheck) })
 
 /**
@@ -292,7 +315,8 @@ export class Implemented extends Schema.TaggedClass<Implemented>()('Implemented'
 
 /**
  * Has the Loop's `implementer`, or its `planned-implementer` for a plan-reviewed Task's first implementation, implement the Task or words and answer the Task's acceptance criteria, sending what is
- * missing or unmet back once, and asking it once for checks when it named none and the base branch declares none.
+ * missing or unmet back once, and asking it once for checks when it named none and the base branch declares none, and once for
+ * an investigation's conclusion when it gave none.
  */
 export const implemented = step('implemented', {
   payload: {
@@ -353,12 +377,16 @@ export const implemented = step('implemented', {
         ...(domain === undefined ? undefined : { domain })
       }
 
-      const { reproducing: rebinding, ...change } = yield* planReviewed === true
-        ? plannedImplementer('implement', work)
-        : implementer('implement', work)
+      const {
+        reproducing: rebinding,
+        conclusion: given,
+        ...change
+      } = yield* planReviewed === true ? plannedImplementer('implement', work) : implementer('implement', work)
 
       const implementedWith =
         reproducing === undefined || rebinding === undefined ? reproducing : rebound(reproducing, rebinding)
+
+      const conclusion = yield* concluded(outcome, given, domain)
 
       // An empty list says the Task has none; only a missing one goes back.
       const unanswered = taskId !== undefined && change.criteria === undefined
@@ -404,6 +432,7 @@ export const implemented = step('implemented', {
       return new Implemented({
         ...named,
         ...(yield* runnableProofs(outcome, named, reproducingNow ?? reproducing)),
+        ...(conclusion === undefined ? undefined : { conclusion }),
         criteria: oneAnswerEach(criteria),
         ...(reproducingNow === undefined ? undefined : { reproducing: reproducingNow })
       })

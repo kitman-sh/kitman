@@ -2,6 +2,10 @@
   "backport": [],
   "build": [
     {
+      "name": "deliverable",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "reproduced",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.reproduced"
