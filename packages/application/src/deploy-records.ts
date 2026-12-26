@@ -1,16 +1,26 @@
 import {
+  acceptableDeploy,
   canonicalSha256,
   createId,
   defaultDeployTarget,
   deployEvent,
   deployFinishedEvent,
   DeployTargetName,
+  deployTargetVariable,
+  deployVariableMax,
+  DeployVariableName,
   deployStatusOf,
+  isSameDeploy,
   orderedDeployTargets,
+  repositoryOnForgeText,
   RunningDeployStatuses,
   runsDeployedTag,
+  type AcceptedDeploy,
   type Deploy,
+  type DeployFilesApproval,
   type DeployStatus,
+  type DeployTargetConsent,
+  type DeployTargetRunner,
   type DeployTargetRunning,
   type DeployTargets,
   type DeployTargetState,
@@ -20,13 +30,25 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { guard } from '@kitman/core/schema'
 import { currentDate, toDate } from '@kitman/core/time'
-import { deploys, releases, repoBindings, runners, teamDeliverySettings } from '@kitman/db'
+import {
+  deployApprovals,
+  deploys,
+  releases,
+  repoBindings,
+  runners,
+  runs,
+  runVerifications,
+  secrets,
+  teamDeliverySettings
+} from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { shownDeployFile, visibleText } from './deploy-file-versions'
 import { ApplicationError } from './errors'
 import { storeEventIn } from './event.service'
+import { deployTargetRead, isDeployVerification } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { usualRepoBinding } from './program-run/admission'
 import { runnerServesRepository } from './runner-eligibility'
@@ -531,20 +553,128 @@ export const latestDeploysOfTags = (
     return latest
   })
 
-const runnerNames = (db: Transaction, runnerIds: readonly string[]) =>
+/** The Runners the targets of `binding` name, by id, each with the deploys its machine reports it accepts. */
+const namedRunners = (db: Transaction, binding: BindingRow, runnerIds: readonly string[]) =>
   runnerIds.length === 0
-    ? Effect.succeed(new Map<string, string>())
-    : Effect.map(
-        db
-          .select({ id: runners.id, name: runners.name })
-          .from(runners)
-          .where(inArray(runners.id, [...runnerIds])),
-        rows => new Map(rows.map(row => [row.id, row.name]))
+    ? Effect.succeed([])
+    : db
+        .select({
+          id: runners.id,
+          name: runners.name,
+          role: runners.role,
+          accepted: sql<readonly AcceptedDeploy[] | null>`${runners.capabilitiesJson}->'acceptedDeploys'`,
+          serves: sql<boolean>`(${runners.status} = 'active' AND ${runnerServesRepository(sql`${runners.id}`, repoBindings)})`
+        })
+        .from(runners)
+        .innerJoin(repoBindings, eq(repoBindings.id, binding.id))
+        .where(inArray(runners.id, [...runnerIds]))
+
+type NamedRunner = Effect.Success<ReturnType<typeof namedRunners>>[number]
+
+const shownRunner = (
+  id: string,
+  runner: NamedRunner | undefined,
+  deploy: AcceptedDeploy | undefined
+): DeployTargetRunner => {
+  if (runner === undefined) return { id, name: id, outOfReach: true }
+  const accepted = deploy && runner.accepted?.find(other => isSameDeploy(other, deploy))
+
+  return {
+    id,
+    name: runner.name,
+    ...(runner.role === null ? undefined : { role: runner.role }),
+    ...(accepted === undefined ? undefined : { accepts: accepted.variables ?? [] }),
+    ...(runner.serves ? undefined : { outOfReach: true })
+  }
+}
+
+const isVariableName = guard(DeployVariableName)
+
+type ApprovalRow = typeof deployApprovals.$inferSelect
+
+/**
+ * What the deploys to each target that names Runners set beside their target, by name: the Secrets set for the target,
+ * and what the Loop of its newest known deploy set. Those of Teams hidden from the reader are left out.
+ */
+const deployVariables = (
+  db: Transaction,
+  reader: DeployReader,
+  repoBindingId: string,
+  known: {
+    readonly targets: readonly string[]
+    readonly latest: readonly DeployRow[]
+    readonly approvals: readonly ApprovalRow[]
+  }
+) =>
+  Effect.gen(function* () {
+    const names = new Map(known.targets.map(target => [target, new Set<string>()]))
+
+    if (names.size === 0) return names
+
+    const kept = yield* db
+      .selectDistinct({ target: secrets.deployTarget, name: secrets.name, teamId: secrets.teamId })
+      .from(secrets)
+      .where(and(eq(secrets.deployRepoBindingId, repoBindingId), inArray(secrets.deployTarget, [...known.targets])))
+
+    // Found by id or Run, as no index serves a repository's deploys.
+    const launchedBy = or(
+      inArray(
+        runVerifications.id,
+        known.approvals.map(approval => approval.verificationId)
+      ),
+      inArray(
+        runVerifications.runId,
+        known.latest.flatMap(deploy => deploy.runId ?? [])
       )
+    )
+
+    const launched = yield* db
+      .select({ target: deployTargetRead, command: runVerifications.commandJson, teamId: runs.teamId })
+      .from(runVerifications)
+      .innerJoin(runs, eq(runs.id, runVerifications.runId))
+      .where(and(eq(runVerifications.repoBindingId, repoBindingId), isDeployVerification, launchedBy))
+      .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
+
+    const newest = new Map(launched.map(deploy => [deploy.target, deploy]))
+
+    const isShown = ({ teamId }: { readonly teamId: string | null }) =>
+      teamId === null || !reader.hiddenTeamIds.has(teamId)
+
+    for (const secret of kept.filter(isShown)) if (secret.target !== null) names.get(secret.target)?.add(secret.name)
+
+    for (const [target, deploy] of newest) {
+      if (!isShown(deploy)) continue
+
+      for (const name of [...Object.keys(deploy.command?.env ?? {}), ...(deploy.command?.secrets ?? [])])
+        names.get(target)?.add(name)
+    }
+
+    return names
+  })
+
+/** What a machine must accept to run the deploys `deploy` names; a name no machine accepts is left to its refusal. */
+const consentOf = (deploy: AcceptedDeploy, variables: ReadonlySet<string> = new Set()): DeployTargetConsent => ({
+  repository: repositoryOnForgeText(deploy),
+  variables: [...variables]
+    .filter(name => name !== deployTargetVariable && isVariableName(name))
+    .toSorted()
+    .slice(0, deployVariableMax)
+})
+
+const shownApproval = (binding: BindingRow, approval: ApprovalRow): DeployFilesApproval => ({
+  tag: visibleText(approval.tag),
+  files: approval.filesJson.map(file => ({
+    path: visibleText(file.path),
+    version: shownDeployFile(binding, approval, file)
+  })),
+  approvedByUserId: approval.approvedByUserId,
+  approvedAt: approval.approvedAt.toISOString()
+})
 
 /**
  * A repository's Deploy Targets, if the reader may see it: those it lists in its order, then any others with a Deploy or
- * Runners, by name, each with the Runners it names, what it runs and its latest Deploy.
+ * Runners, by name, each with the Runners it names, the deploy files last approved for it, what it runs and its latest
+ * Deploy.
  */
 export const deployTargetsOf = (db: Transaction, reader: DeployReader, repoBindingId: string) =>
   Effect.gen(function* () {
@@ -560,20 +690,39 @@ export const deployTargetsOf = (db: Transaction, reader: DeployReader, repoBindi
 
     const order = binding.deployTargetsJson
     const named = new Map(Object.entries(binding.deployTargetRunnersJson))
-    const names = yield* runnerNames(db, [...named.values()].flat())
+
+    const runnersNamed = new Map(
+      (yield* namedRunners(db, binding, [...new Set([...named.values()].flat())])).map(runner => [runner.id, runner])
+    )
+
+    const approvals = yield* db.select().from(deployApprovals).where(eq(deployApprovals.repoBindingId, binding.id))
+    const approvalOf = new Map(approvals.map(approval => [approval.target, approval]))
+
+    const variables = yield* deployVariables(db, reader, binding.id, {
+      targets: [...named.keys()],
+      latest: [...latest.values()].filter(deploy => named.has(deploy.target)),
+      approvals
+    })
+
     const known = new Set([...latest.keys(), ...named.keys()])
 
     const targets = orderedDeployTargets(order, [...known]).map((target): DeployTargetState => {
       const runs = running.get(target)
       const last = latest.get(target)
       const runnerIds = named.get(target)
+      const approval = approvalOf.get(target)
+      const deploy = acceptableDeploy(binding, target)
 
       return {
         target,
         listed: order.includes(target),
         ...(runnerIds === undefined
           ? undefined
-          : { runners: runnerIds.map(runnerId => ({ id: runnerId, name: names.get(runnerId) ?? runnerId })) }),
+          : {
+              runners: runnerIds.map(runnerId => shownRunner(runnerId, runnersNamed.get(runnerId), deploy)),
+              ...(deploy === undefined ? undefined : { consent: consentOf(deploy, variables.get(target)) })
+            }),
+        ...(approval === undefined ? undefined : { approval: shownApproval(binding, approval) }),
         ...(runs === undefined ? undefined : { running: runningOf(runs) }),
         ...(last === undefined ? undefined : { latest: shownDeploy(last, repository, reader) })
       }

@@ -1,0 +1,88 @@
+{
+  "title": "Go",
+  "repository": "https://github.com/basecamp/kamal-proxy",
+  "commit": "274d42aff96d69a81fcc924824b159904c5c312d",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global go@1.27.5 && go mod download",
+      "exitCode": 0,
+      "seconds": 7,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "go test ./...",
+      "exitCode": 0,
+      "seconds": 47,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 63,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "proxy.golang.org",
+      "class": "registries and their file hosts",
+      "countsUse": {
+        "how": "it logs the IP address and details of each request, and keeps IP addresses for up to 30 days",
+        "source": "https://proxy.golang.org/privacy"
+      },
+      "neededBy": "install",
+      "failure": "go: github.com/beorn7/perks@v1.0.1: Get \"https://proxy.golang.org/github.com/beorn7/perks/@v/v1.0.1.mod\": read tcp 100.96.0.2:36730->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://mise-versions.jdx.dev/data/go.toml attempt 1 failed after 35.6ms (transient): error sending request; retrying in 143.770106ms"
+    },
+    {
+      "address": "dl.google.com",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz attempt 3 failed after 1.6ms (transient): error sending request; retrying in 2.950721114s"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: golang:1.27.5: failed to resolve source metadata for docker.io/library/golang:1.27.5: failed to do request: Head \"https://registry-1.docker.io/v2/library/golang/manifests/1.27.5\": read tcp 100.96.0.2:49526->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:39252->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: golang:1.27.5: failed to resolve source metadata for docker.io/library/golang:1.27.5: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/78/78748f114251b…"
+    }
+  ],
+  "notes": [
+    "mise fetches every tool this project needs, so its image has to hold nothing more. It has no C compiler, which only a project that uses cgo needs.",
+    "`sum.golang.org` was not asked, as the project's `go.sum` holds every checksum. Measured by hand on 2026-12-26: without `go.sum`, `go mod download` failed when it could not reach `sum.golang.org`. A change that adds or updates a module needs it."
+  ]
+}
