@@ -34,6 +34,10 @@
     "has Codex 0.180.0 fix a failing test in an Environment with an API key and a fake model",
     "has Pi 1.11.0 fix a failing test in an Environment with an API key and a fake model",
     "has OpenCode 2.6.7 fix a failing test in an Environment with an API key and a fake model",
+    "runs a full-screen terminal under herdr-core in an Environment, to attach to, type into, resize and detach from",
+    "keeps a herdr-core terminal in an Environment through a restart of the machine's herdr-core, to attach to and type into again",
+    "keeps a herdr-core terminal in an Environment through a restart of the Engine, to attach to and type into again",
+    "keeps a herdr-core terminal in an Environment through a pause of its VM, to attach to and type into again",
     "answers from a VM started from saved state in under 5 s"
   ]
 }
