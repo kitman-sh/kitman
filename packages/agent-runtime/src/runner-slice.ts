@@ -201,6 +201,35 @@ export const dockerEndpoint: Effect.Effect<DockerEndpoint | undefined, never, Ch
     )
   })
 
+/** Where a Docker daemon that runs as root listens; a rootless one listens in its user's own directory. */
+const rootDockerSockets = ['/var/run/docker.sock', '/run/docker.sock']
+
+/**
+ * The socket through which this user reaches a Docker daemon that runs as root, which makes it root on the machine: one
+ * of `usual`, or the one its `docker` uses when root owns it. On macOS only a socket root owns: Docker's daemon runs
+ * in a VM there.
+ */
+export const reachedRootDockerSocket = (
+  usual: readonly string[] = rootDockerSockets,
+  platform: NodeJS.Platform = process.platform
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const endpoint = yield* dockerEndpoint
+    const configured = endpoint?.kind === 'unix' && !usual.includes(endpoint.path) ? [endpoint.path] : []
+
+    return yield* Effect.findFirst([...usual, ...configured], socket =>
+      Effect.gen(function* () {
+        const { uid } = yield* fs.stat(socket)
+
+        if (!(platform === 'linux' && usual.includes(socket)) && Option.getOrUndefined(uid) !== 0) return false
+        yield* fs.access(socket, { readable: true, writable: true })
+
+        return true
+      }).pipe(Effect.orElseSucceed(() => false))
+    ).pipe(Effect.map(Option.getOrUndefined))
+  })
+
 /** What asking this Runner's Docker found: none there, a daemon that did not answer, or the daemon and its endpoint. */
 export type DockerProbe =
   | { readonly kind: 'none' }

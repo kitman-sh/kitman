@@ -1,9 +1,16 @@
-import type { PairingCredentials, RepoBinding, RunnerCredentialProvisionInput } from '@kitman/core'
+import type {
+  AcceptedDeploy,
+  PairingCredentials,
+  RepoBinding,
+  RunnerCredentialProvisionInput,
+  RunnerRole
+} from '@kitman/core'
+import { acceptedDeployText } from '@kitman/core/accepted-deploy'
 import { onboardingTask } from '@kitman/core/repository-onboarding'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
-import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
+import { deployRunnerCapabilities, herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
 import { detectChecks, readConventions } from '@kitman/agent-runtime/repository-conventions'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
@@ -24,6 +31,7 @@ import * as Result from 'effect/Result'
 import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
+import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
 import { storeAgentCredential, storeSession, type StoredSession } from './auth'
 import { browserSession, clientFor, harnessSync, promptLine, resolveApiUrl, sessionForApiWithRefresh } from './commands'
 import { localConfigPath, readUserConfig, userHarnessSyncPath, writeUserConfig } from './config'
@@ -208,12 +216,28 @@ export function initCommand(args: readonly string[]) {
 /**
  * `kitman pair [<code>] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
  * stored session, keeps its Runner running and syncs its Harnesses. A code minted for a Runner pairs that Runner alone.
+ * With `--deploy <repository> <target> [--allow <name>,<name>]` that Runner has the role deploy, and this machine accepts
+ * that deploy, setting those variables.
  */
 export function pairCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const code = args[0]?.startsWith('-') === false ? args[0] : undefined
-    const { credentialFile, rest } = credentialFileFlag(code === undefined ? args : args.slice(1))
+    const deployFlag = yield* deployOfFlag(code === undefined ? args : args.slice(1))
+    const { deploy } = deployFlag
+    const { credentialFile, rest } = credentialFileFlag(deployFlag.rest)
     const flags = parseInitFlags(rest)
+
+    if (deploy !== undefined) {
+      if (credentialFile !== undefined)
+        return yield* new CliError({
+          message:
+            '--deploy records what this machine accepts, and --credential-file starts the Runner elsewhere; run kitman runner deploys accept <repository> <target> [--allow <name>,<name>] where it runs'
+        })
+
+      // What the record cannot take fails here, before the code is spent.
+      yield* withAcceptedDeploy(deploy)
+    }
+
     const apiUrl = yield* resolveApiUrl(flags.apiUrl)
 
     const step = (name: string, outcome: Outcome, detail: string) =>
@@ -223,7 +247,7 @@ export function pairCommand(args: readonly string[]) {
       if (credentialFile !== undefined)
         return yield* new CliError({ message: '--credential-file needs a Pairing Code minted for a Runner' })
 
-      return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', step)
+      return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', deploy, step)
     }
 
     const keys = yield* generateAgentKeyPair
@@ -232,7 +256,8 @@ export function pairCommand(args: readonly string[]) {
     const redeemed = yield* anonymous.redeemPairingCode({
       code,
       // SAFETY: generateAgentKeyPair returns an Ed25519 public JWK.
-      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey']
+      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey'],
+      ...(deploy === undefined ? undefined : { role: 'deploy' })
     })
 
     if ('runnerId' in redeemed) {
@@ -252,6 +277,8 @@ export function pairCommand(args: readonly string[]) {
       yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
       yield* step('Runner', 'set_up', redeemed.runnerId)
 
+      if (deploy !== undefined || redeemed.role === 'deploy') yield* joinForDeploys(redeemed.runnerId, deploy, step)
+
       return yield* runnerServiceStep(apiUrl, redeemed.runnerId, { fresh: true, keyed: true }, step)
     }
 
@@ -263,21 +290,44 @@ export function pairCommand(args: readonly string[]) {
           'This Pairing Code signed you in here and pairs no Runner, so there is no Runner credential to write. Run kitman pair to pair this machine as you, or mint a code with Pair a shared Runner.'
       })
 
-    yield* pairAsOwner(apiUrl, pairing, 'set_up', step)
+    yield* pairAsOwner(apiUrl, pairing, 'set_up', deploy, step)
   })
 }
 
-/** Keeps the owner's Runner on this machine running and syncs its Harnesses. */
+/** Keeps the Runner to deploys on this machine, which accepts `deploy`, and says when its user is root here. */
+const joinForDeploys = (
+  runnerId: string,
+  deploy: AcceptedDeploy | undefined,
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    yield* keepToDeploys(runnerId)
+
+    if (deploy !== undefined) {
+      const now = yield* acceptDeploy(deploy)
+
+      yield* step('Deploys', now.added ? 'set_up' : 'already', `accepts ${acceptedDeployText(now.deploy)}`)
+    }
+
+    const warning = yield* dockerRootWarning
+
+    if (warning !== undefined) yield* Console.log(warning)
+  })
+
+/** Keeps the owner's Runner on this machine running and syncs its Harnesses, which one that only deploys needs none of. */
 const pairAsOwner = (
   apiUrl: string,
   pairing: { readonly session: StoredSession; readonly workspaceId: string; readonly userId: string },
   login: Outcome,
+  deploy: AcceptedDeploy | undefined,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
     yield* step('Login', login, apiUrl)
-    yield* runnerStep(yield* clientFor(apiUrl, pairing.session), { apiUrl, ...pairing }, step)
+    yield* runnerStep(yield* clientFor(apiUrl, pairing.session), { apiUrl, deploy, ...pairing }, step)
     yield* adoptRunnerServices(apiUrl)
+
+    if (deploy !== undefined) return
 
     const detected = yield* detectHarnesses
 
@@ -291,6 +341,23 @@ const pairAsOwner = (
     const synced = yield* harnessSync(['sync'])
 
     yield* step('Harness', 'set_up', `${synced.join(', ')} synced`)
+  })
+
+/** What `--deploy <repository> <target> [--allow <name>,<name>]` names, and the other arguments. */
+const deployOfFlag = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    const at = args.indexOf('--deploy')
+
+    if (at === -1) return { deploy: undefined, rest: args }
+
+    const others = [...args.slice(0, at), ...args.slice(at + 3)]
+
+    if (others.at(-1) === '--allow') return yield* new CliError({ message: '--allow requires variable names' })
+
+    const allowed = others.filter((_, index) => others[index - 1] === '--allow')
+    const rest = others.filter((arg, index) => arg !== '--allow' && others[index - 1] !== '--allow')
+
+    return { deploy: yield* namedDeploy(args[at + 1], args[at + 2], allowed), rest }
   })
 
 const credentialFileFlag = (args: readonly string[]) => {
@@ -384,14 +451,16 @@ const runnerStep = (
     readonly session: StoredSession
     readonly workspaceId: string
     readonly userId: string
+    readonly deploy?: AcceptedDeploy | undefined
   },
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
     const name = yield* machineName
+    const role: RunnerRole | undefined = input.deploy === undefined ? undefined : 'deploy'
     const runners = (yield* client.listRunners(input.workspaceId)).items
 
-    const listed = runners.find(
+    const owned = runners.filter(
       runner =>
         runner.ownership.kind === 'personal' &&
         runner.ownership.ownerUserId === input.userId &&
@@ -399,13 +468,20 @@ const runnerStep = (
         runner.status === 'active'
     )
 
+    // Without `--deploy` a machine that joined only to deploy keeps that Runner, rather than gain one that runs agents.
+    const listed = owned.find(runner => runner.role === role) ?? (role === undefined ? owned[0] : undefined)
+
     const check = listed === undefined ? undefined : yield* herdrRunnerCredentialCheck(input.apiUrl, listed.id)
 
     const runner =
       listed ??
       (yield* client.registerRunner(input.workspaceId, {
         name,
-        capabilities: herdrRunnerCapabilities({ harnesses: yield* detectHarnesses }),
+        ...(role === undefined ? undefined : { role }),
+        capabilities:
+          role === undefined
+            ? herdrRunnerCapabilities({ harnesses: yield* detectHarnesses })
+            : deployRunnerCapabilities(),
         labels: ['kitman-runner', 'kitman-loop', 'herdr']
       })).runner
 
@@ -419,6 +495,8 @@ const runnerStep = (
       check === undefined ? 'set_up' : keyed ? 'repaired' : 'already',
       `${name}${check === undefined ? '' : credentialNote[check]}`
     )
+
+    if ((listed?.role ?? role) === 'deploy') yield* joinForDeploys(runner.id, input.deploy, step)
 
     yield* runnerServiceStep(input.apiUrl, runner.id, { fresh: listed === undefined, keyed }, step)
   })

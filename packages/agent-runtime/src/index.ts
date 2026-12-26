@@ -84,6 +84,8 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './deploy-consent'
+
 export * from './runner-host-cause'
 
 export * from './host-cause-reasons'

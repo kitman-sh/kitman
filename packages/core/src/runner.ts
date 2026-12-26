@@ -8,6 +8,7 @@ import {
   AgentHarnessIds,
   type AgentEnvironment as AgentEnvironmentValue
 } from './agent-environment'
+import { AcceptedDeploys } from './accepted-deploy'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
@@ -457,6 +458,8 @@ export const RunnerCapabilities = Schema.Struct({
    * would run the base branch's.
    */
   deployFromRelease: Schema.optionalKey(Schema.Boolean),
+  /** The deploys its machine accepts, as last reported: only a command there changes them. */
+  acceptedDeploys: Schema.optionalKey(AcceptedDeploys),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
@@ -2360,8 +2363,11 @@ export function runnerOwnershipFromStorage(input: {
   return { kind: 'workspace', teamAccess: 'selected' }
 }
 
-export function findForbiddenRunnerCapabilitiesPath<ValueType>(value: ValueType): string | undefined {
-  return findForbiddenRunnerValuePath(value, [])
+export function findForbiddenRunnerCapabilitiesPath(capabilities: RunnerCapabilities): string | undefined {
+  // `AcceptedDeploy` itself refuses a token and a local path, and `acme/task-scheduler` would read as an `sk-` key here.
+  const { acceptedDeploys: _acceptedDeploys, ...rest } = capabilities
+
+  return findForbiddenRunnerValuePath(rest, [])
 }
 
 export function matchRunnerReplicaForWork(input: {
