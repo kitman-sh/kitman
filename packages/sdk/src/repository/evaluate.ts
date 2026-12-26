@@ -12,12 +12,13 @@ import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } fr
 import {
   extendsCache,
   fetchExtended,
+  isMovable,
   locateConfig,
   parseExtendsEntry,
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
-import { RepositoryConfigFile, undefinedCommandAccess } from './schema'
+import { RepositoryConfigFile, undefinedCommandAccess, type RepositoryDeployCommand } from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
@@ -26,7 +27,7 @@ export { RepositoryConfigInvalid } from './errors'
 
 export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
 
-export { repositorySdkModule } from './sandbox'
+export { EvaluationTimeoutMs, repositorySdkModule } from './sandbox'
 
 export { profilePlatform, repositoryAccessKey } from './schema'
 
@@ -215,6 +216,29 @@ type Located = {
   readonly label: string
 }
 
+/** The config a relative `entry` of the config at `located` extends. */
+const locateRelative = (located: Located, entry: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const file = yield* locateConfig(located.root, path.resolve(path.dirname(located.file), entry), entry)
+    const relative = path.relative(located.root, file).split(path.sep).join('/')
+
+    return {
+      root: located.root,
+      file,
+      source: located.source,
+      label: located.source === undefined ? relative : `${located.source} ${relative}`
+    } satisfies Located
+  })
+
+const requireNoCycle = (visited: readonly Located[], next: Located) => {
+  const first = visited.findIndex(earlier => earlier.file === next.file)
+
+  return first === -1
+    ? Effect.void
+    : Effect.fail(`extends forms a cycle: ${[...visited.slice(first), next].map(each => each.label).join(' → ')}`)
+}
+
 /** The config at `located` merged over everything it extends, each evaluated as the repository's own file is. */
 const resolveConfig = (
   cache: string,
@@ -239,19 +263,7 @@ const resolveConfig = (
 
       const next: Located =
         source.kind === 'relative'
-          ? yield* Effect.map(
-              locateConfig(located.root, path.resolve(path.dirname(located.file), source.path), entry),
-              file => {
-                const relative = path.relative(located.root, file).split(path.sep).join('/')
-
-                return {
-                  root: located.root,
-                  file,
-                  source: located.source,
-                  label: located.source === undefined ? relative : `${located.source} ${relative}`
-                }
-              }
-            )
+          ? yield* locateRelative(located, entry)
           : yield* Effect.gen(function* () {
               const fs = yield* FileSystem.FileSystem
 
@@ -270,10 +282,7 @@ const resolveConfig = (
 
       const visited = [...chain, located]
 
-      if (visited.some(earlier => earlier.file === next.file))
-        return yield* Effect.fail(
-          `extends forms a cycle: ${[...visited.slice(visited.findIndex(earlier => earlier.file === next.file)), next].map(each => each.label).join(' → ')}`
-        )
+      yield* requireNoCycle(visited, next)
 
       extended.push(yield* resolveConfig(cache, next, visited))
     }
@@ -281,14 +290,8 @@ const resolveConfig = (
     return resolveExtended(own, located.label, extended)
   })
 
-/**
- * The Repository Profile that `file`, a path in the checkout at `root`, resolves to with what it extends, and the
- * config each of its entries comes from. The
- * checkout's files are read here, and an extended npm package or git source is fetched once into the cache; each config
- * runs in a sandbox without the network, the environment or the checkout, so it needs neither Node nor the
- * repository's dependencies.
- */
-export const resolveRepositoryConfig = (root: string, file: string) =>
+/** The real paths of a checkout's root and of the config at `file` in it. */
+const openCheckout = (root: string, file: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -302,6 +305,21 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
       Effect.mapError(fail)
     )
 
+    return { checkout, entry }
+  })
+
+/**
+ * The Repository Profile that `file`, a path in the checkout at `root`, resolves to with what it extends, and the
+ * config each of its entries comes from. The
+ * checkout's files are read here, and an extended npm package or git source is fetched once into the cache; each config
+ * runs in a sandbox without the network, the environment or the checkout, so it needs neither Node nor the
+ * repository's dependencies.
+ */
+export const resolveRepositoryConfig = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+    const { checkout, entry } = yield* openCheckout(root, file)
     const cache = yield* extendsCache.pipe(Effect.mapError(fail))
 
     const resolved = yield* resolveConfig(
@@ -324,6 +342,70 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
 
     return resolved
   }).pipe(Effect.scoped)
+
+/** Where a config's `deploy` command comes from: a config of the checkout, or an entry it extends from `elsewhere`. */
+type DeployDeclaration = { readonly command: RepositoryDeployCommand } | { readonly elsewhere: string }
+
+/**
+ * Where the `deploy` command of the config at `located` comes from, as `resolveConfig` merges it. It reads every config
+ * of the checkout that one extends, and none from elsewhere, whose pinned entry says what it is.
+ */
+const deployDeclaration = (
+  located: Located,
+  chain: readonly Located[]
+): Effect.Effect<DeployDeclaration | undefined, string, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const own = yield* evaluateFile(located.root, located.file).pipe(
+      Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
+    )
+
+    const visited = [...chain, located]
+
+    const inherited = yield* Effect.forEach(own.extends ?? [], entry =>
+      Effect.gen(function* () {
+        const source = yield* parseExtendsEntry(entry)
+
+        if (isMovable(source))
+          return yield* Effect.fail(`it extends ${entry}, a tag, which can move; pin it to a commit`)
+
+        if (source.kind !== 'relative') return { elsewhere: entry }
+        const next = yield* locateRelative(located, entry)
+
+        yield* requireNoCycle(visited, next)
+
+        return yield* deployDeclaration(next, visited)
+      })
+    )
+
+    return own.commands?.deploy === undefined
+      ? inherited.find(declaration => declaration !== undefined)
+      : { command: own.commands.deploy }
+  })
+
+/**
+ * The deploy files the config at `file`, a path in the checkout at `root`, lists for its `deploy` command. It fails when
+ * what the command is, or does, depends on what is outside the checkout and not pinned, or not read here.
+ */
+export const listedDeployFiles = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const { checkout, entry } = yield* openCheckout(root, file)
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+
+    const declared = yield* deployDeclaration(
+      { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      []
+    ).pipe(Effect.mapError(fail))
+
+    if (declared === undefined) return []
+
+    if ('elsewhere' in declared)
+      return yield* fail(
+        `its deploy command may come from ${declared.elsewhere}, which Kitman does not read here; declare commands.deploy in this repository`
+      )
+
+    return Predicate.isString(declared.command) ? [] : (declared.command.files ?? [])
+  })
 
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */
 export const evaluateRepositoryConfig = (root: string, file: string) =>

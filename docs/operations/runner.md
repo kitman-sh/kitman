@@ -440,7 +440,7 @@ The three ask Kitman nothing, and need no restart: the Runner reads the record b
 stop a deploy that already runs.
 
 - A deploy may set only the variables its machine accepted by name, whether its Loop sets them (`env`) or they are
-  Secrets: `kitman runner deploys accept github.com/acme/app production --allow NPM_TOKEN,REGION`. Names are exact, with no
+  Secrets, those set for the target with `kitman secret set --deploy-target` included: `kitman runner deploys accept github.com/acme/app production --allow NPM_TOKEN,REGION`. Names are exact, with no
   patterns. Accepting again adds names; to drop one, revoke the deploy, which drops them all, and accept it anew.
   `KITMAN_DEPLOY_TARGET` needs no naming, and is refused as a Secret. Kitman chooses the values, so accept no name that
   changes which code runs, such as `PATH`, `BASH_ENV`, `SHELLOPTS` or `GIT_SSH_COMMAND`, unless you trust Kitman with that.

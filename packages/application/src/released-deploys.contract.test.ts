@@ -25,6 +25,7 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
+import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { deployedLoop } from './deployed-loop.test-support'
 import { setInputDefault } from './input-defaults'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease, type VerificationClaim } from './program-run.store'
@@ -82,6 +83,8 @@ const seed = Effect.gen(function* () {
       deployTargetRunnersJson: { [named]: [runnerId] },
       ...times
     })
+
+  for (const target of [named, unnamed]) yield* approveUnchangedDeployFiles({ workspaceId, repoBindingId, target })
 
   const releasing = (bindingId: string, tag: string, revision: string | null) =>
     db.insert(releases).values({
@@ -173,7 +176,11 @@ contract('a deploy to a target that names Runners', () => {
       RunOperationsLive,
       Layer.provideMerge(
         ProgramRunStoreLive,
-        Layer.merge(Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client)), secretStore)
+        Layer.mergeAll(
+          Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client)),
+          secretStore,
+          UnchangedDeployFiles
+        )
       )
     )
   )
@@ -249,19 +256,22 @@ contract('a deploy to a target that names Runners', () => {
 
   const claimDeploy = (deployOnly = true) =>
     withStore(store =>
-      store.claimVerification({
-        workspaceId,
-        teamIds: [teamId],
-        runnerId,
-        runnerReplicaId: replicaId,
-        capacitySlot: deployOnly ? 'deploy-1' : 'slot-2',
-        pool: deployOnly ? 'io' : 'compute',
-        idempotencyKey: createId(),
-        deploys: true,
-        runsCommands: true,
-        readsProfiles: true,
-        ...(deployOnly ? { deployOnly } : { personalOwnerUserId: person })
-      })
+      Effect.andThen(
+        deployOnly ? store.readDeployFiles({ workspaceId, runnerId }) : Effect.void,
+        store.claimVerification({
+          workspaceId,
+          teamIds: [teamId],
+          runnerId,
+          runnerReplicaId: replicaId,
+          capacitySlot: deployOnly ? 'deploy-1' : 'slot-2',
+          pool: deployOnly ? 'io' : 'compute',
+          idempotencyKey: createId(),
+          deploys: true,
+          runsCommands: true,
+          readsProfiles: true,
+          ...(deployOnly ? { deployOnly } : { personalOwnerUserId: person })
+        })
+      )
     )
 
   const settle = (

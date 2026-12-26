@@ -52,6 +52,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
+import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
@@ -72,6 +73,7 @@ const runtime = ManagedRuntime.make(
   ProgramRunStoreLive.pipe(
     Layer.provideMerge(database),
     Layer.provide(TasksLive.pipe(Layer.provide(database))),
+    Layer.provide(UnchangedDeployFiles),
     Layer.provideMerge(client)
   )
 )
@@ -791,11 +793,18 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
     return runId
   })
 
-/** Names the Runners of the Workspace's Deploy Targets. */
+/** Names the Runners of the Workspace's Deploy Targets, whose deploy files a person has approved. */
 const namesRunners = (space: Workspace, byTarget: Readonly<Record<string, readonly string[]>>) =>
-  Effect.flatMap(KitmanDb, db =>
-    db.update(repoBindings).set({ deployTargetRunnersJson: byTarget }).where(eq(repoBindings.id, space.repoBindingId))
-  )
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    yield* db
+      .update(repoBindings)
+      .set({ deployTargetRunnersJson: byTarget })
+      .where(eq(repoBindings.id, space.repoBindingId))
+
+    for (const target of Object.keys(byTarget))
+      yield* approveUnchangedDeployFiles({ workspaceId: space.id, repoBindingId: space.repoBindingId, target })
+  })
 
 /** A Run whose agent Step waits for a slot. */
 const stepping = (space: Workspace, createdAt: Date) =>
@@ -1357,6 +1366,7 @@ contract('Claiming the oldest Run first', () => {
       const deploy = yield* run(deployingTo(space, 'production'))
       yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(4)))))
       yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
+      yield* run(withStep(store => store.readDeployFiles({ workspaceId: space.id })))
 
       const inRole = (role: 'deploy' | null) =>
         run(

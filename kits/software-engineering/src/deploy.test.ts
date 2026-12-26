@@ -146,6 +146,34 @@ describe('deploy', () => {
       })
     ))
 
+  it('deploys nothing and records nothing when a person refuses the deploy files, also as a rollback', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const reason = 'A person refused the deploy files of production at v1.3.2, so nothing ran'
+
+        for (const rollback of [true, false]) {
+          const recorded: unknown[] = []
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.3.2', rollback },
+            hostSteps: runs('v1.3.1'),
+            comparisons: { 'guard/compare': comparison() },
+            commands: { 'run/command': scriptedFailure(reason, 'DeployNotApproved') },
+            activities: { deploy: { record: recording(recorded) } }
+          })
+
+          expect(value(run.result)).toEqual({
+            status: 'not_deployed',
+            reason,
+            tag: 'v1.3.2',
+            target: 'production',
+            previous: 'v1.3.1'
+          })
+          expect(recorded).toEqual([])
+        }
+      })
+    ))
+
   it('fails on any other failed deploy command, which may have changed the target', () =>
     Effect.runPromise(
       Effect.gen(function* () {

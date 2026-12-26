@@ -1,4 +1,5 @@
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import {
   newQuickJSWASMModuleFromVariant,
@@ -18,7 +19,10 @@ export interface GuestModule {
   readonly imports: ReadonlyMap<string, string>
 }
 
-export const evaluationTimeoutMs = 5_000
+/** How long evaluating one config may take, which holds up everything else its process does. */
+export const EvaluationTimeoutMs = Context.Reference<number>('@kitman-sh/sdk/repository/EvaluationTimeoutMs', {
+  defaultValue: () => 5_000
+})
 
 const memoryLimitBytes = 64 * 1024 * 1024
 
@@ -32,7 +36,7 @@ const jobLimit = 100_000
 export const importRefused = (specifier: string) =>
   `it imports ${specifier}; a repository config may import only ${repositorySdkModule} and relative files`
 
-const timedOut = `it did not finish within ${evaluationTimeoutMs / 1000} seconds`
+const timedOut = (timeoutMs: number) => `it did not finish within ${timeoutMs / 1000} seconds`
 
 /** What a guest reaches for to touch the host; QuickJS has none of them, and reaching for one fails the evaluation. */
 const hostGlobals = [
@@ -187,10 +191,11 @@ const runModules = (
   runtime: QuickJSRuntime,
   context: QuickJSContext,
   entry: string,
+  timeoutMs: number,
   expired: () => boolean,
   refusals: readonly string[]
 ): GuestOutcome => {
-  const reason = (fallback: string) => ({ refused: expired() ? timedOut : (refusals[0] ?? fallback) })
+  const reason = (fallback: string) => ({ refused: expired() ? timedOut(timeoutMs) : (refusals[0] ?? fallback) })
   const describer = context.unwrapResult(context.evalCode(describeSource))
 
   const describe = (error: QuickJSHandle) => {
@@ -247,7 +252,7 @@ export const result = evaluate(config);
         executed += jobs.value
       }
 
-      if (expired()) return { refused: timedOut }
+      if (expired()) return { refused: timedOut(timeoutMs) }
 
       const state = context.getPromiseState(promise)
 
@@ -292,9 +297,10 @@ const runGuest = (
   quickJs: QuickJSWASMModule,
   modules: ReadonlyMap<string, GuestModule>,
   entry: string,
-  startedAt: number
+  startedAt: number,
+  timeoutMs: number
 ) => {
-  const deadline = shouldInterruptAfterDeadline(startedAt + evaluationTimeoutMs)
+  const deadline = shouldInterruptAfterDeadline(startedAt + timeoutMs)
 
   let interrupted = false
   const expired = () => interrupted
@@ -352,7 +358,7 @@ const runGuest = (
   reach.dispose()
   guard.dispose()
 
-  return runModules(runtime, context, entry, expired, refusals)
+  return runModules(runtime, context, entry, timeoutMs, expired, refusals)
 }
 
 /**
@@ -370,10 +376,11 @@ export const runInSandbox = (modules: ReadonlyMap<string, GuestModule>, entry: s
       catch: () => 'QuickJS does not start'
     })
 
+    const timeoutMs = yield* EvaluationTimeoutMs
     const startedAt = yield* Clock.currentTimeMillis
 
     return yield* Effect.try({
-      try: () => runGuest(module, modules, entry, startedAt),
+      try: () => runGuest(module, modules, entry, startedAt, timeoutMs),
       catch: error => `it does not run: ${error instanceof Error ? error.message : 'an unreadable error'}`
     })
   })

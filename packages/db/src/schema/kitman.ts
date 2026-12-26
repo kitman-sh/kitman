@@ -47,6 +47,7 @@ import type {
   ContextRelevanceFeedbackKind,
   DecisionScopeType,
   DecisionStatus,
+  DeployFiles,
   EffectEvidenceGrade,
   EffectIntentKind,
   EffectIntentPublicationStatus,
@@ -2705,6 +2706,9 @@ export const questions = pgTable(
     /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
     confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
     confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
+    /** Answering `Approve` approves these deploy files for the target of this deploy, a verification; `Refuse` ends it. */
+    approvesDeployId: text('approves_deploy_id'),
+    approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2735,6 +2739,9 @@ export const questions = pgTable(
     index('questions_open_approvals_idx')
       .on(table.approvesChangeRequestId)
       .where(sql`${table.status} = 'open' AND ${table.approvesChangeRequestId} IS NOT NULL`),
+    uniqueIndex('questions_open_deploy_approval_uidx')
+      .on(table.approvesDeployId)
+      .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),

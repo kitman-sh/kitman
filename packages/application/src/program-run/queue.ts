@@ -60,6 +60,7 @@ import {
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
+import { awaitsDeployApproval } from '../named-deploys'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
@@ -283,7 +284,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 isNotNull(stepAttempts.deferredName),
                 notExists(parkedOnQuestion(db))
               )
-            )
+            ),
+            not(awaitsDeployApproval(workUnits.id))
           )
         )
 
