@@ -440,7 +440,7 @@ contract("An agent's idea drafts on real PostgreSQL", () => {
       ).toContain('agents prepare one for a person')
       expect(
         yield* statusOf(service(f => f.confirmQuestion(otherRunnerAgent, senderWorkspace, draftId, { to: ada })))
-      ).toMatchObject({ status: 403, message: expect.stringContaining('executing the Run') })
+      ).toMatchObject({ status: 404 })
       // A prepared bug is no idea draft.
       expect((yield* as(ada).listFeedbackDrafts(senderWorkspace)).items).toEqual([])
       expect(

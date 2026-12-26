@@ -30,6 +30,8 @@ export const runCommand = (
     readonly cwd?: string
     readonly timeout?: Duration.Input
     readonly env?: Readonly<Record<string, string>>
+    /** What its stdin gets, one character a byte; its stdout then comes back the same way, whatever it holds. */
+    readonly bytes?: string
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -37,7 +39,7 @@ export const runCommand = (
 
     const handle = yield* spawner.spawn(
       ChildProcess.make(command, args, {
-        stdin: 'ignore',
+        stdin: options.bytes === undefined ? 'ignore' : Stream.make(Buffer.from(options.bytes, 'latin1')),
         ...(options.cwd === undefined ? undefined : { cwd: options.cwd }),
         ...(options.env === undefined ? undefined : { extendEnv: true, env: options.env })
       })
@@ -45,7 +47,9 @@ export const runCommand = (
 
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
-        Stream.mkString(Stream.decodeText(handle.stdout)),
+        options.bytes === undefined
+          ? Stream.mkString(Stream.decodeText(handle.stdout))
+          : Effect.map(Stream.runCollect(handle.stdout), chunks => Buffer.concat([...chunks]).toString('latin1')),
         Stream.mkString(Stream.decodeText(handle.stderr)),
         handle.exitCode
       ],

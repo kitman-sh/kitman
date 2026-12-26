@@ -84,6 +84,22 @@ describe('AssetStorageServiceLive', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.effect('keeps files in the configured directory of a server without S3', () =>
+    Effect.gen(function* () {
+      const root = yield* tempRoot
+
+      const storage = yield* loadStorage({
+        ...baseConfig,
+        BETTER_AUTH_URL: 'https://kitman.example',
+        KITMAN_ASSET_LOCAL_DIR: root
+      })
+
+      const upload = yield* storage.createUploadUrl({ objectKey: 'asset.txt', contentType: 'text/plain', byteSize: 11 })
+
+      expect(upload.url).toContain('https://kitman.example/v1/_local-assets/')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('stores, verifies, downloads, and deletes local filesystem objects through signed local URLs', () =>
     Effect.gen(function* () {
       const root = yield* tempRoot

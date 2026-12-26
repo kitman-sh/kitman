@@ -220,9 +220,8 @@
   align-items: flex-start;
   gap: 0.75rem;
   padding: 0.875rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-pairing-waiting > .iconify,

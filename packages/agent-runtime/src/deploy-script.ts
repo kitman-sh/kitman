@@ -10,7 +10,8 @@ import {
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Path from 'effect/Path'
-import { runCommand, runProcess, shellOutputTailChars } from './command'
+import { gitAt } from './checkout-git'
+import { runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
 import { approvedCommand, requireMerged } from './command-repositories'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
@@ -62,10 +63,7 @@ const unreached: Reached = { env: {}, redact: output => output }
 
 const headOf = (checkout: string) =>
   Effect.map(
-    Effect.all([
-      runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD']),
-      runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD^{tree}'])
-    ]),
+    Effect.all([gitAt(checkout)('rev-parse', 'HEAD'), gitAt(checkout)('rev-parse', 'HEAD^{tree}')]),
     ([revision, tree]) => ({ revision: revision.trim(), tree: tree.trim(), checks: [] })
   )
 

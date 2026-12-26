@@ -1,4 +1,5 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { webAddress } from '@kitman/core/web-address'
 import type { Me } from '@kitman/core'
 import { appDefaultPath } from './route-contract'
 
@@ -142,19 +143,22 @@ export function authSessionSetupGuidance(input: AuthSessionSetupGuidanceInput): 
 
 export type SignInProvider = 'github' | 'gitlab'
 
-/** The body for Better Auth's social sign-in; a signed `sig` means the CLI's OAuth authorization sent the person here. */
 export const onboardingPath = '/onboarding'
 
-export function socialSignInBody(provider: SignInProvider, search: string, callbackURL: string) {
+/**
+ * The body for Better Auth's social sign-in, back to `landing` in the app at `appUrl`; a signed `sig` means the CLI's
+ * OAuth authorization sent the person here.
+ */
+export function socialSignInBody(provider: SignInProvider, search: string, appUrl: string, landing: string) {
   const query = new URLSearchParams(search)
 
   return query.has('sig')
     ? { provider, oauth_query: query.toString() }
     : {
         provider,
-        callbackURL,
-        newUserCallbackURL: new URL(onboardingPath, callbackURL).toString(),
-        errorCallbackURL: new URL('/login', callbackURL).toString()
+        callbackURL: webAddress(appUrl, landing),
+        newUserCallbackURL: webAddress(appUrl, onboardingPath),
+        errorCallbackURL: webAddress(appUrl, '/login')
       }
 }
 

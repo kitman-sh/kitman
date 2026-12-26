@@ -534,7 +534,7 @@ describe('the further repositories of a command', () => {
       const seeds = yield* checkouts.warmBases.saveBase({
         repoBindingId: repoBinding.id,
         worktree: earlier,
-        revision: 'earlier'
+        trunk: 'refs/remotes/origin/main'
       })
 
       const running = (run: string) => executing(origin, { source: kitman.source, rootDir, run })

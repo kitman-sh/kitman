@@ -319,7 +319,7 @@ const provision = (workspace: Workspace, runnerId: string) =>
     const keys = yield* keyPair
 
     const provisioned = yield* request(`/v1/runners/${runnerId}/credential`, {
-      headers: { cookie: workspace.owner.cookie },
+      headers: { origin: apiUrl, cookie: workspace.owner.cookie },
       body: { publicKey: keys.publicKeyJwk }
     })
 
@@ -333,7 +333,7 @@ const provision = (workspace: Workspace, runnerId: string) =>
 const pairRunner = (workspace: Workspace, body: JsonObject) =>
   Effect.gen(function* () {
     const registered = yield* request(`/v1/workspaces/${workspace.workspaceId}/runners`, {
-      headers: { cookie: workspace.owner.cookie },
+      headers: { origin: apiUrl, cookie: workspace.owner.cookie },
       body
     })
 
@@ -393,7 +393,7 @@ const offboard = (workspace: Workspace, runnerId: string) =>
 const shownRunner = (workspace: Workspace, runnerId: string) =>
   Effect.gen(function* () {
     const listed = yield* request(`/v1/workspaces/${workspace.workspaceId}/runners`, {
-      headers: { cookie: workspace.owner.cookie }
+      headers: { origin: apiUrl, cookie: workspace.owner.cookie }
     })
 
     const { items } = yield* json<{ readonly items: readonly Runner[] }>(listed)
@@ -644,7 +644,7 @@ contract('Each Runner signs in as its own identity', () => {
 
         const removed = yield* request(`/v1/runners/${laptop.runnerId}`, {
           method: 'DELETE',
-          headers: { cookie: workspace.owner.cookie }
+          headers: { origin: apiUrl, cookie: workspace.owner.cookie }
         })
 
         expect(removed.status).toBe(200)
@@ -752,7 +752,7 @@ contract('Agent authority from Kitman rows', () => {
     () =>
       Effect.gen(function* () {
         const workspace = yield* seedWorkspace({ provisioned: true })
-        const asOwner = { cookie: workspace.owner.cookie }
+        const asOwner = { origin: apiUrl, cookie: workspace.owner.cookie }
 
         const registered = yield* request(`/v1/workspaces/${workspace.workspaceId}/runners`, {
           headers: asOwner,

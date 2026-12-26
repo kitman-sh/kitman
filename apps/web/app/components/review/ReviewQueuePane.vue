@@ -98,12 +98,12 @@ defineExpose({ approve, requestChanges })
   <article ref="root" class="space-y-4" :aria-label="item.title">
     <header class="space-y-2">
       <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
-        <ULink v-if="item.task" :to="taskPath(item.task.key)" class="text-primary hover:underline">
+        <ULink v-if="item.task" :to="taskPath(item.task.key)" class="text-link hover:underline">
           {{ item.task.key }} {{ item.task.title }}
         </ULink>
         <span v-else>No Task</span>
         <span aria-hidden="true">·</span>
-        <ULink v-if="item.run" :to="`/runs/${encodeURIComponent(item.run.id)}`" class="text-primary hover:underline">
+        <ULink v-if="item.run" :to="`/runs/${encodeURIComponent(item.run.id)}`" class="text-link hover:underline">
           {{ item.run.loopTitle }} Run
         </ULink>
         <span v-else>No Run</span>

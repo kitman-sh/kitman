@@ -34,6 +34,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import type { ForgeAccess } from './agent-step-executor'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -56,6 +57,7 @@ import {
   type CheckRunFiles,
   type KnownEvidence
 } from './verification-executor'
+import { probeCowSupport } from './warm-bases'
 
 /** The images pinned by digest a live check daemon needs and cannot pick for itself: `docker:*-dind-rootless`, `registry:3`. */
 const [checkDaemonImage, checkRegistryImage] = await Effect.runPromise(
@@ -1257,6 +1259,40 @@ describe('verificationExecutor', () => {
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', status: 'passed' }])
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("starts later checkouts from the default branch's own install, made once beside a branch's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      if (!(yield* probeCowSupport(`${rootDir}/bases`, `${rootDir}/runs`))) return
+      const installs = `${rootDir}/installs`
+
+      const host = yield* withManifest(
+        bunProject(`(test -f feature.txt && echo branch || echo trunk) | tee -a ${installs} > installed-by`)
+      )
+
+      const check = { name: 'installed', command: 'cat installed-by' }
+
+      const verify = verificationExecutor({
+        rootDir,
+        // The default branch's own checks are not due, so nothing else installs there.
+        known: () => Effect.succeed([{ tree: host.baselineTree, ...check }])
+      })
+
+      const unit = { ...work(host.origin, host.revision), checks: [check] }
+      const first = yield* verify(unit)
+
+      expect(first.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'branch\n' }])
+      expect(yield* fs.readFileString(installs)).toBe('branch\ntrunk\n')
+      expect(yield* fs.exists(`${rootDir}/runs/${unit.runId}/${unit.id}-trunk`)).toBe(false)
+
+      const second = yield* verify({ ...unit, id: 'verification-2' })
+
+      expect(second.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'trunk\n' }])
+      expect(yield* fs.readFileString(installs)).toBe('branch\ntrunk\n')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -5645,6 +5681,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/app`)
       yield* fs.writeFileString(`${worktree}/app/.keep`, '')
       yield* writeManifest(worktree, 'echo installed > left.txt')
@@ -5681,6 +5718,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.writeFileString(`${worktree}/tracked.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/command.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/deleted.txt`, 'as merged\n')
@@ -5712,6 +5750,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/a`)
       yield* fs.writeFileString(`${worktree}/a/tracked`, 'as merged\n')
       yield* writeManifest(worktree, postinstall)

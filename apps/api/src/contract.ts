@@ -45,10 +45,11 @@ import { PolicyRoutes } from './routes/policies'
 import { RegistryConnectionRoutes } from './routes/registry-connections'
 import { ClaimRoutes } from './routes/claims'
 import { OwnerRoutes } from './routes/owners'
+import { clientAddress } from './infra/client-address'
 import { KitInstallRoutes } from './routes/kit-installs'
 import { KitRoutes } from './routes/kits'
 import { DeployBindingRoutes } from './routes/deploy-bindings'
-import { PairingPublicRoutes, PairingRoutes } from './routes/pairing'
+import { createPairingPublicRoutes, PairingRoutes } from './routes/pairing'
 
 /** The public HTTP contract shared by the real server, OpenAPI, and Eden. */
 export const KitmanApiRoutes = new Elysia()
@@ -104,4 +105,6 @@ export const KitmanApiRoutes = new Elysia()
   .use(DataLifecycleRoutes)
   .use(DataLifecycleActionRoutes)
 
-export const kitmanApiContract = new Elysia().group('/v1', app => app.use(KitmanApiRoutes).use(PairingPublicRoutes))
+export const kitmanApiContract = new Elysia().group('/v1', app =>
+  app.use(KitmanApiRoutes).use(createPairingPublicRoutes(clientAddress()))
+)

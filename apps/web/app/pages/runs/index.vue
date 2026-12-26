@@ -42,7 +42,7 @@ const activeView = computed<string>({
           description="Runs are listed per workspace."
         />
         <ClientOnly v-else>
-          <UTabs v-model="activeView" :items="views" :content="false" variant="link" class="mb-4" />
+          <CommonPageTabs v-model="activeView" label="Runs" :items="views" class="mb-4" />
           <RunsRunFileSearch v-if="activeView === 'search'" :workspace-id="workspaceId" />
           <RunsRunList v-else :workspace-id="workspaceId" />
           <template #fallback>

@@ -158,9 +158,23 @@ const stringValues = (query: NavigationQuery) =>
     Object.entries(query).flatMap(([key, value]) => (RuntimeType.isString(value) ? [[key, value]] : []))
   )
 
+/**
+ * Where an address of the public site is in the app: the docs, and the app itself below `/app`, which it answers for
+ * the site only while it is served at the root.
+ */
+export function publicSitePath(path: string, baseUrl: string) {
+  if (isAtOrBelow(path, '/docs')) return `/knowledge${path}`
+
+  if (baseUrl === '/' && isAtOrBelow(path, '/app')) return `/${path.slice('/app'.length).replace(/^\/+/, '')}`
+
+  return undefined
+}
+
 /** The new home of a retired path, or undefined. */
 export function movedDestination(path: string, query: NavigationQuery) {
   if (path === '/settings/runners') return { path: '/runners', query: {} }
+
+  if (path === '/decisions') return { path: '/knowledge', query: { ...stringValues(query), tab: 'decisions' } }
 
   const formerAgentPage = /^\/loops\/agents(\/[^/]+)$/.exec(path)
 

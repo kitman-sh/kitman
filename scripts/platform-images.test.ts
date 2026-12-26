@@ -115,7 +115,7 @@ type Artifact = {
   readonly provenanceDigest: string
 }
 
-const otherArtifacts: readonly Artifact[] = ['api', 'web', 'worker', 'mcp', 'runner'].flatMap(component =>
+const otherArtifacts: readonly Artifact[] = ['api', 'web', 'site', 'worker', 'mcp', 'runner'].flatMap(component =>
   ['amd64', 'arm64'].map(architecture => ({
     component,
     architecture,

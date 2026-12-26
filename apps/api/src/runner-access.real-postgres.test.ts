@@ -154,7 +154,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             scopeKind: 'personal',
             ownerUserId: ada,
             teamAccessMode: 'all',
-            name: 'mk-desktop',
+            name: 'build-box',
             status: 'active',
             capabilitiesJson: {
               harnesses: ['claude'],
@@ -176,7 +176,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
       expect(yield* refusal(as(ada).addRunnerTeamGrant(laptop, { teamId: platform }))).toEqual({
         status: 409,
         message:
-          'mk-desktop already reaches every Team its owner can access. Switch it to selected Teams before granting one.'
+          'build-box already reaches every Team its owner can access. Switch it to selected Teams before granting one.'
       })
 
       const narrowed = yield* as(ada).rescopeRunner(laptop, {
@@ -193,12 +193,12 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
 
       expect(yield* refusal(as(bob).addRunnerTeamGrant(laptop, { teamId: website }))).toEqual({
         status: 403,
-        message: "Only mk-desktop's owner or a Workspace admin can change its Team access."
+        message: "Only build-box's owner or a Workspace admin can change its Team access."
       })
 
       expect(
         yield* refusal(as(ada).rescopeRunner(laptop, { ownership: { kind: 'workspace', teamAccess: 'all' } }))
-      ).toEqual({ status: 403, message: 'Only a Workspace admin can change who owns mk-desktop.' })
+      ).toEqual({ status: 403, message: 'Only a Workspace admin can change who owns build-box.' })
 
       expect(yield* as(ada).removeRunnerTeamGrant(laptop, platform)).toEqual({ removed: true })
       expect((yield* adasLaptop())?.teamGrantIds).toEqual([])
@@ -209,7 +209,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
     Effect.gen(function* () {
       expect(yield* refusal(as(bob).updateRunner(laptop, { name: 'bobs-desktop' }))).toEqual({
         status: 403,
-        message: "Only mk-desktop's owner or a Workspace admin can change it."
+        message: "Only build-box's owner or a Workspace admin can change it."
       })
 
       expect((yield* as(ada).updateRunner(laptop, { name: '  ada-desktop ' })).name).toBe('ada-desktop')

@@ -9,6 +9,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { Elysia } from 'elysia'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
+import { clientAddress } from '../infra/client-address'
 import { createRunnerReleaseRoutes } from './runner-release'
 
 const testConfig = (runnerBinariesDir?: string): AppConfigValue => ({
@@ -138,12 +139,12 @@ describe('Runner release routes', () => {
 
           return { error: error instanceof Error ? error.message : 'error' }
         })
-        .use(createRunnerReleaseRoutes('https://api.kitman.test', directory, { binaryLimit: 2 }))
+        .use(createRunnerReleaseRoutes('https://api.kitman.test', directory, clientAddress(), { binaryLimit: 2 }))
 
       const first = yield* Effect.promise(() =>
         app.handle(
           new Request('http://localhost/runner-release/linux/amd64', {
-            headers: { 'cf-connecting-ip': '203.0.113.10' }
+            headers: { 'x-forwarded-for': '203.0.113.10' }
           })
         )
       )
@@ -156,7 +157,7 @@ describe('Runner release routes', () => {
       const notModified = yield* Effect.promise(() =>
         app.handle(
           new Request('http://localhost/runner-release/linux/amd64', {
-            headers: { 'cf-connecting-ip': '203.0.113.10', 'if-none-match': etag ?? '' }
+            headers: { 'x-forwarded-for': '203.0.113.10', 'if-none-match': etag ?? '' }
           })
         )
       )
@@ -167,7 +168,7 @@ describe('Runner release routes', () => {
       const rateLimited = yield* Effect.promise(() =>
         app.handle(
           new Request('http://localhost/runner-release/linux/amd64', {
-            headers: { 'cf-connecting-ip': '203.0.113.10' }
+            headers: { 'x-forwarded-for': '203.0.113.10' }
           })
         )
       )
