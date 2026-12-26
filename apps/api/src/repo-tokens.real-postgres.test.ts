@@ -373,10 +373,10 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         })
 
         yield* old.setConnection({ runnerTokenGraceEndsAt: toDate(wallClockMillis() - 1_000) })
-        expect(yield* old.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* old.runnerAccess).toEqual({ state: 'missing', purposes: ['fetch', 'push'] })
 
         yield* old.set('fetch', 'person-fetch')
-        expect(yield* old.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* old.runnerAccess).toEqual({ state: 'missing', purposes: ['push'] })
 
         yield* old.set('push', 'person-push')
         expect(yield* old.runnerAccess).toEqual({ state: 'entered' })
@@ -387,7 +387,7 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
             .set({ endsAt: toDate(wallClockMillis() - 1_000) })
             .where(eq(repoTokens.repoBindingId, old.repoBindingId))
         )
-        expect(yield* old.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* old.runnerAccess).toEqual({ state: 'missing', purposes: ['fetch', 'push'] })
 
         const refusedToPush = db(client =>
           client
@@ -397,13 +397,13 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         )
 
         yield* refusedToPush
-        expect(yield* recent.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* recent.runnerAccess).toEqual({ state: 'missing', purposes: ['push'] })
 
         yield* recent.set('push', 'person-fine-push')
         expect(yield* recent.runnerAccess).toEqual({ state: 'made' })
 
         yield* as(recent.ada).removeRepoToken(recent.workspaceId, recent.repoBindingId, 'push')
-        expect(yield* recent.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* recent.runnerAccess).toEqual({ state: 'missing', purposes: ['push'] })
 
         yield* recent.connect
         yield* announceDue
@@ -419,7 +419,7 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         const mine = yield* workspaceOn('updated', updating)
 
         yield* announceDue
-        expect(yield* mine.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* mine.runnerAccess).toEqual({ state: 'missing', purposes: ['fetch', 'push'] })
 
         versions.set(updating, '19.8.0-pre')
         yield* announceDue
@@ -475,7 +475,7 @@ contract('Tokens people enter for GitLab repositories, over the API', () => {
         yield* mine.connect
         yield* announceDue
         expect((yield* rows)[0]?.runnerTokenGraceEndsAt).toBeNull()
-        expect(yield* mine.runnerAccess).toEqual({ state: 'missing' })
+        expect(yield* mine.runnerAccess).toEqual({ state: 'missing', purposes: ['fetch', 'push'] })
 
         // The same account id at another host takes the connection's row.
         yield* mine.setConnection({ runnerTokenNoticeDue: true, runnerTokenGraceEndsAt: endsAt ?? null })

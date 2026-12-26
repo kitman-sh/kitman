@@ -50,7 +50,14 @@ export type { InputDefaultLayer, InputSource, InputSourceLayer } from './input-d
 
 export type { LoopInputField } from './loop-input-fields'
 
-export { ForgeKinds, ForgeLabels } from './repo-binding'
+export {
+  enteredTokenNeeds,
+  ForgeKinds,
+  ForgeLabels,
+  gitlabPermissionLabels,
+  gitlabTokenReadsItself,
+  RepoTokenPurposes
+} from './repo-binding'
 
 export { noWebSearchLine } from './policy'
 
@@ -76,7 +83,7 @@ export { enumerateScheduleCandidates } from './schedule'
 
 export { redactDurableSurface } from './redaction'
 
-export { gitlabTokenPageUrl } from './integration'
+export { gitlabRepositoryTokenPageUrl, gitlabTokenPageUrl } from './integration'
 
 export { transcriptEnd } from './transcript'
 
