@@ -94,7 +94,8 @@ const rebuilt = {
 type Diagnosis = PmDiagnosis['diagnosis']
 
 /** The Output its agent submits for a diagnosis. */
-const encoded = (diagnosis: Diagnosis) => Schema.encodeSync(Schema.toCodecJson(PmDiagnosis))({ diagnosis })
+const encoded = (diagnosis: Diagnosis, lesson?: PmDiagnosis['lesson']) =>
+  Schema.encodeSync(Schema.toCodecJson(PmDiagnosis))({ diagnosis, ...(lesson === undefined ? undefined : { lesson }) })
 
 type NarrowDiagnosis = Extract<Diagnosis, { _tag: 'Narrow' }>
 
@@ -257,10 +258,10 @@ describe('a Task whose Build failed again after its retry', () => {
       {
         taskId: 'task-1',
         missionId,
-        note: 'Kitman itself looks at fault, in Runs build-1: The Runner dropped its Output.'
+        note: 'Kitman itself looks at fault, in Runs build-1: a blocker Task in its Mission waits on the fix'
       }
     ])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked'])
+    expect(kinds(ran).slice(0, 3)).toEqual(['handed_on', 'blocker_filed', 'parked'])
   })
 
   it('is asked about, not parked, when the diagnose Step fails, as a standing order may forbid parking it', async () => {
@@ -317,6 +318,92 @@ describe('a Task whose Build failed again after its retry', () => {
     })
 
     expect(kinds(ran)).toEqual(['handed_on', 'not_parked'])
+  })
+})
+
+describe('a lesson the diagnosis returns', () => {
+  const lesson = { text: 'Build exports without the PDF library.', about: 'mission' as const }
+
+  const parked: Diagnosis = { _tag: 'Park', note: 'It waits on the PDF licence.' }
+
+  const learned = (returned: NonNullable<PmDiagnosis['lesson']>, script: Script = {}) =>
+    diagnosed(parked, grounds(), {
+      ...script,
+      outputs: { [`diagnose:${again}`]: encoded(parked, returned), ...script.outputs }
+    })
+
+  it('is proposed as Memory about the Mission for its reviewers, and journaled with the Memory id', async () => {
+    const ran = await learned(lesson)
+    const [proposed] = actions(ran).filter(action => action.kind === 'lesson_proposed')
+
+    expect(requests(ran, 'propose_lesson')).toEqual([{ missionId, ...lesson }])
+    expect(ran.journal.activities[`propose_lesson/lesson:${again}/1`]).toEqual({
+      _tag: 'Success',
+      value: { status: 'proposed', memoryId: 'memory-lesson-1' }
+    })
+    expect(proposed?.reason).toContain('as Memory memory-lesson-1, for its reviewers')
+    expect(kinds(ran)).toEqual(['handed_on', 'lesson_proposed', 'parked'])
+
+    const replayed = await learned(lesson, { journal: ran.journal, recordedEvents: [] })
+
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('is proposed about the Vision when it says so', async () => {
+    const ran = await learned({ ...lesson, about: 'vision' })
+
+    expect(requests(ran, 'propose_lesson')).toEqual([{ missionId, ...lesson, about: 'vision' }])
+  })
+
+  it('is proposed about the Mission instead when its Vision is seen more widely', async () => {
+    const ran = await learned(
+      { ...lesson, about: 'vision' },
+      { hostSteps: { [`lesson:${again}`]: scriptedFailure('Seen more widely', 'vision_seen_more_widely') } }
+    )
+
+    const [proposed] = actions(ran).filter(action => action.kind.startsWith('lesson_'))
+
+    expect(requests(ran, 'propose_lesson')).toEqual([
+      { missionId, ...lesson, about: 'vision' },
+      { missionId, ...lesson }
+    ])
+    expect(kinds(ran)).toEqual(['handed_on', 'lesson_proposed', 'parked'])
+    expect(proposed?.reason).toContain(`about Mission ${missionId} as Memory`)
+  })
+
+  it('is not proposed twice while the first is open, which is journaled with nothing of the open proposal', async () => {
+    const first = failedAgain()
+    const other = failedBuild({ runId: 'build-2', taskId: 'task-2', attempt: 2, retriedByRunId: 'pm-child-1' })
+    const reworded = { ...lesson, text: ' build exports  without the PDF Library. ' }
+
+    const ran = await learned(lesson, {
+      recordedEvents: [first, other, completed()],
+      hostSteps: {
+        'pm_run:build-2:2': { pm: true },
+        'diagnosis_grounds:build-2:2': grounds({ id: 'task-2', key: 'KIT-2' })
+      },
+      outputs: { 'diagnose:build-2:2': encoded(parked, reworded) }
+    })
+
+    const lessons = actions(ran).filter(action => action.kind.startsWith('lesson_'))
+
+    expect(lessons.map(action => action.kind)).toEqual(['lesson_proposed', 'lesson_already_proposed'])
+    expect(lessons[1]).toMatchObject({ subject: 'task-2' })
+    expect(lessons[1]?.reason).not.toContain('memory-lesson-1')
+    expect(parks(ran)).toHaveLength(2)
+  })
+
+  it('holds nothing back when Kitman refuses it', async () => {
+    const ran = await learned(
+      { ...lesson, about: 'vision' },
+      { hostSteps: { [`lesson:${again}`]: scriptedFailure('It serves no Vision', 'mission_without_vision') } }
+    )
+
+    expect(kinds(ran)).toEqual(['handed_on', 'lesson_not_proposed', 'parked'])
+  })
+
+  it.each(['', 'x'.repeat(10_001)])('is held to the length of Memory', text => {
+    expect(Schema.is(PmDiagnosis)({ diagnosis: parked, lesson: { ...lesson, text } })).toBe(false)
   })
 })
 

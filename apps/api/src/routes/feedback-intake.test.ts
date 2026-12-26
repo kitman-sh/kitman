@@ -39,7 +39,7 @@ const testApp = (overrides: Partial<KitmanFeedbackService['Service']>) =>
         discardDraft: notUsed,
         prepareBug: notUsed,
         confirmQuestion: notUsed,
-        confirmedFiler: { configured: false, file: notUsed },
+        confirmedFiler: { configured: false, hosting: 'cloud', kitmanVersion: undefined, file: notUsed },
         list: notUsed,
         get: notUsed,
         resolve: notUsed,

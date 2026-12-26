@@ -2,7 +2,13 @@ import { runActorId, safeFailureSummary, type Run } from '@kitman/core'
 import { substantiveCriteria } from '@kitman/core/question-split'
 import { redactCredentials } from '@kitman/core/redaction'
 import { labels, missions, proposalRevisions, questions, runs, stepAttempts, taskLabels, tasks } from '@kitman/db'
-import { readableRun, readableTeam, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
+import {
+  missionReadByEveryReaderOfVision,
+  readableRun,
+  readableTeam,
+  runReadByEveryReaderOfVision,
+  teamReadByEveryReaderOfRun
+} from '@kitman/db/team-reader'
 import {
   isParkedByPm,
   MilestoneId,
@@ -15,6 +21,7 @@ import {
 } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { actsForOf, type CitedSubject, proposedAt, recordCitations } from '../cited-proposals'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { planOutOfScopeOf } from '../oversight'
 import type { Transaction } from '../program-journal'
@@ -24,7 +31,7 @@ import { narrowedKind } from '../split-offs'
 import { steersOf } from '../steering'
 import { lockRunAfterItsSteps, stopIn } from './lifecycle'
 import { anyPmRunOfIn, requireReadableRun } from './missions'
-import { backlogStateOf, isClosedTask, requireMissionPm, requirePmTask } from './park-task'
+import { backlogStateOf, isClosedTask, requireMissionPm, requirePmMission, requirePmTask } from './park-task'
 import { followUpDigest } from './plan-tasks'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
@@ -98,6 +105,25 @@ export type TaskNarrowed = {
 
 export type IdleRunStop = { readonly outcome: 'stopped' | 'settled' | 'moving' }
 
+export type LessonRequest = {
+  readonly step: string
+  readonly missionId: string
+  readonly about: 'mission' | 'vision'
+  readonly text: string
+}
+
+export type PmLesson = {
+  readonly runId: string
+  readonly workspaceId: string
+  readonly actsFor: string
+  readonly subject: { readonly missionId: string } | { readonly visionId: string }
+  readonly text: string
+}
+
+export type LessonProposal =
+  | { readonly status: 'proposed'; readonly memoryId: string }
+  | { readonly status: 'already_proposed' }
+
 export interface PmNonconvergenceStore {
   /**
    * What the Mission's PM diagnoses a Task from: the Task, the Mission's Promise and out-of-scope list, the Task's latest
@@ -122,6 +148,19 @@ export interface PmNonconvergenceStore {
     lease: ProgramLease,
     stop: { readonly missionId: string; readonly runId: string; readonly reason: string }
   ) => Effect.Effect<IdleRunStop, Error>
+  /**
+   * `make` stores the lesson, calling `record` in the transaction that inserts it, so a Step stores one. The same
+   * authority as `parkTask`; about the Vision, refused with mission_without_vision when the Mission serves none, and
+   * with vision_seen_more_widely unless everyone who may see it may read the Run and the Mission.
+   */
+  readonly proposeLesson: (
+    lease: ProgramLease,
+    request: LessonRequest,
+    make: (
+      lesson: PmLesson,
+      record: (tx: Transaction, subject: CitedSubject) => Effect.Effect<void, Error>
+    ) => Effect.Effect<LessonProposal, Error>
+  ) => Effect.Effect<LessonProposal, Error>
 }
 
 const failureOf = (failure: string | null) =>
@@ -241,7 +280,37 @@ const requireApproval = (tx: Transaction, runId: string, questionId: string | un
       )
   })
 
-export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContext): PmNonconvergenceStore => ({
+/** The Vision the Mission serves, as the subject of what the Run `runId` writes for everyone who may see it. */
+const visionToldBy = (
+  tx: Transaction,
+  runId: string,
+  mission: { readonly id: string; readonly visionId: string | null }
+) =>
+  Effect.gen(function* () {
+    const { id, visionId } = mission
+
+    if (visionId === null)
+      return yield* new ApplicationError('mission_without_vision', `Mission ${id} serves no Vision`)
+
+    const { rows } = yield* tx.execute<{ shared: boolean }>(
+      sql`SELECT (${runReadByEveryReaderOfVision(runId, visionId)} AND ${missionReadByEveryReaderOfVision(id, visionId)}) AS shared`
+    )
+
+    if (rows[0]?.shared !== true)
+      return yield* new ApplicationError(
+        'vision_seen_more_widely',
+        `Not everyone who sees the Vision of Mission ${id} may read the Mission and this Run`
+      )
+
+    return visionId
+  })
+
+export const pmNonconvergenceStore = ({
+  db,
+  taskCommands,
+  noticed,
+  redactorFor
+}: StoreContext): PmNonconvergenceStore => ({
   diagnosisGrounds: (lease, of) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -479,5 +548,32 @@ export const pmNonconvergenceStore = ({ db, taskCommands, noticed }: StoreContex
           return { outcome: 'stopped' as const }
         })
       )
-      .pipe(noticed)
+      .pipe(noticed),
+  proposeLesson: (lease, { step, missionId, about, text }, make) =>
+    Effect.gen(function* () {
+      const lesson = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const { run, mission } = yield* requirePmMission(tx, lease, missionId, 'proposes its lessons')
+          const earlier = yield* proposedAt(tx, { runId: run.id, step })
+
+          if (earlier !== undefined) return { memoryId: earlier.id }
+
+          const redact = yield* redactorFor(run.id)
+
+          return {
+            runId: run.id,
+            workspaceId: run.workspaceId,
+            actsFor: yield* actsForOf(run),
+            subject: about === 'mission' ? { missionId } : { visionId: yield* visionToldBy(tx, run.id, mission) },
+            text: redact(text)
+          }
+        })
+      )
+
+      if (lesson.memoryId !== undefined) return { status: 'proposed' as const, memoryId: lesson.memoryId }
+
+      return yield* make(lesson, (tx, subject) =>
+        recordCitations(tx, { workspaceId: lesson.workspaceId, runId: lesson.runId, step, subject, citations: [] })
+      )
+    })
 })

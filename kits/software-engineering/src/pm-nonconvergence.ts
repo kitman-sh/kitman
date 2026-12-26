@@ -2,8 +2,10 @@ import {
   action,
   type DiagnosisGrounds,
   diagnosisGrounds,
+  Lesson,
   narrowTask,
   parkTask,
+  proposeLesson,
   type QuestionSettled,
   startChild,
   startRun,
@@ -17,6 +19,7 @@ import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import build from './build'
 import { pmAsk, PmQuestionKind } from './pm-ask'
+import { type AskedKitmanBugs, fileKitmanFault, reportKitmanBug } from './pm-kitman-fault'
 import { clipped, Reason, reasonChars } from './pm-reason'
 
 /** The purpose of the one Build of a Task the PM narrowed. */
@@ -92,7 +95,10 @@ export const AskDiagnosis = Schema.TaggedStruct('Ask', {
 })
 
 export const PmDiagnosis = Schema.Struct({
-  diagnosis: Schema.Union([NarrowDiagnosis, ParkDiagnosis, KitmanFaultDiagnosis, AskDiagnosis])
+  diagnosis: Schema.Union([NarrowDiagnosis, ParkDiagnosis, KitmanFaultDiagnosis, AskDiagnosis]),
+  lesson: Schema.optional(Lesson).annotate({
+    description: 'What later work on the Mission, or its Vision, should know, as Memory its reviewers accept or reject.'
+  })
 })
 
 export type PmDiagnosis = typeof PmDiagnosis.Type
@@ -133,6 +139,9 @@ type AskedDiagnosis = { readonly stuck: Stuck; readonly narrowing: Narrowing; re
 
 /** The PM's Questions about Tasks it diagnosed, by Question id, each applied once when it settles. */
 export type AskedDiagnoses = Map<string, AskedDiagnosis>
+
+/** The Questions a diagnosis may open. */
+export type DiagnosisQuestions = { readonly diagnoses: AskedDiagnoses; readonly kitmanBugs: AskedKitmanBugs }
 
 const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
 
@@ -226,11 +235,9 @@ const park = (stuck: Stuck, note: string) =>
     )
 
     if (refused === undefined)
-      return yield* journal(stuck, 'parked', `Moved it to Backlog with the "Parked by PM" Label: ${note}`)
-
-    if (refused.code === 'task_closed') return yield* journal(stuck, 'not_needed', `Not parked: ${refused.reason}`)
-
-    return yield* journal(stuck, 'not_parked', `Not parked: Kitman refused it: ${refused.reason}: ${note}`)
+      yield* journal(stuck, 'parked', `Moved it to Backlog with the "Parked by PM" Label: ${note}`)
+    else if (refused.code === 'task_closed') yield* journal(stuck, 'not_needed', `Not parked: ${refused.reason}`)
+    else yield* journal(stuck, 'not_parked', `Not parked: Kitman refused it: ${refused.reason}: ${note}`)
   })
 
 /** Another Run works on the Task by now, so the PM leaves it to that one; any other refusal parks the Task. */
@@ -307,8 +314,11 @@ const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'Ta
 /** Why a Run did not converge, where someone who may read the PM's Run may not read it. */
 const withheldWhy = 'its reason is not shown here, as not everyone who reads this Run may read its Team'
 
-/** Carries one outcome out, first stopping the Run when it is idle; one that moves again is left alone. */
-const carryOut = (stuck: Stuck, outcome: Outcome) =>
+/**
+ * Stops the Run when it is idle, so its Task can go on, and succeeds with whether it may: a Run that moves again is left
+ * alone, and one Kitman refuses to stop parks the Task.
+ */
+const idleRunStopped = (stuck: Stuck) =>
   Effect.gen(function* () {
     if (stuck.idle === true) {
       const stopped = yield* stopIdleRun(`stop_idle:${stuck.key}`, {
@@ -320,12 +330,26 @@ const carryOut = (stuck: Stuck, outcome: Outcome) =>
         Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason }))
       )
 
-      if ('refused' in stopped)
-        return yield* park(stuck, `Kitman refused to stop its idle Run ${stuck.runId}: ${stopped.refused}`)
+      if ('refused' in stopped) {
+        yield* park(stuck, `Kitman refused to stop its idle Run ${stuck.runId}: ${stopped.refused}`)
 
-      if (stopped.outcome === 'moving')
-        return yield* journal(stuck, 'not_needed', `Nothing to do: Run ${stuck.runId} moves again`)
+        return false
+      }
+
+      if (stopped.outcome === 'moving') {
+        yield* journal(stuck, 'not_needed', `Nothing to do: Run ${stuck.runId} moves again`)
+
+        return false
+      }
     }
+
+    return true
+  })
+
+/** Carries one outcome out, first stopping the Run when it is idle. */
+const carryOut = (stuck: Stuck, outcome: Outcome) =>
+  Effect.gen(function* () {
+    if (!(yield* idleRunStopped(stuck))) return
 
     switch (outcome._tag) {
       case 'Narrow':
@@ -467,6 +491,7 @@ export const diagnosePrompt = ({ needed, runId, why, idle }: Stuck, grounds: Dia
       '- KitmanFault: Kitman itself failed the Runs, not their work; name the Runs that show it and the cause you suspect.',
       `- Ask: a person decides. Its options are among "${narrowOption}", "${takeOverOption}" and "${parkOption}", and you recommend one of them and say why.`,
       'Ask with kind mission_scope, never Narrow, when the Task can only go on by dropping a criterion, moving work out of the Mission, splitting off work under one of its out-of-scope cases or changing its Promise.',
+      'With any of these you may return a lesson: one thing later work should know that no standing order in your brief says, about the mission, or about the vision when it holds for its other Missions too. It is proposed for a person to accept, so state it as a standing order that stands on its own, and name no secret and nothing withheld in it.',
       `Follow the standing orders in your brief over these defaults: where one forbids parking this Task, ${narrowed === undefined ? 'return Ask or Narrow instead of Park' : 'return Ask, not Narrow or Park'}.`
     ].join('\n')
   ].join('\n\n')
@@ -552,6 +577,47 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${refused}. ${reason}` })
   })
 
+const proposedAs = (step: string, missionId: string, lesson: Lesson) =>
+  proposeLesson(step, { missionId, ...lesson }).pipe(
+    Effect.catchTag('StepFailed', ({ code, reason }) =>
+      Effect.succeed({ status: 'refused' as const, code, why: reason })
+    )
+  )
+
+/**
+ * Proposes the diagnosis's lesson for its reviewers, about the Mission when people who may not read the Mission see its
+ * Vision; a refusal is journaled and holds nothing else back.
+ */
+const propose = (stuck: Stuck, lesson: Lesson) =>
+  Effect.gen(function* () {
+    const { key, missionId } = stuck
+    const first = yield* proposedAs(`lesson:${key}`, missionId, lesson)
+    const narrower = first.status === 'refused' && first.code === 'vision_seen_more_widely'
+
+    const proposed = narrower
+      ? yield* proposedAs(`lesson_mission:${key}`, missionId, { ...lesson, about: 'mission' })
+      : first
+
+    const about = narrower || lesson.about === 'mission' ? `Mission ${missionId}` : `the Vision of Mission ${missionId}`
+
+    switch (proposed.status) {
+      case 'proposed':
+        return yield* journal(
+          stuck,
+          'lesson_proposed',
+          `Proposed a lesson about ${about} as Memory ${proposed.memoryId}, for its reviewers`
+        )
+      case 'already_proposed':
+        return yield* journal(
+          stuck,
+          'lesson_already_proposed',
+          `Proposed nothing: the same lesson about ${about} already waits for its reviewers`
+        )
+      case 'refused':
+        return yield* journal(stuck, 'lesson_not_proposed', `Kitman refused the lesson about ${about}: ${proposed.why}`)
+    }
+  })
+
 /** Every criterion stays with the Task, for a rebuild that only changes its steer. */
 const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
   keep: substantive(task.acceptanceCriteria),
@@ -561,11 +627,12 @@ const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
 
 /**
  * Diagnoses a Task the PM's retry or recovery did not get through, with one pm agent Step, and carries out what it
- * returns: one narrowed rebuild ever, then a take-over or parking; a Kitman fault parks it; a decision that is the
- * lead's, a change of the Mission's scope among them, is asked. A diagnosis that fails is asked too, as a standing order
+ * returns: one narrowed rebuild ever, then a take-over or parking; a Kitman fault parks it behind a blocker Task; a
+ * decision that is the lead's, a change of the Mission's scope among them, is asked. A diagnosis that fails is asked too, as a standing order
  * may forbid parking the Task, and so is a withheld Task or Run, which no agent of a Run others read may look into.
+ * A lesson it returns is proposed as Memory first.
  */
-export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
+export const diagnose = (reported: Stuck, asked: DiagnosisQuestions) =>
   Effect.gen(function* () {
     const { key, runId, needed } = reported
     const opened = yield* openTask(reported)
@@ -584,7 +651,7 @@ export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
       }
     })
 
-    const { diagnosis } = withheld
+    const { diagnosis, lesson } = withheld
       ? failed('not everyone who reads this Run may read its Team')
       : yield* pm(`diagnose:${key}`, {
           prompt: diagnosePrompt(stuck, grounds),
@@ -596,18 +663,38 @@ export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
           })
         )
 
+    if (lesson !== undefined) yield* propose(stuck, lesson)
+
     switch (diagnosis._tag) {
       case 'Park':
         return yield* carryOut(stuck, { _tag: 'Park', note: diagnosis.note })
 
       case 'KitmanFault': {
-        const known = new Set([...needed.runIds, ...grounds.runs.map(run => run.id)])
+        const shown = grounds.runs.filter(run => run.withheld !== true).map(run => run.id)
+        const known = new Set([...needed.runIds, ...shown])
         const evidence = [...new Set(diagnosis.runIds)].filter(id => known.has(id))
+        const runIds = evidence.length === 0 ? [runId] : evidence
 
-        return yield* carryOut(stuck, {
-          _tag: 'Park',
-          note: `Kitman itself looks at fault, in Runs ${(evidence.length === 0 ? [runId] : evidence).join(', ')}: ${diagnosis.suspectedCause}`
-        })
+        if (!(yield* idleRunStopped(stuck))) return
+
+        const { suspectedCause } = diagnosis
+        const fault = { missionId: stuck.missionId, taskId: needed.taskId, key, at: stuck.at, runIds, suspectedCause }
+        const filing = yield* fileKitmanFault(fault)
+
+        if (filing._tag === 'TaskClosed') return
+
+        const atFault = `Kitman itself looks at fault, in Runs ${runIds.join(', ')}`
+
+        yield* park(
+          stuck,
+          filing._tag === 'Filed'
+            ? `${atFault}: a blocker Task in its Mission waits on the fix`
+            : `${atFault}, and refused to file its blocker Task: ${filing.reason}. Suspected cause: ${suspectedCause}`
+        )
+
+        if (filing._tag === 'Filed') yield* reportKitmanBug(fault, filing.filed, asked.kitmanBugs)
+
+        return
       }
 
       case 'Narrow': {
@@ -627,7 +714,7 @@ export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
             options: offeredOptions(grounds, narrowing),
             narrowing
           },
-          asked
+          asked.diagnoses
         )
       }
 
@@ -652,7 +739,7 @@ export const diagnose = (reported: Stuck, asked: AskedDiagnoses) =>
             options,
             narrowing
           },
-          asked
+          asked.diagnoses
         )
       }
     }
