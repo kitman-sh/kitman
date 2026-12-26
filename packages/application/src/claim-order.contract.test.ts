@@ -1346,6 +1346,39 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live("offers a personal Runner a private Team's work only while its owner is in the Team", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const owner = `${space.id}-owner`
+      const now = toDate(wallClockMillis())
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(users)
+            .values({ id: owner, name: owner, email: `${owner}@example.test`, createdAt: now, updatedAt: now })
+          yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, space.teamId))
+        })
+      )
+      yield* run(orchestrate(space, runId))
+
+      const claim = runner(space, { personalOwnerUserId: owner }).claim
+
+      expect(yield* run(claim())).toBeUndefined()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(teamMembers).values({ id: `${owner}-member`, teamId: space.teamId, userId: owner, createdAt: now })
+        )
+      )
+
+      expect(yield* run(claim())).toMatchObject({ runId })
+    })
+  )
+
   it.live('offers a Runner with the role `deploy` no agent Step, check or program, only deploys', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)

@@ -17,7 +17,7 @@ Some work is sensitive: a security Team, an acquisition Project, a reorganisatio
 - **Memory can also be about something narrower:** a repository, a Loop, a Kit or a Task. Its owner decides who can see it.
 - **A Task's work context is its Team.** A Task may name the repository its work is in. A Run's Team is its Task's Team, else the Team of the layer its Loop resolved from, else none, which means the Workspace.
 - **Loops resolve team, then workspace, then shipped.** A Run gets its Team's Secrets, else the Workspace's.
-- **A Runner reaches Teams.** Its scope is `workspace` (all Teams or selected ones), `team` (one Team) or `personal` (all or selected Teams). Work with no Team is reached by a Runner with access to all Teams.
+- **A Runner reaches Teams.** Its scope is `workspace` (all Teams or selected ones), `team` (one Team) or `personal` (all or selected Teams). A personal Runner serves, of those, only the Teams its owner can read, in every Workspace. Work with no Team is reached by a Runner with access to all Teams.
 - **A Runner reads no more than the people behind it.** With its own credential a personal Runner reads as its owner. A Team or Workspace Runner reads Workspace-visible Teams, and a private Team or a Run only while it holds a Work Unit of it: reaching a Team lets it take the Team's work, not let whoever holds its key read the Team.
 - **Only an owner or admin moves or removes a repository.** Changing a repository's Owner, removing its binding and listing its Deploy Targets take a Workspace owner or admin.
 - **A Team, a Project or an Initiative can be private.** A private one is visible only to its members, who invite others. Its last member can't leave. Workspace owners and admins get no exception.

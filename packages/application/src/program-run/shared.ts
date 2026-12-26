@@ -35,7 +35,14 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes, resolvesRevisions, takesAnyWork, unpausedRun } from '../runner-eligibility'
+import {
+  attachedWork,
+  leaseHolderServes,
+  resolvesRevisions,
+  takesAnyWork,
+  teamReadableBy,
+  unpausedRun
+} from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -760,6 +767,7 @@ export const reachedWorkUnit = (
 ) => {
   const own = and(
     eq(workUnits.workspaceId, input.workspaceId),
+    input.personalOwnerUserId === undefined ? undefined : teamReadableBy(workUnits.teamId, input.personalOwnerUserId),
     teamless ? reaches(tx, workUnits.teamId, workUnits.runId, input) : inTeams(tx, workUnits.teamId, input)
   )
 
