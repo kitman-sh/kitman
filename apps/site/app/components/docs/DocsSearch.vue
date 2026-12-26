@@ -1,59 +1,22 @@
 <script setup lang="ts">
-import { docsGroupOf, docsOrder } from '#shared/docs'
-import { site } from '#shared/site'
-
-type Hit = { readonly title: string; readonly part: string; readonly to: string; readonly text: string }
+import { docsOrder } from '#shared/docs'
+import type { DocsHit } from '~/composables/useDocsSearch'
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
 
-const words = ref('')
-
-const hits = ref<readonly Hit[]>([])
-
-const chosen = ref(0)
-
-/** The same search as `kitman docs search`, loaded when someone first looks for something. */
-const search = async (query: string) => {
-  if (query.trim() === '') return []
-  const { searchDocs } = await import('@kitman/mcp/docs')
-
-  return searchDocs({ query, limit: 7 }).items.map(({ title, path, link, excerpt }): Hit => {
-    const page = path.split('#')[0] ?? path
-    const [guide = title, heading] = title.split(' › ')
-
-    return {
-      title: heading ?? guide,
-      part: heading === undefined ? (docsGroupOf(page)?.title ?? 'Docs') : guide,
-      to: link.replace(site.url, ''),
-      text: excerpt
-    }
-  })
-}
-
-watch(words, async query => {
-  const found = await search(query)
-
-  // A slower, older search never replaces a newer one.
-  if (query !== words.value) return
-  hits.value = found
-  chosen.value = 0
-})
+const { words, hits, chosen, looking, lost, move, go } = useDocsSearch(7)
 
 const open = () => {
   words.value = ''
   dialog.value?.showModal()
 }
 
-const go = async (hit: Hit | undefined) => {
-  if (hit === undefined) return
+const visit = async (hit?: DocsHit) => {
   dialog.value?.close()
-  await navigateTo(hit.to, { external: !hit.to.startsWith('/') })
+  await go(hit)
 }
 
-const move = (by: number) => {
-  chosen.value = Math.max(0, Math.min(hits.value.length - 1, chosen.value + by))
-}
-
+/** ⌘K or Ctrl K anywhere, and `/` unless you are typing. */
 const onKey = (event: KeyboardEvent) => {
   const typing = event.target instanceof HTMLInputElement
   const asks = (event.key === 'k' && (event.metaKey || event.ctrlKey)) || (event.key === '/' && !typing)
@@ -85,22 +48,16 @@ const starts = docsOrder.slice(0, 5)
         autofocus
         @keydown.down.prevent="move(1)"
         @keydown.up.prevent="move(-1)"
-        @keydown.enter.prevent="go(hits[chosen])"
+        @keydown.enter.prevent="visit()"
       />
-      <ul class="quiet-list" aria-live="polite">
-        <template v-if="words.trim() === ''">
+      <div class="found">
+        <DocsHits v-if="looking" v-model:chosen="chosen" :hits="hits" :lost="lost" @go="visit" />
+        <ul v-else class="quiet-list">
           <li v-for="page in starts" :key="page.path">
-            <NuxtLink :to="`/docs/${page.path}`" @click="dialog?.close()"><b>{{ page.text }}</b></NuxtLink>
+            <NuxtLink :to="`/docs/${page.path}`" @click="dialog?.close()">{{ page.text }}</NuxtLink>
           </li>
-        </template>
-        <li v-for="(hit, index) in hits" v-else :key="hit.to">
-          <a :href="hit.to" :class="{ chosen: index === chosen }" @click.prevent="go(hit)" @pointermove="chosen = index">
-            <b>{{ hit.title }}</b><em>{{ hit.part }}</em>
-            <span>{{ hit.text }}</span>
-          </a>
-        </li>
-        <li v-if="words.trim() !== '' && hits.length === 0" class="none">Nothing here. Try fewer words.</li>
-      </ul>
+        </ul>
+      </div>
     </div>
   </dialog>
 </template>
@@ -162,56 +119,24 @@ input::placeholder {
   opacity: 1;
 }
 
-ul {
-  display: grid;
-  gap: 2px;
+.found {
   max-height: min(60vh, 560px);
   margin-top: 10px;
   overflow-y: auto;
 }
 
 a {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: baseline;
-  gap: 2px 16px;
+  display: block;
   padding: 11px 18px;
-  border-radius: 14px;
+  border-radius: 16px;
   color: var(--ink);
-  text-decoration: none;
-}
-
-a:hover,
-.chosen {
-  background: var(--mist);
-}
-
-b {
   font-family: var(--display);
   font-size: 19px;
   font-weight: 700;
+  text-decoration: none;
 }
 
-em {
-  color: var(--slate);
-  font-size: 14px;
-  font-style: normal;
-  font-weight: 600;
-}
-
-a span {
-  display: -webkit-box;
-  grid-column: 1 / -1;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  color: var(--slate);
-  font-size: 15px;
-  line-height: 1.4;
-}
-
-.none {
-  padding: 14px 18px 10px;
-  font-weight: 600;
+a:hover {
+  background: var(--mist);
 }
 </style>

@@ -5,7 +5,7 @@ description: Pair a machine, repair a machine or checkout, and work with Kitman 
 
 # Kitman CLI
 
-You start in the web; see [Getting Started](/docs/getting-started). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
+You start in the web; see [Your first fetch](/docs/start/first-fetch). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
 
 ## Pair a machine
 

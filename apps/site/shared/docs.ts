@@ -1,4 +1,5 @@
 import type { MarkdownDocument } from 'comark'
+import { docsGroups as groups } from '../../web/content/docs-groups'
 
 /** A docs page, parsed. */
 export type DocsPage = {
@@ -15,91 +16,20 @@ export type DocsPage = {
   readonly body: MarkdownDocument['nodes']
 }
 
-export type DocsGroup = {
-  readonly title: string
-  readonly color: 'butter' | 'mint' | 'blush' | 'ink' | 'grey'
-  readonly pages: readonly { readonly path: string; readonly text: string }[]
+type GroupColor = 'butter' | 'mint' | 'blush' | 'ink' | 'grey'
+
+const colors: { readonly [group: string]: GroupColor | undefined } = {
+  Start: 'butter',
+  'Use it': 'mint',
+  Tricks: 'mint',
+  'Teach it': 'blush',
+  'Run it': 'ink'
 }
 
-/** The sidebar, in reading order. Every guide in apps/web/content/docs is in it; `docs.test.ts` checks. */
-export const docsGroups: readonly DocsGroup[] = [
-  {
-    title: 'Start',
-    color: 'butter',
-    pages: [
-      { path: 'start/what-is-kitman', text: 'What is Kitman?' },
-      { path: 'start/first-fetch', text: 'Your first fetch' },
-      { path: 'start/connect', text: 'Connect your code' },
-      { path: 'start/machine', text: 'Set up your machine' }
-    ]
-  },
-  {
-    title: 'Use it',
-    color: 'mint',
-    pages: [
-      { path: 'use/tasks', text: 'Tasks' },
-      { path: 'use/inbox', text: 'Inbox' },
-      { path: 'use/review', text: 'Review queue' },
-      { path: 'use/missions', text: 'Missions' },
-      { path: 'use/releases', text: 'Releases' }
-    ]
-  },
-  {
-    title: 'Tricks',
-    color: 'mint',
-    pages: [
-      { path: 'loops/build', text: 'Build' },
-      { path: 'loops/plan', text: 'Plan' },
-      { path: 'loops/research', text: 'Research' },
-      { path: 'loops/firewatch', text: 'Firewatch' },
-      { path: 'loops', text: 'All 23 Loops' }
-    ]
-  },
-  {
-    title: 'Teach it',
-    color: 'blush',
-    pages: [
-      { path: 'teach/first-loop', text: 'Your first Loop' },
-      { path: 'teach/agents', text: 'Agents' },
-      { path: 'teach/publish', text: 'Publish a Kit' }
-    ]
-  },
-  {
-    title: 'Run it',
-    color: 'ink',
-    pages: [
-      { path: 'run/runners', text: 'Runners' },
-      { path: 'run/sandbox', text: 'Sandbox' },
-      { path: 'run/self-hosting', text: 'Self-hosting' }
-    ]
-  },
-  {
-    title: 'Look it up',
-    color: 'grey',
-    pages: [
-      { path: 'cli', text: 'CLI' },
-      { path: 'reference/mcp', text: 'MCP' },
-      { path: 'reference/sdk', text: 'SDK' },
-      { path: 'reference/config', text: 'kitman.config.ts' }
-    ]
-  },
-  {
-    title: 'Every detail',
-    color: 'grey',
-    pages: [
-      { path: 'task-composition', text: 'Tasks' },
-      { path: 'scope-tasks', text: 'Scope a Task' },
-      { path: 'handing-work-to-agents', text: 'Handing work to agents' },
-      { path: 'triage', text: 'Triage' },
-      { path: 'inbox', text: 'Inbox and review' },
-      { path: 'missions-and-views', text: 'Missions and views' },
-      { path: 'release-flows', text: 'Release flows' },
-      { path: 'loop-operations', text: 'Loops' },
-      { path: 'kits', text: 'Kits' },
-      { path: 'runner-operations', text: 'Runners' }
-    ]
-  }
-]
+/** The sidebar, in reading order, each group with the colour of its pages' heads. */
+export const docsGroups = groups.map(group => ({ ...group, color: colors[group.title] ?? 'grey' }))
+
+export type DocsGroup = (typeof docsGroups)[number]
 
 /** Every page of the sidebar in reading order, for Back and Next. */
 export const docsOrder = docsGroups.flatMap(group => group.pages)

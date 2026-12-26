@@ -1,32 +1,12 @@
 <script setup lang="ts">
 import { Markdown } from '@comark/vue'
-import * as RuntimeType from '@kitman/core/runtime-type'
-import { parseFrontmatter } from 'comark'
+import { guideAt } from '~/utils/guides'
 
 const route = useRoute()
 
-const slug = computed(() => String(route.params.slug ?? ''))
+const path = computed(() => [route.params.path ?? []].flat().join('/'))
 
-const guideFiles: Partial<Record<string, string>> = Object.fromEntries(
-  Object.entries(
-    import.meta.glob<string>('../../../../content/docs/*.md', { query: '?raw', import: 'default', eager: true })
-  ).map(([file, markdown]) => [file.slice(file.lastIndexOf('/') + 1, -'.md'.length), markdown])
-)
-
-const guide = computed(() => {
-  const markdown = guideFiles[slug.value]
-
-  if (markdown === undefined) return undefined
-
-  const { content, data } = parseFrontmatter(markdown)
-
-  return {
-    title: String(data.title ?? slug.value),
-    description: RuntimeType.isString(data.description) ? data.description : undefined,
-    // The guides link each other under /docs; here they live under /knowledge/docs.
-    body: content.replace(/^# .*\n/mu, '').replaceAll('](/docs', '](/knowledge/docs')
-  }
-})
+const guide = computed(() => guideAt(path.value))
 
 if (!guide.value) {
   throw createError({
@@ -34,7 +14,7 @@ if (!guide.value) {
     statusMessage: 'Guide not found',
     data: {
       kind: 'guide-not-found',
-      slug: slug.value
+      slug: path.value
     }
   })
 }
@@ -61,7 +41,7 @@ useSeoMeta({
             <UButton
               to="/knowledge/docs"
               icon="i-lucide-arrow-left"
-              label="All Guides"
+              label="All guides"
               color="neutral"
               variant="ghost"
             />
@@ -70,7 +50,7 @@ useSeoMeta({
         <ShellSectionTabs />
 
         <article class="kitman-guide" :aria-label="`${guide.title} guide content`">
-          <Markdown :value="guide.body" />
+          <Markdown :key="path" :value="guide.body" />
         </article>
       </div>
     </template>

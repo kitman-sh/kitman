@@ -2,7 +2,7 @@
 
 Kitman is where a software team of people and coding agents keeps its work. People write Tasks; moving one to **Ready for agents** starts a Loop, such as Build, Research or Review, that runs an agent (Claude Code, Codex or Pi) on a Runner on your own machine and delivers a ChangeRequest to GitHub or GitLab. Kits package the skills, instructions and checks those agents work with, and Memory keeps what they learn once a person approves it.
 
-The hosted service is at [kitman.sh](https://kitman.sh). Start with [Getting Started](apps/web/content/docs/getting-started.md), then [Handing Work to Agents](apps/web/content/docs/handing-work-to-agents.md).
+The hosted service is at [kitman.sh](https://kitman.sh). Start with [Your first fetch](apps/web/content/docs/start/first-fetch.md), then [Handing Work to Agents](apps/web/content/docs/handing-work-to-agents.md).
 
 ## Run it yourself
 

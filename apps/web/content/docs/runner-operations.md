@@ -9,7 +9,7 @@ Runners execute StepAttempts in user-controlled environments. A runner advertise
 
 ## Your machine's Runner
 
-Pairing a machine (see [Getting Started](/docs/getting-started#set-up-your-machine)) or `kitman init` registers your personal Runner and keeps it running as a user service:
+Pairing a machine (see [Set up your machine](/docs/start/machine)) or `kitman init` registers your personal Runner and keeps it running as a user service:
 
 - On Linux, a systemd user unit `kitman-runner-<runner-id>.service`. Check it with `systemctl --user status kitman-runner-<runner-id>`. Its unit sets `TimeoutStopSec=infinity`, so systemd never kills a Runner that is still handing back its checks as it stops; a Runner started from a unit without it adds it. `systemctl --user stop` stops one gracefully, waiting for it to hand its checks back; `systemctl --user kill --signal=SIGKILL kitman-runner-<runner-id>` forces it to stop at once and loses its running work.
 - On macOS, a launchd agent `dev.kitman.kitman-runner-<runner-id>` in `~/Library/LaunchAgents`. Check it with `launchctl print gui/$(id -u)/dev.kitman.kitman-runner-<runner-id>`.
