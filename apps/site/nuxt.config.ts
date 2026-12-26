@@ -97,8 +97,9 @@ export const ogFonts = ${JSON.stringify(fileURLToPath(new URL('./server/og', imp
         'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
         // The rest of the policy is in each page, by the hashes of its scripts: server/plugins/content-security-policy.ts.
         'Content-Security-Policy': "frame-ancestors 'none'",
-        // A page names the hashed files of its own build, so it is asked for again each time. Unchanged, it is a 304.
-        'Cache-Control': 'public, max-age=0, must-revalidate'
+        // A page names the hashed files of its own build, so a browser asks for it again each time. Unchanged, it is a 304.
+        // A proxy may answer for a minute, so a crowd on one page reaches the server once.
+        'Cache-Control': 'public, max-age=0, s-maxage=60, must-revalidate'
       }
     },
     '/og/**': { headers: { 'Cache-Control': 'public, max-age=86400' } },
