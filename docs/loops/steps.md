@@ -1909,11 +1909,14 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 
 ### `written`
 
-`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update.
+`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update, PM Mission.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `read` | `{ mission, health?, since?, runs, taskChanges }` | yes |  |
+| `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
+| `healthReason` | `string` | yes |  |
+| `occasion` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1921,7 +1924,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 
 ### `posted`
 
-`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update.
+`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update, PM Mission.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1929,6 +1932,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 | `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
 | `note` | `string` | yes |  |
 | `writtenFrom` | `{ runs, taskChanges, since? }` | yes |  |
+| `draftKey` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1970,6 +1974,26 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `'Approve' \| 'Reject'` |
+
+### `reported`
+
+Not exported: another Step of [`kits/software-engineering/src/pm-update.ts`](../../kits/software-engineering/src/pm-update.ts) calls it. Called by PM Mission.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cause` | `string` | yes |  |
+| `missionId` | `string` | yes |  |
+| `draftKey` | `string` | yes |  |
+| `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
+| `reason` | `string` | yes |  |
+| `occasion` | `string` | no |  |
+| `report` | `string` | yes |  |
+| `update` | `{ note, writtenFrom }` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Drafted` | result | `draftId` |
+| `Refused` | result | `reason`, `update` |
 
 ### `researched`
 
