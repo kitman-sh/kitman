@@ -17,6 +17,8 @@ export const AgentSandboxPolicy = Schema.Struct({
   /** Readable again inside `readDeniedPaths`; a denied path within one stays denied. */
   readAllowedPaths: Schema.Array(Path),
   network: AgentSandboxNetwork,
+  /** What an `open` network may reach on the Runner's own machine, as `host:port`; nothing else there. */
+  runnerHosts: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** Refused whatever `network` allows, `open` included; written as a network host. */
   blockedHosts: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   environment: Schema.Record(Schema.String.check(Schema.isMinLength(1)), Schema.String),
@@ -97,6 +99,22 @@ const kitmanHosts = (input: { readonly apiUrl: string; readonly storageOrigin?: 
   new URL(input.apiUrl).host,
   ...(input.storageOrigin === undefined ? [] : [new URL(input.storageOrigin).host])
 ]
+
+/** What an open network still reaches where it runs on the Runner's own machine: Kitman and the Step's git host. */
+export const openNetworkRunnerHosts = (input: {
+  readonly apiUrl: string
+  readonly storageOrigin?: string | undefined
+  readonly repoBindingHost?: string | undefined
+}) =>
+  [
+    input.apiUrl,
+    ...(input.storageOrigin === undefined ? [] : [input.storageOrigin]),
+    ...(input.repoBindingHost === undefined ? [] : [`https://${input.repoBindingHost}`])
+  ].map(origin => {
+    const { hostname, port, protocol } = new URL(origin)
+
+    return `${hostname}:${port === '' ? (protocol === 'http:' ? 80 : 443) : port}`
+  })
 
 /**
  * Where an agent Step may connect: Kitman, its Harness's model providers, package registries, its git host, its Agent's

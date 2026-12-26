@@ -2864,15 +2864,26 @@ describe('herdr-core Agent Backend in docker', () => {
     })
   )
 
-  it.live('gives an Agent with an open network normal egress', () =>
+  it.live("sends an Agent with an open network through the proxy, which keeps it off the Runner's machine", () =>
     Effect.gen(function* () {
       const docker = fakeContainers()
 
-      yield* execute(fakeCore(), dockerRequest('open'), docker.containers)
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: { backend: 'docker', policy: { ...srtPolicy('open'), runnerHosts: ['kitman.test:443'] } }
+        }),
+        docker.containers
+      )
 
-      expect(runs(docker.calls)).toHaveLength(1)
-      expect(runs(docker.calls)[0]?.network).toBeUndefined()
-      expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2)).toEqual(['*', '', expect.stringContaining('127.0.0.1'), 'kitman.test:443'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 
@@ -2894,7 +2905,7 @@ describe('herdr-core Agent Backend in docker', () => {
 
       const [proxy, agent] = runs(docker.calls)
 
-      expect(proxy?.command.slice(-2)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(proxy?.command.slice(2, 4)).toEqual(['*', 'evil.example,*.wide.example'])
       expect(agent).toMatchObject({
         network: 'kitman-agent-net-attempt-1',
         env: { HTTPS_PROXY: 'http://kitman-egress:3128' }

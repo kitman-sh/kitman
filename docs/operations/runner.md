@@ -1120,12 +1120,17 @@ config directory mounted at the same paths. The terminal runs `docker exec` into
 Harness argv; the terminal's environment reaches the container by name (`-e <name>`), never on a command line. Containers and networks carry the labels `kitman.runner` and `kitman.step-attempt`. Settling,
 canceling or revoking the StepAttempt removes them, and a Runner removes its own leftovers when it starts.
 
-An allowlisted Step's container sits on a docker network with no route out (`--internal`). Its only way out is an
-egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which tunnels
-HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's `HTTPS_PROXY` and
-`HTTP_PROXY` point at it. Plain `http://` through the proxy is refused. An Agent with `network: 'open'` runs on
-the bridge with normal egress, unless its Workspace or Team blocks a host: its container then goes through the proxy too,
-which sends to every host but the blocked ones, so only what speaks through an HTTP proxy works.
+A Step's container sits on a docker network with no route out (`--internal`) and no address of the host's. Its only way
+out is an egress proxy container on that network and the bridge (`kitman-egress:3128`, Bun pinned by digest), which
+forwards HTTP and tunnels HTTPS (`CONNECT`) to the same allowlist as `srt` and refuses everything else; the container's
+`HTTPS_PROXY` and `HTTP_PROXY` point at it. An allowlisted name that resolves to a link-local or cloud metadata address
+is not connected to.
+
+An Agent with `network: 'open'` goes through the proxy too, which then sends to every host but those its Workspace or
+Team blocks and the Runner's own machine: loopback, link-local and cloud metadata addresses, the Runner's addresses and
+the subnets of its docker networks, by address or by name. A Kitman or a git host that runs on that machine stays
+reachable on its own port. Other machines on the Runner's network are reachable. Only what speaks through an HTTP proxy
+works.
 
 A docker Step with Secrets holds references, as in srt: its environment, and the files the Runner writes in its home
 such as Codex's `auth.json`, hold `secret://team/<NAME>` or `secret://workspace/<NAME>`, and the values stay in the
