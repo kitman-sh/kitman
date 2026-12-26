@@ -71,8 +71,16 @@ const images = {
   alpine: EnvironmentImage.make(
     'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
   ),
+  /** The linux/arm64 image of `alpine`. */
+  alpineArm64: EnvironmentImage.make(
+    'mirror.gcr.io/library/alpine:3.22@sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e'
+  ),
   docker: EnvironmentImage.make(
     'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  ),
+  /** Registers QEMU for other architectures; the one .github/workflows/images.yml builds with. */
+  binfmt: EnvironmentImage.make(
+    'mirror.gcr.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0'
   )
 }
 
@@ -246,7 +254,10 @@ const runnerHarnesses = Effect.fnUntraced(function* (
 type EnvironmentHarnesses = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof runnerHarnesses>>>>
 
 /** What a shell script prints in a started Environment of `image` with `given` mounted, and how it exits. */
-const environmentWith = Effect.fnUntraced(function* (image: EnvironmentImage, { env, mounts }: EnvironmentHarnesses) {
+const environmentWith = Effect.fnUntraced(function* (
+  image: EnvironmentImage,
+  { env, mounts }: Pick<EnvironmentHarnesses, 'env' | 'mounts'>
+) {
   const engine = yield* Engine
 
   const { id } = yield* Effect.acquireRelease(
@@ -286,6 +297,43 @@ const dockerRun = `i=0
 until docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done
 tar -C / -c bin/busybox lib | docker import - local >/dev/null
 docker run --rm local /bin/busybox sh -c 'echo hello from $(/bin/busybox hostname -i | /bin/busybox cut -d. -f1)'`
+
+/** A shell in an Environment of Kitman's own image whose Docker has `alpine`, `arm64` and `binfmt`, as it reaches no registry. */
+const environmentWithArm64Image = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-arm64-' })
+  const loaded = { alpine: images.alpine, arm64: images.alpineArm64, binfmt: images.binfmt }
+
+  for (const [name, image] of Object.entries(loaded)) {
+    yield* runCommand('docker', ['pull', '--quiet', image])
+    yield* runCommand('docker', ['save', '--output', `${directory}/${name}.tar`, image])
+  }
+
+  const target = '/mnt/images'
+  const shell = yield* environmentWith(yield* kitmanImage, { env: {}, mounts: [{ source: directory, target }] })
+
+  // An image saved by its digest has no name.
+  const load = Object.keys(loaded).map(
+    name => `docker tag "$(docker load -qi ${target}/${name}.tar | sed 's/^Loaded image[^:]*: //')" ${name}`
+  )
+
+  yield* shell(['set -e', ...load].join('\n')).pipe(
+    Effect.filterOrFail(
+      ({ exit }) => exit !== undefined && 'exitCode' in exit && exit.exitCode === 0,
+      ({ output }) => new CliError({ message: `the images were not loaded: ${output}` })
+    )
+  )
+
+  return shell
+})
+
+/** Mounts binfmt_misc in the Environment itself: what is registered in a container's own mount ends with the container. */
+const mountBinfmt = `docker run --rm --privileged --pid=host alpine \
+  nsenter -t 1 -m -- mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc`
+
+const registerArm64 = 'docker run --rm --privileged binfmt --install arm64'
+
+const arm64Container = 'docker run --rm --platform linux/arm64 arm64 uname -m'
 
 /** Fills a buffer of 1 GiB over and over, which keeps one core busy, for 10 seconds. */
 const takesOneGibAndOneCore = ['timeout', '10', 'dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1G', 'count=1000000'] as const
@@ -993,6 +1041,23 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           exit: { exitCode: 0 }
         })
       })
+    )
+
+    it.effect(
+      'runs a linux/arm64 container under emulation in an Environment, once binfmt_misc is mounted and QEMU registered',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const shell = yield* environmentWithArm64Image
+          const succeeds = { exit: { exitCode: 0 } }
+
+          expect((yield* shell(`${arm64Container} 2>&1`)).output).toContain('exec format error')
+          expect(yield* shell(mountBinfmt)).toMatchObject(succeeds)
+          expect(yield* shell(registerArm64)).toMatchObject(succeeds)
+          expect(yield* shell(arm64Container)).toMatchObject({ output: 'aarch64\n', ...succeeds })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
     )
 
     it.effect('keeps its VMs and their detached commands through a restart of its server', () =>

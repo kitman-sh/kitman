@@ -28,6 +28,7 @@
     "measures the memory and processor time a program in an Environment uses",
     "shares the processor between two busy Environments by the weights 300 and 100 of their VMs' cgroups, set again after a restart of the Engine and a resume",
     "runs `docker run` inside an Environment",
+    "runs a linux/arm64 container under emulation in an Environment, once binfmt_misc is mounted and QEMU registered",
     "keeps its VMs and their detached commands through a restart of its server",
     "boots with each whole GiB of memory from 1 to 8",
     "resumes a paused VM with its egress binding, files and processes after a restart of its server",
