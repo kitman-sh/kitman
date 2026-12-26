@@ -10,10 +10,8 @@ import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { VmId } from '@kitman/agent-runtime/egress/policy'
 import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { type EngineFiles, engineFilesIn, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
-import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
+import { type EngineFiles, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
-import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
@@ -35,7 +33,6 @@ import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
-import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -60,6 +57,7 @@ import {
 } from './docker-build.test-support'
 import { killDocker, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
+import { downloads, engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
@@ -67,7 +65,7 @@ import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harn
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
-import { engineUnit, freePort } from './runner-engine'
+import { freePort } from './runner-engine'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -88,8 +86,6 @@ const images = {
     'mirror.gcr.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0'
   )
 }
-
-const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
 const systemdVersion = Effect.map(systemctl('--version'), said => Number(/^systemd (\d+)/u.exec(said)?.[1]))
 
@@ -117,77 +113,6 @@ const terminalObstacle =
 
 const lookupObstacle =
   dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
-
-/** Where downloads are kept between runs. */
-const downloads = Config.String('XDG_CACHE_HOME').pipe(
-  Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`)),
-  Config.map(cache => `${cache}/kitman-test-environments`)
-)
-
-/**
- * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
- * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
- * alone.
- */
-const engineService = Effect.fnUntraced(function* ({
-  startedBy,
-  cpus
-}: {
-  readonly startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
-  readonly cpus?: string
-} = {}) {
-  const fs = yield* FileSystem.FileSystem
-
-  const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
-
-  // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
-  const files = {
-    ...engineFilesIn(directory),
-    versions: `${yield* downloads}/${pinnedEngine.archives[process.arch]?.sha256}`
-  }
-
-  const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-
-  const unit = `kitman-engine-${runnerId}.service`
-  // Units here are gone after a reboot, should the tests be killed before they remove it.
-  const units = `${runtime}/systemd/user`
-
-  yield* installEngineVersion(files)
-  yield* fs.makeDirectory(files.images)
-  yield* fs.makeDirectory(units, { recursive: true })
-
-  const starter = startedBy === undefined ? [] : yield* startedBy(directory)
-
-  yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const port = yield* freePort(runnerId)
-      yield* fs.writeFileString(
-        `${units}/${unit}`,
-        engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
-          [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join(
-            ''
-          )
-        )
-      )
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
-    }),
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.ignore(systemctl('stop', unit))
-        // Its Environments outlive it; with none left, systemd refuses this.
-        yield* Effect.ignore(systemctl('kill', '--signal=SIGKILL', unit))
-        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
-      })
-  )
-
-  if (!(yield* engineAnswers(files.socket, pinnedEngine.version, '30 seconds')))
-    return yield* new CliError({ message: `${unit} does not answer on ${files.socket}` })
-
-  return { files, unit }
-})
 
 /** smolvm's own API on the Engine under test. */
 class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachines>>()('Machines') {}
@@ -1409,6 +1334,47 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
 
           expect(output).toContain('update check skipped')
           expect(exit).toMatchObject({ exitCode: 0 })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      `starts Antigravity ${pinnedHarnesses.antigravity.current.version} in an Environment without a login, where it refuses a broken settings file and asks to sign in with a valid one`,
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['antigravity'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const agy = given.harnesses.antigravity?.program
+
+          const promptWith = (settings: string) =>
+            shell(`echo '${settings}' >/tmp/settings.json
+timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
+
+          expect(yield* shell(`${agy} --version`)).toMatchObject({
+            output: `${pinnedHarnesses.antigravity.current.version}\n`,
+            exit: { exitCode: 0 }
+          })
+          expect(yield* shell(`${agy} login --status 2>&1`)).toMatchObject({
+            output: expect.stringContaining('not signed in'),
+            exit: { exitCode: 1 }
+          })
+
+          expect(yield* promptWith('{')).toMatchObject({
+            output: expect.stringContaining('--settings must be a JSON object'),
+            exit: { exitCode: 1 }
+          })
+          expect(yield* promptWith('{"colorScheme":"nonsense"}')).toMatchObject({
+            output: expect.stringContaining('unrecognized value "nonsense"'),
+            exit: { exitCode: 1 }
+          })
+
+          // It would wait a minute for the sign-in; `timeout` ends it with 124.
+          expect(yield* promptWith('{"colorScheme":"dark"}')).toMatchObject({
+            output: expect.stringMatching(/^Authentication required/u),
+            exit: { exitCode: 124 }
+          })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
     )
