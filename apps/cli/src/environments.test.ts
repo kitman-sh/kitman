@@ -9,7 +9,7 @@ import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { VmId } from '@kitman/agent-runtime/egress/policy'
 import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { type EngineFiles, engineFilesIn, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
+import { type EngineFiles, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
@@ -55,7 +55,9 @@ import {
   prepareBuilds,
   removePlugin
 } from './docker-build.test-support'
+import { checkOutInside, copyIn } from './checkout.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
+import { downloads, engineFilesWithKeptDownload } from './engine-downloads.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
@@ -105,12 +107,6 @@ const terminalObstacle =
 const lookupObstacle =
   dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
 
-/** Where downloads are kept between runs. */
-const downloads = Config.String('XDG_CACHE_HOME').pipe(
-  Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`)),
-  Config.map(cache => `${cache}/kitman-test-environments`)
-)
-
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
  * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
@@ -128,11 +124,7 @@ const engineService = Effect.fnUntraced(function* ({
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
 
-  // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
-  const files = {
-    ...engineFilesIn(directory),
-    versions: `${yield* downloads}/${pinnedEngine.archives[process.arch]?.sha256}`
-  }
+  const files = yield* engineFilesWithKeptDownload(directory)
 
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
@@ -719,6 +711,25 @@ const terminalInEnvironment = Effect.gen(function* () {
   return { engine, id, core, terminal: yield* core.start('environment', ['sh', '-c', fullScreenProgram]) }
 })
 
+/** Makes a repository of 2,000 files and two commits, with a program, a link and a name with a space, reading no Git settings. */
+const generatedRepository = `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git init -q "$0" && cd "$0"
+commit() { git add --all && git -c user.name=Kitman -c user.email=kitman@example.invalid commit -q -m "$1"; }
+for directory in $(seq 20); do
+  mkdir "$directory"
+  for file in $(seq 100); do echo "$directory $file" >"$directory/$file.txt"; done
+done
+commit first
+echo changed >1/1.txt
+echo 'a b' >'a name.txt'
+printf '#!/bin/sh\\n' >program && chmod +x program
+ln -s 1/1.txt link
+commit second`
+
+/** Prints a checkout's commit, and one hash of each file's kind, mode, name and content. */
+const checkoutContents = `git rev-parse HEAD
+find . -name .git -prune -o ! -type d -printf '%y %m %p %l\\n' -type f -exec sha256sum {} + | LC_ALL=C sort | sha256sum`
+
 /** What mise finds a checkout to name, of tools it could not have fetched. */
 const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
 echo 26.15.1 >.nvmrc
@@ -783,6 +794,55 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           expect(yield* shell(versionFiles)).toMatchObject({
             output: 'bun 1.5.0\njq 1.8.2\nnode 26.15.1\npython 3.14.11\n',
             ...succeeds
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'brings a checkout into an Environment as its `.git` and a checkout inside, whole and with a clean `git status`',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const fs = yield* FileSystem.FileSystem
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checkout-' })
+          yield* runCommand('bash', ['-ec', generatedRepository, directory])
+
+          const engine = yield* Engine
+
+          const { id } = yield* Effect.acquireRelease(
+            engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'other' },
+              image: yield* kitmanImage,
+              cpus: 2,
+              memory: GiB.make(2)
+            }),
+            environment => Effect.orDie(engine.remove(environment.id))
+          )
+
+          yield* engine.start(id)
+
+          const machine = { files: yield* EngineFilesUnderTest, name: id }
+          const to = '/home/kitman/project'
+
+          for (const [program = '', ...args] of [
+            copyIn(machine, { directory, entry: '.git', to }),
+            checkOutInside(machine, to)
+          ])
+            yield* runCommand(program, args)
+
+          const inside = (script: string) =>
+            Effect.flatMap(engine.run(id, { command: ['sh', '-c', script], cwd: to }), command =>
+              readCommandOutput(command)
+            )
+
+          expect(yield* inside('git status --porcelain')).toMatchObject({ output: '', exit: { exitCode: 0 } })
+          expect(yield* inside('git ls-files | wc -l')).toMatchObject({ output: '2003\n' })
+          expect(yield* inside(checkoutContents)).toMatchObject({
+            output: yield* runCommand('sh', ['-c', checkoutContents], { cwd: directory }),
+            exit: { exitCode: 0 }
           })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
