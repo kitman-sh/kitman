@@ -1,6 +1,6 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { BugEvidence, BugRunId, cataloguedErrorClass, KitmanVersion } from './bug-evidence'
+import { BugEvidence, type BugFailure, BugRunId, cataloguedErrorClass, KitmanVersion } from './bug-evidence'
 import { credentialLines } from './redaction'
 import { KitmanHosting } from './workspace'
 import { TaskThreadEntryCreate, type TaskStateCategory } from './task'
@@ -172,17 +172,20 @@ export const personFeedbackPayload = (input: {
   hosting: input.hosting
 })
 
-/**
- * The failure a bug folds by: its evidence's first, the earliest across its Runs. None for an idea, a bug with no Run
- * evidence, or one whose earliest failure's error class is unknown: such a bug is never folded.
- */
-export const canonicalFailure = (payload: FeedbackPayload) => {
-  const earliest = payload.kind === 'bug' ? payload.evidence?.failures[0] : undefined
+/** The failure that names a fault: the earliest of `failures`. None when its error class is unknown: it is never folded. */
+export const foldingFailure = (failures: readonly BugFailure[]) => {
+  const earliest = failures[0]
 
   return earliest === undefined || earliest.errorClass === 'unknown'
     ? undefined
     : { errorClass: earliest.errorClass, stepKind: earliest.stepKind, harnessKind: earliest.harnessKind }
 }
+
+export type FoldingFailure = NonNullable<ReturnType<typeof foldingFailure>>
+
+/** The failure a bug folds by, of its evidence. None for an idea or a bug with no Run evidence. */
+export const canonicalFailure = (payload: FeedbackPayload) =>
+  payload.kind === 'bug' ? foldingFailure(payload.evidence?.failures ?? []) : undefined
 
 export const feedbackTaskTitle = (kind: FeedbackKind) =>
   kind === 'bug' ? 'Bug from Kitman Feedback' : 'Idea from Kitman Feedback'

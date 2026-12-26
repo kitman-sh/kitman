@@ -73,12 +73,20 @@ const evidenceHiddenFromReadersOfIn = (tx: Transaction, preparing: RunRow, evide
     return undefined
   })
 
+/** What a PM's confirm Question advises, about its Mission. */
+export type PmConfirmAdvice = {
+  readonly missionId: string
+  readonly recommendation: typeof sendOption | typeof dontSendOption
+  readonly reason: string
+}
+
 /** Every reader of the preparing Run sees the payload, so each evidence Run must be one they all may read. */
 export const openFeedbackConfirmQuestionIn = (
   tx: Transaction,
   runId: string,
   draft: { readonly id: string; readonly payload: AgentBugPayload },
-  to: string
+  to: string,
+  pm?: PmConfirmAdvice
 ) =>
   Effect.gen(function* () {
     // Locked as settling the Run locks it, so no Question opens on a Run that has canceled its open ones.
@@ -136,7 +144,18 @@ export const openFeedbackConfirmQuestionIn = (
         settlesAsEvent: true,
         confirmsFeedbackDraftId: draft.id,
         confirmsFeedbackPayload: draft.payload,
-        responderPolicyJson: { eligibleMemberIds: [to], allowWorkspaceAdmins: false }
+        responderPolicyJson: { eligibleMemberIds: [to], allowWorkspaceAdmins: false },
+        ...(pm === undefined
+          ? undefined
+          : {
+              recommended: pm.recommendation,
+              recommendationReason: pm.reason,
+              pmKind: 'irreversible' as const,
+              pmRecommendation: pm.recommendation,
+              pmReason: pm.reason,
+              askedByRunId: run.id,
+              pmMissionId: pm.missionId
+            })
       })
       .onConflictDoNothing()
       .returning()
@@ -246,7 +265,7 @@ export const confirmThroughQuestionIn = (
         id: createId(),
         submissionId: submissionOf(draft.id),
         workspaceId: question.workspaceId,
-        personId: person,
+        sender: { type: 'person', id: person },
         payload
       })
       .pipe(

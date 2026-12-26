@@ -1191,6 +1191,84 @@ describe('Runner RPC group', () => {
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
           },
+          fileKitmanBug: {
+            request: {
+              missionId: 'mission-1',
+              taskId: 'task-1',
+              runIds: ['run-2'],
+              suspectedCause: 'It lost its lease'
+            },
+            reaches: [
+              'fileKitmanBug',
+              {
+                step: 's',
+                missionId: 'mission-1',
+                taskId: 'task-1',
+                runIds: ['run-2'],
+                suspectedCause: 'It lost its lease'
+              }
+            ],
+            answer: {
+              blockerTaskId: 'task-2',
+              blockerTaskKey: 'KIT-2',
+              errorClass: 'StepFailed',
+              created: true,
+              sending: 'person'
+            },
+            result: {
+              blockerTaskId: 'task-2',
+              blockerTaskKey: 'KIT-2',
+              errorClass: 'StepFailed',
+              created: true,
+              sending: 'person'
+            }
+          },
+          sendKitmanBug: {
+            request: { missionId: 'mission-1', blockerTaskId: 'task-2', runIds: ['run-2'] },
+            reaches: [
+              'sendKitmanBug',
+              { step: 's', missionId: 'mission-1', blockerTaskId: 'task-2', runIds: ['run-2'] }
+            ],
+            answer: { feedbackId: 'feedback-1', fixed: false },
+            result: { feedbackId: 'feedback-1', fixed: false }
+          },
+          confirmKitmanBug: {
+            request: {
+              missionId: 'mission-1',
+              blockerTaskId: 'task-2',
+              runIds: ['run-2'],
+              recommendation: 'Send',
+              reason: 'Only a fix unblocks it'
+            },
+            reaches: [
+              'confirmKitmanBug',
+              {
+                step: 's',
+                missionId: 'mission-1',
+                blockerTaskId: 'task-2',
+                runIds: ['run-2'],
+                recommendation: 'Send',
+                reason: 'Only a fix unblocks it'
+              }
+            ],
+            answer: { questionId: 'question-1', runId: 'run-1' },
+            result: { questionId: 'question-1', runId: 'run-1' }
+          },
+          blockOnFeedback: {
+            request: { missionId: 'mission-1', blockerTaskId: 'task-2', feedbackId: 'feedback-1' },
+            reaches: [
+              'blockOnFeedback',
+              { step: 's', missionId: 'mission-1', blockerTaskId: 'task-2', feedbackId: 'feedback-1' }
+            ],
+            answer: { feedbackId: 'feedback-1', fixed: true },
+            result: { feedbackId: 'feedback-1', fixed: true }
+          },
+          unparkTasks: {
+            request: { missionId: 'mission-1', blockerTaskId: 'task-2' },
+            reaches: ['unparkTasks', { missionId: 'mission-1', blockerTaskId: 'task-2' }],
+            answer: { unparked: [{ taskId: 'task-1', stateId: 'todo' }], withoutPickup: ['task-3'] },
+            result: { unparked: [{ taskId: 'task-1', stateId: 'todo' }], withoutPickup: ['task-3'] }
+          },
           releaseBacklog: {
             request: { missionId: 'mission-1' },
             reaches: ['releaseBacklog', { missionId: 'mission-1' }],
@@ -1379,6 +1457,11 @@ describe('Runner RPC group', () => {
     { hostStep: 'narrowTask', code: 'narrow_takes_all', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_not_approved', status: 400 },
     { hostStep: 'stopIdleRun', code: 'not_the_pm', status: 403 },
+    { hostStep: 'fileKitmanBug', code: 'not_the_pm', status: 403 },
+    { hostStep: 'sendKitmanBug', code: 'step_refused', status: 400 },
+    { hostStep: 'confirmKitmanBug', code: 'question_addressee_refused', status: 400 },
+    { hostStep: 'blockOnFeedback', code: 'not_found', status: 404 },
+    { hostStep: 'unparkTasks', code: 'not_the_pm', status: 403 },
     { hostStep: 'releaseBacklog', code: 'not_the_pm', status: 403 },
     { hostStep: 'releaseBacklog', code: 'not_found', status: 404 },
     { hostStep: 'pmAnswer', code: 'pm_turn_not_open', status: 400 },
@@ -1404,6 +1487,11 @@ describe('Runner RPC group', () => {
           | 'diagnosisGrounds'
           | 'narrowTask'
           | 'stopIdleRun'
+          | 'fileKitmanBug'
+          | 'sendKitmanBug'
+          | 'confirmKitmanBug'
+          | 'blockOnFeedback'
+          | 'unparkTasks'
           | 'releaseBacklog'
           | 'pmAnswer'
           | 'handOn'
@@ -1416,6 +1504,11 @@ describe('Runner RPC group', () => {
           diagnosisGrounds: () => Effect.fail(refusal),
           narrowTask: () => Effect.fail(refusal),
           stopIdleRun: () => Effect.fail(refusal),
+          fileKitmanBug: () => Effect.fail(refusal),
+          sendKitmanBug: () => Effect.fail(refusal),
+          confirmKitmanBug: () => Effect.fail(refusal),
+          blockOnFeedback: () => Effect.fail(refusal),
+          unparkTasks: () => Effect.fail(refusal),
           releaseBacklog: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
@@ -1441,10 +1534,14 @@ describe('Runner RPC group', () => {
                 childRunId: 'run-2',
                 runId: 'run-2',
                 keep: [],
+                runIds: ['run-2'],
+                suspectedCause: 'It lost its lease',
+                blockerTaskId: 'task-2',
+                feedbackId: 'feedback-1',
                 questionId: 'question-1',
                 answer: 'Yes',
                 kind: 'irreversible',
-                recommendation: 'No',
+                recommendation: hostStep === 'confirmKitmanBug' ? 'Send' : 'No',
                 reason: 'It deletes data'
               }
             })

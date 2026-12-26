@@ -6288,5 +6288,243 @@
       },
       "definitions": {}
     }
+  },
+  "fileKitmanBug": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "suspectedCause": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "taskId", "runIds", "suspectedCause"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "blockerTaskId": {
+            "type": "string"
+          },
+          "blockerTaskKey": {
+            "type": "string"
+          },
+          "errorClass": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "sending": {
+            "type": "string",
+            "enum": ["agent", "person", "handled", "no_evidence", "off"]
+          }
+        },
+        "required": ["blockerTaskId", "blockerTaskKey", "errorClass", "created", "sending"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "sendKitmanBug": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "blockerTaskId": {
+            "type": "string"
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["missionId", "blockerTaskId", "runIds"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "feedbackId": {
+            "type": "string"
+          },
+          "fixed": {
+            "type": "boolean"
+          }
+        },
+        "required": ["feedbackId", "fixed"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "confirmKitmanBug": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "blockerTaskId": {
+            "type": "string"
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recommendation": {
+            "type": "string",
+            "enum": ["Send", "Don't send"]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["missionId", "blockerTaskId", "runIds", "recommendation", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId", "runId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "blockOnFeedback": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "blockerTaskId": {
+            "type": "string"
+          },
+          "feedbackId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "blockerTaskId", "feedbackId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "feedbackId": {
+            "type": "string"
+          },
+          "fixed": {
+            "type": "boolean"
+          }
+        },
+        "required": ["feedbackId", "fixed"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "unparkTasks": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "blockerTaskId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "blockerTaskId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "unparked": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "taskId": {
+                  "type": "string"
+                },
+                "stateId": {
+                  "type": "string"
+                }
+              },
+              "required": ["taskId", "stateId"],
+              "additionalProperties": true
+            }
+          },
+          "withoutPickup": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["unparked", "withoutPickup"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }
