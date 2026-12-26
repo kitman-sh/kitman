@@ -626,6 +626,43 @@ describe('the further repositories of a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live(
+    'refuses the deploy command of a `command` Step them for a tag that is not merged to the default branch',
+    () =>
+      Effect.gen(function* () {
+        const kitman = kitmanOf({ host: 'github.com' })
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-tagged-' })
+
+        const listed = yield* originOf({
+          commands: { deploy: `touch ${dir}/ran; echo tags` },
+          repositories: [pushTo('acme/site', 'deploy')]
+        })
+
+        const unlisted = yield* originOf({ commands: { deploy: 'echo tags' } })
+
+        const deploy = (origin: string, ...args: readonly string[]) =>
+          executing(origin, {
+            source: kitman.source,
+            work: { command: { run: 'deploy', args, env: { KITMAN_DEPLOY_TARGET: 'production' } } }
+          })
+
+        for (const args of [['v2-rc'], ['v1', 'v2-rc'], ['unknown'], ['proposed']]) {
+          const refused = yield* deploy(listed, ...args)
+
+          expect(refused.status).toBe('failed')
+          expect(refused.failureSummary).toMatch(/^deploy could not be set up to run: .*acme\/site.*not merged/u)
+          expect(refused.failureSummary).toContain(args.at(-1))
+        }
+
+        expect(kitman.listed).toEqual([])
+        expect(yield* fs.exists(`${dir}/ran`)).toBe(false)
+        expect(outputOf(yield* deploy(listed, 'v1'))).toBe('tags v1\n')
+        expect(kitman.listed).toEqual([[pushTo('acme/site', 'deploy')]])
+        expect(outputOf(yield* deploy(unlisted, 'v2-rc'))).toBe('tags v2-rc\n')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('refuses a `deploy` Step them for a tag, a base or a list that is not merged to the default branch', () =>
     Effect.gen(function* () {
       const kitman = kitmanOf({ host: 'github.com' })

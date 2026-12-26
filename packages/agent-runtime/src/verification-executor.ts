@@ -2438,7 +2438,7 @@ const runApprovedCommand = <E, R>(
 
       if (further !== undefined) {
         yield* requireNoProgramEnvironment(further.approved, command.env)
-        yield* requireMerged(further.approved, checkout, ['HEAD'])
+        yield* requireMerged(further.approved, checkout, command.run === deployCommandName ? (command.args ?? []) : [])
       }
 
       const repositories =

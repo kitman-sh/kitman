@@ -97,10 +97,10 @@ export const approvedCommand = (
     } satisfies ApprovedCommand
   })
 
-/** Fails unless the default branch, as `checkout` last fetched it, holds each of `revisions`. */
-export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: string, revisions: readonly string[]) =>
+/** Fails unless the default branch, as `checkout` last fetched it, holds its HEAD and each of the `tags` it deploys. */
+export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: string, tags: readonly string[]) =>
   Effect.forEach(
-    revisions,
+    ['HEAD', ...tags.map(tag => `refs/tags/${tag}`)],
     revision =>
       Effect.gen(function* () {
         const merged = yield* runCommand('git', [

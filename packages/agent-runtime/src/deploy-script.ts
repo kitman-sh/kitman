@@ -137,7 +137,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
 
             // The checkout above may be seeded from a warm base, which holds what unmerged code installed.
             yield* checkouts.checkout(checkoutWork, work.repoBinding, undefined, { seed: false })
-            yield* requireMerged(approved, checkout, ['HEAD', ...tags.map(tag => `refs/tags/${tag}`)])
+            yield* requireMerged(approved, checkout, tags)
 
             return { command: approved.line, reached: yield* reach(approved.listed) }
           }).pipe(
