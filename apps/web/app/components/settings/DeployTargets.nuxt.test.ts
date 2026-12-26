@@ -138,7 +138,7 @@ describe("A repository's Deploy Targets", () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(DeployTargets, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canNameRunners: false },
+      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canChange: true },
       global
     })
 
@@ -182,7 +182,7 @@ describe("A repository's Deploy Targets", () => {
     const { writes, holdReads, global } = fakeApi()
 
     const wrapper = await mountSuspended(DeployTargets, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canNameRunners: false },
+      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canChange: true },
       global
     })
 
@@ -206,11 +206,11 @@ describe("A repository's Deploy Targets", () => {
 })
 
 describe('The Runners of a Deploy Target', () => {
-  const mountFor = async (named: readonly DeployTargetRunner[], canNameRunners = true) => {
+  const mountFor = async (named: readonly DeployTargetRunner[], canChange = true) => {
     const { writes, global } = fakeApi(named)
 
     const wrapper = await mountSuspended(DeployTargets, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canNameRunners },
+      props: { workspaceId: 'ws-1', repoBindings: [repoBinding], canChange },
       global
     })
 

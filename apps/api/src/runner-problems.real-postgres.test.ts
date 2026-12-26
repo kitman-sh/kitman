@@ -172,7 +172,7 @@ const seedWorkspace = Effect.gen(function* () {
           credentialProvisionedAt: now,
           ...scope,
           teamAccessMode: 'all',
-          name: runnerId === laptop ? 'mk-desktop' : 'build-farm',
+          name: runnerId === laptop ? 'build-box' : 'build-farm',
           status: 'active',
           capabilitiesJson: {
             harnesses: ['claude'],
@@ -355,7 +355,7 @@ contract('Runner Problems on real PostgreSQL', () => {
           {
             recipient: ada,
             payload: {
-              runnerName: 'mk-desktop',
+              runnerName: 'build-box',
               problem: 'Docker is not running on this machine.',
               fix: 'Start Docker, then run `kitman runner restart`.'
             }
@@ -434,7 +434,7 @@ contract('Runner Problems on real PostgreSQL', () => {
         {
           recipient: ada,
           payload: {
-            runnerName: 'mk-desktop',
+            runnerName: 'build-box',
             problem: expect.stringContaining('removed'),
             fix: expect.stringContaining('kitman pair')
           }
@@ -533,8 +533,8 @@ contract('Runner Problems on real PostgreSQL', () => {
           {
             recipient: ada,
             payload: {
-              runnerName: 'mk-desktop',
-              problem: `Step deploy of Run ${release} waits, as no online Runner can run it: Runner "mk-desktop" runs kitman 0.10.93, which does not run deploys.`,
+              runnerName: 'build-box',
+              problem: `Step deploy of Run ${release} waits, as no online Runner can run it: Runner "build-box" runs kitman 0.10.93, which does not run deploys.`,
               fix: expect.stringContaining('Update now on the Runners page')
             }
           }

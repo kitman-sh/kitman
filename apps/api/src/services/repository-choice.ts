@@ -9,8 +9,8 @@ import { RepoBindingService } from './repo-binding.service'
 const sameRepository = (binding: RepoBinding, repository: ForgeRepository) =>
   binding.provider === repository.provider &&
   binding.host.toLowerCase() === repository.host.toLowerCase() &&
-  binding.owner === repository.owner &&
-  binding.name === repository.name
+  binding.owner.toLowerCase() === repository.owner.toLowerCase() &&
+  binding.name.toLowerCase() === repository.name.toLowerCase()
 
 /** One page of the connection's repositories, each saying whether the Workspace has bound it. */
 export const choosableRepositories = (workspaceId: string, connectionId: string, page?: number) =>
@@ -83,15 +83,19 @@ export const bindChosenRepositories = (
         continue
       }
 
-      const binding = yield* bindings.create(workspaceId, {
-        ...(teamId === null ? undefined : { teamId }),
-        provider: repository.provider,
-        host: repository.host,
-        owner: repository.owner,
-        name: repository.name,
-        repositoryUrl: repository.repositoryUrl,
-        defaultTargetBranch: repository.defaultTargetBranch
-      })
+      const binding = yield* bindings.create(
+        workspaceId,
+        {
+          ...(teamId === null ? undefined : { teamId }),
+          provider: repository.provider,
+          host: repository.host,
+          owner: repository.owner,
+          name: repository.name,
+          repositoryUrl: repository.repositoryUrl,
+          defaultTargetBranch: repository.defaultTargetBranch
+        },
+        { changeSettings: false }
+      )
 
       bound.push(binding)
     }

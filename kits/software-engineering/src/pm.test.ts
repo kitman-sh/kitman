@@ -472,7 +472,7 @@ describe('pm-mission classifying a finished Release', () => {
 })
 
 describe('pm and Runs that fail on a Runner host', () => {
-  const diskFull = { hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+  const diskFull = { hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'build-box' }
 
   const hostFailed = (runId: string, missionId: string, fields: RecordedEvent['data'] = {}) =>
     event('run.failed', { runId, loop: 'build', attempt: 1, missionId, visionId, ...diskFull, ...fields })
@@ -528,7 +528,7 @@ describe('pm and Runs that fail on a Runner host', () => {
 
     expect(ran.openedQuestions).toHaveLength(1)
     expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, recommended: hostFixed })
-    expect(prompts(ran)[0]).toContain('Runner mk-desktop failed 3 Runs on its host: its disk is full')
+    expect(prompts(ran)[0]).toContain('Runner build-box failed 3 Runs on its host: its disk is full')
     expect(prompts(ran)[0]).toContain('build-1, conductor-1, land-1')
     expect(retried(ran)).toEqual([])
   })
@@ -804,7 +804,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       )
 
     const becauseDone =
-      'Nothing to do: its Task is Done: it ended partial on Runner mk-desktop, whose Harness login was refused'
+      'Nothing to do: its Task is Done: it ended partial on Runner build-box, whose Harness login was refused'
 
     it.each([
       ['Done', 'task_done'],

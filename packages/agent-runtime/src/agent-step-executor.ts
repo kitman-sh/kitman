@@ -53,10 +53,21 @@ import * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import { homedir } from 'node:os'
 import { catchUpReport } from './catch-up'
-import { runCommand } from './command'
+import {
+  forgetCheckouts,
+  gitAlone,
+  gitAt,
+  gitIn,
+  mergeInto,
+  settleCheckout,
+  stageAll,
+  withScratchIndex,
+  type Git,
+  type RepositoryGit
+} from './checkout-git'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
-import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
+import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
 import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
@@ -81,7 +92,6 @@ import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnos
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
-import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import { tempDirectoryScoped } from './temp-directory'
 import {
   configProfile,
@@ -133,24 +143,15 @@ export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, trans
   )
 
 /** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
-export const gitTransfer = (args: readonly string[], env: TransferEnv) =>
-  preparing(pastNewCredential(env, runCommand('git', args, { ...transfer, env })))
-
-/**
- * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
- * Checked against a server that answers and stops: the clone fails at lowSpeedTime.
- */
-const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'] as const
-
-/** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
-export const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
+export const gitTransfer = (git: RepositoryGit, env: TransferEnv, ...args: Parameters<Git>) =>
+  preparing(pastNewCredential(env, git.with({ ...transfer, env })(...args)))
 
 /**
  * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
  * `gitTransfer` has already retried a refused credential of Kitman's.
  */
-const pushTransfer = (args: readonly string[], env: TransferEnv) =>
-  gitTransfer(args, env).pipe(
+const pushTransfer = (git: RepositoryGit, env: TransferEnv, ...args: readonly string[]) =>
+  gitTransfer(git, env, 'push', ...args).pipe(
     Effect.retry({
       schedule: Schedule.exponential('2 seconds'),
       times: 3,
@@ -361,7 +362,7 @@ export const runCheckouts = (
 
       if (yield* fs.exists(directory)) {
         // The stored URL: `remote get-url` applies the host's `insteadOf` rewrites, so it can name another URL.
-        const origin = (yield* runCommand('git', ['-C', directory, 'config', '--get', 'remote.origin.url'])).trim()
+        const origin = (yield* gitIn(directory)('config', '--get', 'remote.origin.url')).trim()
 
         // A clone made before Kitman issued a credential, or since it stopped, moves to the binding's other URL.
         if (origin !== repositoryUrl(repoBinding) && origin !== httpsUrl(repoBinding))
@@ -369,10 +370,10 @@ export const runCheckouts = (
             message: 'Existing runner-managed repository cache failed validation.'
           })
 
-        if (origin !== url) yield* runCommand('git', ['-C', directory, 'remote', 'set-url', 'origin', url])
+        if (origin !== url) yield* gitIn(directory)('remote', 'set-url', 'origin', url)
       } else
         yield* throughForgeHiccups(
-          gitTransfer([...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], env).pipe(
+          gitTransfer(gitAlone, env, 'clone', '--origin', 'origin', '--no-checkout', url, directory).pipe(
             Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true })))
           )
         )
@@ -381,7 +382,7 @@ export const runCheckouts = (
     })
 
   const fetch = (directory: string, env: TransferEnv) =>
-    throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], env))
+    throughForgeHiccups(gitTransfer(gitIn(directory), env, 'fetch', '--prune', 'origin'))
 
   /** Waiting for the clone counts as preparing too: another attempt may hold it through a long fetch. */
   const inCloneOf =
@@ -399,15 +400,14 @@ export const runCheckouts = (
       const { directory, env } = yield* cloned(repoBinding)
       const ref = `refs/tags/${tag}`
 
-      const from = (...args: string[]) =>
-        throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, ...args], env))
+      const from = (...args: Parameters<Git>) => throughForgeHiccups(gitTransfer(gitIn(directory), env, ...args))
 
       if ((yield* from('ls-remote', 'origin', ref)).trim() === '') return undefined
 
       // An ordinary fetch keeps a tag the clone holds, even once origin moved it.
       yield* from('fetch', '--no-tags', '--force', 'origin', `${ref}:${ref}`)
 
-      return (yield* runCommand('git', ['-C', directory, 'rev-parse', '--verify', `${ref}^{commit}`])).trim()
+      return (yield* gitIn(directory)('rev-parse', '--verify', `${ref}^{commit}`)).trim()
     }).pipe(inCloneOf(repoBinding))
 
   /** The env a transfer of the binding's for `purpose` runs with, asked for just before it. */
@@ -420,10 +420,7 @@ export const runCheckouts = (
   const holds = (directory: string, revision: string | undefined) =>
     revision === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision)
       ? Effect.succeed(false)
-      : Effect.map(
-          Effect.exit(runCommand('git', ['-C', directory, 'cat-file', '-e', `${revision}^{commit}`])),
-          Exit.isSuccess
-        )
+      : Effect.map(Effect.exit(gitIn(directory)('cat-file', '-e', `${revision}^{commit}`)), Exit.isSuccess)
 
   /**
    * Where a write Step on a branch the Run took over starts: the branch's head when it holds the Step's base, so commits
@@ -438,9 +435,7 @@ export const runCheckouts = (
 
       if (base === head) return base
 
-      const holdsBase = yield* Effect.exit(
-        runCommand('git', ['-C', repository, 'merge-base', '--is-ancestor', base, head])
-      )
+      const holdsBase = yield* Effect.exit(gitIn(repository)('merge-base', '--is-ancestor', base, head))
 
       return Exit.isSuccess(holdsBase) ? head : base
     })
@@ -463,21 +458,14 @@ export const runCheckouts = (
       if (Exit.isFailure(yield* Effect.exit(fetch(repository, env)))) return
 
       const holdsHead = yield* Effect.exit(
-        runCommand('git', [
-          '-C',
-          repository,
-          'merge-base',
-          '--is-ancestor',
-          `origin/${branch}`,
-          `${checkpoint.revision}^`
-        ])
+        gitIn(repository)('merge-base', '--is-ancestor', `origin/${branch}`, `${checkpoint.revision}^`)
       )
 
       if (Exit.isFailure(holdsHead))
         return yield* new CheckpointBehindBranch({
           ref: checkpoint.ref,
           branch,
-          head: (yield* runCommand('git', ['-C', repository, 'rev-parse', `origin/${branch}`])).trim()
+          head: (yield* gitIn(repository)('rev-parse', `origin/${branch}`)).trim()
         })
     })
 
@@ -513,13 +501,14 @@ export const runCheckouts = (
       const realWorktree = yield* fs.realPath(worktree).pipe(Effect.orElseSucceed(() => undefined))
 
       seededByWorktree.delete(worktree)
+      yield* forgetCheckouts(worktree)
       yield* Effect.ignore(fs.remove(worktree, { recursive: true, force: true }))
       yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
 
       const repository = repositoryClone(rootDir, repoBinding.id)
 
       if (yield* fs.exists(repository))
-        yield* Effect.ignore(runCommand('git', ['-C', repository, 'worktree', 'prune'])).pipe(inCloneOf(repoBinding))
+        yield* Effect.ignore(gitIn(repository)('worktree', 'prune')).pipe(inCloneOf(repoBinding))
     })
 
   /** Checks out the attempt's base revision, or the workspace a checkpoint holds, in use until the scope closes. */
@@ -565,7 +554,7 @@ export const runCheckouts = (
       }
 
       seededByWorktree.delete(worktree)
-      yield* runCommand('git', ['-C', repository, 'worktree', 'prune'])
+      yield* gitIn(repository)('worktree', 'prune')
 
       if (checkpoint === undefined) {
         const targetRevision = yield* startRevision(
@@ -589,24 +578,14 @@ export const runCheckouts = (
           }
         }
 
-        yield* runCommand('git', [
-          '-C',
-          repository,
-          ...noHooks,
-          'worktree',
-          'add',
-          '--detach',
-          worktree,
-          targetRevision
-        ])
+        yield* gitIn(repository)('worktree', 'add', '--detach', worktree, targetRevision)
+        yield* settleCheckout(worktree)
 
         return worktree
       }
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
-      yield* throughForgeHiccups(
-        gitTransfer(['-C', repository, ...noHooks, ...stallLimit, 'fetch', 'origin', checkpoint.ref], env)
-      )
+      yield* throughForgeHiccups(gitTransfer(gitIn(repository), env, 'fetch', 'origin', checkpoint.ref))
       yield* refuseBehindBranch(repository, work, checkpoint, env)
 
       if (shouldSeed) {
@@ -625,18 +604,10 @@ export const runCheckouts = (
         }
       }
 
-      yield* runCommand('git', [
-        '-C',
-        repository,
-        ...noHooks,
-        'worktree',
-        'add',
-        '--detach',
-        worktree,
-        `${checkpoint.revision}^`
-      ])
-      yield* runCommand('git', ['-C', worktree, ...noHooks, 'read-tree', '-u', '--reset', checkpoint.revision])
-      yield* runCommand('git', ['-C', worktree, ...noHooks, 'reset', '--quiet'])
+      yield* gitIn(repository)('worktree', 'add', '--detach', worktree, `${checkpoint.revision}^`)
+      yield* settleCheckout(worktree)
+      yield* gitAt(worktree)('read-tree', '-u', '--reset', checkpoint.revision)
+      yield* gitAt(worktree)('reset', '--quiet')
 
       return worktree
     }).pipe(inCloneOf(repoBinding))
@@ -660,10 +631,7 @@ export const runCheckouts = (
   const reaches = (repoBinding: RepoBinding) =>
     remote(repoBinding, 'fetch').pipe(
       Effect.flatMap(({ url, env }) =>
-        pastNewCredential(
-          env,
-          runCommand('git', [...stallLimit, 'ls-remote', url, 'HEAD'], { timeout: '1 minute', env })
-        )
+        pastNewCredential(env, gitAlone.with({ timeout: '1 minute', env })('ls-remote', url, 'HEAD'))
       ),
       Effect.exit,
       Effect.map(Exit.isSuccess)
@@ -690,7 +658,7 @@ export const runCheckouts = (
       const fs = yield* FileSystem.FileSystem
       const scratchDir = `${rootDir}/scratch`
 
-      yield* bases.clearStaging
+      yield* bases.clearUnusable
 
       if (!(yield* fs.exists(scratchDir))) return
 
@@ -727,10 +695,14 @@ export const runCheckouts = (
             })
 
             if (attempts === undefined) {
+              yield* forgetCheckouts(runDir)
               yield* fs.remove(runDir, { recursive: true, force: true })
               runPermits.delete(runDir)
             } else
-              for (const attempt of attempts) yield* fs.remove(`${runDir}/${attempt}`, { recursive: true, force: true })
+              for (const attempt of attempts) {
+                yield* forgetCheckouts(`${runDir}/${attempt}`)
+                yield* fs.remove(`${runDir}/${attempt}`, { recursive: true, force: true })
+              }
 
             for (const { worktree, realWorktree } of removed)
               yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
@@ -738,9 +710,7 @@ export const runCheckouts = (
         )
 
         for (const repo of (yield* fs.exists(reposDir)) ? yield* fs.readDirectory(reposDir) : [])
-          yield* Effect.ignore(runCommand('git', ['-C', `${reposDir}/${repo}`, 'worktree', 'prune'])).pipe(
-            inClone(`${reposDir}/${repo}`)
-          )
+          yield* Effect.ignore(gitIn(`${reposDir}/${repo}`)('worktree', 'prune')).pipe(inClone(`${reposDir}/${repo}`))
       })
   }
 }
@@ -780,15 +750,19 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
 
     const onOrigin = Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
       Effect.map(
-        pastNewCredential(env, runCommand('git', ['-C', repository, 'ls-remote', 'origin', ref], { env })),
+        pastNewCredential(env, gitIn(repository).with({ env })('ls-remote', 'origin', ref)),
         listed => listed.trim() !== ''
       )
     )
 
     if (yield* onOrigin)
       yield* gitTransfer(
-        ['-C', repository, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref],
-        yield* checkouts.transferEnv(repoBinding, 'push')
+        gitIn(repository),
+        yield* checkouts.transferEnv(repoBinding, 'push'),
+        'push',
+        'origin',
+        '--delete',
+        ref
       ).pipe(
         // Another sweep, here or on another replica, may delete the ref between the check and the push.
         Effect.catch(failed =>
@@ -935,13 +909,13 @@ export const listenForSignals = (input: {
 
 /** Unmerged porcelain statuses, by what conflicted. */
 const conflictKinds = new Map([
-  ['AA', 'both added'],
-  ['UU', 'both modified'],
-  ['DU', 'deleted by the Step'],
-  ['UD', 'deleted on the branch'],
-  ['AU', 'added by the Step'],
-  ['UA', 'added on the branch'],
-  ['DD', 'both deleted']
+  ['23', 'both added'],
+  ['123', 'both modified'],
+  ['13', 'deleted by the Step'],
+  ['12', 'deleted on the branch'],
+  ['2', 'added by the Step'],
+  ['3', 'added on the branch'],
+  ['1', 'both deleted']
 ])
 
 /** The most conflicted paths a summary names. */
@@ -984,28 +958,23 @@ export class CheckpointBehindBranch extends Data.TaggedError('CheckpointBehindBr
   }
 }
 
-/** Ends a merge of the branch's head that conflicted, and fails with what conflicted; any other failure as it was. */
-const conflictOf = (
-  git: Git,
-  failed: Effect.Error<ReturnType<Git>>,
-  context: { readonly branch: string; readonly step: string; readonly ours: string }
-) =>
+/** Merges the branch's head, just fetched, and fails with what conflicts, leaving the Step's own commit in place. */
+const mergeBranchHead = (worktree: string, branch: string, step: string) =>
   Effect.gen(function* () {
-    const status = (yield* git('status', '--porcelain=v1', '-z', '--untracked-files=no')).split('\0')
+    const git = gitAt(worktree)
+    const theirs = (yield* git('rev-parse', 'FETCH_HEAD')).trim()
+    const merged = yield* mergeInto(worktree, theirs)
 
-    const conflicts = status.flatMap(entry => {
-      const kind = conflictKinds.get(entry.slice(0, 2))
+    if (merged.status !== 'conflicts') return
 
-      return kind === undefined ? [] : [{ path: entry.slice(3), kind }]
-    })
+    const conflicts = [...(yield* unmergedStages(git))].map(([path, stages]) => ({
+      path,
+      kind: conflictKinds.get([...stages].join('')) ?? 'both modified'
+    }))
 
-    if (conflicts.length === 0) return yield* failed
+    yield* backToHead(git)
 
-    const theirs = (yield* git('rev-parse', 'MERGE_HEAD')).trim()
-
-    yield* git('merge', '--abort')
-
-    return yield* new BranchConflict({ ...context, theirs, conflicts })
+    return yield* new BranchConflict({ branch, step, ours: merged.ours, theirs, conflicts })
   })
 
 /**
@@ -1023,37 +992,13 @@ export const pushWork = (
 ) =>
   Effect.gen(function* () {
     const env = yield* transferEnv('push')
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
+    const git = gitAt(worktree)
 
-    yield* stageAll(worktree, git)
+    yield* stageAll(worktree)
 
-    if (Exit.isFailure(yield* Effect.exit(git('diff', '--cached', '--quiet'))))
-      yield* git(
-        '-c',
-        'user.name=Kitman',
-        '-c',
-        'user.email=runner@kitman.invalid',
-        'commit',
-        ...signingOff(signOff),
-        '--no-verify',
-        '-m',
-        `Step ${step}`
-      )
+    if (!(yield* nothingStaged(git))) yield* git('commit', ...signingOff(signOff), '-m', `Step ${step}`)
 
-    const push = pushTransfer(
-      [
-        '-C',
-        worktree,
-        ...noHooks,
-        ...stallLimit,
-        'push',
-        '--no-verify',
-        ...(shared ? [] : ['--force']),
-        'origin',
-        `HEAD:refs/heads/${branch}`
-      ],
-      env
-    )
+    const push = pushTransfer(git, env, ...(shared ? [] : ['--force']), 'origin', `HEAD:refs/heads/${branch}`)
 
     const pushed = push.pipe(
       Effect.as(true),
@@ -1068,22 +1013,8 @@ export const pushWork = (
     else if (!(yield* pushed)) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
       // A credential to push need not read.
-      yield* gitTransfer(
-        ['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`],
-        yield* transferEnv('fetch')
-      )
-      const ours = (yield* git('rev-parse', 'HEAD')).trim()
-
-      yield* git(
-        '-c',
-        'user.name=Kitman',
-        '-c',
-        'user.email=runner@kitman.invalid',
-        'merge',
-        '--no-verify',
-        '--no-edit',
-        'FETCH_HEAD'
-      ).pipe(Effect.catch(failed => conflictOf(git, failed, { branch, step, ours })))
+      yield* gitTransfer(git, yield* transferEnv('fetch'), 'fetch', 'origin', `refs/heads/${branch}`)
+      yield* mergeBranchHead(worktree, branch, step)
       yield* push
     }
 
@@ -1092,20 +1023,7 @@ export const pushWork = (
 
 /** Puts the worktree's head on `branch`, replacing what it held; only for a branch that is Kitman's alone. */
 export const replaceBranch = (worktree: string, branch: string, env: TransferEnv) =>
-  pushTransfer(
-    [
-      '-C',
-      worktree,
-      ...noHooks,
-      ...stallLimit,
-      'push',
-      '--no-verify',
-      '--force',
-      'origin',
-      `HEAD:refs/heads/${branch}`
-    ],
-    env
-  )
+  pushTransfer(gitAt(worktree), env, '--force', 'origin', `HEAD:refs/heads/${branch}`)
 
 /** A Run that continues a branch started its first Step from the branch's head on the forge. */
 const sharedBranch = (work: AgentStepWorkUnit) =>
@@ -1114,7 +1032,7 @@ const sharedBranch = (work: AgentStepWorkUnit) =>
 /** The Run's whole change since its first Step began, bounded and redacted as Oversight reads it. */
 export const runChange = (worktree: string, runBase: string) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
+    const git = gitAt(worktree)
     const base = (yield* git('merge-base', 'HEAD', runBase)).trim()
 
     const changedPaths = (yield* git('diff', '--name-only', '-z', '--no-renames', base, 'HEAD'))
@@ -1276,54 +1194,17 @@ export type StepSession = {
 
 const signingOff = (signOff: boolean) => (signOff ? ['--signoff'] : [])
 
-export const gitIdentity = ['-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid'] as const
-
-/** srt masks these names in the working directory, and leaves an empty file as the mount point where one was absent. */
-const srtMaskNames = [...DANGEROUS_FILES, ...DANGEROUS_DIRECTORIES.filter(name => name !== '.git')]
-
-/** Stages the worktree, leaving out the empty, untracked files srt left at its root for its masks. */
-const stageAll = (worktree: string, git: (...args: readonly string[]) => ReturnType<typeof runCommand>) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const untracked = (yield* git('ls-files', '--others', '--', ...srtMaskNames)).split('\n').filter(Boolean)
-    const leftovers: string[] = []
-
-    for (const name of untracked) {
-      const info = yield* fs.stat(`${worktree}/${name}`)
-
-      if (info.type === 'File' && Number(info.size) === 0) leftovers.push(name)
-    }
-
-    yield* git('add', '--all', '--', '.', ...leftovers.map(name => `:(exclude,top)${name}`))
-  })
-
 /**
  * `paths` by the length of the conflict markers git writes in them: what `conflict-marker-size` was in HEAD's
  * attributes, which the merge read, whatever it or the agent made of them.
  */
 const pathsByMarkerSize = (worktree: string, paths: readonly string[]) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-
-    const index = (yield* runCommand('git', [
-      '-C',
-      worktree,
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-path',
-      'index'
-    ])).trim()
-
-    const headIndex = `${index}.kitman-head`
-
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...args], { env: { GIT_INDEX_FILE: headIndex } })
-
-    const out = yield* Effect.ensuring(
+    const out = yield* withScratchIndex(worktree, 'empty', git =>
       Effect.andThen(
         git('read-tree', 'HEAD'),
         git('check-attr', '--cached', '-z', 'conflict-marker-size', '--', ...paths)
-      ),
-      Effect.ignore(fs.remove(headIndex))
+      )
     )
 
     const fields = out.split('\0')
@@ -1378,26 +1259,36 @@ const entriesOf = (out: string) =>
       return { fields: entry.slice(0, tab).split(' '), path: entry.slice(tab + 1) }
     })
 
+/** Each unmerged path once, in the index's order. */
+export const unmergedPaths = (git: Git) => Effect.map(unmergedStages(git), stages => [...stages.keys()])
+
 const unmergedEntries = (git: Git) =>
   Effect.map(git('ls-files', '-u', '-z'), out =>
     entriesOf(out).map(({ fields: [mode = '', blob = '', stage = ''], path }) => ({ path, mode, blob, stage }))
   )
 
-const nothingStaged = (git: Git) => Effect.map(Effect.exit(git('diff', '--cached', '--quiet', 'HEAD')), Exit.isSuccess)
+export const nothingStaged = (git: Git) =>
+  Effect.map(Effect.exit(git('diff', '--cached', '--quiet', 'HEAD')), Exit.isSuccess)
 
 const backToHead = (git: Git) =>
   Effect.andThen(git('reset', '--hard', '--quiet', 'HEAD'), git('clean', '-d', '--force', '--quiet'))
 
 const list = (paths: readonly string[]) => paths.join(', ')
 
+/** The stages each unmerged path has, in order: 1 for the base, 2 for this branch and 3 for the other side. */
+const unmergedStages = (git: Git) =>
+  Effect.map(unmergedEntries(git), entries => {
+    const stages = new Map<string, Set<string>>()
+
+    for (const { path, stage } of entries) stages.set(path, (stages.get(path) ?? new Set()).add(stage))
+
+    return stages
+  })
+
 /** What each conflicted path holds, for the paths git could not mark: a deleted side or a file it cannot diff. */
 const unmarkedConflicts = (git: Git, conflicted: readonly string[], marked: readonly string[]) =>
   Effect.gen(function* () {
-    const stages = new Map<string, Set<string>>()
-
-    for (const { path, stage } of yield* unmergedEntries(git))
-      stages.set(path, (stages.get(path) ?? new Set()).add(stage))
-
+    const stages = yield* unmergedStages(git)
     const unmarked = conflicted.filter(path => !marked.includes(path))
     const targetDeleted = unmarked.filter(path => stages.get(path)?.has('3') === false)
     const branchDeleted = unmarked.filter(path => stages.get(path)?.has('2') === false)
@@ -1523,33 +1414,12 @@ const reformattedOutsideConflicts = (
 
 /** The tree git merged without the conflicted paths, before the agent edits anything. */
 const automergedTree = (worktree: string, conflicted: readonly string[]) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-
-    const index = (yield* runCommand('git', [
-      '-C',
-      worktree,
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-path',
-      'index'
-    ])).trim()
-
-    const scratchIndex = `${index}.kitman-automerged`
-
-    const git = (...args: readonly string[]) =>
-      runCommand('git', ['-C', worktree, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
-
-    yield* fs.copyFile(index, scratchIndex)
-
-    return yield* Effect.ensuring(
-      Effect.andThen(
-        git('update-index', '--force-remove', '--', ...conflicted),
-        Effect.map(git('write-tree'), tree => tree.trim())
-      ),
-      Effect.ignore(fs.remove(scratchIndex))
+  withScratchIndex(worktree, 'copy', git =>
+    Effect.andThen(
+      git('update-index', '--force-remove', '--', ...conflicted),
+      Effect.map(git('write-tree'), tree => tree.trim())
     )
-  })
+  )
 
 /**
  * The `after-merge` and `setup` commands of the Repository Profile at the head of the branch a base sync merges: its
@@ -1619,7 +1489,7 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     const base = work.baseline ?? `origin/${repoBinding.defaultTargetBranch}`
 
     const baseFound = Exit.isSuccess(
-      yield* Effect.exit(runCommand('git', ['-C', worktree, 'rev-parse', '--verify', '--quiet', `${base}^{commit}`]))
+      yield* Effect.exit(gitAt(worktree)('rev-parse', '--verify', '--quiet', `${base}^{commit}`))
     )
 
     // Most repositories have no file, so the base is checked out only to read one.
@@ -1771,13 +1641,9 @@ const holdsFileAbove = (
     }
 
     const listed = yield* Effect.forEach(directories, directory =>
-      runCommand('git', [
-        '-C',
-        worktree,
-        'ls-tree',
-        '--name-only',
-        `${revision}:${directory === '.' ? '' : directory}`
-      ]).pipe(Effect.orElseSucceed(() => ''))
+      gitAt(worktree)('ls-tree', '--name-only', `${revision}:${directory === '.' ? '' : directory}`).pipe(
+        Effect.orElseSucceed(() => '')
+      )
     )
 
     return listed.some(entries => entries.split('\n').some(entry => names.has(entry)))
@@ -1793,40 +1659,33 @@ const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
  */
 const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCommand | undefined) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
-    const before = yield* git('rev-parse', 'HEAD')
+    const git = gitAt(worktree)
     const targetCommit = (yield* git('rev-parse', '--verify', `origin/${target}^{commit}`)).trim()
 
     // The captured commit, not the ref: another Step's fetch may move the ref, and the reported target must be what merged.
-    const merged = yield* Effect.exit(
-      git('merge', '--no-verify', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${target}'`, targetCommit)
-    )
+    const { status, ours } = yield* mergeInto(worktree, targetCommit, {
+      message: `Merge remote-tracking branch 'origin/${target}'`
+    })
 
     const subject = `Kitman's merge of \`origin/${target}\``
 
-    if (Exit.isSuccess(merged)) {
-      const clean = (yield* git('rev-parse', 'HEAD')) === before ? ('up_to_date' as const) : ('merged' as const)
-
+    if (status !== 'conflicts')
       return {
-        from: before.trim(),
+        from: ours,
         target: targetCommit,
         conflicted: [],
-        clean,
-        note: clean === 'up_to_date' ? `${subject}: already up to date.` : `${subject}: merged cleanly and committed.`
+        clean: status,
+        note: status === 'up_to_date' ? `${subject}: already up to date.` : `${subject}: merged cleanly and committed.`
       }
-    }
 
-    const conflicted = (yield* git('diff', '--name-only', '-z', '--diff-filter=U')).split('\0').filter(Boolean)
-
-    if (conflicted.length === 0) return yield* Effect.failCause(merged.cause)
-
+    const conflicted = yield* unmergedPaths(git)
     const marked = yield* markedPaths(worktree, git, conflicted)
     const unmarked = yield* unmarkedConflicts(git, conflicted, marked)
 
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
 
     return {
-      from: before.trim(),
+      from: ours,
       target: targetCommit,
       conflicted,
       asMerged: yield* conflictedAsMerged(worktree, git, conflicted, marked),
@@ -1857,7 +1716,7 @@ const applyChange = <E, R>(
   fetchCommit: (commit: string) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
+    const git = gitAt(worktree)
     const revert = change.revert === true
     const span = yield* changeSpan(git, change, fetchCommit)
 
@@ -1872,7 +1731,7 @@ const applyChange = <E, R>(
     const applied = yield* Effect.exit(git(revert ? 'revert' : 'cherry-pick', '--no-commit', whole))
     const subject = `Kitman's ${revert ? 'revert' : 'cherry-pick'} of ${span.tip}`
     const clean = Exit.isSuccess(applied)
-    const conflicted = (yield* git('diff', '--name-only', '-z', '--diff-filter=U')).split('\0').filter(Boolean)
+    const conflicted = yield* unmergedPaths(git)
 
     if (!clean && conflicted.length === 0) return yield* Effect.failCause(applied.cause)
 
@@ -1886,7 +1745,7 @@ const applyChange = <E, R>(
     }
 
     if (clean) {
-      yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...author, '-m', message)
+      yield* git('commit', '--quiet', ...signingOff(signOff), ...author, '-m', message)
 
       const revision = (yield* git('rev-parse', 'HEAD')).trim()
 
@@ -1924,7 +1783,7 @@ const concludeApply = (
   answeredApplied: boolean
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
+    const git = gitAt(worktree)
     const drop = backToHead(git)
 
     if (!answeredApplied) {
@@ -1933,7 +1792,7 @@ const concludeApply = (
       return { kind: 'dropped' as const }
     }
 
-    yield* stageAll(worktree, git)
+    yield* stageAll(worktree)
     const marked = yield* markedPaths(worktree, git, opened.conflicted, '--cached')
 
     if (marked.length > 0) {
@@ -1951,7 +1810,7 @@ const concludeApply = (
       return { kind: 'already' as const }
     }
 
-    yield* git('commit', '--quiet', ...signingOff(signOff), '--no-verify', ...opened.author, '-m', opened.message)
+    yield* git('commit', '--quiet', ...signingOff(signOff), ...opened.author, '-m', opened.message)
 
     return { kind: 'applied' as const, revision: (yield* git('rev-parse', 'HEAD')).trim() }
   })
@@ -1972,13 +1831,13 @@ const concludeMerge = (
   answeredMerged: boolean
 ) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
+    const git = gitAt(worktree)
 
     if (Exit.isFailure(yield* Effect.exit(git('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')))) return undefined
 
     // The merge started from a clean checkout, so going back to HEAD always works. `merge --abort` refuses a cleanly merged
     // file the agent then edited, and keeps a file the agent made, which the attempt would then push.
-    const abort = Effect.andThen(git('reset', '--hard', '--quiet', 'HEAD'), git('clean', '-d', '--force', '--quiet'))
+    const abort = backToHead(git)
 
     if (!answeredMerged) {
       yield* abort
@@ -1986,7 +1845,7 @@ const concludeMerge = (
       return undefined
     }
 
-    yield* stageAll(worktree, git)
+    yield* stageAll(worktree)
 
     const marked = yield* markedPaths(worktree, git, opened.conflicted, '--cached')
 
@@ -2004,7 +1863,7 @@ const concludeMerge = (
       return `The agent answered merged but reformatted lines git merged in ${list(reformatted)}, so Kitman aborted the merge`
     }
 
-    yield* git('commit', '--no-verify', '--no-edit')
+    yield* git('commit', '--no-edit')
 
     return undefined
   })
@@ -2049,9 +1908,7 @@ const runAfterMerge = (
 
     if (ran.exitCode === 0) return undefined
 
-    const git = (...gitArgs: readonly string[]) => runCommand('git', ['-C', worktree, ...gitArgs])
-    yield* git('reset', '--hard', '--quiet', 'HEAD')
-    yield* git('clean', '-d', '--force', '--quiet')
+    yield* backToHead(gitAt(worktree))
 
     const ended =
       'unstarted' in ran
@@ -2073,58 +1930,24 @@ const runAfterMerge = (
 
 /** Pushes to an attempt's hidden ref: `refspec` is what git push takes after the remote. */
 const pushCheckpointRef = (worktree: string, refspec: readonly string[], env: TransferEnv) =>
-  pastNewCredential(
-    env,
-    runCommand('git', ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', ...refspec], {
-      ...checkpointTransfer,
-      env
-    })
-  )
+  pastNewCredential(env, gitAt(worktree).with({ ...checkpointTransfer, env })('push', 'origin', ...refspec))
 
 /** Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref. */
 const pushCheckpoint = (worktree: string, ref: string, previousTree: string | undefined, env: TransferEnv) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
+  withScratchIndex(worktree, 'copy', (git, index) =>
+    Effect.gen(function* () {
+      yield* stageAll(worktree, index)
+      const tree = (yield* git('write-tree')).trim()
 
-    const index = (yield* runCommand('git', [
-      '-C',
-      worktree,
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-path',
-      'index'
-    ])).trim()
+      if (tree === previousTree) return undefined
 
-    const scratchIndex = `${index}.kitman-checkpoint`
+      const revision = (yield* git('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
 
-    const git = (...args: readonly string[]) =>
-      runCommand('git', ['-C', worktree, ...noHooks, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
+      yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], env)
 
-    return yield* Effect.ensuring(
-      Effect.gen(function* () {
-        yield* fs.copyFile(index, scratchIndex)
-        yield* stageAll(worktree, git)
-        const tree = (yield* git('write-tree')).trim()
-
-        if (tree === previousTree) return undefined
-
-        const revision = (yield* git(
-          ...gitIdentity,
-          'commit-tree',
-          tree,
-          '-p',
-          'HEAD',
-          '-m',
-          'Kitman checkpoint'
-        )).trim()
-
-        yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], env)
-
-        return { tree, ref, revision }
-      }),
-      Effect.ignore(fs.remove(scratchIndex, { force: true }))
-    )
-  })
+      return { tree, ref, revision }
+    })
+  )
 
 /** Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. */
 const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpointed, env: TransferEnv) =>
@@ -2316,7 +2139,7 @@ const stepAttempt =
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferEnv(repoBinding, 'fetch'), env =>
-          Effect.ignore(gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env))
+          Effect.ignore(gitTransfer(gitAt(worktree), env, 'fetch', '--quiet', 'origin', commit))
         )
 
       const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, signOff, fetchCommit)
@@ -2330,8 +2153,7 @@ const stepAttempt =
       // Pushes the worktree as it stands to the Run's branch and reports what the Step did to it.
       const deliver = (branch: string, spent?: HarnessSpend) =>
         Effect.gen(function* () {
-          const mergeCommit =
-            merge === undefined ? undefined : (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
+          const mergeCommit = merge === undefined ? undefined : (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
 
           const pushed = yield* pushWork(worktree, branch, work.stepKey, sharedBranch(work), signOff, purpose =>
             checkouts.transferEnv(repoBinding, purpose)

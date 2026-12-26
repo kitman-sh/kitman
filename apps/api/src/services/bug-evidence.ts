@@ -18,12 +18,8 @@ export const releasedKitmanVersion = (version: string | undefined) =>
 /** Whether the actor may read the Run as RunService.get reads it: its Team's, and a taskless Run's Mission's and Vision's. */
 export const runReadableBy = (db: KitmanDb['Service'], actor: ActorContext, runId: string) =>
   Effect.gen(function* () {
-    const readable = readableRun(teamReaderOf(actor))
-
-    if (readable === undefined) return true
-
     const [row] = yield* db
-      .select({ seen: sql<boolean>`${readable}` })
+      .select({ seen: sql<boolean>`${readableRun(teamReaderOf(actor))}` })
       .from(runs)
       .where(eq(runs.id, runId))
       .limit(1)

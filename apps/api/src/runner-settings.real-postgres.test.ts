@@ -169,7 +169,7 @@ const seedWorkspace = Effect.gen(function* () {
           credentialProvisionedAt: now,
           ...scope,
           teamAccessMode: 'all',
-          name: runnerId === laptop ? 'mk-desktop' : 'build-farm',
+          name: runnerId === laptop ? 'build-box' : 'build-farm',
           status: 'active',
           capabilitiesJson: {
             harnesses: ['claude'],

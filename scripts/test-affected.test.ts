@@ -27,8 +27,11 @@ describe('affectedCommands', () => {
       const fs = yield* FileSystem.FileSystem
       const { scripts } = yield* decodePackageScripts(yield* fs.readFileString(`${root}/package.json`))
 
-      const commands = [...(scripts['test:suites'] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) =>
-        run.split(' && ')
+      const commandsOf = (script: string) =>
+        [...(scripts[script] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) => run.split(' && '))
+
+      const commands = commandsOf('test:suites').flatMap(run =>
+        run === 'bun run test:rest' ? commandsOf('test:rest') : [run]
       )
 
       expect(suites.map(suite => suite.run).toSorted()).toEqual(commands.toSorted())

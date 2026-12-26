@@ -3,18 +3,11 @@ import { tokenCountWords } from '@kitman/core/tokens'
 import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
-import {
-  activeWorkspaceId,
-  clientFor,
-  firstWait,
-  parseCommand,
-  requiredSessionForApi,
-  resolveApiUrl,
-  terminalText
-} from './commands'
+import { activeWorkspaceId, clientFor, firstWait, parseCommand, requiredSessionForApi, resolveApiUrl } from './commands'
 import { attachConversation } from './converse-attach'
 import { CliError } from './errors'
 import { printJson } from './output'
+import { terminalText } from './terminal-text'
 
 const usage =
   'Use kitman pm <vision|mission> to talk to its PM, kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'

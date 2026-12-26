@@ -3736,7 +3736,7 @@ describe('CLI commands', () => {
       Effect.gen(function* () {
         const requests: Array<{ method: string; pathname: string; body?: unknown }> = []
 
-        const attachment = { runnerId: 'personal-1', workspaceId: 'ws-dookz', createdAt: '2026-01-01T00:00:00.000Z' }
+        const attachment = { runnerId: 'personal-1', workspaceId: 'ws-globex', createdAt: '2026-01-01T00:00:00.000Z' }
 
         const fetch = fakeFetch((input, init) => {
           const method = init?.method ?? 'GET'
@@ -3749,7 +3749,7 @@ describe('CLI commands', () => {
               items: [
                 runner({
                   id: 'personal-1',
-                  name: 'mk-desktop',
+                  name: 'build-box',
                   ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' }
                 })
               ]
@@ -3761,7 +3761,7 @@ describe('CLI commands', () => {
           if (pathname === '/v1/runners/personal-1/workspace-attachments' && method === 'GET')
             return Response.json({ items: [attachment] })
 
-          if (pathname === '/v1/runners/personal-1/workspace-attachments/ws-dookz' && method === 'DELETE')
+          if (pathname === '/v1/runners/personal-1/workspace-attachments/ws-globex' && method === 'DELETE')
             return Response.json({ removed: true })
 
           return new Response(null, { status: 404 })
@@ -3772,9 +3772,9 @@ describe('CLI commands', () => {
 
         const api = ['--api-url', 'https://api.kitman.test']
 
-        yield* run(['runner', 'attach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'attach', 'ws-globex', '--runner', 'personal-1', '--json', ...api], fetch)
         yield* run(['runner', 'attachments', '--runner', 'personal-1', '--json', ...api], fetch)
-        yield* run(['runner', 'detach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'detach', 'ws-globex', '--runner', 'personal-1', '--json', ...api], fetch)
 
         expect(requests.map(request => `${request.method} ${request.pathname}`)).toEqual([
           'GET /v1/workspaces/ws-2/runners',
@@ -3782,13 +3782,13 @@ describe('CLI commands', () => {
           'GET /v1/workspaces/ws-2/runners',
           'GET /v1/runners/personal-1/workspace-attachments',
           'GET /v1/workspaces/ws-2/runners',
-          'DELETE /v1/runners/personal-1/workspace-attachments/ws-dookz'
+          'DELETE /v1/runners/personal-1/workspace-attachments/ws-globex'
         ])
-        expect(requests[1]?.body).toEqual({ workspaceId: 'ws-dookz' })
+        expect(requests[1]?.body).toEqual({ workspaceId: 'ws-globex' })
         expect((yield* loggedLines).map(line => decodeJsonStringSync(line))).toEqual([
           { items: [{ ...attachment, status: 'attached' }] },
           { items: [attachment] },
-          { items: [{ runnerId: 'personal-1', workspaceId: 'ws-dookz', status: 'detached' }] }
+          { items: [{ runnerId: 'personal-1', workspaceId: 'ws-globex', status: 'detached' }] }
         ])
       })
     )

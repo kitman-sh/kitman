@@ -2325,6 +2325,37 @@ describe('ChangeRequestProviderService', () => {
     })
   )
 
+  it.effect("leaves a ChangeRequest alone when another repository's webhook names it", () =>
+    Effect.gen(function* () {
+      const received = (binding: { readonly owner: string; readonly name: string }) =>
+        Effect.gen(function* () {
+          const service = yield* Effect.promise(() =>
+            createService({
+              db: createDb({
+                integration: integrationRow({ encryptedCredentialsJson: encryptedPayload }),
+                changes: [changeRequestRow()],
+                repoBindings: [repoBindingRow({ provider: 'gitlab', host: 'gitlab.com', ...binding })]
+              })
+            })
+          )
+
+          return yield* service.receiveWebhook({
+            workspaceId: 'ws-1',
+            provider: 'gitlab',
+            bindingWebhookSecret: 'binding-secret',
+            repoBindingId: 'repo-1',
+            headers: gitlabHeaders({ gitlabSecretToken: 'binding-secret' }),
+            ...webhookBody(gitlabPayload())
+          })
+        })
+
+      const { owner, repositoryName: name } = changeRequestRow()
+
+      expect(yield* received({ owner, name })).toMatchObject({ changeRequestCount: 1 })
+      expect(yield* received({ owner, name: 'other' })).toMatchObject({ changeRequestCount: 0 })
+    })
+  )
+
   it.effect('rejects provider webhooks when integration credentials are not configured', () =>
     Effect.gen(function* () {
       const service = yield* Effect.promise(() =>

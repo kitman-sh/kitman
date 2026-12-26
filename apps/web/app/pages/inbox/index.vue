@@ -50,7 +50,7 @@ const shortcutsOpen = ref(false)
       <main class="kitman-page kitman-control-page kitman-inbox-page">
         <header class="kitman-page-heading">
           <div>
-            <h1>Inbox</h1>
+            <h1>Inbox<ClientOnly><InboxHeadingDot v-if="workspaceId && userId" :workspace-id="workspaceId" :user-id="userId" /></ClientOnly></h1>
           </div>
           <div class="flex shrink-0 items-center gap-2">
             <UButton

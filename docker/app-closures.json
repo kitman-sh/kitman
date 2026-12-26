@@ -5,6 +5,7 @@
   },
   "cli": { "apps": ["cli", "mcp"], "packages": ["agent-runtime", "core", "live", "sdk", "tasks"] },
   "mcp": { "apps": ["mcp"], "packages": ["core", "live", "sdk", "tasks"] },
-  "web": { "apps": ["api", "web"], "packages": ["core", "live", "sdk", "tasks"] },
+  "site": { "apps": ["mcp", "site", "web/content"], "packages": ["brand", "core"] },
+  "web": { "apps": ["api", "web"], "packages": ["brand", "core", "live", "sdk", "tasks"] },
   "worker": { "apps": ["worker"], "packages": ["application", "core", "db", "live", "oversight", "sdk", "tasks"] }
 }

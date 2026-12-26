@@ -112,6 +112,7 @@ export const DeployRoutes = new Elysia({ tags: ['Deploys'] })
 
       return run(
         Effect.gen(function* () {
+          yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
           const reader = yield* readerOf(actor, params.workspaceId)
 
           return yield* found(

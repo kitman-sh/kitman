@@ -14,8 +14,8 @@ import { deployTargetRunnersChangeAtom, deployTargetsAtom, deployTargetsChangeAt
 const props = defineProps<{
   readonly workspaceId: string
   readonly repoBindings: readonly RepoBinding[]
-  /** Whether the person may name a target's Runners, as only owners and admins may. */
-  readonly canNameRunners: boolean
+  /** Whether the person is a Workspace owner or admin, who alone change the list and name a target's Runners. */
+  readonly canChange: boolean
 }>()
 
 const registry = injectRegistry()
@@ -60,10 +60,14 @@ const pending = computed(() => saving.value || naming.pending.value)
 
 const failure = computed(() => listFailure.value || naming.failure.value)
 
-const waitReason = 'Wait until the Deploy Targets are saved and read again'
-
 // A change saves the whole list, so it must start from the latest one.
-const locked = computed(() => pending.value || view.value.state !== 'ready' || view.value.refreshing)
+const locked = computed(
+  () => !props.canChange || pending.value || view.value.state !== 'ready' || view.value.refreshing
+)
+
+const waitReason = computed(() =>
+  props.canChange ? 'Wait until the Deploy Targets are saved and read again' : 'Only a Workspace owner or admin changes this list'
+)
 
 const save = (targets: readonly string[]) => {
   naming.failure.value = ''
@@ -73,7 +77,7 @@ const save = (targets: readonly string[]) => {
 
 const me = useSignedInPersonId(computed(() => props.workspaceId))
 
-const runnersOfWorkspace = () => runnersAtom(props.canNameRunners ? props.workspaceId : '')
+const runnersOfWorkspace = () => runnersAtom(props.canChange ? props.workspaceId : '')
 
 const runnerList = useAtomValue(runnersOfWorkspace)
 
@@ -143,6 +147,7 @@ function move(target: string, by: -1 | 1) {
           target this list leaves out still works. A target that names Runners deploys only on their machines, once each
           machine accepts it itself.
         </p>
+        <p v-if="!canChange">Only a Workspace owner or admin changes this list.</p>
       </div>
     </div>
     <p v-if="repoBindings.length === 0" class="text-sm text-muted">Bind a repository to list its Deploy Targets.</p>
@@ -184,7 +189,7 @@ function move(target: string, by: -1 | 1) {
             <section class="order-last grid w-full min-w-0 basis-full gap-2" :aria-label="`Who deploys to ${state.target}`">
               <h3 class="text-label text-(--kitman-ink-faint)">Runners</h3>
               <DeployTargetRunners :target="state">
-                <template v-if="canNameRunners" #actions="{ runner }">
+                <template v-if="canChange" #actions="{ runner }">
                   <UButton
                     label="Remove"
                     size="xs"
@@ -198,7 +203,7 @@ function move(target: string, by: -1 | 1) {
                 </template>
               </DeployTargetRunners>
               <USelectMenu
-                v-if="canNameRunners"
+                v-if="canChange"
                 :model-value="undefined"
                 :items="runnerItems(state)"
                 value-key="value"
@@ -223,7 +228,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Move ${state.target} earlier`"
                 :disabled="locked || index === 0"
-                :title="index === 0 ? 'It is first already' : locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="index === 0 ? 'It is first already' : locked ? waitReason : undefined"
                 @click="move(state.target, -1)"
               />
               <UButton
@@ -233,7 +238,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Move ${state.target} later`"
                 :disabled="locked || index === read.order.length - 1"
-                :title="index === read.order.length - 1 ? 'It is last already' : locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="index === read.order.length - 1 ? 'It is last already' : locked ? waitReason : undefined"
                 @click="move(state.target, 1)"
               />
               <UButton
@@ -243,7 +248,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Unlist ${state.target}`"
                 :disabled="locked"
-                :title="locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="locked ? waitReason : undefined"
                 @click="unlist(state.target)"
               />
             </div>
@@ -255,20 +260,20 @@ function move(target: string, by: -1 | 1) {
               variant="ghost"
               :aria-label="`List ${state.target}`"
               :disabled="locked"
-              :title="locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+              :title="locked ? waitReason : undefined"
               @click="list(state.target)"
             />
           </li>
           <li v-if="read.targets.length === 0" class="text-sm text-muted">None yet.</li>
         </ul>
-        <form class="mt-4 flex flex-wrap items-end gap-2" @submit.prevent="add">
+        <form v-if="canChange" class="mt-4 flex flex-wrap items-end gap-2" @submit.prevent="add">
           <UFormField label="Target" :error="draftError">
             <UInput v-model="draft" placeholder="staging" aria-label="Deploy Target to list" :maxlength="100" />
           </UFormField>
-          <UButton type="submit" label="Add" variant="soft" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? 'Wait until the Deploy Targets are saved and read again' : !added ? 'Name the Deploy Target first' : draftError" />
+          <UButton type="submit" label="Add" variant="soft" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? waitReason : !added ? 'Name the Deploy Target first' : draftError" />
         </form>
       </template>
-      <p v-if="!canNameRunners" class="mt-3 text-sm text-muted">Only Workspace owners and admins choose a target's Runners.</p>
+      <p v-if="!canChange" class="mt-3 text-sm text-muted">Only Workspace owners and admins choose a target's Runners.</p>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />
     </template>
   </section>

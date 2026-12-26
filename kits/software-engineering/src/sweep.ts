@@ -74,7 +74,8 @@ type Placed = typeof Placed.Type
 
 const Output = Schema.Struct({
   status: Schema.Literals(['nothing_to_sweep', 'reported', 'opened', 'landed']).annotate({
-    description: 'nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass.'
+    description:
+      'nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged.'
   }),
   summary: Schema.String.annotate({ description: 'What the sweep did, in a line.' }),
   landed: Schema.Array(Placed).annotate({ description: 'The updates the batch took in.' }),

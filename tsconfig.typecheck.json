@@ -8,6 +8,7 @@
     { "path": "./kits/software-engineering" },
     { "path": "./packages/agent-runtime" },
     { "path": "./packages/application" },
+    { "path": "./packages/brand" },
     { "path": "./packages/context" },
     { "path": "./packages/core" },
     { "path": "./packages/db" },

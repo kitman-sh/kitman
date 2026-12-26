@@ -15,6 +15,8 @@ const apiBaseUrl = useKitmanApiBaseUrl()
 
 const api = pushApi(apiBaseUrl)
 
+const { baseURL } = useRuntimeConfig().app
+
 const support = ref<PushSupport>()
 
 const settings = ref<PushSettings>()
@@ -32,7 +34,7 @@ const failure = ref('')
 
 const otherDevices = computed(() => settings.value?.devices.filter(device => device.id !== thisDevice.value?.id) ?? [])
 
-const worker = () => navigator.serviceWorker.register(pushWorkerUrl(apiBaseUrl))
+const worker = () => navigator.serviceWorker.register(pushWorkerUrl(apiBaseUrl, baseURL))
 
 const currentSupport = () =>
   pushSupportOf({

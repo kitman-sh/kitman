@@ -1,3 +1,4 @@
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Cause from 'effect/Cause'
 import {
@@ -405,11 +406,13 @@ type MemoryProposeCall = {
 type RepoBindingListCall = {
   readonly workspaceId: string
   readonly teamId?: string
+  readonly reader?: TeamReaderValue | undefined
 }
 
 type RepoBindingCreateCall = {
   readonly workspaceId: string
   readonly input: RepoBindingCreate
+  readonly may: { readonly changeSettings: boolean }
 }
 
 type WorkspaceAccessCall = {
@@ -773,8 +776,11 @@ function createService(
       RepoBindingService.of({
         subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
         list: (workspaceId, teamId) =>
-          Effect.sync(() => {
-            input.repoBindingListCalls?.push({ workspaceId, ...(teamId === undefined ? undefined : { teamId }) })
+          Effect.map(TeamReader, reader => {
+            input.repoBindingListCalls?.push({
+              workspaceId,
+              ...(teamId === undefined ? undefined : { teamId, reader })
+            })
 
             const items = [...(input.repoBindings ?? [input.repoBinding ?? repoBinding])].filter(
               item => item.workspaceId === workspaceId && (teamId === undefined || item.teamId === teamId)
@@ -782,9 +788,9 @@ function createService(
 
             return { items }
           }),
-        create: (workspaceId, createInput) =>
+        create: (workspaceId, createInput, may) =>
           Effect.sync(() => {
-            input.repoBindingCreateCalls?.push({ workspaceId, input: createInput })
+            input.repoBindingCreateCalls?.push({ workspaceId, input: createInput, may })
 
             return (
               input.repoBinding ?? {
@@ -800,6 +806,7 @@ function createService(
         resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
         remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
         webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        listServed: () => Effect.fail(new TestFailure({ message: 'not used' })),
         listActive: workspaceId =>
           Effect.sync(() => {
             input.repoBindingListCalls?.push({ workspaceId })
@@ -1852,7 +1859,7 @@ describe('AgentToolServiceLive', () => {
       expect(yield* service.dispatch(actor, 'kitman_create_repo_binding', createInput)).toEqual({
         repoBinding: { ...repoBinding, ...createInput }
       })
-      expect(repoBindingListCalls).toEqual([{ workspaceId: 'ws_1', teamId: 'team-1' }])
+      expect(repoBindingListCalls).toEqual([{ workspaceId: 'ws_1', teamId: 'team-1', reader: { person: 'user-1' } }])
       expect(repoBindingCreateCalls).toEqual([
         {
           workspaceId: 'ws_1',
@@ -1865,13 +1872,11 @@ describe('AgentToolServiceLive', () => {
             repositoryUrl: 'https://gitlab.com/acme/acme.git',
             defaultTargetBranch: 'main',
             credentialRefs: [{ kind: 'runner_secret', runnerSecretName: 'GITLAB_TOKEN', providerType: 'env' }]
-          }
+          },
+          may: { changeSettings: false }
         }
       ])
-      expect(workspaceAccessCalls.map(call => call.method)).toEqual([
-        'requireWorkspaceMember',
-        'requireWorkspaceMember'
-      ])
+      expect(new Set(workspaceAccessCalls.map(call => call.method))).toEqual(new Set(['requireWorkspaceMember']))
     })
   )
 

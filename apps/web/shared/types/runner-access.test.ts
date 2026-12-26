@@ -19,7 +19,7 @@ const runner = (ownership: Runner['ownership'], teamGrantIds: readonly string[] 
   agentIdentityId: 'agent',
   ownership,
   teamGrantIds,
-  name: 'mk-desktop',
+  name: 'build-box',
   status: 'active',
   state: { kind: 'online' },
   credentialStatus: 'active',

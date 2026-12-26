@@ -291,7 +291,7 @@ const remove = async (row: { readonly key: string } & NetworkHostSummary) => {
             <tr v-for="config in repositories" :key="config.id" class="border-b border-default last:border-b-0">
               <th scope="row" class="px-3 py-2 text-xs font-medium @max-xl:wrap-anywhere">
                 Hosts in
-                <a v-if="config.link" :href="config.link" target="_blank" rel="noopener" class="font-mono text-primary underline underline-offset-2">kitman.config.ts</a>
+                <a v-if="config.link" :href="config.link" target="_blank" rel="noopener" class="font-mono text-link underline underline-offset-2">kitman.config.ts</a>
                 <code v-else>kitman.config.ts</code>
                 <span class="mt-1 block font-normal text-muted @xl:hidden">
                   {{ config.repository }}, changes as its code merges

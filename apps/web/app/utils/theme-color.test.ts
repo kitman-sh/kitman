@@ -51,7 +51,7 @@ describe('browser theme color', () => {
     document.documentElement.style.setProperty('--kitman-theme-color', 'var(--kitman-canvas)')
 
     try {
-      expect(themeColorForMode('light')).toBe('#f7fafb')
+      expect(themeColorForMode('light')).toBe('#eafbf4')
     } finally {
       if (originalToken.length > 0) document.documentElement.style.setProperty('--kitman-theme-color', originalToken)
       else document.documentElement.style.removeProperty('--kitman-theme-color')
@@ -77,7 +77,7 @@ describe('browser theme color', () => {
     } satisfies MediaQueryList)
 
     try {
-      expect(themeColorForMode('system')).toBe('#151827')
+      expect(themeColorForMode('system')).toBe('#10182b')
     } finally {
       matchMediaSpy.mockRestore()
     }
