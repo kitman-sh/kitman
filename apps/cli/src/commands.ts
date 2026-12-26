@@ -2923,18 +2923,26 @@ function runnerCommand(args: readonly string[]) {
         return yield* new CliError({ message: `Unsupported runner backend: ${backend}` })
       const { role } = command.flags
       const herdr = backend === 'herdr'
+
+      if (role !== undefined && !herdr)
+        return yield* new CliError({ message: `--role ${role} needs --backend herdr, which runs the deploys` })
       const ownership = runnerOwnershipFromCommand(command, false)
+      const runtime = herdr ? yield* agentRuntime : undefined
 
       const response = yield* client.registerRunner(workspaceId, {
         name,
         ...(ownership === undefined ? undefined : { ownership }),
         ...(command.flags.team === undefined ? undefined : { teamId: command.flags.team }),
         ...(role === undefined ? undefined : { role }),
-        capabilities: herdr
-          ? (yield* agentRuntime).herdrRunnerCapabilities({
-              harnesses:
-                role === undefined ? yield* (yield* agentRuntime).detectHarnesses : { harnesses: [], unavailable: [] }
-            })
+        capabilities: runtime
+          ? runtime.herdrRunnerCapabilities(
+              role === undefined
+                ? { harnesses: yield* runtime.detectHarnesses }
+                : {
+                    harnesses: { harnesses: [], unavailable: [] },
+                    projectPlatforms: runtime.deployProjectPlatforms()
+                  }
+            )
           : loopRunnerCapabilities(),
         labels: herdr ? ['kitman-runner', 'kitman-loop', 'herdr'] : ['kitman-runner', 'kitman-loop']
       })
@@ -3373,6 +3381,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       harnessesInSrt,
       hostProjectPlatforms,
       runnerProjectPlatforms,
+      deployProjectPlatforms,
       alwaysInSrt,
       stepSandbox,
       computeThreadBudget,
@@ -3824,7 +3833,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     const ownerLoginRetryInterval = '30 seconds'
 
     const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
-    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
+
+    const projectPlatformsNow = () =>
+      deploysOnly ? deployProjectPlatforms() : runnerProjectPlatforms(host.backends, harnessesInSrtNow())
 
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected

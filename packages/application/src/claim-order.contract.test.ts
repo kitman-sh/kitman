@@ -1131,6 +1131,38 @@ contract('Claiming the oldest Run first', () => {
       })
     )
 
+    it.live('is offered to a Runner its target names only while it still serves the repository, and says so', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(secondRunner(space, { deployBesideSlots: true, command: true }))
+        yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
+        const deploy = yield* run(deployingTo(space, 'production'))
+        const named = runner(space, { second: true })
+
+        const serves = (teamAccessMode: 'all' | 'selected') =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(runners)
+                .set({ teamAccessMode })
+                .where(eq(runners.id, `${space.id}-runner-2`))
+            )
+          )
+
+        yield* serves('selected')
+        expect(yield* run(named.claim(createId(), false, deploySlot))).toBeUndefined()
+        expect(yield* run(queuedOf(deploy))).toMatchObject([
+          {
+            unrunnable:
+              'only the Runners Deploy Target "production" names deploy to it, and none that serves its repository is online: "Second runner" (no longer serves the repository)'
+          }
+        ])
+
+        yield* serves('all')
+        expect((yield* run(named.claim(createId(), false, deploySlot)))?.runId).toBe(deploy)
+      })
+    )
+
     it.live('goes to the Runners of its own target: a deploy that names no target goes to production', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)

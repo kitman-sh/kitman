@@ -660,7 +660,8 @@ export const setDeployTargetRunnersIn = (
 
     if (binding === undefined) return undefined
     const runnerIds = [...new Set(set.runnerIds)]
-    const { [set.target]: before = [], ...others } = binding.deployTargetRunnersJson
+    const named = new Map(Object.entries(binding.deployTargetRunnersJson))
+    const before = named.get(set.target) ?? []
 
     yield* Effect.forEach(
       runnerIds.filter(runnerId => !before.includes(runnerId)),
@@ -668,9 +669,12 @@ export const setDeployTargetRunnersIn = (
       { discard: true }
     )
 
+    if (runnerIds.length === 0) named.delete(set.target)
+    else named.set(set.target, runnerIds)
+
     yield* db
       .update(repoBindings)
-      .set({ deployTargetRunnersJson: runnerIds.length === 0 ? others : { ...others, [set.target]: runnerIds } })
+      .set({ deployTargetRunnersJson: Object.fromEntries(named) })
       .where(eq(repoBindings.id, binding.id))
 
     return yield* deployTargetsOf(db, reader, binding.id)

@@ -27,6 +27,7 @@ import {
   members,
   notifications,
   organizations,
+  teamMembers,
   teams,
   repoBindings,
   users,
@@ -60,6 +61,8 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
 import { storeEventIn } from './event.service'
 import { stepFailedChecks } from './step-checks'
+import { InboxQueries } from '@kitman/tasks/application'
+import { UserId } from '@kitman/tasks/domain'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { ApplicationError } from './errors'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
@@ -288,7 +291,7 @@ contract('Evidence against Postgres', () => {
     )
   )
 
-  type Services = ProgramRunStore | RunOperations | RunFileStore | KitmanDb
+  type Services = ProgramRunStore | RunOperations | RunFileStore | KitmanDb | InboxQueries
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
 
@@ -1852,6 +1855,129 @@ contract('Evidence against Postgres', () => {
       expect(told).toMatchObject([{ payload: { reason: expect.stringContaining('"a-removed-runner"') } }])
       yield* bound({})
     })
+  )
+
+  it.live(
+    'shows the notice in the Inbox of an admin who may not read the Run, naming only the target and its Runners',
+    () =>
+      Effect.gen(function* () {
+        const target = createId()
+        const outsider = `${target}-outsider`
+        const insider = `${target}-insider`
+        const now = toDate(wallClockMillis())
+
+        const query = <A, E>(work: (db: Effect.Success<typeof KitmanDb>) => Effect.Effect<A, E>) =>
+          run(Effect.flatMap(KitmanDb, work))
+
+        const inboxOf = (person: string) =>
+          run(
+            Effect.flatMap(InboxQueries, inbox =>
+              Effect.all({
+                items: inbox.items({ workspaceId, userId: UserId.make(person), filter: 'inbox' }),
+                counts: inbox.counts({ workspaceId, userId: UserId.make(person) })
+              })
+            )
+          )
+
+        const teamSeenBy = (visibility: 'workspace' | 'private') =>
+          query(db => db.update(teams).set({ visibility }).where(eq(teams.id, teamId)))
+
+        const online = (status: 'active' | 'disabled') =>
+          query(db => db.update(runners).set({ status }).where(eq(runners.id, runnerId)))
+
+        const waitingDeploy = Effect.gen(function* () {
+          const admitted = yield* run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
+          yield* online('disabled')
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(admitted.lease, {
+                step: 'deploy',
+                deferredName: 'command/deploy',
+                command: { run: 'deploy', args: ['v1.2.0'], env: { KITMAN_DEPLOY_TARGET: target } }
+              })
+            )
+          )
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.noticeWaitingDeploys()))
+          yield* online('active')
+
+          return admitted
+        })
+
+        yield* query(db =>
+          Effect.gen(function* () {
+            for (const person of [outsider, insider]) {
+              yield* db.insert(users).values({ id: person, name: 'Admin', email: `${person}@example.com` })
+              yield* db
+                .insert(members)
+                .values({ id: person, organizationId: workspaceId, userId: person, role: 'admin', createdAt: now })
+            }
+
+            yield* db.insert(teamMembers).values({ id: createId(), teamId, userId: insider, createdAt: now })
+            yield* db
+              .update(repoBindings)
+              .set({ deployTargetRunnersJson: { [target]: [runnerId] } })
+              .where(eq(repoBindings.id, commandRepoBindingId))
+          })
+        )
+
+        yield* Effect.gen(function* () {
+          yield* teamSeenBy('private')
+          const claimed = yield* waitingDeploy
+          const told = yield* inboxOf(outsider)
+
+          expect(told.counts).toEqual({ items: 1, unread: 1 })
+          expect(told.items).toMatchObject([
+            {
+              subject: { kind: 'runner', id: runnerId },
+              action: 'runner_offline',
+              notifications: [{ kind: 'no_runner' }]
+            }
+          ])
+          expect(told.items[0]?.notifications[0]?.payload).toEqual({
+            reason: `It waits to deploy: only the Runners Deploy Target "${target}" names deploy to it, and none is online: "Verifying runner".`
+          })
+          expect((yield* inboxOf(insider)).items).toMatchObject([{ subject: { kind: 'run', id: claimed.run.id } }])
+
+          const deploying = yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.claimVerification({
+                workspaceId,
+                teamIds: [teamId],
+                runnerId,
+                runnerReplicaId: replica,
+                capacitySlot: 'slot-1',
+                pool: 'io',
+                idempotencyKey: createId(),
+                deploys: true,
+                runsCommands: true,
+                readsProfiles: true,
+                deployOnly: true
+              })
+            )
+          )
+
+          expect(deploying?.verification.runId).toBe(claimed.run.id)
+          expect((yield* inboxOf(outsider)).items).toEqual([])
+
+          const canceled = yield* waitingDeploy
+          expect((yield* inboxOf(outsider)).counts.items).toBe(1)
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(canceled.run.id)))
+          expect((yield* inboxOf(outsider)).items).toEqual([])
+        }).pipe(
+          Effect.ensuring(
+            Effect.all([
+              teamSeenBy('workspace'),
+              online('active'),
+              query(db =>
+                db
+                  .update(repoBindings)
+                  .set({ deployTargetRunnersJson: {} })
+                  .where(eq(repoBindings.id, commandRepoBindingId))
+              )
+            ])
+          )
+        )
+      })
   )
 
   it.live('runs agent-suggested checks, labelled as such, only on a repository with no checks', () =>

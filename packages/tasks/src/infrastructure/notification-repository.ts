@@ -175,7 +175,8 @@ export const NotificationRepositoryLive = Layer.effect(
           .set({ resolvedAt: input.at })
           .where(
             and(
-              aboutSubjects([input.subject]),
+              eq(notifications.subjectKind, input.subject.kind),
+              input.subject.id === undefined ? undefined : eq(notifications.subjectId, input.subject.id),
               inArray(notifications.kind, [...input.kinds]),
               input.cause === undefined ? undefined : eq(notifications.cause, input.cause),
               isNull(notifications.resolvedAt)

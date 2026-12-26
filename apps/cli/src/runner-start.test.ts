@@ -3383,6 +3383,26 @@ describe('kitman runner start for a Runner with the role deploy', () => {
     )
   )
 
+  it.live('takes the deploys of macOS projects on a Mac with neither srt nor a Harness', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { platform } = process
+        const setPlatform = (value: string) => Effect.sync(() => Object.defineProperty(process, 'platform', { value }))
+        yield* Effect.acquireRelease(setPlatform('darwin'), () => setPlatform(platform))
+        const kitman = deployRunner()
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)))
+
+        expect(
+          kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')[1]?.body
+        ).toMatchObject({
+          capabilities: { harnesses: [], projectPlatforms: ['macos', 'linux'] }
+        })
+      })
+    )
+  )
+
   it.live('runs the deploy on its host, though it is shared and has no sandbox', () =>
     cliTest(home =>
       Effect.gen(function* () {

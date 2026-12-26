@@ -331,9 +331,16 @@ const noRunnerWords: Record<NoRunner, string> = {
     "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
 }
 
-/** Why a deploy waits when its Deploy Target names `runners` and none of them is online. */
-export const namedRunnersOfflineWords = (target: string, runners: readonly string[]) =>
-  `only the Runners Deploy Target "${target}" names deploy to it, and none is online: ${listed(runners.map(name => `"${name}"`))}`
+/** Why a deploy waits when none of the `runners` its Deploy Target names is online and still `serves` its repository. */
+export const namedRunnersOfflineWords = (
+  target: string,
+  runners: readonly { readonly name: string; readonly serves: boolean }[]
+) => {
+  const named = runners.map(({ name, serves }) => `"${name}"${serves ? '' : ' (no longer serves the repository)'}`)
+  const none = runners.every(runner => runner.serves) ? 'none is online' : 'none that serves its repository is online'
+
+  return `only the Runners Deploy Target "${target}" names deploy to it, and ${none}: ${listed(named)}`
+}
 
 const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>
   runner.version === undefined ? 'kitman of unknown version' : `kitman ${runner.version}`

@@ -3440,6 +3440,19 @@ describe('CLI commands', () => {
           { name: 'fleet-eu', role: 'deploy', capabilities: { harnesses: [], deploy: true } }
         ])
         expect(yield* failureMessage(register('build'))).toContain('--role must be deploy')
+
+        const withoutBackend = [
+          'runner',
+          'register',
+          'fleet-eu',
+          '--role',
+          'deploy',
+          '--api-url',
+          'https://api.kitman.test'
+        ]
+
+        expect(yield* failureMessage(run(withoutBackend, fetch))).toContain('--role deploy needs --backend herdr')
+        expect(bodies).toHaveLength(1)
       })
     )
   )

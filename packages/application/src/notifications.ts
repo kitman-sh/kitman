@@ -19,13 +19,14 @@ import {
   missions,
   runEventWaits,
   runs,
+  runVerifications,
   tasks,
   teams
 } from '@kitman/db'
-import { readableMission, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableRun, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskProgress, type NotificationPayload } from '@kitman/tasks/application'
 import { TaskId, UserId, type NotificationKind } from '@kitman/tasks/domain'
-import { and, desc, eq, inArray, isNull, like, or } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { epicsTargeted, landedBy } from './delivery-target'
@@ -62,6 +63,22 @@ type RunNotice =
   | 'run_finished'
   | 'drift_unresolved'
 
+/** Those of `userIds` who may read the Run, as the Inbox shows its Notifications to them alone. */
+const readersOf = (tx: Transaction, runId: string, userIds: readonly string[]) =>
+  Effect.map(
+    Effect.forEach(userIds, userId =>
+      Effect.map(
+        tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(and(eq(runs.id, runId), readableRun({ person: userId })))
+          .limit(1),
+        found => (found.length === 0 ? [] : [UserId.make(userId)])
+      )
+    ),
+    readers => readers.flat()
+  )
+
 /**
  * Tells a Run's Delivery Owner about a cause, and for a Question the Task's assignee too, inside the transaction that
  * records it. Once per recipient, Run, kind and cause; nothing when the Workspace switched the kind's group off.
@@ -79,8 +96,11 @@ export const notify = (
     readonly changeRequestId?: string
     /** The one person a Question, or the rating of one, is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
-    /** The people a `no_runner` concerns in place of the Delivery Owner, who may not read the Run's Task: it goes unnamed. */
-    readonly recipients?: readonly string[]
+    /**
+     * The people a `no_runner` concerns in place of the Delivery Owner, and a Runner the Run waits for. Its Task goes
+     * unnamed; those who may not read the Run are told about the Runner instead, without naming the Run.
+     */
+    readonly waitsFor?: { readonly runnerId: string; readonly recipients: readonly string[] }
     /** Why a Mission's PM passed the Question on, or which Runners the Run waits for. */
     readonly reason?: string
   }
@@ -98,7 +118,7 @@ export const notify = (
     if (!workspaceNotificationPreferences(workspace?.metadata)[notificationPreferenceOf(input.kind)]) return
 
     const [task] =
-      run.taskId === null || input.recipients !== undefined
+      run.taskId === null || input.waitsFor !== undefined
         ? []
         : yield* tx
             .select({ taskKey: tasks.taskKey, title: tasks.title, assigneeId: tasks.assigneeId })
@@ -155,12 +175,21 @@ export const notify = (
         ? undefined
         : yield* notifications.notify({ ...about, kind: input.kind, rater: UserId.make(input.addressee) })
 
-    if (input.kind === 'no_runner' && input.recipients !== undefined)
+    if (input.kind === 'no_runner' && input.waitsFor !== undefined) {
+      const { runnerId, recipients } = input.waitsFor
+      const readers = yield* readersOf(tx, run.id, recipients)
+
+      yield* notifications.notify({ ...about, kind: input.kind, recipients: readers })
+
       return yield* notifications.notify({
-        ...about,
+        workspaceId: run.workspaceId,
+        subject: { kind: 'runner', id: runnerId },
+        cause: input.cause,
+        payload: input.reason === undefined ? {} : { reason: input.reason },
         kind: input.kind,
-        recipients: input.recipients.map(userId => UserId.make(userId))
+        recipients: recipients.map(userId => UserId.make(userId)).filter(userId => !readers.includes(userId))
       })
+    }
 
     const fromPm = pushEventOf(input.kind) !== undefined && (yield* fromPmIn(tx, run))
 
@@ -176,6 +205,47 @@ export const resolveRun = (runId: string, kinds: readonly NotificationKind[], ca
       ...(cause === undefined ? undefined : { cause })
     })
   )
+
+const deployWaitPrefix = 'deploy:'
+
+/** The `cause` of the `no_runner` that says deploy `verificationId` waits. */
+export const deployWaitCause = (verificationId: string) => `${deployWaitPrefix}${verificationId}`
+
+const resolveRunnerWait = (cause: string) =>
+  Effect.flatMap(Notifications, notifications =>
+    notifications.resolve({ subject: { kind: 'runner' }, kinds: ['no_runner'], cause })
+  )
+
+/** Resolves what everyone was told about deploy `verificationId` of the Run waiting, once a Runner has it. */
+export const resolveDeployWait = (runId: string, verificationId: string) => {
+  const cause = deployWaitCause(verificationId)
+
+  return Effect.andThen(resolveRun(runId, ['no_runner'], cause), resolveRunnerWait(cause))
+}
+
+/** Resolves what those who may not read the settled Run were told about its deploys waiting. */
+const resolveRunnerWaits = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const waits = yield* tx
+      .selectDistinct({ cause: notificationRecords.cause })
+      .from(notificationRecords)
+      .where(
+        and(
+          eq(notificationRecords.subjectKind, 'runner'),
+          eq(notificationRecords.kind, 'no_runner'),
+          isNull(notificationRecords.resolvedAt),
+          inArray(
+            notificationRecords.cause,
+            tx
+              .select({ cause: sql<string>`${deployWaitPrefix}::text || ${runVerifications.id}` })
+              .from(runVerifications)
+              .where(eq(runVerifications.runId, runId))
+          )
+        )
+      )
+
+    yield* Effect.forEach(waits, ({ cause }) => resolveRunnerWait(cause), { discard: true })
+  })
 
 export const resolveTask = (taskId: string, kinds: readonly NotificationKind[]) =>
   Effect.flatMap(Notifications, notifications =>
@@ -437,6 +507,7 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
   Effect.gen(function* () {
     yield* settledProgress(tx, run, byUserId)
     yield* resolveApprovalWaits(tx, run.id)
+    yield* resolveRunnerWaits(tx, run.id)
 
     yield* resolveRun(
       run.id,

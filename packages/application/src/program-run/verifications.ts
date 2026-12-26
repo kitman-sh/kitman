@@ -79,10 +79,17 @@ import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
-import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
-import { deployHeldUp, deployLostBefore, isNamedDeploy, namedDeploy, namedDeployClaimLock } from '../named-deploys'
+import {
+  deployHeldUp,
+  deployLostBefore,
+  isNamedDeploy,
+  namedDeploy,
+  namedDeployClaimLock,
+  servesDeployRepository
+} from '../named-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
@@ -561,12 +568,13 @@ export const offeredVerification = (
     input.deploys === true ? undefined : notExists(deployWhere())
   )
 
-  // Its target's naming the Runner stands in for the Teams it serves and for who started the Run.
+  // Its target's naming the Runner stands in for who started the Run, and lasts while the Runner serves the repository.
   if (input.deployOnly === true)
     return and(
       claimable,
       eq(workUnits.workspaceId, input.workspaceId),
       isNamedDeploy(workUnits.id, input.runnerId),
+      servesDeployRepository(workUnits.id, input.runnerId),
       or(isNull(workUnits.leaseExpiresAt), deployLost(now)),
       not(deployHeldUp(workUnits.id, input, now)),
       supported
@@ -967,9 +975,7 @@ export const verificationsStore = ({
                     (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId))
 
               if (runsDeployScript)
-                yield* noticed(
-                  resolveRun(claimed.verification.runId, ['no_runner'], deployWaitCause(claimed.verification.id))
-                )
+                yield* noticed(resolveDeployWait(claimed.verification.runId, claimed.verification.id))
 
               return {
                 ...claimed,
@@ -1451,22 +1457,25 @@ export const requireVerificationLease = (tx: Transaction, lease: ProgramLease) =
     return verification
   })
 
-const deployWaitCause = (verificationId: string) => `deploy:${verificationId}`
-
 const namedDeployOf = (tx: Transaction, verificationId: string) =>
   Effect.map(
     tx.select({ named: namedDeploy }).from(runVerifications).where(eq(runVerifications.id, verificationId)).limit(1),
     ([row]) => row?.named ?? undefined
   )
 
-/** Tells the Workspace's owners and admins, who name a target's Runners, when a deploy waits and none of them is online. */
+/**
+ * Tells the Workspace's owners and admins, who name a target's Runners, when a deploy waits and none of them that still
+ * serves the repository is online.
+ */
 const noticeIfNamedRunnersOffline = (tx: Transaction, verificationId: string, now: Date) =>
   Effect.gen(function* () {
     const named = yield* namedDeployOf(tx, verificationId)
 
-    if (named === undefined) return
+    const waitsFor = named?.runners[0]
 
-    const runnerIds = named.runners.map(runner => runner.id)
+    if (named === undefined || waitsFor === undefined) return
+
+    const runnerIds = named.runners.flatMap(runner => (runner.serves ? [runner.id] : []))
 
     if (yield* anyRunnerOnline(tx, runnerIds, now)) return
 
@@ -1484,11 +1493,8 @@ const noticeIfNamedRunnersOffline = (tx: Transaction, verificationId: string, no
       kind: 'no_runner',
       cause: deployWaitCause(verificationId),
       shown: `no Runner that deploys to ${named.target}`,
-      reason: `It waits to deploy: ${namedRunnersOfflineWords(
-        named.target,
-        named.runners.map(runner => runner.name)
-      )}.`,
-      recipients: yield* workspaceAdminsOf(tx, run.workspaceId)
+      reason: `It waits to deploy: ${namedRunnersOfflineWords(named.target, named.runners)}.`,
+      waitsFor: { runnerId: waitsFor.id, recipients: yield* workspaceAdminsOf(tx, run.workspaceId) }
     })
   })
 

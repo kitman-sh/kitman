@@ -844,7 +844,10 @@ export const runVerifications = pgTable(
     resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
     /** A `deploy` Step's tag, which it deploys with the repository's `deploy` command in place of checks. */
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
-    /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
+    /**
+     * When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered
+     * it, unless its Deploy Target names Runners.
+     */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
     /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),

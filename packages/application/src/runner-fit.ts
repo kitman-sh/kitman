@@ -40,11 +40,11 @@ import { toDate } from '@kitman/core/time'
 import { and, asc, eq, gt, gte, inArray, isNotNull, ne, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
-import { namedDeploy } from './named-deploys'
+import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
-import { attachedToWorkspace, ownerReadsTeam, runsBesideSlots, takesCompute, takesWork } from './runner-eligibility'
+import { attachedToWorkspace, ownerReadsTeam, takesCompute, takesWork } from './runner-eligibility'
 
 /** A replica that has not heartbeated for this long is not online. */
 const replicaStaleMillis = 120_000
@@ -397,7 +397,7 @@ const isOffered = (runner: OnlineRunner, work: WorkFor, need: WorkNeed) => {
   if (need.kind !== 'verification') return reaches(runner, work, true)
 
   if (need.named !== undefined)
-    return mayRunVersion(runner, work) && need.named.runners.some(named => named.id === runner.id)
+    return mayRunVersion(runner, work) && need.named.runners.some(named => named.serves && named.id === runner.id)
 
   return (
     reaches(runner, work, false) && (need.personalOf === undefined || runner.personalOwnerUserId === need.personalOf)
@@ -482,10 +482,7 @@ export const unrunnable = (online: readonly OnlineRunner[], work: WorkFor, need:
 
   if (reaching.length === 0 && need.kind === 'verification' && need.named !== undefined)
     return {
-      why: namedRunnersOfflineWords(
-        need.named.target,
-        need.named.runners.map(runner => runner.name)
-      ),
+      why: namedRunnersOfflineWords(need.named.target, need.named.runners),
       lacking: []
     }
 

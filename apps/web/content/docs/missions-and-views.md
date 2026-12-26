@@ -292,9 +292,9 @@ From a terminal, `kitman deploy-target list <repository>` shows them with what e
 
 A deploy runs on the personal Runner of whoever started its Run, unless its target names the Runners that deploy to it. A Workspace owner or admin names them with `kitman release targets <repository> <target> --runners <runner>,<runner>`, or `deployTargets.setRunners` in Code Mode, and `--runners none` clears them. Then:
 
-- The deploy goes only to those Runners, whoever started the Run. Each must be a Runner of the Workspace that serves the repository. Someone else's personal Runner can be named only if its role is `deploy`.
+- The deploy goes only to those Runners, whoever started the Run. Each must be a Runner of the Workspace that serves the repository, and gets no more deploys once it stops serving it. Someone else's personal Runner can be named only if its role is `deploy`.
 - Each runs it in a slot of its own, so it does not wait for the Runner's other work. A target, and a Runner, runs one such deploy at a time.
-- While none of them is online, the deploy waits and the Workspace's owners and admins get a notification that names them.
+- While none of them is online, the deploy waits and the Workspace's owners and admins get a notification that names them. One who may not read the Run is told only the target and its Runners.
 
 A machine that should only deploy is registered with `kitman runner register <name> --backend herdr --role deploy`. It takes no agent Steps, checks or Loop programs, needs no coding agent or virtualization, and runs the deploy command on the machine itself, outside any sandbox.
 

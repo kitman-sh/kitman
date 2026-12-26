@@ -647,6 +647,17 @@ contract('Deploy records against Postgres', () => {
       })
     )
 
+    it.effect('may be named for a target called as an object property is', () =>
+      Effect.gen(function* () {
+        const eu = yield* run(registered('fleet-object'))
+
+        expect(runnersOf(yield* run(named('constructor', [eu])), 'constructor')).toEqual([
+          { id: eu, name: 'fleet-object' }
+        ])
+        expect(runnersOf(yield* run(named('constructor', [])), 'constructor')).toBeUndefined()
+      })
+    )
+
     it.effect('must be of the Workspace and serve the repository, and a personal one its owner names', () =>
       Effect.gen(function* () {
         const elsewhere = `${id}-elsewhere`

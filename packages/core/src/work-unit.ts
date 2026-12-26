@@ -439,7 +439,10 @@ export const DeploySpec = Schema.Struct({
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 
-/** A deploy as a Runner is given it: only the Run owner's personal Runner is told it `runsScript`. */
+/**
+ * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
+ * none, is told it `runsScript`.
+ */
 export const DeployWork = Schema.Struct({
   ...DeploySpec.fields,
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */

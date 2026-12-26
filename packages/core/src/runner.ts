@@ -438,7 +438,10 @@ export const RunnerCapabilities = Schema.Struct({
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
+  /**
+   * It looks for a repository's `deploy` command for a tag, and runs it when the Deploy Target names it, or when it is the
+   * Run owner's personal Runner and the target names none.
+   */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),

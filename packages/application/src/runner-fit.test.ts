@@ -267,7 +267,7 @@ describe('why no online Runner can run a Work Unit', () => {
   test('a deploy to a target that names Runners waits for one of those, whichever Teams they serve', () => {
     const named = verificationNeed({
       ...verification,
-      namedDeploy: { target: 'fleet', runners: [{ id: 'bob-laptop', name: 'bob-laptop' }] }
+      namedDeploy: { target: 'fleet', runners: [{ id: 'bob-laptop', name: 'bob-laptop', serves: true }] }
     })
 
     const able = { deploy: true, deployBesideSlots: true, profile: true }

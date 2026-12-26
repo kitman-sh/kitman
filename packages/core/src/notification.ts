@@ -294,6 +294,7 @@ export const renderNotification = (notification: {
   const loop = payload.loopTitle ?? 'The Run'
 
   const runLink = `/runs/${subject.id}`
+  const runnerLink = `/runners?runner=${encodeURIComponent(subject.id)}`
 
   const taskNews = (body: string) => ({
     title: task === '' ? 'A Task' : task,
@@ -337,6 +338,14 @@ export const renderNotification = (notification: {
         link: payload.changeRequestUrl ?? runLink
       }
     case 'no_runner':
+      // Its recipient may not read the Run.
+      if (subject.kind === 'runner')
+        return {
+          title: 'A deploy is waiting for a Runner',
+          body: payload.reason ?? 'No eligible Runner is online.',
+          link: runnerLink
+        }
+
       return {
         title: `${loop} is waiting for a Runner`,
         body: about(payload.reason ?? 'No eligible Runner is online.'),
@@ -399,7 +408,7 @@ export const renderNotification = (notification: {
       return {
         title: `${payload.runnerName ?? 'A Runner'} needs attention`,
         body: [payload.problem, payload.fix].filter(part => part !== undefined).join(' '),
-        link: `/runners?runner=${encodeURIComponent(subject.id)}`
+        link: runnerLink
       }
     case 'start_blocked':
       return taskNews(

@@ -1,8 +1,9 @@
 import { defaultDeployTarget, deployCommandName } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
-import { repoBindings, runners, runVerifications, workUnits } from '@kitman/db'
+import { repoBindings, runnerReplicas, runners, runVerifications, workUnits } from '@kitman/db'
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import { resolvesRevisions, runnerServesRepository } from './runner-eligibility'
 
 /** Leaves a cut-off Runner time to stop its deploy. */
 const deployLossGraceMillis = 30_000
@@ -36,13 +37,32 @@ export const isNamedDeploy = (
     AND ${namedBy('run_verifications')} ${runnerId === undefined ? sql`IS NOT NULL` : sql`@> jsonb_build_array(${runnerId}::text)`}
 )`
 
+/**
+ * The Work Unit runs beside the slots of RunnerReplica `replicaId`: a deploy to a target that names its Runner, or a
+ * `resolveRevisions` Step, which an older Runner runs in one.
+ */
+export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
+  WHERE ${runnerReplicas.id} = ${replicaId} AND (
+    ((${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE AND ${resolvesRevisions(workUnitId)})
+    OR ${isNamedDeploy(workUnitId, runners.id)}
+  )
+)`
+
+/** Whether Runner `runnerId` still serves the repository of verification `workUnitId`, as when a target named it. */
+export const servesDeployRepository = (workUnitId: AnyPgColumn, runnerId: string) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} JOIN ${repoBindings} ON ${repoBindings.id} = ${runVerifications.repoBindingId}
+  WHERE ${runVerifications.id} = ${workUnitId} AND ${runnerServesRepository(runnerId, repoBindings)}
+)`
+
 /** What a deploy Work Unit's target names, read in a query that joins `run_verifications`; null when it names none. */
 export const namedDeploy = sql<{
   readonly target: string
-  readonly runners: readonly { readonly id: string; readonly name: string }[]
+  /** `serves` is false for one removed, or that no longer serves the repository. */
+  readonly runners: readonly { readonly id: string; readonly name: string; readonly serves: boolean }[]
 } | null>`CASE WHEN ${isDeployOf('run_verifications')} THEN (
   SELECT jsonb_build_object('target', ${targetOf('run_verifications')}, 'runners', (
-    SELECT jsonb_agg(jsonb_build_object('id', named.id, 'name', coalesce(${runners.name}, named.id)) ORDER BY named.place)
+    SELECT jsonb_agg(jsonb_build_object('id', named.id, 'name', coalesce(${runners.name}, named.id), 'serves', ${runnerServesRepository(sql`named.id`, repoBindings)}) ORDER BY named.place)
     FROM jsonb_array_elements_text(${namedBy('run_verifications')}) WITH ORDINALITY AS named(id, place)
     LEFT JOIN ${runners} ON ${runners.id} = named.id
   ))
