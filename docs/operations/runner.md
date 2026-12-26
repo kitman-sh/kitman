@@ -140,7 +140,7 @@ Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
 A project that names no image gets Kitman's own: Debian stable with Docker Engine,
-buildx and Compose, git, Git LFS, mise and curl, and no project toolchain. Work in
+buildx and Compose, git, Git LFS, mise, curl and a resolver for [Egress](#egress), and no project toolchain. Work in
 it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
 mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
 tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
@@ -153,6 +153,67 @@ checkout pins none: it boots `images/environment.tar`, which
 and deletes its unit, socket, state and every version. `kitman runner remove`
 leaves the Engine and prints this command, which still works once the Runner is
 gone.
+
+#### Egress
+
+`kitman egress serve --runner <runner> --port <port>` is the program that decides
+every connection out of a Runner's Environments. Nothing starts it or sends an
+Environment through it yet. It listens on `127.0.0.1` only, where the Engine asks
+it about each TCP connection, and either refuses the connection or carries it
+itself; it never lets the Engine connect directly.
+
+- **The name decides.** Egress reads it from the TLS server name or the HTTP
+  `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
+  host. A blocked host is refused even where it is also allowed. Egress looks an
+  allowed name up on this machine and connects to what it finds, at the port the
+  program dialled. The address the program dialled is ignored.
+- **It decides once for each connection**, by the first name in it. A later request
+  on the same connection, or a `Host` inside TLS, is not seen.
+- **A change of policy closes connections.** An open connection that the new policy
+  refuses is closed and logged like any other refusal, as are all of a VM's when its
+  policy is removed.
+- **A name with an underscore is refused** as `no_name`, also below a wildcard.
+- **Private addresses are refused**, also for an allowed name: private networks,
+  loopback, link-local, cloud metadata, this machine's own addresses and its Docker
+  networks.
+- **A wildcard lets a name out.** With `*.example.com` allowed, a program can put
+  data in a name below it, which this machine then looks up
+  ([research](../research/environments/dns.md#wildcard-entries)). List exact hosts
+  where you can.
+- **UDP is refused** by the Engine's own rules, so HTTP/3 does not work.
+
+It keeps its files in `egress/<runner-id>` of the Runner's data directory, which
+only the Runner's user can open:
+
+- `control.sock`: where the Runner gives and removes the policy of each VM: its
+  allowed hosts, its blocked hosts with the level that blocks each, and whose work
+  is in it. A VM without a policy reaches nothing.
+- `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
+  read is logged as `egress_policy_unreadable`, and its VM reaches nothing.
+- `token`: what the Engine shows with each connection. Running VMs hold the token
+  and the port, so keep both over a restart.
+
+Each refusal is one line of JSON, with no content of the connection:
+
+```json
+{ "event": "egress_refused", "vm": "…", "host": "example.com", "port": 443, "reason": "not_allowed" }
+```
+
+| `reason`                                  | Why                                                                     |
+| ----------------------------------------- | ----------------------------------------------------------------------- |
+| `not_allowed`                             | the host is not listed, or not at that port                             |
+| `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                       |
+| `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
+| `private_address`                         | every address of the host is one of those above                         |
+| `not_found`, `unreachable`                | the host has no address, or none that answers                           |
+| `unknown_vm`                              | the VM has no policy                                                    |
+| `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                     |
+
+Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
+a resolver in the Environment, so looking a name up sends nothing out. A program
+whose host is refused sees a reset or closed connection, not a failed lookup. An
+image a project names itself has no such resolver, and the Engine's own is closed, so
+every lookup in it fails and its programs cannot reach a listed host by name.
 
 #### Access to KVM
 

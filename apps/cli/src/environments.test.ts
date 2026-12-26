@@ -2,10 +2,15 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { egressControl } from '@kitman/agent-runtime/egress/control'
+import { startEgress } from '@kitman/agent-runtime/egress/egress'
+import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
+import { VmId } from '@kitman/agent-runtime/egress/policy'
+import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { type EngineFiles, engineFilesIn, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
-import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
+import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
@@ -29,7 +34,10 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
+import * as Schema from 'effect/Schema'
 import { createSocket } from 'node:dgram'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
+import { createServer as createHttpServer } from 'node:http'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
 import { createServer as createHttpsServer } from 'node:https'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
@@ -336,6 +344,56 @@ const udpListener = Effect.gen(function* () {
 const containerRun = `tar -chC / $(ldd /bin/sh | grep -o '/[^ ]*') bin/sh 2>/dev/null | docker import - local >/dev/null
 docker run --rm local /bin/sh -c 'echo hello'`
 
+/** A VM of Kitman's own image behind an Egress of its own, and a server that has both `listed.test` and `other.test`. */
+const environmentBehindEgress = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const machines = yield* Machines
+
+  const upstream = yield* listening(createHttpServer((_, response) => void response.end('reached')))
+  const port = yield* portOf(upstream)
+  const lookups: string[] = []
+  const refusals: Refusal[] = []
+  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+
+  const egress = yield* startEgress({
+    files: egressFiles,
+    port: yield* freePort('egress-under-test'),
+    lookup: host =>
+      Effect.sync(() => {
+        lookups.push(host)
+
+        return ['127.0.0.1']
+      }),
+    // The server listens on this machine's loopback, which Egress otherwise never reaches.
+    addressGuard: { allowedDomains: ['127.0.0.1'] },
+    report: refusal => Effect.sync(() => void refusals.push(refusal))
+  })
+
+  const machine = yield* machines.create(yield* kitmanImage, {
+    allowedHosts: closedNetwork.allowedHosts,
+    diskVolumes: ['/var/lib/docker']
+  })
+
+  const { mediationMachineId } = yield* machines.start(machine, {
+    address: `127.0.0.1:${egress.port}`,
+    token: egress.token,
+    mediated: true
+  })
+
+  const vm = yield* Schema.decodeUnknownEffect(VmId)(mediationMachineId)
+  yield* egressControl(egressFiles.socket).setPolicy(vm, {
+    allowed: [`listed.test:${port}`],
+    blocked: [],
+    work: { kind: 'other' }
+  })
+  yield* machines.shell(machine, 'kitman-environment-ready')
+
+  return { vm, port, lookups, refusals, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/** Makes the image `local`, which holds curl and what it needs, from files the Environment has. */
+const containerWithCurl = `tar -chC / $(ldd /usr/bin/curl | grep -o '/[^ ]*') usr/bin/curl 2>/dev/null | docker import - local >/dev/null`
+
 /** An Engine whose VMs reach nothing but this machine, an image it has, and the names looked up outside its VMs. */
 const engineInOwnNetwork = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -545,6 +603,34 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
             output: 'bun 1.5.0\njq 1.8.2\nnode 26.15.1\npython 3.14.11\n',
             ...succeeds
           })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      "reaches a listed name through Egress from Kitman's own image and its containers, and no other",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { vm, port, lookups, refusals, shell } = yield* environmentBehindEgress
+          const curl = (host: string) => `curl -sS -m 20 http://${host}:${port}/`
+          const inContainer = (host: string) => `docker run --rm local /usr/${curl(host).replace('curl', 'bin/curl')}`
+          const failed = (command: string) => `${command} 2>/dev/null || echo refused`
+
+          expect(yield* shell('getent ahosts any.test | sort -u -k1,1')).toMatch(/^198\.18\.0\.2 +STREAM any\.test\n$/u)
+          expect(yield* shell(curl('listed.test'))).toBe('reached')
+          expect(yield* shell(failed(curl('other.test')))).toBe('refused\n')
+          // Names one host and dials another's address.
+          expect(yield* shell(`${curl('listed.test')} --connect-to ::192.0.2.1:`)).toBe('reached')
+
+          yield* shell(containerWithCurl)
+          expect(yield* shell(inContainer('listed.test'))).toBe('reached')
+          expect(yield* shell(failed(inContainer('other.test')))).toBe('refused\n')
+
+          const refused = { vm, host: 'other.test', port, reason: 'not_allowed' }
+          expect(refusals).toEqual([refused, refused])
+          expect(new Set(lookups)).toEqual(new Set(['listed.test']))
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
     )

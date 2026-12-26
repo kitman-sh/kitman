@@ -424,6 +424,7 @@ type CommandFlags = {
   teamAccess?: 'all' | 'selected'
   runnerId?: string
   credentialFile?: string
+  port?: number
   iterations?: number
   pollIntervalMs?: number
   taskId?: string
@@ -548,6 +549,13 @@ export function runEffect(args: readonly string[]) {
     if (command === 'repo') return yield* repoCommand(args)
 
     if (command === 'runner') return yield* runnerCommand(args)
+
+    if (command === 'egress') {
+      const { action, flags } = parseCommand(args)
+      const { egressCommand } = yield* Effect.promise(() => import('./egress-command'))
+
+      return yield* egressCommand({ action, runnerId: flags.runnerId, port: flags.port })
+    }
 
     if (command === 'mcp') return yield* mcpCommand(args)
 
@@ -812,6 +820,12 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--runner') flags.runnerId = value
       else flags.credentialFile = value
+    } else if (group === 'egress' && arg === '--port') {
+      const value = args[++index]
+      const port = Number(value)
+
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('--port takes a port from 1 to 65535')
+      flags.port = port
     } else if (arg === '--iterations') {
       if (group === 'runner' && action === 'start') throw new Error('runner start accepts only a Runner identity')
       const value = args[++index]

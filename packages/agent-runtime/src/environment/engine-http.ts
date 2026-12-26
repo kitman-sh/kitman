@@ -73,6 +73,16 @@ const awaitReady = {
   env: {}
 } as const
 
+/**
+ * A VM's network with every way out closed: smolvm looks no name up for it, not even a listed one, and drops its UDP.
+ * Egress is added as a later rule, which can open TCP alone.
+ */
+export const closedNetwork = {
+  allowedCidrs: [],
+  allowedHosts: [],
+  egressRules: [{ transport: 'udp', action: 'deny' }]
+} as const
+
 /** Starting an Environment pulls its image first, and a file may be large. */
 const slow: Duration.Input = '30 minutes'
 
@@ -301,7 +311,7 @@ const engineOver = (socket: string): EngineValue => {
             memoryMb: spec.memory * 1024,
             // smolvm's default backend breaks Docker's own networks.
             networkBackend: 'virtio-net',
-            allowedCidrs: [],
+            ...closedNetwork,
             // Docker cannot use overlayfs on the VM's root, which is one.
             diskVolumes: ['/var/lib/docker'],
             labels: present({ [label.runner]: spec.runnerId, ...workLabels(spec.work) })
