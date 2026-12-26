@@ -265,6 +265,7 @@ import {
   readReply,
   valueLines
 } from './question-prompt'
+import { printableText, terminalText } from './terminal-text'
 import {
   foreignRunnerServiceFile,
   initCommand,
@@ -1105,7 +1106,7 @@ const readStdin = Stdio.Stdio.pipe(
 export function promptLine(prompt: string) {
   return Effect.gen(function* () {
     const terminal = yield* Terminal.Terminal
-    yield* terminal.display(prompt)
+    yield* terminal.display(printableText(prompt))
 
     return yield* terminal.readLine
   })
@@ -6389,11 +6390,6 @@ const stepTokenLines = (step: RunShow['steps'][number]) =>
     : step.attempts.some(attempt => attempt.tokens === 'none')
       ? ['  Tokens: none reported']
       : []
-
-/** Shows a control character in stored text as its escape, so it cannot move the cursor or hide other lines. */
-export const terminalText = (text: string) =>
-  // oxlint-disable-next-line no-control-regex -- matching control characters is the point.
-  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
 const reportedTokenWords = (tokens: TokenUsage | TokenTotal | undefined) =>
   tokens === undefined ? 'none reported' : tokenWords(tokens)
