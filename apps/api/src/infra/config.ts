@@ -81,6 +81,10 @@ export interface AppConfigValue {
   }
 }
 
+/** The origins whose pages act for the person signed in there: the web app's, the API's own, and those CORS lets in. */
+export const ownOrigins = (config: Pick<AppConfigValue, 'betterAuthUrl' | 'webAppUrl' | 'corsOrigins'>) =>
+  new Set([config.betterAuthUrl, config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins].map(webOrigin))
+
 export class AppConfig extends Context.Service<AppConfig, AppConfigValue>()('AppConfig') {}
 
 export const AppConfigLive = Layer.effect(AppConfig)(

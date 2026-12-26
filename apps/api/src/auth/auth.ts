@@ -20,7 +20,7 @@ import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { Pool } from 'pg'
-import { AppConfig } from '../infra/config'
+import { AppConfig, ownOrigins } from '../infra/config'
 import { isUniqueConstraintError } from '../infra/db'
 import { isHttpError, toApiError } from '../http-error'
 import { onlyServedRoutes } from './auth-routes'
@@ -673,7 +673,7 @@ const BetterAuthServiceLive = Layer.effect(
       db,
       secret: Redacted.value(config.betterAuthSecret),
       baseURL: config.betterAuthUrl,
-      trustedOrigins: [config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins],
+      trustedOrigins: [...ownOrigins(config)],
       ...(config.githubClientId ? { githubClientId: config.githubClientId } : undefined),
       ...(config.githubClientSecret ? { githubClientSecret: Redacted.value(config.githubClientSecret) } : undefined),
       ...(config.gitlabClientId ? { gitlabClientId: config.gitlabClientId } : undefined),

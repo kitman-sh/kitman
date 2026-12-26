@@ -417,7 +417,7 @@ describe('Kitman API app shell', () => {
         app.handle(
           new Request('http://localhost/v1/live-token', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', cookie: 'session=abc' },
+            headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie: 'session=abc' },
             body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'web-client-1' })
           })
         )
@@ -573,7 +573,7 @@ describe('Kitman API app shell', () => {
             app.handle(
               new Request(`http://127.0.0.1:${port}/v1/live-token`, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json', cookie },
+                headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie },
                 body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'integration-web-1' })
               })
             )
@@ -645,7 +645,7 @@ describe('Kitman API app shell', () => {
             app.handle(
               new Request(`http://127.0.0.1:${port}/v1/live-token`, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json', cookie },
+                headers: { 'content-type': 'application/json', origin: 'http://localhost:3010', cookie },
                 body: encodeJsonStringSync({ workspaceId: 'ws_1', clientInstanceId: 'integration-web-2' })
               })
             )
@@ -1259,7 +1259,7 @@ describe('Kitman API app shell', () => {
         app.handle(
           new Request('http://localhost/v1/workspaces/ws_1/use', {
             method: 'POST',
-            headers: { cookie: 'session=abc' }
+            headers: { origin: 'http://localhost:3010', cookie: 'session=abc' }
           })
         )
       )

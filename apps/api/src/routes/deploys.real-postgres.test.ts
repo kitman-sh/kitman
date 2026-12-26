@@ -201,7 +201,7 @@ const call = (cookie: string, method: 'GET' | 'PUT', path: string, body?: JsonVa
       handled.handle(
         new Request(new URL(`/v1/workspaces/${id}/${path}`, apiUrl), {
           method,
-          headers: { 'content-type': 'application/json', cookie },
+          headers: { 'content-type': 'application/json', origin: apiUrl, cookie },
           ...(body === undefined ? undefined : { body: encodeJsonStringSync(body) })
         })
       )

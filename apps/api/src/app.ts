@@ -608,7 +608,7 @@ function buildApp<R>(
     )
     .group('/v1', app =>
       app
-        .use(actorPlugin(run, config.cliOauthClientId))
+        .use(actorPlugin(run, config))
         .use(LocalAssetRoutes)
         .use(KitmanApiRoutes)
         .use(A2aRoutes)
