@@ -1,6 +1,7 @@
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { dockerCheckPostgres, checkPostgresUrl } from '@kitman/agent-runtime/check-postgres'
+import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
+import { checkPostgresUrl } from '@kitman/agent-runtime/check-postgres-container'
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
