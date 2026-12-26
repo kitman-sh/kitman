@@ -440,6 +440,11 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
+/** Leaves a cut-off Runner time to stop its deploy. */
+const deployLossGraceMillis = 30_000
+
+const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, toDate(now.getTime() - deployLossGraceMillis))
+
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
@@ -470,10 +475,13 @@ export const offeredVerification = (
 
   const foundDeploy = deployWhere(isNotNull(runVerifications.deployScriptFoundAt))
 
-  const foundDeployCommand = q
-    .select({ id: runVerifications.id })
-    .from(runVerifications)
-    .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, isNotNull(runVerifications.deployScriptFoundAt)))
+  const deployCommandWhere = (found?: SQL) =>
+    q
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, found))
+
+  const foundDeployCommand = deployCommandWhere(isNotNull(runVerifications.deployScriptFoundAt))
 
   return and(
     sql`${workUnits.kind} = 'verification'`,
@@ -483,6 +491,7 @@ export const offeredVerification = (
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
     input.measures === true
@@ -1439,7 +1448,14 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
     .select({ verification: runVerifications, unit: workUnits })
     .from(runVerifications)
     .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-    .where(and(sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`, lapsedLease(now)))
+    .where(
+      and(
+        sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+        lapsedLease(now),
+        // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
+        or(sql`(${isDeployCommand}) IS NOT TRUE`, deployLost(now))
+      )
+    )
     .orderBy(asc(runVerifications.id))
     .for('update', { skipLocked: true })
     .limit(100)
