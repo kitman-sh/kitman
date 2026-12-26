@@ -233,7 +233,8 @@ export const PairingServiceLive = Layer.effect(
               name: target.name,
               ownership: target.ownership ?? { kind: 'workspace', teamAccess: 'selected' },
               ...(target.labels === undefined ? undefined : { labels: target.labels }),
-              ...(target.teamId === undefined ? undefined : { teamId: target.teamId })
+              ...(target.teamId === undefined ? undefined : { teamId: target.teamId }),
+              ...(target.role === undefined ? undefined : { role: target.role })
             },
             runnerId
           )

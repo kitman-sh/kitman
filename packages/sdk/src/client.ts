@@ -1570,6 +1570,15 @@ export class KitmanClient {
     return this.run(this.effectClient.setDeployTargets(workspaceId, repoBindingId, targets))
   }
 
+  setDeployTargetRunners(
+    workspaceId: string,
+    repoBindingId: string,
+    target: string,
+    runners: readonly string[]
+  ): Promise<DeployTargets> {
+    return this.run(this.effectClient.setDeployTargetRunners(workspaceId, repoBindingId, target, runners))
+  }
+
   getChangeRequest(changeRequestId: string): Promise<ChangeRequest> {
     return this.run(this.effectClient.getChangeRequest(changeRequestId))
   }

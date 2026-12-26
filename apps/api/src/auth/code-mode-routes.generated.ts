@@ -377,6 +377,7 @@ export const generatedCodeModeRoutes: {
   "PUT /v1/workspaces/{}/program-loops/{}/schedule": {"operation":"loops.setSchedule","readOnly":false},
   "PUT /v1/workspaces/{}/registry-connections/{}": {"operation":"registryConnections.add","readOnly":false},
   "PUT /v1/workspaces/{}/release-trigger": {"operation":"workspaces.releaseTrigger.set","readOnly":false},
+  "PUT /v1/workspaces/{}/repo-bindings/{}/deploy-target-runners": {"operation":"deployTargets.setRunners","readOnly":false},
   "PUT /v1/workspaces/{}/repo-bindings/{}/deploy-targets": {"operation":"deployTargets.set","readOnly":false},
   "PUT /v1/workspaces/{}/repo-bindings/{}/tokens/{}": {"operation":"repoBindings.tokens.set","readOnly":false},
   "PUT /v1/workspaces/{}/saved-views/{}/star": {"operation":"savedViews.star","readOnly":false},

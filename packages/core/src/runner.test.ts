@@ -391,6 +391,7 @@ describe('Runner core contracts', () => {
       'name',
       'ownership',
       'teamId',
+      'role',
       'capabilities',
       'labels'
     ])

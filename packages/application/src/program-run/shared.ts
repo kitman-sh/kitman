@@ -35,7 +35,8 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes, resolvesRevisions, runsBesideSlots, unpausedRun } from '../runner-eligibility'
+import { attachedWork, leaseHolderServes, resolvesRevisions, takesAnyWork, unpausedRun } from '../runner-eligibility'
+import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
@@ -259,15 +260,22 @@ export class ClaimTurnPassed extends Data.TaggedError('ClaimTurnPassed')<{ reado
   }
 }
 
-type SlotClaim = PoolSlots & {
-  readonly runnerId: string
-  readonly capacitySlot: string
-  readonly idempotencyKey: string
-  readonly heldOnly?: boolean
-  /** It asks for work that runs beside the slots, so full slots do not hold it back. */
-  readonly resolveOnly?: boolean
-  readonly turn?: ClaimTurn | undefined
+/** What a claim that asks for work beside the slots asks for, so full slots do not hold it back. */
+export interface BesideSlotsClaim {
+  readonly resolveOnly?: boolean | undefined
+  readonly deployOnly?: boolean | undefined
 }
+
+export const asksBesideSlots = (claim: BesideSlotsClaim) => claim.resolveOnly === true || claim.deployOnly === true
+
+type SlotClaim = PoolSlots &
+  BesideSlotsClaim & {
+    readonly runnerId: string
+    readonly capacitySlot: string
+    readonly idempotencyKey: string
+    readonly heldOnly?: boolean
+    readonly turn?: ClaimTurn | undefined
+  }
 
 /** The pool's turn when the claim's slot has room for it, under the lock on the replica's row; undefined when it has none. */
 const turnWithRoom = (tx: Transaction, claim: SlotClaim, now: Date) =>
@@ -276,7 +284,7 @@ const turnWithRoom = (tx: Transaction, claim: SlotClaim, now: Date) =>
 
     if (replica === undefined) return undefined
 
-    if (claim.resolveOnly === true) return replica.turn
+    if (asksBesideSlots(claim)) return replica.turn
 
     return (yield* poolHasRoom(tx, claim, replica.limit, now, claim.capacitySlot)) ? replica.turn : undefined
   })
@@ -315,14 +323,14 @@ export const heldOrOffered = <Row, HeldError, HeldServices, OfferedError, Offere
     return { held: undefined, offered: yield* read.offered(turn) }
   })
 
-type LeasingClaim = PoolSlots & {
-  readonly runnerId: string
-  readonly capacitySlot: string
-  readonly idempotencyKey: string
-  readonly leaseDurationSeconds?: number
-  readonly resolveOnly?: boolean
-  readonly finishedJudgement?: boolean
-}
+type LeasingClaim = PoolSlots &
+  BesideSlotsClaim & {
+    readonly runnerId: string
+    readonly capacitySlot: string
+    readonly idempotencyKey: string
+    readonly leaseDurationSeconds?: number
+    readonly finishedJudgement?: boolean
+  }
 
 /**
  * Passes the turn of the claim's pool on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
@@ -330,7 +338,7 @@ type LeasingClaim = PoolSlots & {
  */
 const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim, now: Date) =>
   Effect.gen(function* () {
-    if (claim.resolveOnly === true || claim.finishedJudgement === true) return
+    if (asksBesideSlots(claim) || claim.finishedJudgement === true) return
 
     const [claimed] = yield* tx
       .select({ claimRank: workUnits.claimRank, ships: claimShips, overdueSince: claimOverdueSince(now) })
@@ -743,7 +751,7 @@ export const reaches = (
 
 /**
  * A Work Unit the Runner reaches: in its own Workspace by `reaches`, or `inTeams` without `teamless`; with `attached`,
- * also `attachedWork` of its owner, `teamless` or not.
+ * also `attachedWork` of its owner, `teamless` or not. None for a Runner of a role, whose own claims do not read this.
  */
 export const reachedWorkUnit = (
   tx: Pick<Transaction, 'select'>,
@@ -755,9 +763,12 @@ export const reachedWorkUnit = (
     teamless ? reaches(tx, workUnits.teamId, workUnits.runId, input) : inTeams(tx, workUnits.teamId, input)
   )
 
-  return input.attached !== true || input.personalOwnerUserId === undefined
-    ? own
-    : or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+  return and(
+    takesAnyWork(input.runnerId),
+    input.attached !== true || input.personalOwnerUserId === undefined
+      ? own
+      : or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+  )
 }
 
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */

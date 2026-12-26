@@ -157,6 +157,7 @@ const workNeed = (
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
     readonly verificationPlatform: ProjectPlatform | null
+    readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
   }
 ): WorkNeed => {
   switch (row.kind) {

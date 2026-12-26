@@ -439,7 +439,10 @@ export const DeploySpec = Schema.Struct({
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 
-/** A deploy as a Runner is given it: only the Run owner's personal Runner is told it `runsScript`. */
+/**
+ * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
+ * none, is told it `runsScript`.
+ */
 export const DeployWork = Schema.Struct({
   ...DeploySpec.fields,
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
@@ -774,7 +777,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
-  resolveOnly: Schema.optionalKey(Schema.Boolean)
+  resolveOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
+  deployOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */

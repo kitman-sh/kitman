@@ -15,6 +15,7 @@ import type {
   UnreleasedBranches,
   Deploy,
   DeployTargets,
+  DeployTargetRunner,
   DeployTargetView,
   DeployTargetsView,
   WaitingRelease,
@@ -32,6 +33,7 @@ import type {
   RunIntentAmend,
   RunClosureKind,
   Runner,
+  RunnerRole,
   RunnerOwnership,
   RunnerRescope,
   RunnerReplica,
@@ -422,6 +424,10 @@ type CommandFlags = {
   harness?: string
   foreground?: boolean
   teamAccess?: 'all' | 'selected'
+  /** `runner register`: what the Runner is for, when not any work. */
+  role?: RunnerRole
+  /** `release targets`: the Runners a Deploy Target names from now on; empty for `none`. */
+  runners?: string[]
   runnerId?: string
   credentialFile?: string
   port?: number
@@ -938,6 +944,8 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--scope-type' ||
       arg === '--scope-id' ||
       arg === '--team-access' ||
+      arg === '--role' ||
+      arg === '--runners' ||
       arg === '--provider' ||
       arg === '--task' ||
       arg === '--input' ||
@@ -998,6 +1006,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--team-access') {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
+      } else if (arg === '--role') {
+        if (value !== 'deploy') throw new Error('--role must be deploy')
+        flags.role = value
+      } else if (arg === '--runners') {
+        flags.runners = value === 'none' ? [] : namedRunners(value)
       } else if (arg === '--provider') flags.provider = validateRepoBindingProvider(value)
       else if (arg === '--task') flags.taskId = value
       else if (arg === '--input') {
@@ -2184,6 +2197,9 @@ const historyLines = (view: DeployTargetsView, target: DeployTargetView) => {
   ]
 }
 
+const deployedByWords = (runners: readonly DeployTargetRunner[]) =>
+  `deployed to only by ${runners.map(runner => runner.name).join(', ')}`
+
 /** A repository's Deploy Targets as the Deploy Targets view shows them. */
 const deployTargetsViewLines = (view: DeployTargetsView) => [
   view.repository,
@@ -2191,14 +2207,65 @@ const deployTargetsViewLines = (view: DeployTargetsView) => [
   ...view.targets.flatMap(target => [
     '',
     runningLine(target),
+    ...(target.runners === undefined ? [] : [`  ${deployedByWords(target.runners)}`]),
     ...waitingLines(view, target),
     ...historyLines(view, target)
   ])
 ]
 
-/** `release targets [<repository>]`: each Deploy Target, what it runs, what has not reached it, and its Deploys. */
+/** The id of the Runner `ref` names by id or name; `ref` itself for one the caller may not list. */
+const deployRunnerId = (listed: readonly Runner[], ref: string) => {
+  const matches = listed.some(runner => runner.id === ref) ? [] : listed.filter(runner => runner.name === ref)
+
+  return matches.length > 1
+    ? Effect.fail(
+        new CliError({
+          message: `Several Runners are named "${ref}"; name one by id: ${matches.map(runner => runner.id).join(', ')}`
+        })
+      )
+    : Effect.succeed(matches[0]?.id ?? ref)
+}
+
+/** `release targets <repository> <target> --runners <runner,...>|none`: names the only Runners that deploy to it. */
+function setTargetRunners(
+  client: KitmanEffectClient,
+  workspaceId: string,
+  command: ParsedCommand,
+  refs: readonly string[]
+) {
+  return Effect.gen(function* () {
+    const [repository, target] = command.args
+
+    if (repository === undefined || target === undefined)
+      return yield* new CliError({
+        message:
+          '--runners takes one Deploy Target: kitman release targets <repository> <target> --runners <runner,...>|none'
+      })
+    const binding = yield* repositoryNamed(client, workspaceId, repository)
+    const listed = refs.length === 0 ? [] : (yield* client.listRunners(workspaceId)).items
+    const runnerIds = yield* Effect.forEach(refs, ref => deployRunnerId(listed, ref))
+    const set = yield* client.setDeployTargetRunners(workspaceId, binding.id, target, runnerIds)
+
+    if (command.flags.json) return yield* printJson(set)
+    const named = set.targets.find(state => state.target === target)?.runners
+
+    return yield* Console.log(
+      named === undefined
+        ? `${target}  names no Runners: the personal Runner of whoever starts the Run deploys to it`
+        : `${target}  ${deployedByWords(named)}`
+    )
+  })
+}
+
+/**
+ * `release targets [<repository>]`: each Deploy Target, its Runners, what it runs, what has not reached it, and its
+ * Deploys; with `--runners`, sets a target's Runners.
+ */
 function releaseTargetsCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
   return Effect.gen(function* () {
+    if (command.flags.runners !== undefined)
+      return yield* setTargetRunners(client, workspaceId, command, command.flags.runners)
+
     const [named] = command.args
 
     if (named !== undefined) {
@@ -2869,15 +2936,28 @@ function runnerCommand(args: readonly string[]) {
 
       if (backend !== undefined && backend !== 'herdr')
         return yield* new CliError({ message: `Unsupported runner backend: ${backend}` })
+      const { role } = command.flags
       const herdr = backend === 'herdr'
+
+      if (role !== undefined && !herdr)
+        return yield* new CliError({ message: `--role ${role} needs --backend herdr, which runs the deploys` })
       const ownership = runnerOwnershipFromCommand(command, false)
+      const runtime = herdr ? yield* agentRuntime : undefined
 
       const response = yield* client.registerRunner(workspaceId, {
         name,
         ...(ownership === undefined ? undefined : { ownership }),
         ...(command.flags.team === undefined ? undefined : { teamId: command.flags.team }),
-        capabilities: herdr
-          ? (yield* agentRuntime).herdrRunnerCapabilities({ harnesses: yield* (yield* agentRuntime).detectHarnesses })
+        ...(role === undefined ? undefined : { role }),
+        capabilities: runtime
+          ? runtime.herdrRunnerCapabilities(
+              role === undefined
+                ? { harnesses: yield* runtime.detectHarnesses }
+                : {
+                    harnesses: { harnesses: [], unavailable: [] },
+                    projectPlatforms: runtime.deployProjectPlatforms()
+                  }
+            )
           : loopRunnerCapabilities(),
         labels: herdr ? ['kitman-runner', 'kitman-loop', 'herdr'] : ['kitman-runner', 'kitman-loop']
       })
@@ -2931,7 +3011,7 @@ function runnerCommand(args: readonly string[]) {
           const row = yield* runnerDoctorRowOnThisMachine(runner)
           const delivery = yield* runnerDelivery(client, runner, askedTeamId)
 
-          return { runner, row: { ...row, ...delivery }, vms: yield* runnerVms(apiUrl, runner.id) }
+          return { runner, row: { ...row, ...delivery }, vms: yield* runnerVms(apiUrl, runner) }
         })
 
       if (command.flags.runnerId === undefined && command.args.length === 0 && command.flags.backend === undefined)
@@ -2960,7 +3040,7 @@ function runnerCommand(args: readonly string[]) {
 
         const row = { ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }
 
-        return yield* printDiagnoses([{ runner, row, vms: yield* runnerVms(apiUrl, runner.id) }], command.flags.json)
+        return yield* printDiagnoses([{ runner, row, vms: yield* runnerVms(apiUrl, runner) }], command.flags.json)
       }
 
       return yield* printDiagnoses([yield* diagnose(runner)], command.flags.json)
@@ -3316,6 +3396,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       harnessesInSrt,
       hostProjectPlatforms,
       runnerProjectPlatforms,
+      deployProjectPlatforms,
       alwaysInSrt,
       stepSandbox,
       computeThreadBudget,
@@ -3375,6 +3456,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runCheckouts,
       runnerStepAttemptFromAgentStep,
       runningKindOf,
+      isNamedDeploy,
       renewedLeaseSeconds,
       runInClass,
       resourceClassOf,
@@ -3440,6 +3522,8 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
+    // It runs deploys on its host, and no agents, checks or programs.
+    const deploysOnly = runner.role === 'deploy'
 
     const machineSize =
       (yield* RunnerMachineSizeReader) ??
@@ -3469,6 +3553,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       return poolConcurrency(configured, cores, totalMemoryBytes)
     }
 
+    /** What it tells Kitman it runs beside its deploy slot. */
+    const reportedCapacity = (pools: ReturnType<typeof poolsOf>) => (deploysOnly ? {} : capacityOf(pools))
+
     if (runner.settings !== undefined)
       for (const warning of deprecationWarnings(hostSettings.environment.variables, runner.settings))
         yield* Console.error(`Runner start: ${warning}`)
@@ -3496,11 +3583,13 @@ function startCanonicalHerdrRunnerCommand(input: {
     // It measures from here on; what it finished waits for the connection to Kitman.
     const sizeReports = yield* Deferred.make<RunnerRpcClient>()
 
-    const runnerEngine = yield* openMeasuredEngine(input.runnerId, size =>
-      Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
-    )
+    const runnerEngine = deploysOnly
+      ? undefined
+      : yield* openMeasuredEngine(input.runnerId, size =>
+          Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
+        )
 
-    const usesVm = (configured: RunnerSettings) => vmWorkOf(configured).length > 0
+    const usesVm = (configured: RunnerSettings) => !deploysOnly && vmWorkOf(configured).length > 0
     const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
 
     const vmProblemAtStart = yield* vmHost.check({
@@ -3541,7 +3630,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       fullAccessAllowed: hostSettings.fullAccessAllowed
     })
 
-    const sandbox = chosen.sandbox
+    const sandbox = deploysOnly ? 'host' : chosen.sandbox
 
     const stopOn = (problem: RunnerProblemReport) =>
       startupStep(
@@ -3566,21 +3655,24 @@ function startCanonicalHerdrRunnerCommand(input: {
     const session = herdrCoreSession(input.runnerId, personal)
 
     // A missing herdr-core is reported by the connection below.
-    const coreProblems: readonly RunnerProblemReport[] = yield* (yield* UpdateHerdrCore)({
-      ...(session === undefined ? undefined : { session }),
-      timeout: '60 seconds'
-    }).pipe(
-      Effect.as([]),
-      Effect.catchTags({
-        HerdrCoreMissing: () => Effect.succeed([]),
-        HerdrCoreUpdateFailed: error => Effect.succeed([herdrCoreUpdateFailed(error, input.runnerId)])
-      })
-    )
+    const coreProblems: readonly RunnerProblemReport[] = deploysOnly
+      ? []
+      : yield* (yield* UpdateHerdrCore)({
+          ...(session === undefined ? undefined : { session }),
+          timeout: '60 seconds'
+        }).pipe(
+          Effect.as([]),
+          Effect.catchTags({
+            HerdrCoreMissing: () => Effect.succeed([]),
+            HerdrCoreUpdateFailed: error => Effect.succeed([herdrCoreUpdateFailed(error, input.runnerId)])
+          })
+        )
 
     const core = yield* (yield* OpenHerdrCore)(session === undefined ? {} : { session })
 
     // herdr-core runs a session's core as a user service, which would outlive the Runner; connecting starts it.
-    if (!personal) yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
+    if (!personal && !deploysOnly)
+      yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
 
     const machine = yield* yield* RunnerMachine
     const { scopes } = machine
@@ -3648,21 +3740,27 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
-    const unready = yield* startupStep(
-      'connect to herdr-core',
-      '30 seconds',
-      core.connect.pipe(
-        Effect.flatMap(connection => removeRunnerTerminals(connection, input.runnerId)),
-        Effect.scoped,
-        // What a crashed Runner's agents started outlives their terminals.
-        Effect.andThen(stepProcesses.reapRunner(input.runnerId)),
-        Effect.as(undefined),
-        Effect.catchTags({
-          HerdrCoreMissing: error => Effect.succeed(herdrCoreMissing(error)),
-          HerdrCoreIncompatible: error => Effect.succeed(herdrCoreMissing(error))
-        })
-      )
-    )
+    const unready = deploysOnly
+      ? yield* startupStep(
+          'stop what a crashed Runner left',
+          '30 seconds',
+          Effect.as(stepProcesses.reapRunner(input.runnerId), undefined)
+        )
+      : yield* startupStep(
+          'connect to herdr-core',
+          '30 seconds',
+          core.connect.pipe(
+            Effect.flatMap(connection => removeRunnerTerminals(connection, input.runnerId)),
+            Effect.scoped,
+            // What a crashed Runner's agents started outlives their terminals.
+            Effect.andThen(stepProcesses.reapRunner(input.runnerId)),
+            Effect.as(undefined),
+            Effect.catchTags({
+              HerdrCoreMissing: error => Effect.succeed(herdrCoreMissing(error)),
+              HerdrCoreIncompatible: error => Effect.succeed(herdrCoreMissing(error))
+            })
+          )
+        )
 
     if (unready !== undefined) return yield* stopOn(unready)
 
@@ -3702,7 +3800,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       return assessed.problem === undefined ? [] : [assessed.problem]
     })
 
-    const detected = yield* detectHarnesses
+    const detected = deploysOnly ? { harnesses: [], unavailable: [] } : yield* detectHarnesses
 
     const startInSrt = startupStep(
       'start each Harness in srt',
@@ -3716,7 +3814,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const inSrt =
       sandbox === 'srt'
         ? yield* startInSrt
-        : hostRunsMacos
+        : hostRunsMacos && !deploysOnly
           ? yield* startInSrt.pipe(
               Effect.catch(error => Effect.as(Effect.logWarning('runner_macos_projects_off', error.message), undefined))
             )
@@ -3759,7 +3857,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     const ownerLoginRetryInterval = '30 seconds'
 
     const harnessesInSrtNow = () => Object.keys(live.inSrt?.binaries ?? {})
-    const projectPlatformsNow = () => runnerProjectPlatforms(host.backends, harnessesInSrtNow())
+
+    const projectPlatformsNow = () =>
+      deploysOnly ? deployProjectPlatforms() : runnerProjectPlatforms(host.backends, harnessesInSrtNow())
 
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
@@ -3782,7 +3882,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
-        resourceLimits: { ...advertised.resourceLimits, ...capacityOf(poolsOf(live.settings)) }
+        resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
 
@@ -3790,12 +3890,14 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // Only an agent on the host, so of a personal Runner, runs `kitman` with its owner's login.
     const checkOwnerLogin = Effect.suspend(() =>
-      input.credential === undefined && live.sandbox === 'host' ? ownerLogin.check : Effect.void
+      input.credential === undefined && live.sandbox === 'host' && !deploysOnly ? ownerLogin.check : Effect.void
     )
 
     yield* checkOwnerLogin
 
     const problemsNow = (): readonly RunnerProblemReport[] => {
+      if (deploysOnly) return outsideSlice === undefined ? [] : [outsideSlice]
+
       const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
 
       return [
@@ -3816,7 +3918,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       stopOnRefusal(
         controlPlane.client.registerRunnerReplica(input.runnerId, {
           name: `replica-${createId()}`,
-          capacity: capacityOf(poolsOf(live.settings)),
+          capacity: reportedCapacity(poolsOf(live.settings)),
           telemetry: { activeWorkUnits: 0 }
         })
       )
@@ -3889,7 +3991,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
-      ...capacityOf(currentPools()),
+      ...reportedCapacity(currentPools()),
       ...(reportsRoom ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
       ...(priority === undefined
         ? undefined
@@ -3987,7 +4089,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
                 healthStatus: 'healthy',
                 drainState: diskLow ? 'draining' : 'accepting',
-                capacity: capacityOf(poolsOf(live.settings)),
+                capacity: reportedCapacity(poolsOf(live.settings)),
                 telemetry: { activeWorkUnits: 0 }
               })
             ),
@@ -4258,6 +4360,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               }
 
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
+            if (deploysOnly) return undefined
+
             if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
 
             const { sandbox: checks } = checksNow()
@@ -4290,6 +4394,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               // An older control plane leaves out the settings it does not keep.
               live.settings = { ...defaultRunnerSettings(personal), ...next }
               yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+              if (deploysOnly) return
 
               const { backends, unavailable } = hostNow('agents')
 
@@ -4559,7 +4665,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
-              runsDeployScripts: personal,
+              runsDeployScripts: personal || isNamedDeploy(work),
               threadBudget: computeThreadBudget(currentPools().compute, hostResources().cores),
               budget: currentVerificationBudget(),
               systemdScope: verificationSystemdScope,
@@ -4580,10 +4686,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               projectPlatforms: projectPlatformsNow()
             })(work)
 
-            return runInClass(
-              permits,
-              work.resourceClass
-            )(withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution))
+            const verified = withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(
+              execution
+            )
+
+            // It never waits behind Builds, even exclusive ones.
+            return isNamedDeploy(work) ? verified : runInClass(permits, work.resourceClass)(verified)
           }
 
           const claims = claimWatch(signals.generation)
@@ -4660,10 +4768,11 @@ function startCanonicalHerdrRunnerCommand(input: {
                           updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
                             ? 'accepting'
                             : 'draining',
-                        capacity: capacityOf(capacity),
+                        capacity: reportedCapacity(capacity),
                         telemetry: {
-                          activeWorkUnits: [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve')
-                            .length
+                          activeWorkUnits: [...activeWork.values()].filter(
+                            work => runningKindOf(work) !== 'resolve' && !isNamedDeploy(work)
+                          ).length
                         }
                       })
                       .pipe(
@@ -4740,9 +4849,10 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
 
           const supervised = superviseReplica({
-            concurrency: Effect.sync(currentPools),
+            concurrency: deploysOnly ? Effect.succeed({ io: 0, compute: 0 }) : Effect.sync(currentPools),
             permits,
-            resolvesBesideSlots: true,
+            resolvesBesideSlots: !deploysOnly,
+            deploysBesideSlots: true,
             control,
             executor: {
               execute: work =>
@@ -4826,6 +4936,9 @@ function checkHerdrRunnerReadiness(runner: Runner) {
 
   return Effect.gen(function* () {
     const { assertHerdrRunnerCapability } = yield* agentRuntime
+    const ready = { backend: 'herdr', status: 'ready', code: 'ready', runnerId: runner.id }
+
+    if (runner.role === 'deploy') return ready
 
     const capabilityMismatch = yield* Effect.try(() => assertHerdrRunnerCapability(runner.capabilities)).pipe(
       Effect.as(false),
@@ -4839,7 +4952,7 @@ function checkHerdrRunnerReadiness(runner: Runner) {
 
     return yield* core.connect.pipe(
       Effect.scoped,
-      Effect.as({ backend: 'herdr', status: 'ready', code: 'ready', runnerId: runner.id }),
+      Effect.as(ready),
       Effect.catchTags({
         HerdrCoreMissing: error => Effect.succeed(unready(herdrCoreMissing(error))),
         HerdrCoreIncompatible: error => Effect.succeed(unready(herdrCoreMissing(error)))
@@ -8543,6 +8656,7 @@ function runnerRow(runner: Runner) {
   return {
     id: runner.id,
     name: runner.name,
+    role: runner.role,
     status: runner.status,
     state: runner.state.kind,
     credentialStatus: runner.credentialStatus,
@@ -8716,8 +8830,10 @@ const runsRunner = (apiUrl: string, runnerId: string) =>
   })
 
 /** Whether this machine can start VMs for a Runner it runs; undefined for another machine's, and off Linux. */
-const runnerVms = (apiUrl: string, runnerId: string) =>
+const runnerVms = (apiUrl: string, { id: runnerId, role }: Runner) =>
   Effect.gen(function* () {
+    if (role === 'deploy') return undefined
+
     if ((yield* ServiceManager).platform !== 'linux' || !(yield* runsRunner(apiUrl, runnerId))) return undefined
     const { makeVmHost } = yield* agentRuntime
 
@@ -9010,6 +9126,17 @@ function validateContextPackMode(mode: string) {
   if (!RuntimeType.isOneOf(ContextPackModes, mode)) throw new Error(`Invalid context mode: ${mode}`)
 
   return mode
+}
+
+function namedRunners(value: string) {
+  const named = value
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
+
+  if (named.length === 0) throw new Error('--runners requires at least one Runner, or none')
+
+  return named
 }
 
 function validateAgentCapabilities(value: string) {

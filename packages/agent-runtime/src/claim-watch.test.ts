@@ -101,25 +101,30 @@ describe('claimWatch', () => {
     }).pipe(Effect.provide(TestClock.layer()))
   )
 
-  it.effect('reports unanswered claims for a slot beside resolve claims that find none, and the other way round', () =>
-    Effect.gen(function* () {
-      const resolve: ClaimOptions = { pool: 'io', resolveOnly: true }
+  it.effect(
+    'reports unanswered claims for a slot beside resolve or deploy claims that find none, and the other way round',
+    () =>
+      Effect.gen(function* () {
+        const resolve: ClaimOptions = { pool: 'io', resolveOnly: true }
+        const deploy: ClaimOptions = { pool: 'io', deployOnly: true }
 
-      for (const [stuck, answered] of [
-        [io, resolve],
-        [resolve, io]
-      ] as const) {
-        const { claims, signal, codes } = watched()
-        yield* signal
+        for (const [stuck, answered] of [
+          [io, resolve],
+          [resolve, io],
+          [io, deploy],
+          [deploy, io]
+        ] as const) {
+          const { claims, signal, codes } = watched()
+          yield* signal
 
-        for (let minute = 0; minute < 3; minute++) {
-          yield* claims.watch(answered, Effect.succeed({}))
-          yield* unanswered(claims, 1, stuck)
+          for (let minute = 0; minute < 3; minute++) {
+            yield* claims.watch(answered, Effect.succeed({}))
+            yield* unanswered(claims, 1, stuck)
+          }
+
+          expect(yield* codes).toEqual(['claims_stalled'])
         }
-
-        expect(yield* codes).toEqual(['claims_stalled'])
-      }
-    }).pipe(Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(TestClock.layer()))
   )
 
   it.effect('reports nothing for compute work no claim asks for, as while every permit is held', () =>

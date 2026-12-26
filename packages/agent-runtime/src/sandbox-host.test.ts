@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import {
+  deployProjectPlatforms,
   hostProjectPlatforms,
   probeSandboxHost,
   runnerProjectPlatforms,
@@ -91,6 +92,11 @@ describe('the platform a project needs', () => {
     expect(runnerProjectPlatforms(['host', 'srt'], [], 'darwin')).toEqual(['linux'])
     expect(runnerProjectPlatforms(['host', 'srt'], ['claude'], 'darwin')).toEqual(['macos', 'linux'])
     expect(runnerProjectPlatforms(['host', 'srt'], ['claude'], 'linux')).toEqual(['linux'])
+  })
+
+  it('is macOS too for a deploy on a Mac, which needs neither srt nor a Harness', () => {
+    expect(deployProjectPlatforms('darwin')).toEqual(['macos', 'linux'])
+    expect(deployProjectPlatforms('linux')).toEqual(['linux'])
   })
 
   it('runs a macOS project on a Mac in srt, whatever the Runner is set to and its Agent requires', () => {

@@ -281,6 +281,7 @@ export const otherRunsWords = (count: number) => `${count} other Run${count === 
 export type RunnerCapability =
   | 'compare'
   | 'deploy'
+  | 'deployBesideSlots'
   | 'measure'
   | 'resolve'
   | 'versions'
@@ -313,6 +314,7 @@ export type NoRunner = 'requester_runner_offline' | 'no_requester'
 const capabilityWords: Record<RunnerCapability, string> = {
   compare: 'revision comparisons',
   deploy: 'deploys',
+  deployBesideSlots: 'deploys to targets that name their Runners',
   measure: 'measures',
   resolve: 'revision resolves',
   versions: 'version reads',
@@ -327,6 +329,17 @@ const noRunnerWords: Record<NoRunner, string> = {
     "only its requester's personal Runner runs its repository's deploy command, and none is online",
   no_requester:
     "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
+}
+
+/** Why a deploy waits when none of the `runners` its Deploy Target names is online and still `serves` its repository. */
+export const namedRunnersOfflineWords = (
+  target: string,
+  runners: readonly { readonly name: string; readonly serves: boolean }[]
+) => {
+  const named = runners.map(({ name, serves }) => `"${name}"${serves ? '' : ' (no longer serves the repository)'}`)
+  const none = runners.every(runner => runner.serves) ? 'none is online' : 'none that serves its repository is online'
+
+  return `only the Runners Deploy Target "${target}" names deploy to it, and ${none}: ${listed(named)}`
 }
 
 const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>

@@ -25,7 +25,7 @@ import {
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
 import { toDate } from '@kitman/core/time'
-import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
@@ -35,12 +35,9 @@ export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>
   SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
 )`
 
-/** The Work Unit runs beside the slots of RunnerReplica `replicaId`; an older Runner runs a `resolveRevisions` Step in one. */
-export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`(
-  ${resolvesRevisions(workUnitId)} AND EXISTS (
-    SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
-    WHERE ${runnerReplicas.id} = ${replicaId} AND (${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE
-  )
+/** Runner `runnerId` takes any work, rather than only what its role names. */
+export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
+  SELECT 1 FROM ${runners} AS claiming WHERE claiming.id = ${runnerId} AND claiming.role IS NOT NULL
 )`
 
 /** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
@@ -154,7 +151,7 @@ export const runnerServesTeamRun = (
  * Team while it serves any Run; elsewhere while it is attached there, one its owner can read.
  */
 export const runnerServesRepository = (
-  runnerId: string,
+  runnerId: SQL | string,
   repository: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn }
 ) => sql`EXISTS (
   SELECT 1 FROM ${runners} AS serving
@@ -260,9 +257,13 @@ export const takesWork = (now: Date) => {
 /** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
 export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
 
-/** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
+/** A Runner of Workspace `workspaceId`, or attached to it, that takes any work, with a replica taking work at `now`. */
 const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>
-  and(or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)), takesWork(now))
+  and(
+    or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)),
+    isNull(runners.role),
+    takesWork(now)
+  )
 
 const scopeColumns = {
   id: runners.id,

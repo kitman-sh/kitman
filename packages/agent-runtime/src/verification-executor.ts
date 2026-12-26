@@ -2973,7 +2973,7 @@ export const verificationExecutor =
                   ? undefined
                   : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
 
-              // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
+              // The API hands a full deploy command only to a Runner its Deploy Target names, or the Run owner's personal one.
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
 
               const run = (hosts: readonly string[]) =>
