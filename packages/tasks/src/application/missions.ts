@@ -19,6 +19,7 @@ import {
   TaskId,
   PlannedVersionNotAllowed,
   LeadTransferNotAllowed,
+  TargetDateMoveRefused,
   Mission,
   MissionChanged,
   MissionId,
@@ -381,7 +382,12 @@ export class MissionCommands extends Context.Service<
       input: InWorkspace & ByActor & typeof MissionCreate.Type
     ) => Effect.Effect<MissionView, MemberNotInWorkspace | GateTaskNotAllowed | GateTaskNotInMission | GateInMilestone>
     readonly update: (
-      input: OfProject & ByActor & typeof MissionEdit.Type
+      input: OfProject &
+        ByActor &
+        typeof MissionEdit.Type & {
+          /** Refuses the edit unless this is still the target date and the actor is its lead or a Workspace admin. */
+          readonly targetDateAsked?: string
+        }
     ) => Effect.Effect<
       MissionView,
       | ProjectError
@@ -395,6 +401,7 @@ export class MissionCommands extends Context.Service<
       | MissionNotDone
       | MissionNotActive
       | LeadTransferNotAllowed
+      | TargetDateMoveRefused
     >
     readonly addMember: (
       input: OfProject & ByActor & typeof Member.Type
@@ -898,6 +905,23 @@ export const MissionCommandsLive = Layer.effect(
         return yield* new LeadTransferNotAllowed({ projectId: project.id })
       })
 
+    const refuseTargetDateMove = (
+      input: ByActor & { readonly workspaceId: string; readonly targetDateAsked?: string },
+      project: Mission
+    ) =>
+      Effect.gen(function* () {
+        if (input.targetDateAsked === undefined) return
+
+        if (project.targetDate !== input.targetDateAsked)
+          return yield* new TargetDateMoveRefused({ projectId: project.id, cause: 'target_date_changed' })
+
+        const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
+        const admins = yield* directory.adminsOf(input.workspaceId)
+
+        if (person === undefined || (person !== project.leadId && !admins.includes(UserId.make(person))))
+          return yield* new TargetDateMoveRefused({ projectId: project.id, cause: 'not_allowed' })
+      })
+
     const viewOf = (project: Mission) =>
       Effect.map(viewsIn(missions, teams, visions, tasks, project.workspaceId, [project]), view => view(project))
 
@@ -935,6 +959,9 @@ export const MissionCommandsLive = Layer.effect(
             // A new lead decides again whether the PM posts without approval.
             yield* missions.revokeAutoPost(next.id, { reason: "The Mission's lead changed", at: revised.at })
           }
+
+          if (current.targetDate !== next.targetDate)
+            yield* missionEvents.targetDateChanged({ ...revised, from: current.targetDate, to: next.targetDate })
 
           // Who can see the Mission decides whether its work counts toward its Vision's catalog measures.
           if (current.visibility !== next.visibility || !sameMembers(current.memberIds, next.memberIds))
@@ -1063,13 +1090,20 @@ export const MissionCommandsLive = Layer.effect(
           'updated',
           current =>
             Effect.gen(function* () {
-              // Gate membership and done-when are read under the lock every change that can complete it takes; a lead
-              // change takes it too, as recording it takes the Event waits lock, which must come before the Mission row.
-              if (input.status !== undefined || input.gateTaskId !== undefined || input.leadId !== undefined)
+              // Gate membership and done-when are read under the lock every change that can complete it takes; a lead or
+              // target date change takes it too, as recording it takes the Event waits lock, which must come before the
+              // Mission row.
+              if (
+                input.status !== undefined ||
+                input.gateTaskId !== undefined ||
+                input.leadId !== undefined ||
+                input.targetDate !== undefined
+              )
                 yield* completion.lock(input.workspaceId)
 
               yield* refuseStranger(input.workspaceId, input.leadId)
               yield* refuseLeadTransfer(input, current)
+              yield* refuseTargetDateMove(input, current)
 
               if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
 

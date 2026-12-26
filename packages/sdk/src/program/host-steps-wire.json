@@ -5663,6 +5663,20 @@
               },
               "missionId": {
                 "type": "string"
+              },
+              "deadline": {
+                "type": "object",
+                "properties": {
+                  "targetDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "mayMove": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["targetDate", "mayMove"],
+                "additionalProperties": true
               }
             },
             "required": ["kind", "recommendation", "reason"],
@@ -6438,6 +6452,13 @@
           },
           "handledUntil": {
             "type": "string"
+          },
+          "deadlineAsked": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "unappliedMove": {
+            "type": "string"
           }
         },
         "required": ["at", "status", "openTasks", "parked", "leadTimes"],
@@ -6768,6 +6789,61 @@
         },
         "required": ["unparked", "withoutPickup"],
         "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "moveTargetDate": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "questionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "questionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["Moved"]
+              },
+              "targetDate": {
+                "type": "string"
+              }
+            },
+            "required": ["_tag", "targetDate"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["NotMoved"]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["_tag", "reason"],
+            "additionalProperties": true
+          }
+        ]
       },
       "definitions": {}
     }

@@ -357,6 +357,13 @@
           "milestones": []
         }
       },
+      "move_target_date/date-moved/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Moved",
+          "targetDate": "1970-01-01"
+        }
+      },
       "claim_mission_pm/claimed/1": {
         "_tag": "Success",
         "value": {
@@ -897,6 +904,10 @@
     "work": {
       "tasks": [],
       "milestones": []
+    },
+    "dateMoved": {
+      "_tag": "Moved",
+      "targetDate": "1970-01-01"
     },
     "claimed": {
       "_tag": "Claimed"
@@ -1554,6 +1565,15 @@
       "result": {
         "tasks": [],
         "milestones": []
+      }
+    },
+    {
+      "name": "date-moved",
+      "kind": "move_target_date",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Moved",
+        "targetDate": "1970-01-01"
       }
     },
     {

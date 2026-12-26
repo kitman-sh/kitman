@@ -402,6 +402,13 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.missionStanding(lease, request.missionId)),
     missionWork: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionWork(lease, request.missionId)),
+    moveTargetDate: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const moveTargetDate = yield* required(runners.moveTargetDate)
+
+        return yield* call(moveTargetDate(program.as, program.runnerId, lease, request))
+      }),
     claimMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
     recoverRun: (request, { lease, options }) =>

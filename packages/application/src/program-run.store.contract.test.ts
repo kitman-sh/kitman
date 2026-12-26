@@ -38,6 +38,7 @@ import { Compression } from '@kitman/core/compression'
 import { checkpointSessionFile } from '@kitman/core/run-file'
 import { conversationSessionName } from '@kitman/core/harness-session'
 import { digestSha256 } from '@kitman/core/crypto'
+import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
@@ -151,6 +152,7 @@ import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run
 import type { EventRead, MissionScope, NarrowTaskRequest, PmLesson, ProgramOutcome } from './program-run.store'
 import { activatePlannedMissionIn } from './mission-events'
 import { pmPlanPurpose } from './program-run/missions'
+import { TargetDateMove, type TargetDateChange } from './program-run/target-date'
 import { runSettledEventIn } from './run-events'
 import { occupiedIn } from './run-idle'
 import { storeEventIn } from './event.service'
@@ -16253,6 +16255,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             for (const eventType of [
               'mission.status_changed',
               'mission.lead_changed',
+              'mission.target_date_changed',
               'mission.vision_changed',
               'milestone.closed',
               'release.finished',
@@ -21993,6 +21996,258 @@ contract('ProgramRunStore journal against Postgres', () => {
                 ).toEqual({ missionId: driven.missionId, activated: false })
               })
           )
+
+          describe('about a Mission whose target date is at risk', () => {
+            const asked = '2030-01-02'
+            const offered = moveTargetDateOption('2030-01-20')
+
+            const setMission = (
+              missionOf: string,
+              fields: { readonly targetDate?: string; readonly leadId?: string }
+            ) => withDb(db => db.update(missions).set(fields).where(eq(missions.id, missionOf)))
+
+            const targetDateOf = (missionOf: string) =>
+              run(
+                withDb(db =>
+                  Effect.map(
+                    db.select({ targetDate: missions.targetDate }).from(missions).where(eq(missions.id, missionOf)),
+                    ([mission]) => mission?.targetDate
+                  )
+                )
+              )
+
+            /** A Mission's PM, which acts for the Mission's lead unless told, having asked about its target date. */
+            const askedAbout = ({ deliveryOwner = lead, mayMove = true } = {}) =>
+              run(
+                Effect.gen(function* () {
+                  yield* seedSubjects
+                  yield* seedPeople
+
+                  const driven = yield* drivenMission(deliveryOwner)
+
+                  yield* setMission(driven.missionId, { targetDate: asked })
+                  yield* withDb(db =>
+                    db
+                      .update(runs)
+                      .set({ grantedCapabilities: ['ask', 'read_mission'] })
+                      .where(eq(runs.id, driven.child.id))
+                  )
+
+                  const { questionId } = yield* withStore(store =>
+                    store.openQuestion(driven.childLease, `ask_deadline:${asked}`, {
+                      prompt: 'The target date is at risk. How should it go on?',
+                      options: ['Cut scope', 'Keep going', ...(mayMove ? [offered] : [])],
+                      recommended: 'Cut scope',
+                      recommendationReason: 'Half of its Tasks fit.',
+                      pm: {
+                        kind: 'deadline',
+                        recommendation: 'Cut scope',
+                        reason: 'Half of its Tasks fit.',
+                        missionId: driven.missionId,
+                        deadline: { targetDate: asked, mayMove }
+                      }
+                    })
+                  )
+
+                  return { ...driven, questionId }
+                })
+              )
+
+            type AskedAbout = Effect.Success<ReturnType<typeof askedAbout>>
+
+            const answered = ({ questionId }: AskedAbout, value: string) =>
+              withStore(store =>
+                store.answerQuestion({ questionId, value, answeredByUserId: lead, idempotencyKey: createId() })
+              )
+
+            const standingOf = ({ childLease, missionId }: AskedAbout) =>
+              run(withStore(store => store.missionStanding(childLease, missionId)))
+
+            /** Moves it, with `update` as Kitman's Mission command: `refused`, or writing the date it is given. */
+            const move = ({ childLease, missionId, questionId }: AskedAbout, refused?: string) =>
+              Effect.gen(function* () {
+                const changes: TargetDateChange[] = []
+
+                const moved = yield* withStore(store =>
+                  store.moveTargetDate(childLease, { missionId, questionId }, change =>
+                    Effect.promise(() => {
+                      changes.push(change)
+
+                      return runtime.runPromise(
+                        refused === undefined
+                          ? setMission(change.missionId, { targetDate: change.targetDate }).pipe(Effect.as(undefined))
+                          : Effect.succeed(refused)
+                      )
+                    })
+                  )
+                )
+
+                return { moved, changes }
+              })
+
+            it.live('records the target date asked about, so a restarted PM knows it was, until the date changes', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                expect(yield* run(questionRow(driven.questionId))).toMatchObject({
+                  pmMissionId: driven.missionId,
+                  pmTargetDate: asked,
+                  pmKind: 'deadline',
+                  responderPolicyJson: { eligibleMemberIds: [lead] }
+                })
+                expect(yield* standingOf(driven)).toMatchObject({ deadlineAsked: true })
+
+                yield* run(answered(driven, 'Keep going'))
+                expect(yield* standingOf(driven)).toMatchObject({ deadlineAsked: true })
+                expect(yield* standingOf(driven)).not.toHaveProperty('unappliedMove')
+
+                yield* run(setMission(driven.missionId, { targetDate: '2030-03-01' }))
+                expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
+              })
+            )
+
+            it.live('counts a Question canceled before anyone answered as never asked', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                yield* run(
+                  withDb(db =>
+                    db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, driven.questionId))
+                  )
+                )
+                expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
+              })
+            )
+
+            it.live('takes an answer from no agent when it may move the target date', () =>
+              Effect.gen(function* () {
+                const { questionId } = yield* askedAbout()
+
+                const byAgent = withStore(store =>
+                  store.answerQuestion({
+                    questionId,
+                    value: offered,
+                    answeredByUserId: lead,
+                    byAgent: true,
+                    idempotencyKey: createId()
+                  })
+                )
+
+                expect(yield* failure(byAgent)).toBe('HumanOnly')
+              })
+            )
+
+            it.live('takes an offered option or a later date, and no other words', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                for (const words of ['next month', '2030-02-30', asked, '2029-12-31'])
+                  expect(yield* failure(answered(driven, words))).toBe('answer_not_offered')
+
+                expect(yield* run(answered(driven, '2030-02-01'))).toMatchObject({ status: 'answered' })
+
+                const fixed = yield* askedAbout({ mayMove: false })
+
+                expect(yield* failure(answered(fixed, '2030-02-01'))).toBe('answer_not_offered')
+              })
+            )
+
+            it.live("sets the target date to the answered one once, as the PM's Delivery Owner", () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                expect(yield* failure(move(driven))).toBe('target_date_not_answered')
+                yield* run(answered(driven, offered))
+                expect(yield* standingOf(driven)).toMatchObject({ unappliedMove: driven.questionId })
+
+                expect(yield* run(move(driven))).toEqual({
+                  moved: TargetDateMove.Moved({ targetDate: '2030-01-20' }),
+                  changes: [
+                    {
+                      runId: driven.child.id,
+                      workspaceId,
+                      missionId: driven.missionId,
+                      targetDate: '2030-01-20',
+                      targetDateAsked: asked,
+                      actsFor: lead
+                    }
+                  ]
+                })
+                expect(yield* targetDateOf(driven.missionId)).toBe('2030-01-20')
+                expect(yield* standingOf(driven)).not.toHaveProperty('unappliedMove')
+
+                yield* run(setMission(driven.missionId, { targetDate: '2030-04-01' }))
+                expect((yield* run(move(driven))).changes).toEqual([])
+                expect(yield* targetDateOf(driven.missionId)).toBe('2030-04-01')
+              })
+            )
+
+            it.live(
+              'shows why it was not applied on the answered Question when the update is refused, and tries no more',
+              () =>
+                Effect.gen(function* () {
+                  const driven = yield* askedAbout()
+
+                  yield* run(answered(driven, offered))
+
+                  const reason = 'The Mission is archived'
+                  const notMoved = TargetDateMove.NotMoved({ reason })
+
+                  expect((yield* run(move(driven, reason))).moved).toEqual(notMoved)
+                  expect(yield* run(questionRow(driven.questionId))).toMatchObject({
+                    status: 'answered',
+                    resolutionOutcome: `Not applied: ${reason}`
+                  })
+                  expect(yield* run(move(driven))).toEqual({ moved: notMoved, changes: [] })
+                  expect(yield* targetDateOf(driven.missionId)).toBe(asked)
+
+                  const standing = yield* standingOf(driven)
+
+                  expect(standing).toMatchObject({ deadlineAsked: true })
+                  expect(standing).not.toHaveProperty('unappliedMove')
+                })
+            )
+
+            it.live('does not apply it once the Delivery Owner no longer leads the Mission, or its date changed', () =>
+              Effect.gen(function* () {
+                const led = yield* askedAbout()
+
+                yield* run(answered(led, offered))
+                yield* run(setMission(led.missionId, { leadId: visionOwner }))
+                expect(yield* run(move(led))).toMatchObject({
+                  moved: { reason: expect.stringContaining('no longer leads the Mission') },
+                  changes: []
+                })
+                expect((yield* run(questionRow(led.questionId)))?.resolutionOutcome).toBe(
+                  'Not applied: the person this PM acts for no longer leads the Mission, nor administers the Workspace'
+                )
+
+                const changed = yield* askedAbout()
+
+                yield* run(answered(changed, offered))
+                yield* run(setMission(changed.missionId, { targetDate: '2030-06-01' }))
+                expect(yield* run(move(changed))).toMatchObject({
+                  moved: { reason: expect.stringContaining('the target date changed') },
+                  changes: []
+                })
+                expect((yield* run(questionRow(changed.questionId)))?.resolutionOutcome).toBe(
+                  `Not applied: the target date changed since the PM asked, from ${asked} to 2030-06-01`
+                )
+                expect(yield* targetDateOf(changed.missionId)).toBe('2030-06-01')
+              })
+            )
+
+            it.live("refuses another Mission's PM", () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+                const other = yield* askedAbout()
+
+                yield* run(answered(driven, offered))
+                expect(yield* failure(move({ ...driven, childLease: other.childLease }))).toBe('not_the_pm')
+                expect(yield* targetDateOf(driven.missionId)).toBe(asked)
+              })
+            )
+          })
 
           const scopeQuestion = {
             step: 'scope',

@@ -1128,6 +1128,7 @@ const statusColor = (status: string) => {
                               class="mt-2"
                               @click="bannerView?.focusAnswer(entry.questionId)"
                             />
+                            <p v-if="entry.notApplied" data-question-not-applied class="text-sm text-warning wrap-anywhere">Not applied: {{ entry.notApplied }}</p>
                           </template>
                         </template>
                         <template v-else-if="entry.kind === 'child'">

@@ -8,6 +8,7 @@ import {
   getMission,
   handOn,
   missionCatchUp,
+  missionStanding,
   nextEvents,
   passTurn,
   pmAnswer,
@@ -30,6 +31,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { applyMove, askAboutDeadline, type AskedDeadlines, followDeadlineAnswer } from './pm-deadline'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import build from './build'
@@ -55,7 +57,7 @@ import {
   releaseQuestionStep
 } from './pm-release-failure'
 import { settledWords, standingOf, taskClosed } from './pm-standing'
-import { reportHealth, startReporting } from './pm-update'
+import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
   conductorLoop,
@@ -72,6 +74,7 @@ export { DiagnosisNeeded, diagnosisNeededOf } from './pm-nonconvergence'
 export const missionEventTypes = [
   'mission.status_changed',
   'mission.lead_changed',
+  'mission.target_date_changed',
   'mission.vision_changed',
   'mission.completed',
   'mission.gate_ready',
@@ -1541,8 +1544,9 @@ const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
  * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events, journals what it does
  * about them, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers
  * once, and hands on to diagnosis when it goes idle again. It drafts a Mission Update once the Mission's health, after an
- * Event or by time alone, is no longer the one it last reported, a Milestone closes, or the Mission completes. Pausing the
- * Mission pauses it, with the Events it has not read yet left for when it resumes.
+ * Event or by time alone, is no longer the one it last reported, a Milestone closes, or the Mission completes. It asks
+ * the lead once about each target date its forecast passes. Pausing the Mission pauses it, with the Events it has not
+ * read yet left for when it resumes.
  */
 export default defineLoop({
   id: 'pm-mission',
@@ -1696,7 +1700,27 @@ export default defineLoop({
           }
         })
 
-      const reporting = yield* startReporting(missionId)
+      let standing = yield* missionStanding('standing:start', missionId)
+      // Answered while no PM Run was there to carry it out.
+      const { unappliedMove } = standing
+
+      if (unappliedMove !== undefined) {
+        yield* applyMove(missionId, unappliedMove, standing.at)
+        standing = yield* missionStanding('standing:moved', missionId)
+      }
+
+      const reporting = startReporting(standing)
+      const askedDeadlines: AskedDeadlines = new Set()
+
+      const followHealth = (key: string, cause: ReportCause) =>
+        Effect.gen(function* () {
+          const standing = yield* missionStanding(`standing:${key}`, missionId)
+
+          yield* reportHealth(key, missionId, standing, cause, reporting)
+
+          if (cause._tag === 'Time' || cause.event.type !== 'mission.completed')
+            yield* askAboutDeadline(missionId, standing, askedDeadlines)
+        })
 
       const handleEvent = (event: RecordedEvent) =>
         Effect.gen(function* () {
@@ -1710,6 +1734,7 @@ export default defineLoop({
           if (event.type === questionSettledEvent) {
             yield* followAnswer(event, asked)
             yield* followReleaseAnswer(event)
+            yield* followDeadlineAnswer(missionId, event, unappliedMove)
 
             return
           }
@@ -1768,16 +1793,11 @@ export default defineLoop({
         if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
 
         if (read.events.length === 0 && read.steered !== true && reporting.until !== undefined)
-          yield* reportHealth(
-            `time:${round}:${reporting.until}`,
-            missionId,
-            { _tag: 'Time', due: reporting.until },
-            reporting
-          )
+          yield* followHealth(`time:${round}:${reporting.until}`, { _tag: 'Time', due: reporting.until })
 
         for (const event of read.events) {
           yield* handleEvent(event)
-          yield* reportHealth(`${event.sequence}:${event.type}`, missionId, { _tag: 'Event', event }, reporting)
+          yield* followHealth(`${event.sequence}:${event.type}`, { _tag: 'Event', event })
 
           if (event.type === 'mission.completed')
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }

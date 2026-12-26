@@ -1615,6 +1615,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     get_mission: ['getMission'],
     mission_standing: ['missionStanding'],
     mission_work: ['missionWork'],
+    move_target_date: ['moveTargetDate'],
     recover_run: ['recoverRun'],
     claim_mission_pm: ['claimMissionPm'],
     release_mission_pm: ['releaseMissionPm'],

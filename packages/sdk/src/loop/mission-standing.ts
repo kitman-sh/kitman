@@ -26,7 +26,11 @@ export const MissionStanding = Schema.Struct({
   /** The latest Update a PM Run drafted for it, posted or not. */
   reported: Schema.optionalKey(Schema.Struct({ updateId: Schema.String, health: MissionHealth })),
   /** When the Loop version the Run was moved from last read Events; left out when it never moved. */
-  handledUntil: Schema.optionalKey(Schema.String)
+  handledUntil: Schema.optionalKey(Schema.String),
+  /** A PM asked about its present target date, in this Run or an earlier one, and the Question was not canceled. */
+  deadlineAsked: Schema.optionalKey(Schema.Literal(true)),
+  /** The latest Question answered with a new target date that no PM Run carried out yet. */
+  unappliedMove: Schema.optionalKey(Schema.String)
 })
 
 export type MissionStanding = typeof MissionStanding.Type

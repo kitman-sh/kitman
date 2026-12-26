@@ -2,6 +2,7 @@ import type { RunActorRef, RunAlignment, RunEvidence, RunShow, RunSteer, RunWait
 import { queueWords } from '@kitman/core/run-queue'
 import { turnWords } from '@kitman/core/run-display'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
+import { notAppliedReason } from '@kitman/core/target-date-answer'
 import { LiveEventTypes } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -17,6 +18,12 @@ const pmDecisionOf = (question: RunShow['questions'][number]) => {
   if (question.pmPassed !== undefined) return { pm: `Handed to a person: ${question.pmPassed.reason}` }
 
   return undefined
+}
+
+const notAppliedOf = ({ resolutionOutcome }: RunShow['questions'][number]) => {
+  const notApplied = notAppliedReason(resolutionOutcome)
+
+  return notApplied === undefined ? undefined : { notApplied }
 }
 
 /** An Output field shown as what the agent asserts, apart from evidence. */
@@ -41,6 +48,8 @@ export type RunTimelineEntry = { readonly key: string; readonly at: string } & (
       readonly options: readonly string[] | undefined
       readonly open: boolean
       readonly answer: string | undefined
+      /** Why Kitman could not carry the answer out. */
+      readonly notApplied?: string
       /** What the Mission's PM did with it: answered it, or handed it on with its recommendation. */
       readonly pm?: string
     }
@@ -110,6 +119,7 @@ export const runTimeline = (shown: RunShow): readonly RunTimelineEntry[] => {
       options: question.options,
       open: question.status === 'open',
       answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer.value),
+      ...notAppliedOf(question),
       ...pmDecisionOf(question)
     })),
     ...shown.artifacts.map(artifact => ({

@@ -46,6 +46,7 @@ import {
   MissionConversation,
   MissionPmHeldBy,
   refusedStep,
+  TargetDateNotMoved,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
@@ -1047,6 +1048,12 @@ describe('Runner RPC group', () => {
             answer: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } },
             result: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } }
           },
+          moveTargetDate: {
+            request: { missionId: 'mission-1', questionId: 'question-1' },
+            reaches: ['moveTargetDate', { missionId: 'mission-1', questionId: 'question-1' }],
+            answer: TargetDateNotMoved.make({ reason: 'It moved since' }),
+            result: TargetDateNotMoved.make({ reason: 'It moved since' })
+          },
           claimMissionPm: {
             request: { missionId: 'mission-1', childRunId: 'run-2' },
             reaches: ['claimMissionPm', { missionId: 'mission-1', childRunId: 'run-2' }],
@@ -1456,6 +1463,7 @@ describe('Runner RPC group', () => {
           proposeLesson: answering('proposeLesson', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
+          moveTargetDate: answering('moveTargetDate', 3),
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.

@@ -33,6 +33,7 @@ import {
   type MissionNotDone,
   type MissionNotActive,
   type LeadTransferNotAllowed,
+  type TargetDateMoveRefused,
   type VisionDeleteNotAllowed,
   type MissionLinkNotAllowed,
   type MissionHasOwnPm,
@@ -268,6 +269,7 @@ const domainErrorStatuses: Record<
     | MissionNotDone
     | MissionNotActive
     | LeadTransferNotAllowed
+    | TargetDateMoveRefused
     | VisionDeleteNotAllowed
     | MissionLinkNotAllowed
     | MissionHasOwnPm
@@ -346,6 +348,7 @@ const domainErrorStatuses: Record<
   TaskChanged: 409,
   LabelNameTaken: 409,
   ProjectChanged: 409,
+  TargetDateMoveRefused: 409,
   MissionNotDone: 409,
   MissionNotActive: 409,
   GateNotReady: 409,

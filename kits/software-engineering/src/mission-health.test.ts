@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { MissionStanding } from '@kitman-sh/sdk/loop'
-import { healthOf, nextHealthChange } from './mission-health'
+import { deadlineRiskOf, healthOf, nextHealthChange } from './mission-health'
 
 const day = 24 * 60 * 60 * 1000
 
@@ -63,6 +63,30 @@ describe("a Mission's health", () => {
   it('is never at risk by forecast with no lead time to go by, or with no target date', () => {
     expect(health({ leadTimes: {}, openTasks: 500 })).toBe('on_track')
     expect(healthOf(undated({ openTasks: 500 })).health).toBe('on_track')
+  })
+})
+
+describe('a target date at risk', () => {
+  it('tells how many open Tasks still fit, and a day a week past the forecast to move to', () => {
+    expect(deadlineRiskOf(standing({ openTasks: 6 }))).toEqual({
+      targetDate: '2026-12-20',
+      reason: '6 open Tasks at the median lead time finish on 2026-12-22, past its target date 2026-12-20',
+      passed: false,
+      openTasks: 6,
+      fitting: 5,
+      moveTo: '2026-12-29'
+    })
+    expect(deadlineRiskOf(standing({ at: '2026-12-21T00:00:00.000Z', leadTimes: {} }))).toMatchObject({
+      passed: true,
+      fitting: 0,
+      moveTo: '2026-12-28'
+    })
+  })
+
+  it('is none while the forecast holds, whatever the PM parked, without a target date, or when not active', () => {
+    expect(deadlineRiskOf(standing({ parked: [{ id: 'task-1', key: 'KIT-1' }] }))).toBeUndefined()
+    expect(deadlineRiskOf(undated({ openTasks: 60 }))).toBeUndefined()
+    expect(deadlineRiskOf(standing({ status: 'paused', openTasks: 60 }))).toBeUndefined()
   })
 })
 

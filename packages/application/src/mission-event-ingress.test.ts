@@ -53,6 +53,7 @@ describe('Events a PM drives on at Event ingress', () => {
     ['milestone.closed', 'milestone_closed:milestone-1', 'milestone-closed:milestone-1:task-1:2'],
     ['mission.status_changed', 'mission_status_changed:mission-1', 'mission-status-changed:mission-1:2'],
     ['mission.lead_changed', 'mission_lead_changed:mission-1', 'mission-lead-changed:mission-1:2'],
+    ['mission.target_date_changed', 'mission_target_date_changed:mission-1', 'mission-target-date-changed:mission-1:2'],
     ['mission.vision_changed', 'mission_vision_changed:mission-1', 'mission-vision-changed:mission-1:2'],
     ['vision.status_changed', 'vision_status_changed:vision-1', 'vision-status-changed:vision-1:2'],
     ['vision.owner_changed', 'vision_owner_changed:vision-1', 'vision-owner-changed:vision-1:2'],
