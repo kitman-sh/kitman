@@ -26,22 +26,30 @@ const isVariableName = Schema.is(DeployVariableName)
 const namesMax = 500
 
 /** The command a deploy runs; undefined for work that does anything else, whatever else it says it does. */
-const deployOf = (work: VerificationWorkUnit): Pick<CommandWork, 'env' | 'secrets' | 'secretValues'> | undefined => {
+const deployOf = (
+  work: VerificationWorkUnit
+): Pick<CommandWork, 'env' | 'secrets' | 'secretValues' | 'deploySecrets'> | undefined => {
   const { resolve, versions, compare, train, measure, deploy, command } = work
 
   if ([resolve, versions, compare, train, measure].some(other => other !== undefined)) return undefined
 
-  if (deploy !== undefined) return command === undefined ? {} : undefined
+  if (deploy !== undefined) return command === undefined ? { deploySecrets: deploy.deploySecrets ?? {} } : undefined
 
   return command?.run === deployCommandName ? command : undefined
 }
 
 /** Every variable the deploy sets beside its target; a Secret named like the target's would replace the one checked. */
-const variablesOf = ({ env = {}, secrets = [], secretValues = {} }: ReturnType<typeof deployOf> & {}) => [
+const variablesOf = ({
+  env = {},
+  secrets = [],
+  secretValues = {},
+  deploySecrets = {}
+}: ReturnType<typeof deployOf> & {}) => [
   ...new Set([
     ...Object.keys(env).filter(name => name !== deployTargetVariable),
     ...secrets,
-    ...Object.keys(secretValues)
+    ...Object.keys(secretValues),
+    ...Object.keys(deploySecrets)
   ])
 ]
 

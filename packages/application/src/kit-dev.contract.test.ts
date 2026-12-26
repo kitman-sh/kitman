@@ -298,7 +298,10 @@ contract('dev versions against Postgres', () => {
       const name = 'WORKSPACE_TOKEN'
 
       const sealed = yield* SecretKeyring.use(ring =>
-        ring.seal(Redacted.make('token'), secretContext({ workspaceId, teamId: null, name }))
+        ring.seal(
+          Redacted.make('token'),
+          secretContext({ workspaceId, teamId: null, name, deployRepoBindingId: null, deployTarget: null })
+        )
       ).pipe(Effect.provide(secretKeyringFrom(Redacted.make(newTestKey))))
 
       yield* run(

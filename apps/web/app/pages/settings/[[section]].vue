@@ -1008,13 +1008,14 @@ async function submitAction() {
                   </div>
                 </div>
                 <template v-if="selectedWorkspaceId">
-                  <SettingsSecrets :workspace-id="selectedWorkspaceId" title="Workspace" :can-change="workspaceAdmin" />
+                  <SettingsSecrets :workspace-id="selectedWorkspaceId" title="Workspace" :can-change="workspaceAdmin" :can-change-targets="workspaceAdmin" />
                   <SettingsSecrets
                     v-if="selectedTeamId"
                     :workspace-id="selectedWorkspaceId"
                     :team-id="selectedTeamId"
                     title="This Team"
                     :can-change="true"
+                    :can-change-targets="workspaceAdmin"
                   />
                 </template>
               </section>

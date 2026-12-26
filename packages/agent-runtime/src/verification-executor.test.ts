@@ -451,11 +451,23 @@ describe('deploying', () => {
       deploy: { tag: 'v2', previousTag: 'v1', runsScript: true }
     }) satisfies VerificationWorkUnit
 
-  const deploy = (origin: string, runner: { readonly deploys?: boolean; readonly toldToRun?: boolean } = {}) =>
+  const deploy = (
+    origin: string,
+    runner: {
+      readonly deploys?: boolean
+      readonly toldToRun?: boolean
+      readonly deploySecrets?: Readonly<Record<string, string>>
+    } = {}
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-replica-' })
-      const work = deploying(origin)
+      const deployed = deploying(origin)
+
+      const work =
+        runner.deploySecrets === undefined
+          ? deployed
+          : { ...deployed, deploy: { ...deployed.deploy, deploySecrets: runner.deploySecrets } }
 
       return yield* verificationExecutor({
         rootDir,
@@ -499,6 +511,35 @@ describe('deploying', () => {
         exitCode: 2,
         detail: 'v2 failed verify; rolled back to v1'
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives the script its target's Secrets as values, and keeps them out of what it reports", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-kept-' })}/token`
+
+      const origin = yield* deployForge({
+        main: script(`printf %s "$NPM_TOKEN" > '${kept}'; echo "kitman-deploy: deployed with $NPM_TOKEN"`)
+      })
+
+      const outcome = yield* deploy(origin, { deploySecrets: { NPM_TOKEN: 'sekrit-value-123' } })
+
+      expect(yield* fs.readFileString(kept)).toBe('sekrit-value-123')
+      expect(outcome.evidence?.deployed).toMatchObject({ status: 'deployed', exitCode: 0 })
+      expect(encodeUnknownJsonStringSync(outcome)).not.toContain('sekrit-value-123')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("fails, running nothing, a deploy whose target's Secret has a name Kitman sets", () =>
+    Effect.gen(function* () {
+      const outcome = yield* deploy(yield* deployForge({ main: script('exit 0') }), {
+        deploySecrets: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-planted' }
+      })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(outcome.evidence?.deployed).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -5267,6 +5308,20 @@ describe('running a command', () => {
 
       expect(yield* fs.readFileString(launcherTmp)).toBe(runnerTmp)
       expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', lastLine: '/declared/not-yet' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a deploy command its target's Secrets as values, in no sandbox reference, and out of its log", () =>
+    Effect.gen(function* () {
+      const { outcome, body } = yield* commanding(yield* commandForge, {
+        run: 'deploy',
+        command: 'printf "%s %s\\n" "${#NPM_TOKEN}" "$NPM_TOKEN"',
+        deploySecrets: { NPM_TOKEN: 'sekrit-value-123' }
+      })
+
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+      expect(body('changelog.log')).toBe('16 [REDACTED:secret]\n')
+      expect(encodeUnknownJsonStringSync(outcome)).not.toContain('sekrit-value-123')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

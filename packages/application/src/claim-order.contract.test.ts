@@ -52,6 +52,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
+import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
@@ -72,6 +73,7 @@ const runtime = ManagedRuntime.make(
   ProgramRunStoreLive.pipe(
     Layer.provideMerge(database),
     Layer.provide(TasksLive.pipe(Layer.provide(database))),
+    Layer.provide(UnchangedDeployFiles),
     Layer.provideMerge(client)
   )
 )
@@ -791,11 +793,18 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
     return runId
   })
 
-/** Names the Runners of the Workspace's Deploy Targets. */
+/** Names the Runners of the Workspace's Deploy Targets, whose deploy files a person has approved. */
 const namesRunners = (space: Workspace, byTarget: Readonly<Record<string, readonly string[]>>) =>
-  Effect.flatMap(KitmanDb, db =>
-    db.update(repoBindings).set({ deployTargetRunnersJson: byTarget }).where(eq(repoBindings.id, space.repoBindingId))
-  )
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    yield* db
+      .update(repoBindings)
+      .set({ deployTargetRunnersJson: byTarget })
+      .where(eq(repoBindings.id, space.repoBindingId))
+
+    for (const target of Object.keys(byTarget))
+      yield* approveUnchangedDeployFiles({ workspaceId: space.id, repoBindingId: space.repoBindingId, target })
+  })
 
 /** A Run whose agent Step waits for a slot. */
 const stepping = (space: Workspace, createdAt: Date) =>
@@ -863,6 +872,7 @@ const secondRunner = (
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
     readonly deployFromRelease?: boolean
+    readonly deploySecrets?: boolean
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
   }
@@ -1150,7 +1160,9 @@ contract('Claiming the oldest Run first', () => {
     it.live('is offered to a Runner its target names only while it still serves the repository, and says so', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
+        yield* run(
+          secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, deploySecrets: true, command: true })
+        )
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
         const named = runner(space, { second: true })
@@ -1281,7 +1293,9 @@ contract('Claiming the oldest Run first', () => {
     it.live('says which Runners it waits for while none is online, and that it needs no slot once one is', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
+        yield* run(
+          secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, deploySecrets: true, command: true })
+        )
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
 
@@ -1390,6 +1404,7 @@ contract('Claiming the oldest Run first', () => {
       const deploy = yield* run(deployingTo(space, 'production'))
       yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(4)))))
       yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
+      yield* run(withStep(store => store.readDeployFiles({ workspaceId: space.id })))
 
       const inRole = (role: 'deploy' | null) =>
         run(

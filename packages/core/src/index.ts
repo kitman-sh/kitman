@@ -96,6 +96,8 @@ export * from './deploy'
 
 export * from './accepted-deploy'
 
+export * from './deploy-files'
+
 export * from './revert'
 
 export * from './change-request-review'

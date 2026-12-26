@@ -89,7 +89,8 @@ import type {
   RunnerUpdateDrainReport,
   RunnerVmWork,
   ResourceClaimList,
-  SentFeedback
+  SentFeedback,
+  SecretSummary
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
@@ -420,6 +421,7 @@ type CommandFlags = {
   hosts?: string[]
   owner?: string
   repositoryUrl?: string
+  deployTarget?: string
   defaultBranch?: string
   expectedBranch?: string
   expectedCommitSha?: string
@@ -767,6 +769,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--username') flags.username = value
       else if (arg === '--path-prefix') flags.pathPrefix = value
+      else flags.repository = value
+    } else if (group === 'secret' && (arg === '--deploy-target' || arg === '--repository')) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--deploy-target') flags.deployTarget = value
       else flags.repository = value
     } else if (group === 'repo' && action === 'token' && arg === '--purpose') {
       const value = args[++index]
@@ -7321,6 +7330,50 @@ const secretValueFromStdin = Stdio.Stdio.pipe(
   Effect.map(text => text.replace(/\r?\n$/, ''))
 )
 
+/** The Deploy Target `--deploy-target` names, in the `--repository` given or else the current checkout's. */
+const namedDeployTarget = (client: KitmanEffectClient, workspaceId: string, flags: ParsedCommand['flags']) =>
+  Effect.gen(function* () {
+    const { deployTarget: target, repository, hosts } = flags
+
+    if (target === undefined)
+      return repository === undefined
+        ? undefined
+        : yield* new CliError({ message: '--repository goes with --deploy-target <target>' })
+
+    if (hosts !== undefined)
+      return yield* new CliError({
+        message: 'A Secret for a Deploy Target takes no --host: its deploy gets the value itself'
+      })
+
+    const binding = yield* repository === undefined
+      ? currentRepoBinding(client, workspaceId)
+      : repositoryNamed(client, workspaceId, repository)
+
+    return { deployTarget: { repoBindingId: binding.id, target }, label: deploysTo(binding, target) }
+  })
+
+const deploysTo = (repository: { readonly owner: string; readonly name: string } | undefined, target: string) =>
+  `deploys of ${repository === undefined ? 'a removed repository' : `${repository.owner}/${repository.name}`} to ${target}`
+
+/** Where each Secret may go: the deploys of its target, or the hosts a Step may send it to. */
+const secretDestinations = (client: KitmanEffectClient, workspaceId: string, secrets: readonly SecretSummary[]) =>
+  Effect.gen(function* () {
+    const bindings = secrets.some(secret => secret.deployTarget !== undefined)
+      ? (yield* client.listRepoBindings(workspaceId)).items
+      : []
+
+    return secrets.map(({ deployTarget, hosts }) =>
+      deployTarget === undefined
+        ? hosts.length === 0
+          ? 'no hosts'
+          : `hosts ${hosts.join(',')}`
+        : deploysTo(
+            bindings.find(binding => binding.id === deployTarget.repoBindingId),
+            deployTarget.target
+          )
+    )
+  })
+
 function secretCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
@@ -7330,22 +7383,48 @@ function secretCommand(args: readonly string[]): CliEffect {
     const teamId =
       command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
 
-    const scope = teamId === undefined ? {} : { teamId }
-    const where = teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+    const marked = yield* namedDeployTarget(client, workspaceId, command.flags)
+
+    const scope = {
+      ...(teamId === undefined ? undefined : { teamId }),
+      ...(marked === undefined ? undefined : { deployTarget: marked.deployTarget })
+    }
+
+    const where = [
+      ...(teamId === undefined && marked !== undefined
+        ? []
+        : [teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`]),
+      ...(marked === undefined ? [] : [marked.label])
+    ].join(', ')
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
       command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
 
     switch (command.action) {
-      case 'list':
-        return yield* print(yield* client.listSecrets(workspaceId, scope), listed =>
-          listed.items.length === 0
-            ? [`No Secrets in ${where}`]
-            : listed.items.map(
-                secret =>
-                  `${secret.name}  ${secret.scope === 'workspace' ? 'workspace' : `team ${secret.teamId}`}  ${secret.hosts.length === 0 ? 'no hosts' : `hosts ${secret.hosts.join(',')}`}  set by ${secret.setByActorId} at ${secret.setAt}`
-              )
+      case 'list': {
+        if (marked !== undefined)
+          return yield* new CliError({
+            message: 'secret list takes no --deploy-target: it shows each Secret with its own'
+          })
+
+        const listed = yield* client.listSecrets(workspaceId, scope)
+
+        if (command.flags.json) return yield* printJson(listed)
+
+        if (listed.items.length === 0) return yield* Console.log(`No Secrets in ${where}`)
+
+        const destinations = yield* secretDestinations(client, workspaceId, listed.items)
+
+        return yield* Effect.forEach(
+          listed.items,
+          (secret, index) =>
+            Console.log(
+              `${secret.name}  ${secret.scope === 'workspace' ? 'workspace' : `team ${secret.teamId}`}  ${destinations[index]}  set by ${secret.setByActorId} at ${secret.setAt}`
+            ),
+          { discard: true }
         )
+      }
+
       case 'set': {
         const name = requiredArg(command, 'a Secret name')
 
@@ -7369,9 +7448,11 @@ function secretCommand(args: readonly string[]): CliEffect {
           }),
           secret => [
             `Set ${secret.name} for ${where}`,
-            secret.hosts.length === 0
-              ? `  warning: ${secret.name} names no host, so no Step may take it; set it again with --host <host>`
-              : `  A Step may send it only to ${secret.hosts.join(', ')}`
+            marked !== undefined
+              ? '  Only that deploy gets its value, once a person has approved the deploy files'
+              : secret.hosts.length === 0
+                ? `  warning: ${secret.name} names no host, so no Step may take it; set it again with --host <host>`
+                : `  A Step may send it only to ${secret.hosts.join(', ')}`
           ]
         )
       }

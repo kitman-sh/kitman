@@ -1645,14 +1645,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'set'],
     tags: ['secrets'],
     summary:
-      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. Audited without the value."
+      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. With input.deployTarget it is one Deploy Target's alone: it takes an owner or admin, and reaches only the target's own deploys, once a person approved their deploy files. Audited without the value."
   },
   {
     name: 'deleteSecret',
     parameters: ['workspaceId', 'name', ['options', false]],
     namespacePath: ['secrets', 'delete'],
     tags: ['secrets'],
-    summary: "Deletes a Team's Secret (options.teamId) or the Workspace's. Audited."
+    summary:
+      "Deletes a Team's Secret (options.teamId) or the Workspace's; the one set for a Deploy Target with options.deployTarget. Audited."
   },
   {
     name: 'listNetworkHosts',
@@ -1972,7 +1973,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'move'],
     tags: ['secrets'],
     summary:
-      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed. Into or out of the Workspace takes an owner or admin. Audited."
+      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed; the one set for a Deploy Target with options.deployTarget. Into or out of the Workspace, or a Deploy Target's, takes an owner or admin. Audited."
   },
   {
     name: 'getTeamDeliverySettings',

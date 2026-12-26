@@ -453,6 +453,12 @@ export const ReleasedDeploy = Schema.Struct({ deployed: ReleasedTag, script: Rel
 export type ReleasedDeploy = (typeof ReleasedDeploy)['Type']
 
 /**
+ * The values of the Secrets set for the Deploy Target of a deploy to a target that names Runners, by name: only such a
+ * deploy, whose deploy files a person approved, holds any.
+ */
+const DeploySecrets = Schema.Record(Schema.String, Schema.String)
+
+/**
  * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
  * none, is told it `runsScript`.
  */
@@ -461,7 +467,8 @@ export const DeployWork = Schema.Struct({
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
   runsScript: Schema.optionalKey(Schema.Literal(true)),
   /** For a target that names Runners; any other runs the base branch head's command. */
-  released: Schema.optionalKey(ReleasedDeploy)
+  released: Schema.optionalKey(ReleasedDeploy),
+  deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
 /**
@@ -701,7 +708,8 @@ export const CommandWork = Schema.Struct({
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
   findsOnly: Schema.optionalKey(Schema.Literal(true)),
   /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
-  released: Schema.optionalKey(ReleasedDeploy)
+  released: Schema.optionalKey(ReleasedDeploy),
+  deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
 /** The most of a command's output its result holds as its last line and its tail. */
@@ -838,14 +846,15 @@ export const programCrashOutputChars = 4000
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
  * nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it.
+ * allow it, or a person refused its deploy files.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
   'HerdrCoreRpcError',
   'CheckStalled',
   'NoChecks',
-  'DeployRefused'
+  'DeployRefused',
+  'DeployNotApproved'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']

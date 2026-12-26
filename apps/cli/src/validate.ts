@@ -3,6 +3,7 @@ import type {
   RepositoryBuildCommand,
   RepositoryCheck,
   RepositoryCommand,
+  RepositoryDeployCommand,
   RepositoryPlatform,
   RepositoryStartCommand
 } from '@kitman-sh/sdk/repository'
@@ -73,7 +74,12 @@ const nearestConfig = (start: string, stopAt: string | undefined) =>
   })
 
 const commandLine = (
-  command: RepositoryCommand | RepositoryStartCommand | RepositoryBuildCommand | RepositoryCheck
+  command:
+    | RepositoryCommand
+    | RepositoryStartCommand
+    | RepositoryBuildCommand
+    | RepositoryDeployCommand
+    | RepositoryCheck
 ) => {
   if (Predicate.isString(command)) return command
 
@@ -83,6 +89,9 @@ const commandLine = (
     ...('platforms' in command && command.platforms !== undefined ? [`for ${command.platforms.join(' and ')}`] : []),
     ...('emulate' in command && command.emulate === true ? ['under emulation where needed'] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
+    ...('files' in command && command.files !== undefined && command.files.length > 0
+      ? [`deploy files ${command.files.join(', ')}`]
+      : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
     ...('tier' in command && command.tier !== undefined ? [`${command.tier} tier`] : []),
     ...('affected' in command && command.affected !== undefined ? [`affected: ${command.affected}`] : []),

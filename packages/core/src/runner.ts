@@ -458,6 +458,11 @@ export const RunnerCapabilities = Schema.Struct({
    * would run the base branch's.
    */
   deployFromRelease: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It gives such a deploy the Secrets set for its target; a Runner without it is offered none, since it would run the
+   * script without them.
+   */
+  deploySecrets: Schema.optionalKey(Schema.Boolean),
   /** The deploys its machine accepts, as last reported: only a command there changes them. */
   acceptedDeploys: Schema.optionalKey(AcceptedDeploys),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */

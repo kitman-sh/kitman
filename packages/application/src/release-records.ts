@@ -345,7 +345,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
     return release
   })
 
-const repositoryOf = (binding: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined =>
+export const repositoryOf = (binding: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined =>
   binding.provider === 'generic_git'
     ? undefined
     : {

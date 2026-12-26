@@ -54,6 +54,8 @@ export * from './kitman-approval'
 
 export { settleApprovalQuestionsIn } from './approval-questions'
 
+export { DeployFileReader } from './deploy-file-reader'
+
 export * from './steering'
 
 export * from './review-recipient'

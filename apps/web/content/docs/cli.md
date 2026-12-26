@@ -159,6 +159,14 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
+Set a Secret from stdin, for the Workspace, for a Team, or for the deploys of a repository to one Deploy Target. Those deploys get its value once a person has approved their deploy files; see [Missions and views](/docs/missions-and-views):
+
+```sh
+printf %s "$TOKEN" | kitman secret set GRAFANA_TOKEN --host grafana.example.com --team API
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm --repository acme/app
+```
+
 Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs

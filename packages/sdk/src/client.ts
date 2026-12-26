@@ -154,6 +154,7 @@ import {
   type SavedViewUpdate,
   type MyTaskList,
   type MyTaskListOptions,
+  type SecretRefOptions,
   type SecretScopeOptions,
   type NetworkHostScopeOptions,
   type NetworkHostListOptions,
@@ -569,6 +570,7 @@ export type {
   SavedViewUpdate,
   MyTaskList,
   MyTaskListOptions,
+  SecretRefOptions,
   SecretScopeOptions,
   NetworkHostScopeOptions,
   NetworkHostListOptions,
@@ -1370,7 +1372,7 @@ export class KitmanClient {
   deleteSecret(
     workspaceId: string,
     name: string,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.deleteSecret(workspaceId, name, options))
   }
@@ -1517,7 +1519,7 @@ export class KitmanClient {
     workspaceId: string,
     name: string,
     input: OwnerChange,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Promise<OwnerMoved> {
     return this.run(this.effectClient.moveSecret(workspaceId, name, input, options))
   }

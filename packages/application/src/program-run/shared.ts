@@ -52,6 +52,7 @@ import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
+import { DeployFileReader } from '../deploy-file-reader'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -70,6 +71,7 @@ export const storeContext = Effect.gen(function* () {
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
+  const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -97,7 +99,8 @@ export const storeContext = Effect.gen(function* () {
     cutRedactorFor,
     storedFailureSummary,
     objects,
-    feedbackFiler
+    feedbackFiler,
+    deployFiles
   }
 })
 
