@@ -30,6 +30,7 @@ import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtim
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -43,6 +44,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
 import { createServer as createHttpServer } from 'node:http'
@@ -1642,7 +1644,7 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         runnerId
       })
 
-      return { verify, sizes, left: engine.list({ runnerId }), engine }
+      return { verify, sizes, left: engine.list({ runnerId }), engine, runnerId }
     })
 
     it.effect(
@@ -1789,6 +1791,102 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
+    )
+
+    /** Says how often it ran in its Environment, after 40 lines over 20 seconds. */
+    const counts = `echo ran >>/var/tmp/runs
+for line in $(seq 40); do echo "line $line"; sleep 0.5; done
+echo "runs $(wc -l </var/tmp/runs)"`
+
+    const wholeOutput = [...Array.from({ length: 40 }, (_, line) => `line ${line + 1}`), 'runs 1', ''].join('\n')
+
+    /** Waits until `counts` has run for 2 seconds in the only Environment of a Runner. */
+    const countingIn = (runnerId: string) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const [environment] = yield* engine.list({ runnerId, kind: 'check' })
+        const { id } = yield* Effect.fromNullishOr(environment)
+        yield* engine.readFile(id, '/var/tmp/runs')
+
+        return id
+      }).pipe(
+        Effect.retry(Schedule.spaced('200 millis')),
+        Effect.timeout('2 minutes'),
+        Effect.tap(() => Effect.sleep('2 seconds'))
+      )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Runner is killed with SIGKILL and starts again",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const engine = yield* Engine
+          const { socket } = yield* EngineFilesUnderTest
+          const image = yield* kitmanImage
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+          const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
+          const completion = `${home}/completion.json`
+
+          const startRunner = spawner.spawn(
+            ChildProcess.make(
+              process.execPath,
+              [
+                `${import.meta.dirname}/runner-process.fixture.ts`,
+                home,
+                socket,
+                image,
+                origin.url,
+                origin.feature,
+                counts,
+                completion
+              ],
+              { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
+            )
+          )
+
+          const killed = yield* startRunner
+          const environment = yield* countingIn('runner-1')
+          yield* killed.kill({ killSignal: 'SIGKILL' })
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: environment, state: 'running' }])
+
+          yield* startRunner
+
+          const completed = yield* fs
+            .readFileString(completion)
+            .pipe(Effect.retry(Schedule.spaced('200 millis')), Effect.timeout('3 minutes'))
+
+          expect(decodeJsonStringSync(completed)).toMatchObject({
+            workUnitId: 'verification-1',
+            outcome: { evidence: { head: { checks: [{ name: 'counts', status: 'passed', outputTail: wholeOutput }] } } }
+          })
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Engine restarts",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'counts', command: counts }
+          ])
+
+          const running = yield* Effect.forkChild(verify(work))
+          yield* countingIn(runnerId)
+          yield* (yield* EngineUnderTest).restart
+
+          expect((yield* Fiber.join(running)).evidence?.head.checks).toMatchObject([
+            { name: 'counts', status: 'passed', outputTail: wholeOutput }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
     )
 
     it.effect(

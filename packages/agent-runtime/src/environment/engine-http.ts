@@ -24,7 +24,7 @@ import {
   type EnvironmentWork,
   hasLabels
 } from './engine'
-import { commandProgress, readCommand, startCommand } from './engine-commands'
+import { commandProgress, listCommands, listedCommands, readCommand, startCommand } from './engine-commands'
 import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
 
 const label = {
@@ -442,6 +442,17 @@ const engineOver = (socket: string): EngineValue => {
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
+    noted: environment =>
+      Effect.gen(function* () {
+        const operation = 'list the commands of an Environment'
+        const { stdoutB64 } = yield* execute(environment, operation, listCommands)
+        const said = Buffer.from(stdoutB64, 'base64').toString('utf8')
+
+        return (
+          listedCommands(environment, said) ??
+          (yield* new EngineRefused({ operation, reason: `its answer makes no sense: ${said.slice(0, 400)}` }))
+        )
+      }),
     readFile: (environment, path) =>
       Effect.gen(function* () {
         const operation = 'read a file'

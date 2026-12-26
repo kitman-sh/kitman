@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Latch from 'effect/Latch'
@@ -31,6 +32,9 @@ export type InMemoryCommand = CommandSpec & {
 
 type RunningCommand = {
   output: Uint8Array
+  readonly note: string | undefined
+  readonly startedAt: number
+  endedAt?: number
   exit?: CommandExit
   fiber?: Fiber.Fiber<void>
 }
@@ -107,6 +111,7 @@ export const makeInMemoryEngine = (
 
       for (const command of unfinished) {
         command.exit = cutOff
+        command.endedAt = yield* Clock.currentTimeMillis
 
         if (command.fiber !== undefined) yield* Fiber.interrupt(command.fiber)
       }
@@ -204,7 +209,8 @@ export const makeInMemoryEngine = (
       Effect.gen(function* () {
         const of = yield* running(environment, 'run a command')
         const id = `command-${of.commands.size + 1}`
-        const command: RunningCommand = { output: new Uint8Array() }
+        const startedAt = yield* Clock.currentTimeMillis
+        const command: RunningCommand = { output: new Uint8Array(), note: spec.note, startedAt }
         of.commands.set(id, command)
 
         const given: InMemoryCommand = {
@@ -221,16 +227,37 @@ export const makeInMemoryEngine = (
         ran.push(given)
 
         command.fiber = yield* (options.run?.(given) ?? Effect.succeed<CommandExit>({ exitCode: 0 })).pipe(
-          Effect.map(exit => {
-            command.exit = exit
-            announce(of)
-          }),
+          Effect.flatMap(exit =>
+            Effect.map(Clock.currentTimeMillis, now => {
+              command.exit = exit
+              command.endedAt = now
+              announce(of)
+            })
+          ),
           Effect.forkDetach
         )
 
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
+    noted: environment =>
+      Effect.gen(function* () {
+        const { commands } = yield* running(environment, 'list the commands of an Environment')
+        const now = yield* Clock.currentTimeMillis
+
+        return [...commands].flatMap(([id, { note, startedAt, endedAt, exit }]) =>
+          note === undefined
+            ? []
+            : [
+                {
+                  command: { environment, id },
+                  note,
+                  ranMillis: (endedAt ?? now) - startedAt,
+                  ...(exit === undefined ? undefined : { exit })
+                }
+              ]
+        )
+      }),
     readFile: (environment, path) =>
       Effect.gen(function* () {
         const { files } = yield* running(environment, 'read a file')

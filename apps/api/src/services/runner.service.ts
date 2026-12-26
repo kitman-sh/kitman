@@ -149,7 +149,8 @@ import {
   runnerTakesAgentSteps,
   deployCommandName,
   type RunnerUpdateDrain,
-  withPolicyBlock
+  withPolicyBlock,
+  type WorkUnitHold
 } from '@kitman/core'
 import {
   auditEvents,
@@ -686,6 +687,12 @@ export interface RunnerServiceValue {
     }[],
     Error
   >
+  /** Who holds each of these Work Units, of those the Runner serves. */
+  readonly workUnitHolds?: (
+    actor: ActorContext,
+    runnerId: string,
+    workUnitIds: readonly string[]
+  ) => Effect.Effect<readonly WorkUnitHold[], Error>
   /** Checks the Runner holds a program's orchestration lease and hands back the journal it may write. */
   /** A bundle the Runner may load: stored in its Workspace or a Kit the Workspace installed, or one of its Runs pins. */
   readonly loopBundle?: (actor: ActorContext, runnerId: string, digest: string) => Effect.Effect<string, Error>
@@ -5482,6 +5489,26 @@ export const RunnerServiceLive = Layer.effect(
                   .where(and(inArray(runRecords.id, [...runIds]), servedRun(runner)))
 
           return yield* programs.settledRunStates(inWorkspace.map(run => run.id))
+        }),
+      workUnitHolds: (actor, runnerId, workUnitIds) =>
+        Effect.gen(function* () {
+          if (programs === undefined) return []
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+
+          const served =
+            workUnitIds.length === 0
+              ? []
+              : yield* db
+                  .select({ id: workUnits.id })
+                  .from(workUnits)
+                  .innerJoin(runRecords, eq(runRecords.id, workUnits.runId))
+                  .where(and(inArray(workUnits.id, [...workUnitIds]), servedRun(runner)))
+
+          return yield* programs.workUnitHolds(
+            runner.id,
+            served.map(unit => unit.id)
+          )
         }),
       authorizeProgramLease,
       ...(checkpoints?.publicOrigin === undefined ? undefined : { storageOrigin: checkpoints.publicOrigin }),

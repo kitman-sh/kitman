@@ -11,9 +11,11 @@ import {
   runnerSliceName,
   type StepScopes
 } from '@kitman/agent-runtime'
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import {
   HerdrCore,
@@ -25,16 +27,16 @@ import {
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
+import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import {
   type AgentStepWorkUnit,
   type CommandWork,
   type RunnerPriority,
-  type RunnerSettings,
   type VerificationWorkUnit,
   type WorkUnit
 } from '@kitman/core'
-import { decodeJsonStringSync, encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { makeRunnerRpcClient, type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -52,7 +54,7 @@ import { RpcClient, RpcSerialization } from 'effect/rpc'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
-import { readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
+import { readAuthStore, writeAuthStore } from './auth'
 import {
   ContainerMarkers,
   OpenRunnerRpc,
@@ -76,6 +78,19 @@ import { CliError } from './errors'
 import { ServiceManager } from './init'
 import { generateAgentKeyPair } from './mcp-auth'
 import {
+  apiUrl,
+  at,
+  type Call,
+  defaultSettings,
+  fakeKitman,
+  type HostProbe,
+  idleRunnerRpc,
+  personalRunner,
+  srtHost,
+  storeRunnerCredential,
+  withSettings
+} from './runner-start.test-support'
+import {
   cliTest,
   type CliTestServices,
   exists,
@@ -93,48 +108,7 @@ import {
   writeText
 } from './test-support'
 
-const apiUrl = 'https://api.kitman.test'
-
-const at = '2026-10-25T00:00:00.000Z'
-
 const environmentImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
-
-const personalRunner = {
-  id: 'runner-1',
-  workspaceId: 'ws-1',
-  agentIdentityId: 'agent-1',
-  credentialHostId: 'host-1',
-  ownership: { kind: 'personal', ownerUserId: 'user-1' },
-  teamGrantIds: [],
-  name: 'laptop',
-  status: 'active',
-  state: { kind: 'online' },
-  credentialStatus: 'active',
-  labels: ['kitman-runner', 'kitman-loop', 'herdr'],
-  createdAt: at,
-  updatedAt: at
-}
-
-const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
-  ioConcurrency: 1,
-  computeConcurrency: 1,
-  priority: 'normal',
-  sandbox: 'srt',
-  checkSandbox: null,
-  dockerImage: null,
-  checkHosts: [],
-  checkDockerImage: null,
-  checkRegistryImage: null,
-  memoryGib: 'auto',
-  cpuCores: 'auto',
-  previousHarnesses: []
-}
-
-/** Kitman answering the Runner's heartbeat with these settings. */
-const withSettings = (settings: (nth: number) => Partial<typeof defaultSettings>) => (route: string, nth: number) =>
-  route === 'POST /v1/runners/runner-1/heartbeat'
-    ? Response.json({ ...personalRunner, settings: { ...defaultSettings, ...settings(nth) } })
-    : undefined
 
 const ReplicaHeartbeatBody = Schema.Struct({ capacity: Schema.Struct({ ioConcurrency: Schema.Finite }) })
 
@@ -158,60 +132,7 @@ const AppliedPriority = Schema.Struct({
   })
 })
 
-const replica = { id: 'replica-1', runnerId: 'runner-1', workspaceId: 'ws-1', status: 'active', name: 'replica' }
-
-type Call = { readonly route: string; readonly authorization: string | null; readonly body?: unknown }
-
-/** Kitman as runner-1's Runner sees it; `answer` replaces the answer to the `nth` call of a route. */
-const fakeKitman = (answer: (route: string, nth: number) => Response | undefined = () => undefined) => {
-  const calls: Call[] = []
-
-  const respond = (index: number, route: string, authorization: string | null, text: string) => {
-    // The token endpoint takes a form.
-    if (text.startsWith('{')) calls[index] = { route, authorization, body: decodeJsonStringSync(text) }
-
-    const answered = answer(route, calls.slice(0, index + 1).filter(call => call.route === route).length)
-
-    if (answered !== undefined) return answered
-
-    if (route === 'POST /v1/runners/runner-1/heartbeat') return Response.json(personalRunner)
-
-    if (route.startsWith('POST /v1/runners/runner-1/replicas')) return Response.json(replica)
-
-    return new Response(`no route for ${route}`, { status: 404 })
-  }
-
-  const fetch = fakeFetch((url, init) => {
-    const request = new Request(url, init)
-    const route = `${request.method} ${new URL(request.url).pathname}`
-
-    // Recorded when sent: a request the CLI abandons can finish reading its body after a later one.
-    const authorization = request.headers.get('authorization')
-    const index = calls.push({ route, authorization }) - 1
-
-    return request.text().then(text => respond(index, route, authorization, text))
-  })
-
-  return { calls, fetch }
-}
-
-const storeRunnerCredential = Effect.gen(function* () {
-  const keyPair = yield* generateAgentKeyPair
-
-  yield* storeAgentCredential(apiUrl, 'herdr-runner:runner-1', {
-    agentId: 'agent-1',
-    hostId: 'host-1',
-    privateKeyJwk: keyPair.privateKeyJwk,
-    publicKeyJwk: keyPair.publicKeyJwk
-  })
-})
-
 const ownerSession = writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'owner-token' } } })
-
-type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
-
-/** A host with what srt needs and no docker daemon. */
-const srtHost: HostProbe = command => Effect.succeed(command !== 'docker')
 
 /** What the CLI has running, but for the one command a test here has hang until the clock stops it. */
 const work = makeRealWork(
@@ -1266,9 +1187,9 @@ const fakeRunnerRpc = (
     const claimed = yield* Deferred.make<void>()
     const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
     let claims = 0
-    const unexpected = (call: string) => () => Effect.die(`the Runner made an unexpected ${call} call`)
 
     const rpc: RunnerRpcClient = {
+      ...idleRunnerRpc,
       claim: () =>
         Effect.andThen(Deferred.succeed(claimed, undefined), () => {
           if (claimRefusal !== undefined) return Effect.fail(claimRefusal)
@@ -1277,30 +1198,6 @@ const fakeRunnerRpc = (
         }),
       heartbeat: () => Effect.map(outputSubmitted, submitted => ({ settled: false, outputSubmitted: submitted })),
       complete: completion => Deferred.succeed(completed, completion).pipe(Effect.asVoid),
-      release: () => Effect.void,
-      knownEvidence: unexpected('knownEvidence'),
-      resolveChecks: unexpected('resolveChecks'),
-      holdConstraints: unexpected('holdConstraints'),
-      createRunFile: unexpected('createRunFile'),
-      runFileParts: unexpected('runFileParts'),
-      completeRunFile: unexpected('completeRunFile'),
-      bundle: unexpected('bundle'),
-      settledRuns: () => Effect.succeed([]),
-      settledRunStates: () => Effect.succeed([]),
-      reportSteer: () => Effect.void,
-      reportSizes: () => Effect.void,
-      appendTranscript: () => Effect.void,
-      createCheckpointFile: unexpected('createCheckpointFile'),
-      checkpointFileParts: unexpected('checkpointFileParts'),
-      completeCheckpointFile: unexpected('completeCheckpointFile'),
-      saveCheckpoint: () => Effect.void,
-      resumeCheckpoint: () => Effect.undefined,
-      settledCheckpoints: Effect.succeed([]),
-      forgetCheckpoints: () => Effect.void,
-      commandRepositories: unexpected('commandRepositories'),
-      forgeAccess: () => Effect.undefined,
-      repositoryFetchAccess: () => Effect.undefined,
-      checkpointCleanupAccess: () => Effect.undefined,
       listen
     }
 
@@ -2533,20 +2430,128 @@ describe('a Runner whose access to KVM changes while it runs', () => {
 })
 
 describe('a Runner whose checks run in vm', () => {
+  const originIn = (home: string) =>
+    Effect.gen(function* () {
+      const origin = `${home}/origin`
+      yield* makeDir(origin)
+
+      const git = (...args: readonly string[]) =>
+        runCommand('git', ['-C', origin, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+      yield* git('init', '--quiet', '--initial-branch', 'main')
+      yield* git('commit', '--quiet', '--allow-empty', '-m', 'main')
+
+      return origin
+    })
+
+  const checkedAt = (origin: string, id: string, command: string) => {
+    const unit = verification(id, 'compute-1')
+
+    return {
+      ...unit,
+      repoBinding: { ...unit.repoBinding, repositoryUrl: origin },
+      checks: [{ name: id, command }]
+    }
+  }
+
+  const startInVm = (engine: EngineValue, open: (typeof OpenRunnerRpc)['Service']) =>
+    start(fakeKitman(withSettings(() => ({ checkSandbox: 'vm' }))).fetch, open).pipe(
+      onCore(makeFakeHerdrCore()),
+      Effect.provideService(RunnerHostPressureReader, idleHost),
+      Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+      Effect.provideService(EnvironmentImageRelease, environmentImage),
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+    )
+
   it.live(
-    'deletes what it left before, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
+    'leaves its checks running as it stops, and deletes their Environment once another Runner has claimed them',
     () =>
       cliTest(home =>
         Effect.gen(function* () {
-          const origin = `${home}/origin`
-          yield* makeDir(origin)
+          const work = checkedAt(
+            yield* originIn(home),
+            'slow',
+            `while [ ! -e ${home}/open ]; do sleep 0.05; done; echo ran`
+          )
 
-          const git = (...args: readonly string[]) =>
-            runCommand('git', ['-C', origin, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+          const here = yield* engineRunningHere()
+          yield* storeRunnerCredential
+          let holder: string | undefined
 
-          yield* git('init', '--quiet', '--initial-branch', 'main')
-          yield* git('commit', '--quiet', '--allow-empty', '-m', 'main')
+          const open: (typeof OpenRunnerRpc)['Service'] = () =>
+            Effect.succeed({
+              ...idleRunnerRpc,
+              claim: ({ capacitySlot }) =>
+                Effect.suspend(() => {
+                  if (holder !== undefined || capacitySlot !== 'compute-1') return Effect.never
+                  holder = 'runner-1'
 
+                  return Effect.succeed({ workUnit: work })
+                }),
+              release: () => Effect.sync(() => void (holder = undefined)),
+              workUnitHolds: workUnitIds =>
+                Effect.succeed(
+                  workUnitIds.map(workUnitId =>
+                    holder === undefined
+                      ? { workUnitId, state: 'unclaimed' as const, unclaimedMillis: 0 }
+                      : { workUnitId, state: holder === 'runner-1' ? ('held' as const) : ('held_elsewhere' as const) }
+                  )
+                ),
+              holdConstraints: () => Effect.succeed({ added: [] }),
+              knownEvidence: () => Effect.succeed([]),
+              resolveChecks: () => Effect.succeed({ checks: work.checks })
+            })
+
+          const first = yield* Effect.forkChild(startInVm(here.engine, open))
+
+          yield* Effect.sleep('20 millis').pipe(
+            Effect.repeat({ until: () => here.memory.ran.some(({ name }) => name === 'slow') })
+          )
+          yield* Fiber.interrupt(first)
+
+          expect(holder).toBeUndefined()
+          const left = yield* here.engine.list({})
+          expect(left).toMatchObject([{ runnerId: 'runner-1', state: 'running' }])
+
+          holder = 'runner-2'
+          yield* writeText(`${home}/open`, '')
+
+          const elsewhere = yield* verificationExecutor({
+            rootDir: `${home}/runner-2`,
+            known: () => Effect.succeed([]),
+            sandbox: {
+              backend: 'vm',
+              apiUrl,
+              engine: here.engine,
+              files: engineFiles(home, 'runner-2'),
+              runnerId: 'runner-2',
+              environments: makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-2' }),
+              image: environmentImage,
+              otherwise: undefined
+            }
+          })(work)
+
+          expect(elsewhere.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'ran\n' }])
+          expect(here.memory.ran.filter(({ name }) => name === 'slow')).toHaveLength(2)
+
+          const again = yield* Effect.forkChild(startInVm(here.engine, open))
+
+          yield* Effect.sleep('20 millis').pipe(
+            Effect.repeat({ until: () => left.every(({ id }) => here.removed.includes(id)) })
+          )
+          yield* Fiber.interrupt(again)
+
+          expect(yield* here.engine.list({})).toEqual([])
+        })
+      )
+  )
+
+  it.live(
+    'deletes at its start what it left of a settled Work Unit, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const origin = yield* originIn(home)
           const lose = yield* Deferred.make<string>()
 
           const here = yield* engineRunningHere({
@@ -2564,21 +2569,12 @@ describe('a Runner whose checks run in vm', () => {
             memory: GiB.make(1)
           })
 
-          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
           yield* storeRunnerCredential
           const rpc = yield* fakeRunnerRpc(undefined)
           const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
           const released = yield* Deferred.make<Parameters<RunnerRpcClient['release']>[0]>()
 
-          const checked = (id: string, command: string) => {
-            const unit = verification(id, 'compute-1')
-
-            return {
-              ...unit,
-              repoBinding: { ...unit.repoBinding, repositoryUrl: origin },
-              checks: [{ name: id, command }]
-            }
-          }
+          const checked = (id: string, command: string) => checkedAt(origin, id, command)
 
           const queued = [checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"'), checked('lost', 'true')]
 
@@ -2591,6 +2587,10 @@ describe('a Runner whose checks run in vm', () => {
 
                   return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
                 }),
+              workUnitHolds: workUnitIds =>
+                Effect.succeed(
+                  workUnitIds.map(workUnitId => ({ workUnitId, state: workUnitId === 'unit-0' ? 'settled' : 'held' }))
+                ),
               holdConstraints: () => Effect.succeed({ added: [] }),
               knownEvidence: () => Effect.succeed([]),
               resolveChecks: ({ lease }) =>
@@ -2606,18 +2606,7 @@ describe('a Runner whose checks run in vm', () => {
               release: input => Effect.asVoid(Deferred.succeed(released, input))
             }))
 
-          const runner = yield* Effect.forkChild(
-            start(kitman.fetch, open).pipe(
-              onCore(makeFakeHerdrCore()),
-              Effect.provideService(RunnerHostPressureReader, idleHost),
-              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
-              Effect.provideService(EnvironmentImageRelease, environmentImage),
-              Effect.provideService(
-                RunnerKvmDevice,
-                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
-              )
-            )
-          )
+          const runner = yield* Effect.forkChild(startInVm(here.engine, open))
 
           expect(yield* Deferred.await(completed)).toMatchObject({
             workUnitId: 'kept',

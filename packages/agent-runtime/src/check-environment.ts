@@ -1,18 +1,32 @@
-import { environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
+import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
-import type * as Duration from 'effect/Duration'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
+import type { CheckEnvironments } from './check-environments'
 import type { StallBound } from './check-stall'
 import { type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { CommandFailed, observeCommand, type OutputSink, type runProcess, timedOut } from './command'
-import { CommandEvent, type CommandSpec, type EngineValue, type EnvironmentImage, GiB } from './environment/engine'
+import { CommandFailed, observeCommand, type OutputSink, type ProcessResult, timedOut } from './command'
+import {
+  type Command,
+  CommandEvent,
+  type CommandSpec,
+  type EngineError,
+  EngineUnavailable,
+  type EngineValue,
+  type EnvironmentImage,
+  GiB
+} from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
@@ -22,20 +36,29 @@ import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 
 /** The Environment a Verification's checks run in could not start, or ended before they did: its Runner's failure. */
-export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost')<{ readonly reason: string }> {
+export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost')<{
+  readonly reason: string
+  /** The Engine is away, so the Environment may still run its checks. */
+  readonly engineAway?: true
+}> {
   override get message() {
     return `The checks lost their Environment: ${this.reason}`
   }
 }
 
 const lost = Effect.mapError(
-  ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
+  (error: { readonly message: string }) =>
+    new CheckEnvironmentLost({
+      reason: error.message,
+      ...(error instanceof EngineUnavailable ? { engineAway: true } : undefined)
+    })
 )
 
 /** Where the checks of one Verification are made an Environment, and what it may use. */
 export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
   readonly runnerId: string
+  readonly environments: CheckEnvironments
   /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
@@ -44,7 +67,20 @@ export type CheckEnvironmentSpec = {
   readonly network: Parameters<typeof environmentNetworkHosts>[0]
   readonly budget?: VerificationBudget | undefined
   readonly repository: CheckRepository
+  readonly revisions: CheckRevisions
+  /** Carries on in the Environment an earlier attempt left, instead of one of its own. */
+  readonly left?: LeftChecks | undefined
 }
+
+/** The commits a Verification checks, which stay the same however often it is taken up again. */
+const CheckRevisions = Schema.Struct({
+  head: Schema.String,
+  baseline: Schema.String,
+  /** What the checks that read the target branch compare with. */
+  targetHead: Schema.optionalKey(Schema.String)
+})
+
+export type CheckRevisions = typeof CheckRevisions.Type
 
 /** What of a repository its checks need: the commits its `worktrees` are at, and `branches` of its origin. */
 export type CheckRepository = {
@@ -63,6 +99,8 @@ export type EnvironmentCall = {
   /** Its size is measured under this. */
   readonly name?: string | undefined
   readonly env: Readonly<Record<string, string>>
+  /** The part of `env` that belongs to the script. The rest is its Runner's and may differ in another attempt. */
+  readonly inputs: Readonly<Record<string, string>>
   /** Marks the script's processes; with `reaped`, what is left of them is stopped once it ends. */
   readonly processesId: string
   readonly reaped: boolean
@@ -74,6 +112,54 @@ export type EnvironmentCall = {
 }
 
 const root = '/var/tmp/kitman-checks'
+
+/** What a checkout or script of the checks is noted as in its Environment. */
+const StepNote = Schema.Struct({
+  /** Says what it does: an attempt that would do the same takes it as its own. */
+  step: Schema.String,
+  /** Of its directory, and never used twice. */
+  number: Schema.Int,
+  /** The number of the checkout a script runs in; a checkout's own. */
+  checkout: Schema.Int,
+  processesId: Schema.optionalKey(Schema.String),
+  reaped: Schema.optionalKey(Schema.Boolean)
+})
+
+const Note = Schema.Union([
+  StepNote,
+  /** The Environment has all the checks need. */
+  Schema.Struct({ opened: CheckRevisions, network: Schema.String }),
+  /** The step of this number ran for as long as it may. */
+  Schema.Struct({ timedOut: Schema.Int })
+])
+
+const encodeNote = (note: typeof Note.Type) => encodeUnknownJsonStringSync(note)
+
+const decodeNote = Schema.decodeUnknownOption(Schema.fromJsonString(Note))
+
+type LeftStep = typeof StepNote.Type & {
+  readonly command: Command
+  readonly ranMillis: number
+  readonly ended: boolean
+  readonly timedOut: boolean
+}
+
+/** What an earlier attempt at a Verification did in the Environment it left. */
+export type LeftChecks = {
+  readonly environment: string
+  readonly revisions: CheckRevisions
+  /** In the order they started. */
+  readonly steps: readonly LeftStep[]
+}
+
+const digestOf = (...parts: readonly unknown[]) => sha256Hex(encodeUnknownJsonStringSync(parts))
+
+const networkDigest = (network: CheckEnvironmentSpec['network']) =>
+  digestOf(...environmentNetworkHosts(network).toSorted())
+
+const checkoutPath = (number: number) => `${root}/checkout-${number}`
+
+const scratchPath = (number: number) => `${root}/run-${number}` as const
 
 const gibibyte = 1024 ** 3
 
@@ -313,46 +399,97 @@ export type CheckEnvironment = {
   readonly run: (
     worktree: string,
     call: EnvironmentCall
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof runProcess>>, CheckEnvironmentLost | HostError, HostServices>
+  ) => Effect.Effect<EnvironmentResult, CheckEnvironmentLost | HostError, HostServices>
+}
+
+export type EnvironmentResult = ProcessResult & {
+  /** How long it ran in all, when an earlier attempt started it. */
+  readonly ranMillis?: number
 }
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
-/** Deletes the Environments that checks of Runner `runnerId` left when it last ended without deleting them. */
-export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: string) =>
+/** What was done in an Environment that is ready for the checks; undefined for one they cannot carry on in. */
+const leftIn = (engine: EngineValue, environment: string, network: string) =>
   Effect.gen(function* () {
-    const left = yield* engine.list({ runnerId, kind: 'check' })
-    yield* Effect.forEach(left, ({ id }) => engine.remove(id), { concurrency: 'unbounded', discard: true })
+    let revisions: CheckRevisions | undefined
+    const steps: LeftStep[] = []
+
+    for (const { command, note, ranMillis, exit } of yield* engine.noted(environment)) {
+      const read = Option.getOrUndefined(decodeNote(note))
+
+      if (read === undefined) return undefined
+
+      if ('opened' in read) {
+        if (exit?.exitCode !== 0 || read.network !== network) return undefined
+        revisions = read.opened
+      } else if ('timedOut' in read) {
+        const at = steps.findIndex(({ number }) => number === read.timedOut)
+        const step = steps[at]
+
+        if (step !== undefined) steps[at] = { ...step, timedOut: true }
+      } else steps.push({ ...read, command, ranMillis, ended: exit !== undefined, timedOut: false })
+    }
+
+    return revisions === undefined ? undefined : { environment, revisions, steps }
   }).pipe(
-    Effect.timeoutOrElse({
-      duration: '10 seconds',
-      orElse: () => new CheckEnvironmentLost({ reason: 'the Engine took too long' })
-    }),
-    Effect.catch(({ message }) => Effect.logWarning('check_environments_left', message))
+    Effect.catchTags({
+      EngineRefused: () => Effect.undefined,
+      EnvironmentLost: () => Effect.undefined
+    })
   )
 
 /**
+ * Takes up, for the scope, the Environment an earlier attempt at a Verification left running on this machine, and
+ * deletes any its checks cannot carry on in.
+ */
+export const takeLeftChecks = (
+  spec: Pick<CheckEnvironmentSpec, 'engine' | 'environments' | 'network'> & { readonly workUnitId: string }
+) =>
+  Effect.gen(function* () {
+    let taken: LeftChecks | undefined
+
+    for (const { id, state } of yield* spec.environments.leftBy(spec.workUnitId)) {
+      const left =
+        taken === undefined && state === 'running'
+          ? yield* leftIn(spec.engine, id, networkDigest(spec.network))
+          : undefined
+
+      if (left === undefined) yield* spec.environments.remove(id)
+      else taken = left
+    }
+
+    if (taken !== undefined) yield* spec.environments.using(spec.workUnitId, Effect.succeed(taken.environment))
+
+    return taken
+  }).pipe(lost)
+
+/**
  * An Environment for one Verification's checks, made once the first checkout is asked for and deleted with the scope.
- * Whatever ends it before that is a `CheckEnvironmentLost`.
+ * Whatever ends it before that is a `CheckEnvironmentLost`. In one an earlier attempt left, what that attempt started is
+ * followed from the start of its output, for as long as this one asks for the same in the same order.
  */
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
-    const { engine } = spec
+    const { engine, environments } = spec
     const scope = yield* Effect.scope
-    const checkouts = new Map<string, string>()
-    let made = 0
+    const checkouts = new Map<string, number>()
+    let left = spec.left?.steps ?? []
+    let made = Math.max(0, ...left.map(({ number }) => number))
 
-    /** Follows a command of the Environment to its end. */
-    const observed = (environment: string, command: CommandSpec, options: Parameters<typeof observeCommand>[1] = {}) =>
-      observeCommand(command.name ?? 'sh', options, drain =>
+    /** Follows a command of the Environment from the start of its output to its end. */
+    const observed = (
+      command: Effect.Effect<Command, EngineError>,
+      options: Parameters<typeof observeCommand>[1] & { readonly name?: string | undefined } = {}
+    ) =>
+      observeCommand(options.name ?? 'sh', options, drain =>
         Effect.gen(function* () {
-          const started = yield* engine.run(environment, command)
           let exitCode = 1
 
           yield* drain(
-            engine.follow(started).pipe(
+            engine.follow(yield* command).pipe(
               Stream.map(event => {
                 if (CommandEvent.$is('Output')(event)) return [event.bytes]
                 exitCode = event.exit.exitCode
@@ -367,9 +504,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }).pipe(lost)
       )
 
-    /** What one of Kitman's own scripts prints; one that fails leaves the checks without an Environment they can use. */
-    const own = (environment: string, script: string, ...args: readonly string[]) =>
-      observed(environment, { command: ['sh', '-c', script, 'sh', ...args] }).pipe(
+    /** What one of Kitman's own commands prints; one that fails leaves the checks without an Environment they can use. */
+    const succeeding = (command: Effect.Effect<Command, EngineError>) =>
+      observed(command).pipe(
         Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
         Effect.filterOrFail(
           ({ exitCode }) => exitCode === 0,
@@ -377,6 +514,40 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         ),
         Effect.map(({ output }) => output)
       )
+
+    const own = (environment: string, script: string, ...args: readonly string[]) =>
+      succeeding(engine.run(environment, { command: ['sh', '-c', script, 'sh', ...args] }))
+
+    /** Takes up a step the earlier attempt started, or starts it when that attempt did something else. */
+    const begun = (
+      environment: string,
+      step: string,
+      noted: Partial<typeof StepNote.Type>,
+      spec: (at: { readonly number: number; readonly checkout: number }) => CommandSpec
+    ) =>
+      Effect.gen(function* () {
+        const at = left.findIndex(started => started.step === step)
+        const found = left[at]
+
+        if (found !== undefined) {
+          left = left.slice(at + 1)
+
+          return found
+        }
+
+        const last = left.at(-1)
+        left = []
+
+        if (last?.processesId !== undefined && (!last.ended || last.reaped === true))
+          yield* own(environment, reap, last.processesId)
+
+        made += 1
+        const place = { number: made, checkout: noted.checkout ?? made }
+        const note = { ...noted, ...place, step }
+        const command = yield* lost(engine.run(environment, { ...spec(place), note: encodeNote(note) }))
+
+        return { ...note, command, ranMillis: undefined, ended: false, timedOut: false }
+      })
 
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
@@ -424,10 +595,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       }).pipe(Effect.scoped)
 
     const opened = yield* Effect.gen(function* () {
+      if (spec.left !== undefined) return spec.left.environment
       const image = spec.image ?? (yield* lost(defaultEnvironmentImage(spec.files)))
       const { id: workUnitId, ...work } = spec.work
 
-      const { id } = yield* Effect.acquireRelease(
+      const id = yield* environments.using(
+        workUnitId,
         lost(
           engine.create({
             runnerId: spec.runnerId,
@@ -436,20 +609,19 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             ...environmentSize(spec.budget),
             hosts: environmentNetworkHosts(spec.network)
           })
-        ),
-        environment =>
-          engine
-            .remove(environment.id)
-            .pipe(
-              Effect.catch(({ message }) =>
-                Effect.logWarning('check_environment_not_removed', { environment: environment.id, reason: message })
-              )
-            )
+        ).pipe(Effect.map(environment => environment.id))
       )
 
       yield* lost(engine.start(id))
       yield* bringLinkProbe(id)
       yield* bringRepository(id)
+
+      yield* succeeding(
+        engine.run(id, {
+          command: ['true'],
+          note: encodeNote({ opened: spec.revisions, network: networkDigest(spec.network) })
+        })
+      )
 
       return id
     }).pipe(Scope.provide(scope), Effect.cached)
@@ -490,10 +662,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.gen(function* () {
           const environment = yield* opened
           const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
-          made += 1
-          const checkout = `${root}/checkout-${made}`
-          yield* own(environment, checkOut, `${root}/git`, checkout, revision)
-          checkouts.set(worktree, checkout)
+
+          const { command, number } = yield* begun(environment, digestOf('checkout', revision), {}, place => ({
+            command: ['sh', '-c', checkOut, 'sh', `${root}/git`, checkoutPath(place.checkout), revision]
+          }))
+
+          yield* succeeding(Effect.succeed(command))
+          checkouts.set(worktree, number)
         }).pipe(preparing),
       // `preparing`: a run has no process on this machine for the Runner to find.
       run: (worktree, call) =>
@@ -503,49 +678,97 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const checkout = checkouts.get(worktree)
 
           if (checkout === undefined) return yield* Effect.die(`${worktree} has no checkout in the Environment`)
-          made += 1
-          const scratch = `${root}/run-${made}` as const
           const directory = path.relative(worktree, call.cwd)
 
-          const ran = yield* observed(
+          const started = yield* begun(
             environment,
-            {
+            digestOf(
+              'run',
+              call.name,
+              call.command,
+              directory,
+              Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
+            ),
+            { checkout, processesId: call.processesId, reaped: call.reaped },
+            place => ({
               command: [
                 'sh',
                 '-c',
                 runScript,
                 'sh',
                 call.command,
-                path.join(checkout, directory),
-                scratch,
+                path.join(checkoutPath(place.checkout), directory),
+                scratchPath(place.number),
                 missingDirectoryOutput(directory)
               ],
               ...(call.name === undefined ? undefined : { name: call.name }),
-              env: { ...call.env, KITMAN_RUN_FILES_DIR: `${scratch}/files`, TMPDIR: `${scratch}/tmp` }
-            },
-            {
-              onOutput: call.onOutput,
-              stall:
-                call.stall === undefined
-                  ? undefined
-                  : {
-                      after: call.stall.after,
-                      ...(call.stall.every === undefined ? undefined : { every: call.stall.every }),
-                      cpuTime: own(environment, cpuTicks, call.processesId).pipe(
-                        Effect.map(Number),
-                        Effect.orElseSucceed(() => undefined)
-                      )
-                    }
-            }
-          ).pipe(Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }))
+              env: {
+                ...call.env,
+                KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
+                TMPDIR: `${scratchPath(place.number)}/tmp`
+              }
+            })
+          )
+
+          checkouts.set(worktree, started.checkout)
+          const { number, processesId = call.processesId, ranMillis } = started
+          const scratch = scratchPath(number)
+          const command = Effect.succeed(started.command)
+          const takenUpAt = yield* Clock.currentTimeMillis
+
+          // One that ended while no Runner followed it counts, however long ago it started.
+          const timeout =
+            ranMillis === undefined || started.ended
+              ? call.timeout
+              : Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(call.timeout)) - ranMillis)
+
+          const followed = observed(command, {
+            name: call.name,
+            onOutput: call.onOutput,
+            stall:
+              call.stall === undefined
+                ? undefined
+                : {
+                    after: call.stall.after,
+                    ...(call.stall.every === undefined ? undefined : { every: call.stall.every }),
+                    cpuTime: own(environment, cpuTicks, processesId).pipe(
+                      Effect.map(Number),
+                      Effect.orElseSucceed(() => undefined)
+                    )
+                  }
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: timeout,
+              orElse: () =>
+                Effect.as(
+                  lost(engine.run(environment, { command: ['true'], note: encodeNote({ timedOut: number }) })),
+                  timedOut
+                )
+            })
+          )
+
+          const stoppedBefore = Effect.gen(function* () {
+            yield* own(environment, reap, processesId)
+            yield* observed(command, { onOutput: call.onOutput }).pipe(Effect.timeoutOption(transferTimeout))
+
+            return timedOut
+          })
+
+          const ran = yield* started.timedOut ? stoppedBefore : followed
+
+          const ranFor =
+            ranMillis === undefined
+              ? undefined
+              : { ranMillis: ranMillis + (started.ended ? 0 : (yield* Clock.currentTimeMillis) - takenUpAt) }
 
           if (call.reaped) {
-            yield* own(environment, reap, call.processesId)
+            yield* own(environment, reap, processesId)
             yield* copyFiles(environment, scratch, call.filesDir)
-            yield* own(environment, 'rm -rf "$1" 2>/dev/null || :', scratch)
+            // Its files stay for another attempt to copy, should this one end first.
+            yield* own(environment, 'rm -rf "$1/tmp" "$1/listed" 2>/dev/null || :', scratch)
           }
 
-          return ran
+          return { ...ran, ...ranFor }
         }).pipe(preparing)
     }
 

@@ -367,7 +367,7 @@ missing, and the Runner reports `sandbox_missing` with everything that is missin
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
-In `vm`, the checks of one Verification, and their baseline, run in a new Environment, deleted when they end:
+In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
 
 - It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
 - Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
@@ -381,7 +381,14 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
   in part is closed whole. An address, or `localhost`, is not reached.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
-- A Runner deletes the Environments its checks left when it starts again after a crash.
+- A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
+  follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
+  meanwhile counts. The checks keep the commits they began with. They start over when what they may reach has changed.
+- After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
+  back, and its Environment stays for the next claim.
+- At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
+  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
+  deletes none, and logs `check_environments_not_swept`.
 
 A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
 the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other

@@ -34,6 +34,8 @@ export * from './check-stall'
 
 export * from './check-environment'
 
+export * from './check-environments'
+
 export * from './step-containers'
 
 export * from './workspace-retention'

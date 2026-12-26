@@ -1,3 +1,4 @@
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { type EnvironmentSandbox, verificationExecutor } from '@kitman/agent-runtime/verification-executor'
@@ -26,7 +27,16 @@ export const verifyingOn = Effect.fnUntraced(function* (
     }
   } as const
 
-  const vm: EnvironmentSandbox = { backend: 'vm', apiUrl, engine, files, image, runnerId, otherwise: srt }
+  const vm: EnvironmentSandbox = {
+    backend: 'vm',
+    apiUrl,
+    engine,
+    files,
+    image,
+    runnerId,
+    environments: makeCheckEnvironments({ engine, runnerId }),
+    otherwise: srt
+  }
 
   return (
     work: VerificationWorkUnit,
