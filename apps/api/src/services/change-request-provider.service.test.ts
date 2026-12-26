@@ -69,6 +69,9 @@ function integrationRow(overrides: Partial<typeof integrations.$inferSelect> = {
     settingsJson: { host: 'gitlab.com' },
     connectedAt: now,
     disconnectedAt: null,
+    makesRunnerTokens: null,
+    runnerTokenNoticeDue: false,
+    runnerTokenGraceEndsAt: null,
     createdAt: now,
     updatedAt: now,
     ...overrides
@@ -151,6 +154,8 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     status: 'active',
     webhookJson: null,
     encryptedWebhookSecretJson: null,
+    runnerFetchTokenRefusedAt: null,
+    runnerPushTokenRefusedAt: null,
     deployTargetsJson: [],
     projectPlatform: null,
     createdAt: now,

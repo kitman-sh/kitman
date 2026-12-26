@@ -21,9 +21,11 @@ import {
   runnerReplicas,
   stepAttempts,
   tasks,
+  taskTeams,
   teamDeliverySettings,
   teams,
   runs,
+  workflowStates,
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
@@ -791,5 +793,33 @@ export const preferredPickup = <State extends { readonly id: string; readonly pi
   states: readonly State[],
   defaultStateId: string | null | undefined
 ) => states.find(state => state.pickup && state.id === defaultStateId) ?? states.find(state => state.pickup)
+
+/** Each Team's preferred pickup state, by Team; a Team without one is left out. */
+export const pickupStatesOf = (tx: Transaction, teamIds: readonly string[]) =>
+  Effect.gen(function* () {
+    if (teamIds.length === 0) return new Map<string, string>()
+
+    const defaults = yield* tx
+      .select({ teamId: taskTeams.teamId, defaultStateId: taskTeams.defaultStateId })
+      .from(taskTeams)
+      .where(inArray(taskTeams.teamId, [...teamIds]))
+
+    const pickups = yield* tx
+      .select({ id: workflowStates.id, teamId: workflowStates.teamId, pickup: workflowStates.agentPickup })
+      .from(workflowStates)
+      .where(and(inArray(workflowStates.teamId, [...teamIds]), eq(workflowStates.agentPickup, true)))
+      .orderBy(asc(workflowStates.position))
+
+    return new Map(
+      teamIds.flatMap(teamId => {
+        const pickup = preferredPickup(
+          pickups.filter(state => state.teamId === teamId),
+          defaults.find(team => team.teamId === teamId)?.defaultStateId
+        )
+
+        return pickup === undefined ? [] : [[teamId, pickup.id] as const]
+      })
+    )
+  })
 
 export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']

@@ -172,7 +172,8 @@ export const subjectOfKey = (key: string | undefined): Subject | undefined => {
       kind === 'mcp_approval' ||
       kind === 'mission_update' ||
       kind === 'runner' ||
-      kind === 'mission')
+      kind === 'mission' ||
+      kind === 'forge_connection')
     ? { kind, id: key.slice(at + 1) }
     : undefined
 }
@@ -218,6 +219,7 @@ export type InboxSubject =
   | { readonly kind: 'mission_update'; readonly projectId: string; readonly projectName: string }
   | { readonly kind: 'runner'; readonly runnerId: string }
   | { readonly kind: 'mission'; readonly projectId: string }
+  | { readonly kind: 'forge_connection' }
 
 /** What the open item shows: a Task, and a Run on a Task, in the Task pane. */
 export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
@@ -250,6 +252,8 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
       return { kind: 'runner', runnerId: item.subject.id }
     case 'mission':
       return { kind: 'mission', projectId: item.subject.id }
+    case 'forge_connection':
+      return { kind: 'forge_connection' }
   }
 }
 
@@ -352,6 +356,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
     case 'gate_ready':
     case 'question_rating':
     case 'runner_problem':
+    case 'forge_tokens_needed':
     case 'assigned':
     case 'mentioned':
     case 'commented':

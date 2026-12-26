@@ -40,6 +40,13 @@ import {
 import { PmConversationGroundsStep } from './pm-conversation'
 import { DiagnosisGroundsStep, NarrowTaskStep, StopIdleRunStep } from './pm-nonconvergence'
 import { MissionHealth, MissionStandingStep, MissionWorkStep } from './mission-standing'
+import {
+  BlockOnFeedbackStep,
+  ConfirmKitmanBugStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  UnparkTasksStep
+} from './kitman-bugs'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
@@ -102,6 +109,28 @@ export {
   StopIdleRunStep,
   TaskNarrowed
 } from './pm-nonconvergence'
+
+export {
+  fileKitmanBug,
+  FileKitmanBugRequest,
+  FileKitmanBugStep,
+  KitmanBugFiled,
+  KitmanBugSending,
+  sendKitmanBug,
+  SendKitmanBugRequest,
+  SendKitmanBugStep,
+  BlockedOnFeedback,
+  confirmKitmanBug,
+  ConfirmKitmanBugRequest,
+  ConfirmKitmanBugStep,
+  blockOnFeedback,
+  BlockOnFeedbackRequest,
+  BlockOnFeedbackStep,
+  unparkTasks,
+  UnparkTasksRequest,
+  UnparkTasksStep,
+  TasksUnparked
+} from './kitman-bugs'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -2140,6 +2169,11 @@ export const hostSteps = [
   DiagnosisGroundsStep,
   NarrowTaskStep,
   StopIdleRunStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  ConfirmKitmanBugStep,
+  BlockOnFeedbackStep,
+  UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
   StartChildStep,

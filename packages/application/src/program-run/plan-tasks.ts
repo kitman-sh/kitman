@@ -34,7 +34,7 @@ import {
   WorkflowStateId
 } from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
-import { narrowedKind, splitKind, splitOffsOf } from '../split-offs'
+import { reservedFollowUpKinds, splitKind, splitOffsOf } from '../split-offs'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, preferredPickup, requireGranted, unsettledStatuses } from './shared'
 
@@ -755,10 +755,12 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
               'A follow-up kind is 1 to 40 lowercase letters, digits and hyphens'
             )
 
-          if (request.kind === splitKind || request.kind === narrowedKind)
+          const reservedFor = reservedFollowUpKinds.get(request.kind)
+
+          if (reservedFor !== undefined)
             return yield* new ApplicationError(
               'follow_up_kind_reserved',
-              `The kind "${request.kind}" is the ${request.kind === splitKind ? 'splitOff' : 'narrowTask'} Step's; name the follow-up another kind`
+              `The kind "${request.kind}" is the ${reservedFor} Step's; name the follow-up another kind`
             )
 
           const replayed = yield* recordedCall(tx, run.id, request.step)

@@ -641,6 +641,44 @@
           "status": "running",
           "startedByRunId": "test-run"
         }
+      },
+      "file_kitman_bug/bug-filed/1": {
+        "_tag": "Success",
+        "value": {
+          "blockerTaskId": "kitman-bug:mission",
+          "blockerTaskKey": "kitman-bug:mission",
+          "errorClass": "unknown",
+          "created": true,
+          "sending": "agent"
+        }
+      },
+      "send_kitman_bug/bug-sent/1": {
+        "_tag": "Success",
+        "value": {
+          "feedbackId": "feedback:blocker",
+          "fixed": false
+        }
+      },
+      "confirm_kitman_bug/bug-confirmed/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/bug-confirmed",
+          "runId": "test-run"
+        }
+      },
+      "block_on_feedback/blocked/1": {
+        "_tag": "Success",
+        "value": {
+          "feedbackId": "feedback",
+          "fixed": false
+        }
+      },
+      "unpark_tasks/unparked/1": {
+        "_tag": "Success",
+        "value": {
+          "unparked": [],
+          "withoutPickup": []
+        }
       }
     },
     "deferreds": {}
@@ -1038,6 +1076,29 @@
         "status": "running",
         "startedByRunId": "test-run"
       }
+    },
+    "bugFiled": {
+      "blockerTaskId": "kitman-bug:mission",
+      "blockerTaskKey": "kitman-bug:mission",
+      "errorClass": "unknown",
+      "created": true,
+      "sending": "agent"
+    },
+    "bugSent": {
+      "feedbackId": "feedback:blocker",
+      "fixed": false
+    },
+    "bugConfirmed": {
+      "questionId": "test-question/bug-confirmed",
+      "runId": "test-run"
+    },
+    "blocked": {
+      "feedbackId": "feedback",
+      "fixed": false
+    },
+    "unparked": {
+      "unparked": [],
+      "withoutPickup": []
     }
   },
   "steps": [
@@ -1724,6 +1785,54 @@
       "status": "succeeded",
       "result": {
         "outcome": "stopped"
+      }
+    },
+    {
+      "name": "bug-filed",
+      "kind": "file_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "blockerTaskId": "kitman-bug:mission",
+        "blockerTaskKey": "kitman-bug:mission",
+        "errorClass": "unknown",
+        "created": true,
+        "sending": "agent"
+      }
+    },
+    {
+      "name": "bug-sent",
+      "kind": "send_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "feedbackId": "feedback:blocker",
+        "fixed": false
+      }
+    },
+    {
+      "name": "bug-confirmed",
+      "kind": "confirm_kitman_bug",
+      "status": "succeeded",
+      "result": {
+        "questionId": "test-question/bug-confirmed",
+        "runId": "test-run"
+      }
+    },
+    {
+      "name": "blocked",
+      "kind": "block_on_feedback",
+      "status": "succeeded",
+      "result": {
+        "feedbackId": "feedback",
+        "fixed": false
+      }
+    },
+    {
+      "name": "unparked",
+      "kind": "unpark_tasks",
+      "status": "succeeded",
+      "result": {
+        "unparked": [],
+        "withoutPickup": []
       }
     },
     {

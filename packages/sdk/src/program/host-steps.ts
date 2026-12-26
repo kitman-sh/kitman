@@ -20,6 +20,7 @@ export {
   RecordRevertStep,
   RecoverRunStep,
   NarrowTaskStep,
+  ConfirmKitmanBugStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,

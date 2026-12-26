@@ -239,6 +239,10 @@ import type {
   RepoBinding,
   RepoBindingCreate,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   Session,
@@ -1473,6 +1477,27 @@ export class KitmanClient {
 
   removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
     return this.run(this.effectClient.removeRepoBinding(workspaceId, repoBindingId))
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Promise<RepoTokenList> {
+    return this.run(this.effectClient.listRepoTokens(workspaceId, repoBindingId))
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Promise<RepoTokenSummary> {
+    return this.run(this.effectClient.setRepoToken(workspaceId, repoBindingId, purpose, input))
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Promise<{ readonly removed: RepoTokenPurpose }> {
+    return this.run(this.effectClient.removeRepoToken(workspaceId, repoBindingId, purpose))
   }
 
   moveRepoBinding(workspaceId: string, repoBindingId: string, input: OwnerChange): Promise<OwnerMoved> {

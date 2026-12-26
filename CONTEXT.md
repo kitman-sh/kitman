@@ -266,6 +266,8 @@ A distinct installation or grant connecting exactly one Workspace to one forge i
 
 Connecting is one click for GitHub.com and GitLab.com: installing Kitman's GitHub App, or authorizing Kitman's GitLab OAuth application, which Kitman refreshes. Self-managed GitLab and GitHub Enterprise Server use an access token or an administrator-owned GitHub App, and every other forge connects with an access token. Kitman creates and maintains the webhooks a connection needs; nobody configures them by hand ([ADR-0066](docs/adr/0066-connect-code-hosts-in-one-click.md)).
 
+A Runner's transfers of a GitLab repository use a token for that project and purpose, never the connection's own: one a person entered, else one Kitman makes where GitLab allows it. Without either the transfer fails and names the command that enters one. A connection that was in use before this keeps serving an older GitLab's Runners its own token for 30 days, after its Workspace's owners and admins, or a private Team's members where none of them is in it, are told once which repositories need tokens. An entered token is sealed as a Secret is and never read back.
+
 Kitman calls a forge only at public addresses, unless the operator allows a self-managed host on a private network by name ([ADR-0070](docs/adr/0070-call-only-public-addresses-for-hosts-a-workspace-names.md)).
 
 Kitman is authoritative for Tasks, Runs and their evidence, and forges for code delivery. Kitman never copies a Task into a forge issue.
@@ -609,7 +611,7 @@ The decision that makes a proposed Design the approved one: approve, request cha
 
 ## PM Loop
 
-The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note and the `Parked by PM` Label if not, where it stays until someone moves it on; the PM never edits code itself. It uses only Steps a user's Loop can use.
+The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note and the `Parked by PM` Label if not, where it stays until someone moves it on. A Task Kitman itself failed is parked behind a blocker Task, `Kitman bug: <error class>`, one per fault in the Mission, whose bug the PM sends as [Kitman Feedback](#kitman-feedback) or asks the lead to, and is moved back to pickup once the running Kitman contains the fix. The PM never edits code itself. It uses only Steps a user's Loop can use.
 
 ## Kitman Feedback
 

@@ -35,10 +35,11 @@ import { pm } from './agents'
 import build from './build'
 import land from './land'
 import { pmAnswerOf, pmAsk, PmQuestionKind } from './pm-ask'
+import { followKitmanBugAnswer, rebuildAfterFix } from './pm-kitman-fault'
 import {
-  type AskedDiagnoses,
   diagnose,
   diagnosisNeededOf,
+  type DiagnosisQuestions,
   followDiagnosisAnswer,
   followFailedRebuild,
   followFailedTakeover,
@@ -195,7 +196,7 @@ type Stalled = {
 }
 
 /** The PM's Questions, by Question id, whose answers it carries out on its next turn. */
-type Asked = { readonly stalled: Map<string, Stalled>; readonly diagnoses: AskedDiagnoses }
+type Asked = DiagnosisQuestions & { readonly stalled: Map<string, Stalled> }
 
 const stalledSubject = ({ runId, taskId }: Stalled) =>
   taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
@@ -461,7 +462,7 @@ const followFailedBuild = (
         reason: `Build ${runId} failed again after its retry, so its Task needs diagnosis`
       })
 
-      return yield* diagnose(stuck, asked.diagnoses)
+      return yield* diagnose(stuck, asked)
     }
 
     const forPerson = personOnly.get(errorClass)
@@ -910,7 +911,7 @@ const recoverIdle = (missionId: string, event: RecordedEvent, asked: Asked) =>
           changeRequestId: text(event.data.changeRequestId),
           idle: true
         },
-        asked.diagnoses
+        asked
       )
   })
 
@@ -1198,7 +1199,10 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
   Effect.gen(function* () {
     const settled = Option.getOrUndefined(Schema.decodeUnknownOption(QuestionSettled)(event.data))
 
-    if (settled !== undefined) yield* followDiagnosisAnswer(settled, event.occurredAt, asked.diagnoses)
+    if (settled !== undefined) {
+      yield* followDiagnosisAnswer(settled, event.occurredAt, asked.diagnoses)
+      yield* followKitmanBugAnswer(settled, event.occurredAt, asked.kitmanBugs)
+    }
 
     const stalled = settled === undefined ? undefined : asked.stalled.get(settled.questionId)
 
@@ -1320,7 +1324,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
         yield* journal('handed_on', `Handed on to diagnosis on ${answered}`)
 
-        if (stuck !== undefined) yield* diagnose(stuck, asked.diagnoses)
+        if (stuck !== undefined) yield* diagnose(stuck, asked)
 
         return
       }
@@ -1543,7 +1547,7 @@ export default defineLoop({
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
       const read = yield* getMission('mission', missionId)
-      const asked: Asked = { stalled: new Map(), diagnoses: new Map() }
+      const asked: Asked = { stalled: new Map(), diagnoses: new Map(), kitmanBugs: new Map() }
       const decided: Decided = new Set()
       const refusal: Refusal = {}
 
@@ -1707,6 +1711,8 @@ export default defineLoop({
             if (hostFailure === undefined) yield* followPartialRun(missionId, event, actedOnPartial, asked)
             else yield* recordHostFailure(missionId, hostFailure, event.occurredAt)
           }
+
+          if (event.type === 'feedback.fixed') yield* rebuildAfterFix(missionId, event)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
 

@@ -31,6 +31,7 @@ import {
   WithdrawMissionProposalStep,
   RecordProposalRoundStep,
   NarrowTaskStep,
+  ConfirmKitmanBugStep,
   OpenQuestionStep,
   StartChildStep,
   StartRunStep,
@@ -473,6 +474,18 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     stopIdleRun: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
+    fileKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.fileKitmanBug(lease, { step, ...request })),
+    sendKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.sendKitmanBug(lease, { step, ...request })),
+    confirmKitmanBug: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(ConfirmKitmanBugStep.request, request), confirm =>
+        journal(options.clientId, lease, store => store.confirmKitmanBug(lease, { step, ...confirm }))
+      ),
+    blockOnFeedback: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.blockOnFeedback(lease, { step, ...request })),
+    unparkTasks: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.unparkTasks(lease, request)),
     releaseBacklog: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseBacklog(lease, request)),
     openQuestion: (request, { lease, step, options }) =>
