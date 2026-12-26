@@ -7,7 +7,7 @@
         <div><dt>merges it landed itself</dt><dd>157</dd></div>
         <div>
           <dt><NuxtLink to="/changelog">versions shipped</NuxtLink></dt>
-          <dd>194</dd>
+          <dd>195</dd>
         </div>
       </dl>
       <p>Counted on 26 December 2026. Runs since 2 November, public versions since 28 November.</p>
