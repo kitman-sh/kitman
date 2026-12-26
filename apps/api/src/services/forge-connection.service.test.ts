@@ -556,6 +556,9 @@ describe('forgeProviderAccess', () => {
     settingsJson: { host: 'github.com', authKind: 'github_app', appId: '7', installationId: '42' },
     connectedAt: null,
     disconnectedAt: null,
+    makesRunnerTokens: null,
+    runnerTokenNoticeDue: false,
+    runnerTokenGraceEndsAt: null,
     createdAt: toDate(0),
     updatedAt: toDate(0)
   })
@@ -709,6 +712,9 @@ describe('GitLab OAuth token refresh', () => {
     settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth', scopes: ['api'], expiresAt },
     connectedAt: toDate(0),
     disconnectedAt: null,
+    makesRunnerTokens: null,
+    runnerTokenNoticeDue: false,
+    runnerTokenGraceEndsAt: null,
     createdAt: toDate(0),
     updatedAt: toDate(0)
   })

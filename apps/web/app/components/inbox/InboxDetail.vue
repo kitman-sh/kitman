@@ -53,6 +53,8 @@ const fullPage = computed(() => {
 
   if (value.kind === 'mission') return missionPath(value.projectId)
 
+  if (value.kind === 'forge_connection') return '/settings/forges'
+
   return undefined
 })
 

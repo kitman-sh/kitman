@@ -2,7 +2,16 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, registryConnections, teams, secrets } from '@kitman/db'
+import {
+  auditEvents,
+  integrations,
+  organizations,
+  registryConnections,
+  repoBindings,
+  repoTokens,
+  secrets,
+  teams
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq } from 'drizzle-orm'
@@ -276,6 +285,81 @@ contract('Secrets against Postgres', () => {
 
         expect(reopened).toBe(value)
       } finally {
+        yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
+      }
+    })
+  )
+
+  it.live("re-wraps an entered repository token's data key with the Secrets'", () =>
+    Effect.gen(function* () {
+      const now = toDate(wallClockMillis())
+      const [connectionId, repoBindingId, tokenId] = [`${id}-gitlab`, `${id}-repo`, `${id}-token`] as const
+
+      yield* run(
+        Effect.gen(function* () {
+          const ring = yield* SecretKeyring
+          const db = yield* KitmanDb
+
+          yield* db.insert(integrations).values({
+            id: connectionId,
+            workspaceId,
+            provider: 'gitlab',
+            status: 'connected',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(repoBindings).values({
+            id: repoBindingId,
+            workspaceId,
+            provider: 'gitlab',
+            host: 'gitlab.example',
+            owner: 'acme',
+            name: 'app',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(repoTokens).values({
+            ...(yield* ring.seal(Redacted.make(value), tokenId)),
+            id: tokenId,
+            workspaceId,
+            connectionId,
+            repoBindingId,
+            purpose: 'fetch',
+            enteredByUserId: member.actorId,
+            enteredAt: now
+          })
+        })
+      )
+
+      const rotated = runtimeWith(`${newKey},${oldKey}`)
+      const onlyNew = runtimeWith(newKey)
+
+      try {
+        yield* Effect.promise(() => rotated.runPromise(SecretStore.use(store => store.rewrapAll)))
+
+        const reopened = yield* Effect.promise(() =>
+          onlyNew.runPromise(
+            Effect.gen(function* () {
+              const ring = yield* SecretKeyring
+              const db = yield* KitmanDb
+              const [row] = yield* db.select().from(repoTokens).where(eq(repoTokens.id, tokenId))
+
+              return row === undefined ? undefined : Redacted.value(yield* ring.open(row, tokenId))
+            })
+          )
+        )
+
+        expect(reopened).toBe(value)
+      } finally {
+        yield* run(
+          KitmanDb.use(db =>
+            Effect.andThen(
+              db.delete(repoBindings).where(eq(repoBindings.id, repoBindingId)),
+              db.delete(integrations).where(eq(integrations.id, connectionId))
+            )
+          )
+        )
         yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
       }
     })

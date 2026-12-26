@@ -1,4 +1,4 @@
-import { encodeJsonStringSync } from '@kitman/core/json'
+import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toJsonObject } from '@kitman/core/runtime-type'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import { afterAll, describe, expect, it } from '@effect/vitest'
@@ -17,12 +17,14 @@ import {
   ProgramRunStoreLive,
   runFileStoreLayer,
   RunServiceLive,
+  SecretKeyringLive,
   SecretStore,
   sizesOf,
   type StepQuestion,
   TranscriptStoreLive,
   WorkspaceStorage
 } from '@kitman/application'
+import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import {
   createId,
   journalSuccess,
@@ -44,6 +46,7 @@ import {
   auditEvents,
   controlCommands,
   forgeTokens as forgeTokenRows,
+  repoTokens as repoTokenRows,
   integrations,
   organizations,
   teams,
@@ -123,6 +126,8 @@ import { recordedTokenCall } from '../forge-gateway/replay.test-support'
 import { CredentialEncryptionServiceLive } from '../services/credential-encryption.service'
 import { ForgeConnectionService, type RepositoryAccess } from '../services/forge-connection.service'
 import { ForgeTokens, ForgeTokensLive } from '../services/forge-tokens.service'
+import { RepoBindingService, RepoBindingServiceLive } from '../services/repo-binding.service'
+import { RepoTokens, RepoTokensLive } from '../services/repo-tokens.service'
 import { HostResolver } from '../services/forge-http'
 import { createLiveEventFanoutRuntime, LiveEventFanoutService } from '../services/live-event-fanout.service'
 import { LiveEventServiceLive } from '../services/live-event.service'
@@ -317,6 +322,11 @@ const isRunnerRpcError = Schema.is(RunnerRpcError)
 /** A GitLab from before fine-grained tokens. */
 const olderGitlab = 'gitlab.older.test'
 
+const dayMs = 86_400_000
+
+/** When a connection told of its Runners' tokens a moment ago stops giving them its own. */
+const inThirtyDays = () => toDate(wallClockMillis() + 30 * dayMs)
+
 const TokenRequest = Schema.fromJsonString(
   Schema.Struct({
     name: Schema.String,
@@ -343,14 +353,32 @@ type MadeToken = {
   revoked: boolean
 }
 
+/** A token a person made at GitLab: what it may do on one project, as GitLab tells it. */
+type PersonsToken = { readonly scope: 'read_repository' | 'write_repository'; readonly expiresOn?: string }
+
 /** GitLab.com and an older GitLab, answering with the recorded calls; each token it makes has an id of its own. */
 const fakeGitlab = () => {
   const tokens: MadeToken[] = []
+  const personsTokens = new Map<string, PersonsToken>()
   const versionsAsked: string[] = []
   const refuses: GitlabRefusals = {}
   let requests = 0
 
-  const answer = (url: URL, method: string, body: string) => {
+  const answer = (url: URL, method: string, body: string, token: string | undefined) => {
+    const persons = personsTokens.get(token ?? '')
+
+    if (persons !== undefined && url.pathname === '/api/v4/personal_access_tokens/self')
+      return Response.json({
+        id: 41,
+        revoked: false,
+        active: true,
+        scopes: [persons.scope],
+        user_id: 9001,
+        expires_at: persons.expiresOn ?? null
+      })
+
+    if (url.pathname === '/api/v4/users/9001') return Response.json({ username: 'project_1001_bot_a1b2', bot: true })
+
     if (url.pathname === '/api/v4/version') {
       versionsAsked.push(url.hostname)
 
@@ -411,12 +439,14 @@ const fakeGitlab = () => {
       const request = new Request(input, init)
       requests += 1
 
-      return request.text().then(body => answer(new URL(request.url), request.method, body))
+      const token = request.headers.get('authorization')?.replace('Bearer ', '')
+
+      return request.text().then(body => answer(new URL(request.url), request.method, body, token))
     },
     { preconnect: () => undefined }
   )
 
-  return { fetch, tokens, refuses, versionsAsked, requests: () => requests }
+  return { fetch, tokens, personsTokens, refuses, versionsAsked, requests: () => requests }
 }
 
 contract('Runner RPC group against Postgres', () => {
@@ -506,19 +536,31 @@ contract('Runner RPC group against Postgres', () => {
       })
   } as never)
 
-  const forgeTokens = ForgeTokensLive.pipe(
+  const repoTokens = RepoTokensLive.pipe(
     Layer.provide(
       Layer.mergeAll(
         db,
         forgeConnections,
-        CredentialEncryptionServiceLive.pipe(
-          // SAFETY: test double; encryption reads only its key.
-          Layer.provide(
-            Layer.succeed(AppConfig, { credentialEncryptionKey: Redacted.make(`${id}-credential-key`) } as never)
-          )
+        SecretKeyringLive.pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_SECRET_KEYRING: newTestKey })))
         )
       )
     )
+  )
+
+  // SAFETY: test double; encryption reads only its key, and no repository here has a webhook to name a URL for.
+  const config = Layer.succeed(AppConfig, {
+    credentialEncryptionKey: Redacted.make(`${id}-credential-key`)
+  } as never)
+
+  const encryption = CredentialEncryptionServiceLive.pipe(Layer.provide(config))
+
+  const forgeTokens = ForgeTokensLive.pipe(
+    Layer.provide(Layer.mergeAll(db, forgeConnections, repoTokens, TasksLive.pipe(Layer.provide(client)), encryption))
+  )
+
+  const repositories = RepoBindingServiceLive.pipe(
+    Layer.provide(Layer.mergeAll(db, forgeConnections, encryption, config))
   )
 
   const gitlab = fakeGitlab()
@@ -564,6 +606,8 @@ contract('Runner RPC group against Postgres', () => {
       db,
       runnerService,
       forgeTokens,
+      repoTokens,
+      repositories,
       programs,
       Layer.succeed(FetchHttpClient.Fetch, gitlab.fetch),
       Layer.succeed(HostResolver, () => Effect.succeed(['93.184.215.14'])),
@@ -580,7 +624,15 @@ contract('Runner RPC group against Postgres', () => {
     effect: Effect.Effect<
       A,
       E,
-      AgentBindings | BetterAuthService | Db | ForgeTokens | KitStore | ProgramRunStore | RunnerService
+      | AgentBindings
+      | BetterAuthService
+      | Db
+      | ForgeTokens
+      | KitStore
+      | ProgramRunStore
+      | RepoBindingService
+      | RepoTokens
+      | RunnerService
     >
   ) => Effect.promise(() => runtime.runPromise(effect))
 
@@ -2610,6 +2662,7 @@ contract('Runner RPC group against Postgres', () => {
                 provider: 'gitlab',
                 status: 'connected',
                 settingsJson: { host: 'GitLab.older.test', authKind: 'gitlab_oauth' },
+                runnerTokenGraceEndsAt: inThirtyDays(),
                 createdAt: now,
                 updatedAt: now
               })
@@ -2709,6 +2762,13 @@ contract('Runner RPC group against Postgres', () => {
       }).pipe(Effect.scoped),
     30_000
   )
+
+  const refusalOf = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+    Effect.filterOrFail(
+      Effect.flip(call),
+      isRunnerRpcError,
+      () => new TestFailure({ message: 'expected a RunnerRpcError' })
+    )
 
   /**
    * A Workspace of its own whose Runner has claimed the one Run admitted there; a `verifying` Run's Loop may verify,
@@ -2886,13 +2946,6 @@ contract('Runner RPC group against Postgres', () => {
 
         return { ...lease, workUnitId: workUnit.id }
       })
-
-    const refusalOf = <A, E, R>(call: Effect.Effect<A, E, R>) =>
-      Effect.filterOrFail(
-        Effect.flip(call),
-        isRunnerRpcError,
-        () => new TestFailure({ message: 'expected a RunnerRpcError' })
-      )
 
     const auditedRefusals = (runnerId: string) =>
       inRuntime(
@@ -3197,6 +3250,7 @@ contract('Runner RPC group against Postgres', () => {
                 provider: 'gitlab',
                 status: 'connected',
                 settingsJson: { host: olderGitlab, authKind: 'gitlab_oauth' },
+                runnerTokenGraceEndsAt: inThirtyDays(),
                 createdAt: now,
                 updatedAt: now
               })
@@ -3565,7 +3619,11 @@ contract('Runner RPC group against Postgres', () => {
 
   describe('a GitLab token for one project', () => {
     /** A verification a Runner holds in a repository of `host`, which its Workspace is connected to by OAuth. */
-    const heldVerification = (name: string, host = 'gitlab.com') =>
+    const heldVerification = (
+      name: string,
+      host = 'gitlab.com',
+      policy: Partial<Pick<typeof integrations.$inferInsert, 'runnerTokenNoticeDue' | 'runnerTokenGraceEndsAt'>> = {}
+    ) =>
       Effect.gen(function* () {
         const mine = yield* claimedRun(`${id}-${name}`, true, host)
         const { workspaceId, runnerId, replicaId } = mine.runner
@@ -3580,6 +3638,7 @@ contract('Runner RPC group against Postgres', () => {
               provider: 'gitlab',
               status: 'connected',
               settingsJson: { host, authKind: 'gitlab_oauth' },
+              ...policy,
               createdAt: now,
               updatedAt: now
             })
@@ -3740,7 +3799,7 @@ contract('Runner RPC group against Postgres', () => {
       'is made anew once someone revoked it at GitLab, and close to its end',
       () =>
         Effect.gen(function* () {
-          const mine = yield* heldVerification('token-ended')
+          const mine = yield* heldVerification('token-replaced')
           const { runnerId } = mine.runner
           const ask = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
           const first = yield* ask
@@ -3833,7 +3892,7 @@ contract('Runner RPC group against Postgres', () => {
       'is revoked by the sweep once its Runner is removed, tried again until GitLab agrees',
       () =>
         Effect.gen(function* () {
-          const mine = yield* heldVerification('token-removed')
+          const mine = yield* heldVerification('token-runner-removed')
           const { runnerId } = mine.runner
           yield* mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))
           yield* removed(runnerId)
@@ -3949,19 +4008,328 @@ contract('Runner RPC group against Postgres', () => {
       30_000
     )
 
+    type Held = Effect.Success<ReturnType<typeof heldVerification>>
+
+    /** Every call that gives a Runner a credential for the repository. */
+    const everyCall = (mine: Held, lease: Effect.Success<ReturnType<Held['claimed']>>) =>
+      [
+        ['fetch', mine.ask(lease, 'fetch')],
+        ['push', mine.ask(lease, 'push')],
+        ['fetch', mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId: mine.repoBindingId }))],
+        ['fetch', mine.as(mine.rpc.GitCredential({ repoBindingId: mine.repoBindingId }))]
+      ] as const
+
+    const enterCommand = (mine: Held, purpose: 'fetch' | 'push') =>
+      `<command> | kitman repo token set ${mine.runner.workspaceId}-team/platform --purpose ${purpose}`
+
+    const personOf = (mine: Held) =>
+      ({ actorType: 'human', actorId: mine.runner.ownerId, userId: mine.runner.ownerId }) satisfies ActorContext
+
+    /** Enters `token` as a person who made it at GitLab. */
+    const enter = (mine: Held, purpose: 'fetch' | 'push', token: string, persons: PersonsToken) => {
+      gitlab.personsTokens.set(token, persons)
+
+      return inRuntime(
+        Effect.flatMap(RepoTokens, tokens =>
+          tokens.set({
+            actor: personOf(mine),
+            workspaceId: mine.runner.workspaceId,
+            repoBindingId: mine.repoBindingId,
+            purpose,
+            token: Redacted.make(token)
+          })
+        )
+      )
+    }
+
     it.live(
-      'is not made at an older GitLab, which is served as before',
+      "is not made at an older GitLab, whose connection's own token serves Runners for 30 days once its people were told",
       () =>
         Effect.gen(function* () {
-          const mine = yield* heldVerification('token-older', olderGitlab)
+          const mine = yield* heldVerification('token-older', olderGitlab, { runnerTokenNoticeDue: true })
           const lease = yield* mine.claimed('first')
           const issued = { username: 'oauth2', password: 'issued-token' }
 
-          expect(yield* mine.ask(lease, 'fetch')).toEqual(issued)
-          expect(yield* mine.ask(lease, 'push')).toEqual(issued)
-          expect(yield* mine.as(mine.rpc.GitCredential({ repoBindingId: mine.repoBindingId }))).toEqual(issued)
+          for (const [, call] of everyCall(mine, lease)) expect(yield* call).toEqual(issued)
+
           expect(madeFor(mine.runner.runnerId)).toEqual([])
           expect(yield* storedFor(mine.runner.runnerId)).toEqual([])
+
+          const [connection] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(integrations).where(eq(integrations.id, mine.connectionId)))
+          )
+
+          expect(connection?.runnerTokenNoticeDue).toBe(false)
+
+          const left = (connection?.runnerTokenGraceEndsAt?.getTime() ?? 0) - wallClockMillis()
+
+          expect(left).toBeGreaterThan(30 * dayMs - 60_000)
+          expect(left).toBeLessThanOrEqual(30 * dayMs)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'fails a transfer that has none once the 30 days are over, naming the command that enters one',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-missing', olderGitlab, {
+            runnerTokenGraceEndsAt: toDate(wallClockMillis() - 1_000)
+          })
+
+          const lease = yield* mine.claimed('first')
+
+          for (const [purpose, call] of everyCall(mine, lease)) {
+            const refused = yield* refusalOf(call)
+
+            expect(refused).toMatchObject({ code: 'forge_token_missing', status: 400 })
+            expect(refused.message).toContain(enterCommand(mine, purpose))
+          }
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "never lets a Runner have the connection's own token after the 30 days, on any GitLab version",
+      () =>
+        Effect.gen(function* () {
+          for (const [name, host] of [
+            ['older', olderGitlab],
+            ['newer', 'gitlab.com']
+          ] as const) {
+            const mine = yield* heldVerification(`token-over-${name}`, host, {
+              runnerTokenGraceEndsAt: toDate(wallClockMillis() - 1_000)
+            })
+
+            const lease = yield* mine.claimed('first')
+            const calls = everyCall(mine, lease).map(([, call]) => call)
+            const given: (string | undefined)[] = []
+
+            const collect = Effect.forEach(calls, call =>
+              Effect.match(call, {
+                onFailure: () => undefined,
+                onSuccess: credential => void given.push(credential?.password)
+              })
+            )
+
+            yield* Effect.scoped(Effect.andThen(refusing('make', 403), collect))
+            yield* collect
+            yield* enter(mine, 'fetch', `entered-over-${name}`, { scope: 'read_repository' }).pipe(Effect.exit)
+            yield* collect
+
+            expect(given.length).toBeGreaterThan(0)
+            expect(given).not.toContain('issued-token')
+          }
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is the one a person entered, for its repository and purpose only, and no answer to a person holds it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-entered', olderGitlab)
+          const other = yield* heldVerification('token-entered-other', olderGitlab)
+          const lease = yield* mine.claimed('first')
+          const otherLease = yield* other.claimed('first')
+
+          const entered = yield* enter(mine, 'fetch', 'entered-to-fetch', { scope: 'read_repository' })
+
+          expect(yield* mine.ask(lease, 'fetch')).toEqual({ username: 'oauth2', password: 'entered-to-fetch' })
+          expect(yield* refusalOf(mine.ask(lease, 'push'))).toMatchObject({ code: 'forge_token_missing' })
+          expect(yield* refusalOf(other.ask(otherLease, 'fetch'))).toMatchObject({ code: 'forge_token_missing' })
+          expect(
+            yield* refusalOf(mine.as(mine.rpc.GitCredential({ repoBindingId: mine.repoBindingId })))
+          ).toMatchObject({ code: 'forge_token_missing' })
+
+          yield* enter(mine, 'push', 'entered-to-push', { scope: 'write_repository' })
+          expect(yield* mine.ask(lease, 'push')).toEqual({ username: 'oauth2', password: 'entered-to-push' })
+          expect(yield* mine.ask(lease, 'fetch')).toEqual({ username: 'oauth2', password: 'entered-to-fetch' })
+
+          const scope = {
+            actor: personOf(mine),
+            workspaceId: mine.runner.workspaceId,
+            repoBindingId: mine.repoBindingId
+          }
+
+          const listed = yield* inRuntime(Effect.flatMap(RepoTokens, tokens => tokens.list(scope)))
+
+          expect(listed.items).toEqual([
+            { purpose: 'fetch', enteredByUserId: mine.runner.ownerId, enteredAt: expect.any(String) },
+            { purpose: 'push', enteredByUserId: mine.runner.ownerId, enteredAt: expect.any(String) }
+          ])
+
+          const stored = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db.select().from(repoTokenRows).where(eq(repoTokenRows.repoBindingId, mine.repoBindingId))
+            )
+          )
+
+          const audited = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({
+                  action: auditEvents.action,
+                  actorId: auditEvents.actorId,
+                  metadata: auditEvents.metadataJson
+                })
+                .from(auditEvents)
+                .where(eq(auditEvents.entityId, mine.repoBindingId))
+                .orderBy(auditEvents.createdAt)
+            )
+          )
+
+          expect(audited).toEqual(
+            ['fetch', 'push'].map(purpose => ({
+              action: 'repo_token_set',
+              actorId: mine.runner.ownerId,
+              metadata: expect.objectContaining({ purpose })
+            }))
+          )
+          expect(encodeUnknownJsonStringSync([entered, listed, stored, audited])).not.toContain('entered-to-')
+
+          yield* inRuntime(Effect.flatMap(RepoTokens, tokens => tokens.remove({ ...scope, purpose: 'fetch' })))
+          expect(yield* refusalOf(mine.ask(lease, 'fetch'))).toMatchObject({ code: 'forge_token_missing' })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is not used once the one a person entered has ended, and the refusal says so',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-ended', olderGitlab)
+          const lease = yield* mine.claimed('first')
+
+          const tomorrow = toDate(wallClockMillis() + dayMs)
+            .toISOString()
+            .slice(0, 10)
+
+          yield* enter(mine, 'fetch', 'entered-to-end', { scope: 'read_repository', expiresOn: tomorrow })
+          expect((yield* mine.ask(lease, 'fetch'))?.password).toBe('entered-to-end')
+
+          const endedAt = toDate(wallClockMillis() - 1_000)
+
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(repoTokenRows)
+                .set({ endsAt: endedAt })
+                .where(eq(repoTokenRows.repoBindingId, mine.repoBindingId))
+            )
+          )
+
+          const refused = yield* refusalOf(mine.ask(lease, 'fetch'))
+
+          expect(refused.message).toContain(`ended at ${endedAt.toISOString()}`)
+          expect(refused.message).toContain(enterCommand(mine, 'fetch'))
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'names the command that enters one when a newer GitLab refuses to make it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-refused-command')
+          const lease = yield* mine.claimed('first')
+
+          const refusedAt = inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ fetch: repoBindings.runnerFetchTokenRefusedAt, push: repoBindings.runnerPushTokenRefusedAt })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, mine.repoBindingId))
+            )
+          )
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* refusing('make', 403)
+              expect((yield* refusalOf(mine.ask(lease, 'push'))).message).toContain(enterCommand(mine, 'push'))
+            })
+          )
+          expect(yield* refusedAt).toEqual([{ fetch: null, push: expect.any(Date) }])
+
+          yield* mine.ask(lease, 'fetch')
+          expect(yield* refusedAt).toEqual([{ fetch: null, push: expect.any(Date) }])
+
+          yield* mine.ask(lease, 'push')
+          expect(yield* refusedAt).toEqual([{ fetch: null, push: null }])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'may be entered for a removed repository until the last checkpoint ref there is deleted, and is then forgotten',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldVerification('token-removed', olderGitlab)
+          const { repoBindingId } = mine
+          const fetch = mine.as(mine.rpc.RepositoryFetchAccess({ repoBindingId }))
+          const cleanup = mine.as(mine.rpc.CheckpointCleanupAccess({ repoBindingId }))
+
+          const kept = Effect.map(
+            inRuntime(
+              Effect.flatMap(Db, db =>
+                db
+                  .select({ purpose: repoTokenRows.purpose })
+                  .from(repoTokenRows)
+                  .where(eq(repoTokenRows.repoBindingId, repoBindingId))
+              )
+            ),
+            rows => rows.map(row => row.purpose).toSorted()
+          )
+
+          const forgetUnused = inRuntime(Effect.flatMap(RepoTokens, tokens => tokens.forgetUnused))
+
+          yield* enter(mine, 'fetch', 'entered-before-removal', { scope: 'read_repository' })
+
+          const attemptId = yield* inRuntime(
+            Effect.gen(function* () {
+              const { stepAttemptId } = yield* (yield* ProgramRunStore).startAgentStep(mine.lease, {
+                step: 'build',
+                deferredName: 'agent_work/build',
+                role: 'implementer',
+                agentId: 'agent-implementer',
+                prompt: 'Build it',
+                outputSchema: { type: 'object' }
+              })
+
+              const db = yield* Db
+
+              yield* db.insert(stepAttemptCheckpoints).values({
+                stepAttemptId,
+                workspaceId: mine.runner.workspaceId,
+                runId: mine.run.id,
+                stepKey: 'build',
+                attempt: 1,
+                repoBindingId,
+                ref: 'refs/kitman/checkpoints/run-1/attempt-1'
+              })
+              yield* db.update(stepAttempts).set({ status: 'completed' }).where(eq(stepAttempts.id, stepAttemptId))
+              yield* db.update(runs).set({ status: 'completed' }).where(eq(runs.id, mine.run.id))
+              yield* (yield* RepoBindingService).remove(mine.runner.workspaceId, repoBindingId)
+
+              return stepAttemptId
+            })
+          )
+
+          yield* forgetUnused
+          expect(yield* kept).toEqual(['fetch'])
+
+          expect((yield* fetch)?.password).toBe('entered-before-removal')
+          expect((yield* refusalOf(cleanup)).message).toContain(enterCommand(mine, 'push'))
+
+          yield* enter(mine, 'push', 'entered-after-removal', { scope: 'write_repository' })
+          expect((yield* cleanup)?.password).toBe('entered-after-removal')
+
+          yield* mine.as(mine.rpc.ForgetCheckpoints({ stepAttemptIds: [attemptId] }))
+          yield* forgetUnused
+          expect(yield* kept).toEqual([])
+          expect(yield* Effect.exit(enter(mine, 'push', 'entered-too-late', { scope: 'write_repository' }))).toEqual(
+            Exit.die(expect.objectContaining({ message: 'Repository not found' }))
+          )
         }).pipe(Effect.scoped),
       30_000
     )
